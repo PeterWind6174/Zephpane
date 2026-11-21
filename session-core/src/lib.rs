@@ -1,0 +1,275 @@
+//! Authority for one interactive session. Each source carries a never-reused
+//! track number. Every directory change is applied on the endpoint event loop.
+use std::collections::HashMap;
+use std::ffi::{CStr, c_char};
+use std::hash::{BuildHasher, RandomState};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub struct Session {
+    epoch: u64,
+    active: bool,
+    sequence: u64,
+    serial: u64,
+    sources: HashMap<u64, (u64, u64)>,
+}
+
+impl Session {
+    fn reset(&mut self, active: bool) -> u64 {
+        self.sources.clear();
+        self.epoch += 1;
+        self.active = active;
+        self.epoch
+    }
+    fn bind(&mut self, id: u64, geometry: u64) -> u64 {
+        if !self.active || id == 0 || geometry == 0 {
+            return 0;
+        }
+        if let Some(&(version, track)) = self.sources.get(&id) {
+            if version == geometry {
+                return track;
+            }
+            if version > geometry {
+                return 0;
+            }
+        }
+        self.serial += 1;
+        self.sources.insert(id, (geometry, self.serial));
+        self.serial
+    }
+    fn accept(&mut self, epoch: u64, id: u64, geometry: u64, track: u64, operation: u64) -> bool {
+        if !self.active || epoch != self.epoch || operation <= self.sequence {
+            return false;
+        }
+        self.sequence = operation;
+        self.sources.get(&id) == Some(&(geometry, track))
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_session() -> Box<Session> {
+    // Keep the wire value exactly representable by both JSON implementations.
+    Box::new(Session {
+        epoch: RandomState::new().hash_one(0_u64) & ((1 << 48) - 1),
+        ..Session::default()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_session_free(_: Box<Session>) {}
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_reset(s: &mut Session, active: bool) -> u64 {
+    s.reset(active)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_bind(s: &mut Session, id: u64, geometry: u64) -> u64 {
+    s.bind(id, geometry)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_remove(s: &mut Session, id: u64) {
+    s.sources.remove(&id);
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_accept(s: &mut Session, e: u64, id: u64, g: u64, t: u64, op: u64) -> bool {
+    s.accept(e, id, g, t, op)
+}
+
+// TCP carries only initial SDP. Bound the wait, memory, and number of
+// peers. Consent and subsequent renegotiations belong to the DTLS peer.
+const LIMIT: usize = 256 * 1024;
+pub struct Signal {
+    stop: Arc<AtomicBool>,
+    tx: mpsc::SyncSender<Vec<u8>>,
+    rx: mpsc::Receiver<Result<Vec<u8>, String>>,
+}
+fn packet(stream: &mut TcpStream, stop: &AtomicBool) -> Result<Vec<u8>, String> {
+    fn fill(stream: &mut TcpStream, mut out: &mut [u8], stop: &AtomicBool) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        while !out.is_empty() && !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+            match stream.read(out) {
+                Ok(0) => return Err("peer disconnected".into()),
+                Ok(n) => out = &mut out[n..],
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        if out.is_empty() {
+            Ok(())
+        } else {
+            Err("pairing timed out".into())
+        }
+    }
+    let mut header = [0; 4];
+    fill(stream, &mut header, stop)?;
+    let n = u32::from_be_bytes(header) as usize;
+    if n == 0 || n > LIMIT {
+        return Err("invalid SDP length".into());
+    }
+    let mut body = vec![0; n];
+    fill(stream, &mut body, stop)?;
+    Ok(body)
+}
+fn exchange(
+    host: bool,
+    listen: bool,
+    addr: SocketAddr,
+    stop: &AtomicBool,
+    rx: mpsc::Receiver<Vec<u8>>,
+    tx: &mpsc::SyncSender<Result<Vec<u8>, String>>,
+) -> Result<(), String> {
+    let mut stream = if listen {
+        let listener = TcpListener::bind(addr).map_err(|e| e.to_string())?;
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(40))
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    } else {
+        TcpStream::connect_timeout(&addr, Duration::from_secs(8)).map_err(|e| e.to_string())?
+    };
+    stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
+    if !host {
+        tx.send(Ok(packet(&mut stream, stop)?))
+            .map_err(|e| e.to_string())?
+    }
+    let outgoing = rx
+        .recv_timeout(Duration::from_secs(45))
+        .map_err(|e| e.to_string())?;
+    stream
+        .write_all(&(outgoing.len() as u32).to_be_bytes())
+        .and_then(|_| stream.write_all(&outgoing))
+        .map_err(|e| e.to_string())?;
+    if host {
+        tx.send(Ok(packet(&mut stream, stop)?))
+            .map_err(|e| e.to_string())?
+    }
+    Ok(())
+}
+/// # Safety
+/// `addr` must point to a live NUL-terminated UTF-8 socket address.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zp_signal_new(host: bool, addr: *const c_char) -> *mut Signal {
+    let input = unsafe { CStr::from_ptr(addr) }.to_string_lossy();
+    let (listen, value) = if let Some(v) = input.strip_prefix("listen@") {
+        (true, v)
+    } else if let Some(v) = input.strip_prefix("dial@") {
+        (false, v)
+    } else {
+        (host, input.as_ref())
+    };
+    let Ok(address) = value.parse::<SocketAddr>() else {
+        return std::ptr::null_mut();
+    };
+    if address.ip().is_unspecified() || address.port() == 0 {
+        return std::ptr::null_mut();
+    }
+    let (tx, read) = mpsc::sync_channel(1);
+    let (write, rx) = mpsc::sync_channel(2);
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker = stop.clone();
+    thread::spawn(move || {
+        if let Err(e) = exchange(host, listen, address, &worker, read, &write) {
+            let _ = write.try_send(Err(e));
+        }
+    });
+    Box::into_raw(Box::new(Signal { stop, tx, rx }))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_signal_free(s: Box<Signal>) {
+    s.stop.store(true, Ordering::Release)
+}
+/// # Safety
+/// `data` must be readable for `n` bytes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zp_signal_send(s: &Signal, data: *const u8, n: usize) -> bool {
+    n > 0
+        && n <= LIMIT
+        && s.tx
+            .try_send(unsafe { std::slice::from_raw_parts(data, n) }.to_vec())
+            .is_ok()
+}
+/// # Safety
+/// `out` must be writable for `cap` bytes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zp_signal_poll(s: &Signal, out: *mut u8, cap: usize) -> i32 {
+    let Ok(event) = s.rx.try_recv() else { return 0 };
+    let (sign, bytes) = match event {
+        Ok(data) => (1, data),
+        Err(error) => (-1, error.into_bytes()),
+    };
+    if bytes.len() > cap {
+        return -1;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+    sign * bytes.len() as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn revoking_one_source_preserves_its_neighbour() {
+        let mut s = Session::default();
+        let epoch = s.reset(true);
+        let first = s.bind(41, 1);
+        let second = s.bind(42, 1);
+        zp_remove(&mut s, 41);
+        assert!(!s.accept(epoch, 41, 1, first, 1));
+        assert!(s.accept(epoch, 42, 1, second, 2));
+        assert_ne!(s.bind(41, 1), first);
+    }
+    #[test]
+    fn refuses_ambiguous_or_wildcard_signaling_addresses() {
+        for address in [c"0.0.0.0:48730", c"listen@127.0.0.1:0", c"hostname", c""] {
+            assert!(unsafe { zp_signal_new(false, address.as_ptr()) }.is_null());
+        }
+    }
+    #[test]
+    fn rejects_early_replayed_stale_and_revoked_operations() {
+        let mut s = Session::default();
+        assert_eq!(s.bind(1, 1), 0);
+        let e = s.reset(true);
+        let t = s.bind(1, 1);
+        assert_eq!(s.bind(1, 1), t);
+        assert!(s.accept(e, 1, 1, t, 1));
+        assert!(!s.accept(e, 1, 1, t, 1));
+        let newer = s.bind(1, 2);
+        assert_ne!(newer, t);
+        assert_eq!(s.bind(1, 1), 0);
+        assert!(!s.accept(e, 1, 1, t, 2));
+        assert!(s.accept(e, 1, 2, newer, 3));
+        zp_remove(&mut s, 1);
+        assert!(!s.accept(e, 1, 2, newer, 4));
+        let replacement = s.bind(2, 1);
+        assert_ne!(replacement, t);
+        s.reset(false);
+        assert!(!s.accept(e, 2, 1, replacement, 5));
+        let new_epoch = s.reset(true);
+        assert_ne!(new_epoch, e);
+        assert!(!s.accept(e, 2, 1, s.serial, 6));
+    }
+}

@@ -1,0 +1,110 @@
+#include "capture.h"
+#include <atomic>
+#include <d3d11.h>
+#include <dxgi.h>
+#include <windows.graphics.capture.interop.h>
+#include <windows.graphics.directx.direct3d11.interop.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Graphics.Capture.h>
+#include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
+using namespace winrt;
+using namespace winrt::Windows::Graphics::Capture;
+using namespace winrt::Windows::Graphics::DirectX;
+using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
+struct Device {
+  com_ptr<ID3D11Device> device;
+  com_ptr<ID3D11DeviceContext> context;
+  IDirect3DDevice runtime{nullptr};
+  Device() {
+    check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr,
+                                    0, D3D11_SDK_VERSION, device.put(), nullptr,
+                                    context.put()));
+    com_ptr<::IInspectable> inspectable;
+    check_hresult(CreateDirect3D11DeviceFromDXGIDevice(
+        device.as<IDXGIDevice>().get(), inspectable.put()));
+    runtime = inspectable.as<IDirect3DDevice>();
+  }
+};
+struct Capture::State {
+  std::shared_ptr<Device> gpu;
+  GraphicsCaptureItem item{nullptr};
+  std::shared_ptr<std::atomic_bool> closed =
+      std::make_shared<std::atomic_bool>(false);
+  GraphicsCaptureItem::Closed_revoker closedEvent;
+  Direct3D11CaptureFramePool pool{nullptr};
+  GraphicsCaptureSession session{nullptr};
+  com_ptr<ID3D11Texture2D> staging;
+  State(HWND h, HMONITOR m) {
+    static std::weak_ptr<Device> shared;
+    gpu = shared.lock();
+    if (!gpu) {
+      gpu = std::make_shared<Device>();
+      shared = gpu;
+    }
+    auto factory = get_activation_factory<GraphicsCaptureItem,
+                                          IGraphicsCaptureItemInterop>();
+    if (h)
+      check_hresult(factory->CreateForWindow(h, guid_of<GraphicsCaptureItem>(),
+                                             put_abi(item)));
+    else
+      check_hresult(factory->CreateForMonitor(m, guid_of<GraphicsCaptureItem>(),
+                                              put_abi(item)));
+    closedEvent = item.Closed(
+        winrt::auto_revoke,
+        [flag = closed](auto const &, auto const &) { flag->store(true); });
+    pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+        gpu->runtime, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
+        item.Size());
+    session = pool.CreateCaptureSession(item);
+    session.StartCapture();
+  }
+  ~State() {
+    if (session)
+      session.Close();
+    if (pool)
+      pool.Close();
+  }
+};
+Capture::Capture(HWND h, HMONITOR m) : s(std::make_unique<State>(h, m)) {}
+Capture::~Capture() = default;
+bool Capture::frame(int w, int h,
+                    const std::function<void(const uint8_t *, int)> &consume) {
+  if (s->closed->load())
+    throw std::runtime_error("capture item closed");
+  auto f = s->pool.TryGetNextFrame();
+  if (!f)
+    return false;
+  auto size = f.ContentSize();
+  if (size.Width != w || size.Height != h)
+    throw std::runtime_error("capture geometry changed");
+  com_ptr<ID3D11Texture2D> texture;
+  check_hresult(f.Surface()
+                    .as<::Windows::Graphics::DirectX::Direct3D11::
+                            IDirect3DDxgiInterfaceAccess>()
+                    ->GetInterface(IID_PPV_ARGS(texture.put())));
+  D3D11_TEXTURE2D_DESC desc{};
+  texture->GetDesc(&desc);
+  if (desc.Width < UINT(w) || desc.Height < UINT(h))
+    return false;
+  if (!s->staging) {
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.MiscFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    check_hresult(
+        s->gpu->device->CreateTexture2D(&desc, nullptr, s->staging.put()));
+  }
+  auto ctx = s->gpu->context;
+  ctx->CopyResource(s->staging.get(), texture.get());
+  D3D11_MAPPED_SUBRESOURCE map{};
+  check_hresult(ctx->Map(s->staging.get(), 0, D3D11_MAP_READ, 0, &map));
+  try {
+    consume(static_cast<const uint8_t *>(map.pData), map.RowPitch);
+  } catch (...) {
+    ctx->Unmap(s->staging.get(), 0);
+    throw;
+  }
+  ctx->Unmap(s->staging.get(), 0);
+  return true;
+}

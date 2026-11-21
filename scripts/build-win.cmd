@@ -1,0 +1,15 @@
+@echo off
+setlocal
+if not defined ZP_TEST_ROOT set "ZP_TEST_ROOT=%USERPROFILE%\ZephpanePhase1"
+set "LK_CUSTOM_WEBRTC=%ZP_TEST_ROOT%\tools\offline\win-x64-release"
+set "RUSTFLAGS=-C target-feature=+crt-static"
+set "CARGO_HOME=%ZP_TEST_ROOT%\tools\cargo-cache"
+for /f "usebackq tokens=*" %%v in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "ZP_VS=%%v"
+call "%ZP_VS%\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 || exit /b 1
+set "PATH=%ZP_TEST_ROOT%\tools\offline\rust\bin;%ZP_VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;%ZP_VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;%PATH%"
+cd /d "%~dp0.."
+cargo test --locked --offline || exit /b 1
+if not defined ZP_BUILD_DIR set "ZP_BUILD_DIR=build/win"
+cmake --preset win -B "%ZP_BUILD_DIR%" || exit /b 1
+cmake --build "%ZP_BUILD_DIR%" || exit /b 1
+ctest --test-dir "%ZP_BUILD_DIR%" --output-on-failure || exit /b 1

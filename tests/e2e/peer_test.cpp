@@ -1,0 +1,150 @@
+#include "peer.h"
+#ifdef _WIN32
+#include "capture_fixture.h"
+#endif
+#include <chrono>
+#include <iostream>
+#include <thread>
+using namespace std::chrono_literals;
+int main(int argc, char **argv) {
+  const std::string address = argc > 1 ? argv[1] : "127.0.0.1:48731";
+  // The optional roles exercise the same test across physical machines.
+  std::string role = argc > 2 ? argv[2] : "both";
+  std::unique_ptr<zeph::Peer> host, viewer;
+  if (role != "viewer")
+    host = std::make_unique<zeph::Peer>(true, address);
+  if (role != "host")
+    viewer = std::make_unique<zeph::Peer>(false, address);
+  bool uiFixture = argc > 3 && std::string(argv[3]) == "--viewer-fixture";
+  bool wgc = uiFixture || (argc > 3 && std::string(argv[3]) == "--wgc");
+  bool confirmed = false;
+  uint64_t outgoingTrack = 719;
+  bool redSeen = false;
+#ifdef _WIN32
+  std::unique_ptr<CaptureFixture> capture;
+  if (wgc && host)
+    capture = std::make_unique<CaptureFixture>();
+#endif
+  std::string a, b;
+  bool published = false, ack = false, frame = false;
+  std::vector<uint8_t> red(96 * 64 * 4);
+  for (size_t i = 2; i < red.size(); i += 4)
+    red[i] = 255;
+  auto end = std::chrono::steady_clock::now() + 40s;
+  while (std::chrono::steady_clock::now() < end) {
+    for (auto *peer : {host.get(), viewer.get()}) {
+      if (!peer)
+        continue;
+      for (auto &e : peer->poll()) {
+        if (e.kind == zeph::Event::Fault) {
+          if (uiFixture && confirmed) {
+            std::cout << "Viewer confirmed both modes and disconnected\n";
+            return 0;
+          }
+          std::cerr << e.text << "\n";
+          return 2;
+        }
+        if (e.kind == zeph::Event::Pair)
+          (peer == host.get() ? a : b) = e.text;
+        if (e.kind == zeph::Event::Route)
+          std::cout << e.text << "\n";
+        if (e.kind == zeph::Event::Open && peer == host.get()) {
+          published = peer->publish(outgoingTrack);
+          if (uiFixture) {
+            peer->send(
+                R"({"type":"reset","epoch":1,"revision":1,"mode":"desktop","device":"WGC-fixture"})");
+            peer->send(
+                R"({"type":"source","epoch":1,"revision":2,"id":1,"app":"","title":"WGC test desktop","track":719,"geometry":1,"width":192,"height":128,"dpi":96})");
+          }
+        }
+        if (uiFixture && e.kind == zeph::Event::Control) {
+          if (e.text.find(R"("action":"mode")") != std::string::npos &&
+              outgoingTrack == 719) {
+            peer->remove(719);
+            outgoingTrack = 720;
+            published = peer->publish(outgoingTrack);
+            peer->send(
+                R"({"type":"reset","epoch":2,"revision":3,"mode":"fusion","device":"WGC-fixture"})");
+            peer->send(
+                R"({"type":"app","epoch":2,"revision":4,"app":"fixture","title":"WGC fixture","launchable":false})");
+            peer->send(
+                R"({"type":"source","epoch":2,"revision":5,"id":2,"app":"fixture","title":"WGC test window","track":720,"geometry":1,"width":192,"height":128,"dpi":96})");
+          }
+          if (e.text.find(R"("action":"fixtureDone")") != std::string::npos)
+            confirmed = true;
+        }
+#ifdef _WIN32
+        if (capture && e.kind == zeph::Event::Control &&
+            e.text == "{\"paint\":2}")
+          capture->green();
+#endif
+        if (e.kind == zeph::Event::Control && peer == host.get() &&
+            e.text == "{\"received\":719}") {
+          ack = peer->send("{\"ack\":719}");
+        }
+        if (e.kind == zeph::Event::Control && peer == viewer.get() &&
+            e.text == "{\"ack\":719}")
+          frame = true;
+      }
+    }
+#ifdef _WIN32
+    if (published && capture)
+      capture->poll([&](int w, int h, const uint8_t *pixels, int stride) {
+        host->push(outgoingTrack, w, h, pixels, stride);
+      });
+    else
+#endif
+        if (published)
+      host->push(719, 96, 64, red.data(), 96 * 4);
+    if (viewer)
+      for (const auto &f : viewer->frames()) {
+        if (f.track != 719)
+          return 3;
+        if (wgc) {
+          if (f.width != 192 || f.height != 128)
+            return 3;
+          auto pixel = f.bgra.data() + 4 * (64 * f.width + 42);
+          if (pixel[0] > 80) {
+            std::cerr << "occluder appeared in WGC frame\n";
+            return 3;
+          }
+          if (pixel[2] > 200 && pixel[1] < 60) {
+            redSeen = true;
+            viewer->send("{\"paint\":2}");
+            continue;
+          }
+          if (!redSeen || pixel[1] < 200)
+            continue;
+        } else if (f.width != 96 || f.height != 64 || f.bgra[2] < 200 ||
+                   f.bgra[0] > 50)
+          return 3;
+        viewer->send("{\"received\":719}");
+      }
+    if ((!host || ack) && (!viewer || frame)) {
+      if (host && viewer && (a.empty() || a != b))
+        return 4;
+      if (wgc)
+        std::cout << "WGC fixture red -> green; occluder absent at sample\n";
+      std::cout << "VP8 track 719 and DTLS control acknowledgment OK\n";
+      if (host && viewer) {
+        host.reset();
+        auto until = std::chrono::steady_clock::now() + 5s;
+        while (std::chrono::steady_clock::now() < until) {
+          for (const auto &event : viewer->poll())
+            if (event.kind == zeph::Event::Fault) {
+              std::cout << "Peer shutdown observed\n";
+              return 0;
+            }
+          std::this_thread::sleep_for(10ms);
+        }
+        std::cerr << "Peer shutdown missing\n";
+        return 5;
+      }
+      std::this_thread::sleep_for(250ms);
+      return 0;
+    }
+    std::this_thread::sleep_for(20ms);
+  }
+  std::cerr << "timed out awaiting video and control\n";
+  return 1;
+}

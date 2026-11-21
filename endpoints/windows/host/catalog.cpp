@@ -1,0 +1,258 @@
+#include "catalog.h"
+#include <algorithm>
+#include <appmodel.h>
+#include <dwmapi.h>
+#include <filesystem>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+
+#include <propkey.h>
+#include <wincrypt.h>
+#include <winrt/base.h>
+using winrt::com_ptr;
+std::wstring lower(std::wstring s) {
+  if (!s.empty())
+    CharLowerBuffW(s.data(), DWORD(s.size()));
+  return s;
+}
+static std::wstring iconData(HICON icon) {
+  if (!icon)
+    return {};
+  BITMAPINFO bi{};
+  bi.bmiHeader = {sizeof(BITMAPINFOHEADER), 32, -32, 1, 32, BI_RGB};
+  HDC dc = CreateCompatibleDC(nullptr);
+  void *pixels = nullptr;
+  HBITMAP bitmap =
+      CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &pixels, nullptr, 0);
+  std::wstring result;
+  if (bitmap && pixels) {
+    auto old = SelectObject(dc, bitmap);
+    ZeroMemory(pixels, 32 * 32 * 4);
+    DrawIconEx(dc, 0, 0, icon, 32, 32, 0, nullptr, DI_NORMAL);
+    DWORD n = 0;
+    auto bytes = static_cast<BYTE *>(pixels);
+    CryptBinaryToStringW(bytes, 4096, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF,
+                         nullptr, &n);
+    result.resize(n);
+    CryptBinaryToStringW(bytes, 4096, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF,
+                         result.data(), &n);
+    result.resize(n);
+    SelectObject(dc, old);
+  }
+  DeleteObject(bitmap);
+  DeleteDC(dc);
+  return result;
+}
+static std::wstring itemString(IShellItem2 *item, PROPERTYKEY key) {
+  PWSTR value = nullptr;
+  if (FAILED(item->GetString(key, &value)) || !value)
+    return {};
+  std::wstring s(value);
+  CoTaskMemFree(value);
+  return s;
+}
+std::map<std::wstring, App> applications() {
+  std::map<std::wstring, App> out;
+  com_ptr<IShellItem> folder;
+  com_ptr<IEnumShellItems> items;
+  if (FAILED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, nullptr,
+                                  IID_PPV_ARGS(folder.put()))) ||
+      FAILED(folder->BindToHandler(nullptr, BHID_EnumItems,
+                                   IID_PPV_ARGS(items.put()))))
+    return out;
+  com_ptr<IShellItem> item;
+  while (items->Next(1, item.put(), nullptr) == S_OK) {
+    auto i = item.as<IShellItem2>();
+    auto launch = itemString(i.get(), PKEY_AppUserModel_ID);
+    PWSTR display = nullptr;
+    if (!launch.empty() &&
+        SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &display))) {
+      auto exe = itemString(i.get(), PKEY_Link_TargetParsingPath);
+      auto id = lower(exe.empty() ? launch : exe);
+      std::wstring icon;
+      PIDLIST_ABSOLUTE pidl = nullptr;
+      if (SUCCEEDED(SHGetIDListFromObject(item.get(), &pidl))) {
+        SHFILEINFOW info{};
+        if (SHGetFileInfoW(reinterpret_cast<LPCWSTR>(pidl), 0, &info,
+                           sizeof(info), SHGFI_PIDL | SHGFI_ICON)) {
+          icon = iconData(info.hIcon);
+          DestroyIcon(info.hIcon);
+        }
+        CoTaskMemFree(pidl);
+      }
+      out[id] = {id, display, exe, launch, icon};
+      CoTaskMemFree(display);
+    }
+    item = nullptr;
+  }
+  return out;
+}
+bool blocked(const App &app, const std::set<std::wstring> &rules) {
+  return rules.contains(lower(app.id)) || rules.contains(lower(app.launch)) ||
+         rules.contains(
+             lower(std::filesystem::path(app.exe).filename().wstring()));
+}
+std::vector<Source> displays() {
+  std::vector<Source> out;
+  EnumDisplayMonitors(
+      nullptr, nullptr,
+      [](HMONITOR m, HDC, LPRECT, LPARAM data) -> BOOL {
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof(info);
+        if (GetMonitorInfoW(m, &info)) {
+          Source s;
+          s.monitor = m;
+          s.rect = info.rcMonitor;
+          s.display = info.szDevice;
+          s.title = info.szDevice;
+          s.primary = info.dwFlags & MONITORINFOF_PRIMARY;
+          reinterpret_cast<std::vector<Source> *>(data)->push_back(s);
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&out));
+  std::stable_sort(
+      out.begin(), out.end(),
+      [](const Source &a, const Source &b) { return a.primary > b.primary; });
+  return out;
+}
+struct Directory {
+  std::map<std::wstring, App> &apps;
+  const std::set<std::wstring> &rules;
+  std::vector<Source> rows;
+};
+static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
+  auto &d = *reinterpret_cast<Directory *>(data);
+  if (!IsWindowVisible(h) || IsIconic(h) || h == GetShellWindow() ||
+      h == GetDesktopWindow())
+    return TRUE;
+  DWORD cloaked = 0;
+  if (SUCCEEDED(
+          DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+      cloaked)
+    return TRUE;
+  wchar_t cls[256]{};
+  GetClassNameW(h, cls, 256);
+  if (wcscmp(cls, L"Shell_TrayWnd") == 0 ||
+      wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+      wcscmp(cls, L"WorkerW") == 0 || wcscmp(cls, L"Progman") == 0 ||
+      h == GetConsoleWindow())
+    return TRUE;
+  Source s;
+  s.window = h;
+  s.owner = GetWindow(h, GW_OWNER);
+  DWORD thread = GetWindowThreadProcessId(h, &s.pid);
+  s.menu = wcscmp(cls, L"#32768") == 0;
+  if (s.menu && !s.owner) {
+    GUITHREADINFO info{sizeof(info)};
+    if (!GetGUIThreadInfo(thread, &info) || !info.hwndMenuOwner)
+      return TRUE;
+    s.owner = GetAncestor(info.hwndMenuOwner, GA_ROOT);
+  }
+  if (s.pid == GetCurrentProcessId())
+    return TRUE;
+  if (!s.owner && ((GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) ||
+                   GetWindowTextLengthW(h) == 0))
+    return TRUE;
+  // Owned windows inherit their root owner's identity, including out-of-process
+  // dialogs.
+  HWND root = GetAncestor(s.owner ? s.owner : h, GA_ROOTOWNER);
+  DWORD pid = 0;
+  GetWindowThreadProcessId(root, &pid);
+  if (pid == GetCurrentProcessId())
+    return TRUE;
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!process)
+    return TRUE;
+  wchar_t path[32768]{}, appId[2048]{};
+  DWORD n = 32768;
+  UINT32 a = 2048;
+  if (!QueryFullProcessImageNameW(process, 0, path, &n)) {
+    CloseHandle(process);
+    return TRUE;
+  }
+  bool packaged =
+      GetApplicationUserModelId(process, &a, appId) == ERROR_SUCCESS;
+  CloseHandle(process);
+  std::wstring exe = path;
+  s.app = lower(packaged ? appId : path);
+  com_ptr<IPropertyStore> properties;
+  if (SUCCEEDED(
+          SHGetPropertyStoreForWindow(root, IID_PPV_ARGS(properties.put())))) {
+    PROPVARIANT pv{};
+    if (SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &pv)) &&
+        pv.vt == VT_LPWSTR && pv.pwszVal && *pv.pwszVal) {
+      s.app = lower(pv.pwszVal);
+      packaged = true;
+    }
+    PropVariantClear(&pv);
+  }
+  auto i = d.apps.find(s.app);
+  if (i == d.apps.end() && packaged) {
+    i = std::find_if(d.apps.begin(), d.apps.end(), [&](const auto &e) {
+      return lower(e.second.launch) == s.app;
+    });
+    if (i != d.apps.end())
+      s.app = i->first;
+  }
+  if (i == d.apps.end()) {
+    auto file = std::filesystem::path(exe);
+    SHFILEINFOW info{};
+    SHGetFileInfoW(path, 0, &info, sizeof(info), SHGFI_ICON);
+    App app{s.app, file.stem().wstring(), exe, {}, iconData(info.hIcon)};
+    if (info.hIcon)
+      DestroyIcon(info.hIcon);
+    i = d.apps.emplace(s.app, std::move(app)).first;
+  }
+  if (blocked(i->second, d.rules))
+    return TRUE;
+  wchar_t title[1024]{};
+  GetWindowTextW(h, title, 1024);
+  s.title = title;
+  if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &s.rect,
+                                   sizeof(s.rect))))
+    GetWindowRect(h, &s.rect);
+  if (IsRectEmpty(&s.rect))
+    return TRUE;
+  s.dpi = GetDpiForWindow(h);
+  MONITORINFOEXW mi{};
+  mi.cbSize = sizeof(mi);
+  GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
+  s.display = mi.szDevice;
+  d.rows.push_back(std::move(s));
+  return TRUE;
+}
+std::vector<Source> windows(std::map<std::wstring, App> &apps,
+                            const std::set<std::wstring> &rules) {
+  Directory d{apps, rules, {}};
+  EnumWindows(includeWindow, reinterpret_cast<LPARAM>(&d));
+  // Drop orphaned transient windows when their owner cannot be verified.
+  std::set<HWND> allowed;
+  for (auto &s : d.rows)
+    allowed.insert(s.window);
+  std::erase_if(d.rows, [&](const Source &s) {
+    return s.owner && !allowed.contains(GetAncestor(s.owner, GA_ROOTOWNER));
+  });
+  return d.rows;
+}
+bool interactiveDesktop() {
+  auto h =
+      OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS | DESKTOP_SWITCHDESKTOP);
+  if (!h)
+    return false;
+  wchar_t name[128]{};
+  DWORD used = 0;
+  bool ok = GetUserObjectInformationW(h, UOI_NAME, name, sizeof(name), &used) &&
+            _wcsicmp(name, L"Default") == 0;
+  CloseDesktop(h);
+  return ok;
+}
+bool launchApp(const App &a) {
+  if (a.launch.empty())
+    return false;
+  auto target = L"shell:AppsFolder\\" + a.launch;
+  return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open",
+                                                 target.c_str(), nullptr,
+                                                 nullptr, SW_SHOWNORMAL)) > 32;
+}

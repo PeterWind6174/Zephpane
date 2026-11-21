@@ -1,0 +1,35 @@
+#include "../../endpoints/windows/host/catalog.h"
+#include "session.h"
+#include <iostream>
+int main() {
+  App desktop{L"c:\\windows\\notepad.exe",
+              L"Notepad",
+              L"C:\\Windows\\NOTEPAD.exe",
+              L"Windows.Notepad",
+              {}};
+  if (!blocked(desktop, {L"notepad.exe"}) ||
+      !blocked(desktop, {L"windows.notepad"}) || blocked(desktop, {L"note"}))
+    return 1;
+  App packaged{L"app!calculator", L"Calculator", {}, L"App!Calculator", {}};
+  if (!blocked(packaged, {L"app!calculator"}) || blocked(packaged, {}))
+    return 2;
+  auto s = zp_session();
+  auto generation = zp_reset(s, true);
+  auto a = zp_bind(s, 1, 1), b = zp_bind(s, 2, 1);
+  if (zp_accept(s, generation, 1, 1, b, 1) ||
+      !zp_accept(s, generation, 1, 1, a, 2))
+    return 3;
+  zp_remove(s, 1);
+  if (zp_accept(s, generation, 1, 1, a, 3) ||
+      !zp_accept(s, generation, 2, 1, b, 4))
+    return 4;
+  auto t = zp_bind(s, 1, 1);
+  if (t == a)
+    return 5;
+  zp_reset(s, false);
+  if (zp_accept(s, generation, 1, 1, t, 5))
+    return 6;
+  zp_session_free(s);
+  std::cout
+      << "Desktop and packaged app rules; scoped invalidation and re-open OK\n";
+}

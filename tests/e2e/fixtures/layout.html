@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zephpane 排版与关闭测试</title>
+<style>body{font:20px system-ui;margin:2rem;max-width:65rem}textarea{display:block;width:95%;height:6rem}button{font:inherit;padding:.5rem 1rem}output{margin:1rem}</style>
+<h1>Zephpane 测试页</h1>
+<p>把窗口拖窄，观察本段文字换行以及下方按钮的位置。主屏和副屏可用同一份页面，在两个文本框里分别输入不同的标记。确认输入过文字后，直接关闭标签或窗口，浏览器会按自己的设置处理未保存内容。</p>
+<button id="count">点击计数</button><output id="result">0</output>
+<p><label>本窗口的测试文字<textarea id="edit"></textarea></label></p>
+<script>
+let clicks=0;
+document.getElementById('count').onclick=()=>{document.getElementById('result').value=++clicks};
+document.getElementById('edit').addEventListener('input',()=>{
+    window.addEventListener('beforeunload',event=>{event.preventDefault();event.returnValue=''});
+},{once:true});
+</script></html>

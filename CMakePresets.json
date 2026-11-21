@@ -1,0 +1,9 @@
+{
+  "version": 5,
+  "configurePresets": [
+    {"name":"mac","generator":"Ninja","binaryDir":"${sourceDir}/build/mac","cacheVariables":{"CMAKE_BUILD_TYPE":"Release","CMAKE_PREFIX_PATH":"$env{HOME}/Qt/6.11.1/macos","ZP_WEBRTC":"${sourceDir}/build/tools/webrtc/mac-arm64-release"}},
+    {"name":"win","generator":"Ninja","binaryDir":"${sourceDir}/build/win","cacheVariables":{"CMAKE_BUILD_TYPE":"Release","ZP_WEBRTC":"$env{LK_CUSTOM_WEBRTC}"}}
+  ],
+  "buildPresets":[{"name":"mac","configurePreset":"mac"},{"name":"win","configurePreset":"win"}],
+  "testPresets":[{"name":"mac","configurePreset":"mac","output":{"outputOnFailure":true}},{"name":"win","configurePreset":"win","output":{"outputOnFailure":true}}]
+}
