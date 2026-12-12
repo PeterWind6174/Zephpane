@@ -228,6 +228,17 @@ Item {
                 d: apps.d; small: true; text: d.t("恢复应用默认值","還原應用程式預設值","Use global defaults")
                 onClicked: { for (let key of ["scaleMode","rawKeys","badge","zoom","momentum","invertWheel","smooth","badgeStyle"]) preferences.update(key, null) }
             }
+            ZButton {
+                d: apps.d; glyph: "pin"; small: true
+                text: d.t("创建 Mac 快捷应用","建立 Mac 快捷應用程式","Create Mac shortcut")
+                hint: "~/Applications/Zephpane"
+                onClicked: {
+                    if (!preferences.row) return
+                    const key = apps.s.createShortcut(preferences.row.app)
+                    preferences.close()
+                    apps.toast(key ? d.t("已保存至 ~/Applications/Zephpane，可在顶部管理。","已存至 ~/Applications/Zephpane，可於頂部管理。","Saved in ~/Applications/Zephpane. Manage from the toolbar.") : d.t("无法创建入口，请检查应用目录和授权。","無法建立捷徑，請檢查應用程式目錄與授權。","Could not create shortcut. Check folder and permissions."))
+                }
+            }
             PanelTitle { d: apps.d; visible: !!preferences.row?.open; text: d.t("高清融合","高畫質融合","HD Fusion"); glyph: "pc" }
             ZText {
                 d: apps.d; visible: !!preferences.row?.open; wrap: true; muted: true; px: 12; Layout.fillWidth: true

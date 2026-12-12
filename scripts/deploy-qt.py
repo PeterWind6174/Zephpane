@@ -43,5 +43,5 @@ subprocess.run([kit/"bin/macdeployqt", app, "-no-plugins", "-no-strip", "-no-cod
 
 # Install names are final before sealing nested code. Sign full framework
 # bundles so their resource directories are included in the signature.
-for component in sorted(plugins) + sorted((contents/"Frameworks").glob("*.framework")) + [contents/"MacOS/ZephpaneAgent", app]:
+for component in sorted(plugins) + sorted((contents/"Frameworks").glob("*.framework")) + [contents/"MacOS/ZephpaneAgent", contents/"MacOS/ZephpaneShortcut", app]:
     subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", component], check=True)

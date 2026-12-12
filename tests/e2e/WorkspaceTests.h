@@ -85,6 +85,65 @@ void ViewerTests::workspace() {
                     {"height", 780},
                     {"inspectable", true}};
   }
+  v.catalogItem(
+      {{"app", "A"},
+       {"title", "../../ A:计算器"},
+       {"launchable", true},
+       {"icon", QString::fromLatin1(QByteArray(4096, char(255)).toBase64())}});
+  QVERIFY(v.createShortcut("not-allowed").isEmpty());
+  const auto shortcut = v.createShortcut("A");
+  QVERIFY(!shortcut.isEmpty());
+  QCOMPARE(v.createShortcut("A"), shortcut);
+  QCOMPARE(v.shortcuts().size(), 1);
+  auto file = v.shortcutFile(shortcut);
+  QVERIFY(file.startsWith(v.bundles.path() + "/Applications/Zephpane/"));
+  QVERIFY(!file.contains(".."));
+  QVERIFY(QFileInfo::exists(QFileInfo(file).dir().filePath("App.icns")));
+  QFile target(file);
+  QVERIFY(target.open(QIODevice::ReadOnly));
+  auto ids = QJsonDocument::fromJson(target.readAll()).object();
+  target.close();
+  QCOMPARE(ids.size(), 2);
+  QCOMPARE(ids["device"].toString(), v.deviceKey());
+  QCOMPARE(ids["app"].toString().size(), 32);
+  auto launcher =
+      QFileInfo(file).dir().absoluteFilePath("../MacOS/ZephpaneShortcut");
+  QCOMPARE(QProcess::execute(launcher, {"--check"}), 0);
+  QSignalSpy launchRequest(&v, &Viewer::shortcutRequested);
+  v.requestShortcut(file + ".other");
+  v.requestShortcut(file + "/../../MacOS/ZephpaneShortcut");
+  QCOMPARE(launchRequest.size(), 0);
+  v.requestShortcut(file);
+  QCOMPARE(launchRequest.size(), 1);
+  QTest::keyClick(w, Qt::Key_Escape);
+  QVERIFY(v.agents.empty());
+  QVERIFY(v.pendingActivation.isEmpty());
+  v.device = "second";
+  QCOMPARE(v.openShortcut(shortcut), "different");
+  v.device = "fixture";
+  auto saved = v.rights;
+  v.rights = 0;
+  QCOMPARE(v.openShortcut(shortcut), "blocked");
+  v.rights = saved;
+  QVERIFY(!v.removeShortcut("../A"));
+  QFile foreign(v.bundles.filePath("foreign.zplnk"));
+  QVERIFY(foreign.open(QIODevice::WriteOnly));
+  foreign.write(QJsonDocument(ids).toJson(QJsonDocument::Compact));
+  foreign.close();
+  QVERIFY(target.rename(file + ".saved"));
+  QVERIFY(QFile::link(foreign.fileName(), file));
+  v.requestShortcut(file);
+  QCOMPARE(launchRequest.size(), 1);
+  QVERIFY(!v.removeShortcut(shortcut));
+  QVERIFY(QFile::remove(file));
+  QVERIFY(target.rename(file));
+  QVERIFY(v.removeShortcut(shortcut));
+  QVERIFY(!QFileInfo::exists(file));
+  QCOMPARE(v.openShortcut(shortcut), "missing");
+  QVERIFY(v.shortcuts().isEmpty());
+  v.requestShortcut(file);
+  QCOMPARE(launchRequest.size(), 1);
+  v.catalogItem({{"app", "A"}, {"title", "计算器"}, {"launchable", true}});
   v.pinApp("A");
   v.remember("A");
   v.appPreference("A", "zoom", 1.25);

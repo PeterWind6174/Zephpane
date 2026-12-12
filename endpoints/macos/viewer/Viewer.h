@@ -40,6 +40,7 @@ class Viewer : public QObject {
   Q_PROPERTY(QString layoutDisplay READ layoutDisplay NOTIFY changed)
   Q_PROPERTY(bool panelExcluded READ panelExcluded NOTIFY changed)
   Q_PROPERTY(QStringList activity READ activity NOTIFY changed)
+  Q_PROPERTY(QVariantList shortcuts READ shortcuts NOTIFY shortcutsChanged)
 public:
   Viewer();
   ~Viewer();
@@ -57,6 +58,11 @@ public:
   Q_INVOKABLE void reconnect(QString key);
   Q_INVOKABLE void pinDevice(QString key);
   Q_INVOKABLE void pinApp(QString app);
+  QVariantList shortcuts() const;
+  Q_INVOKABLE QString createShortcut(QString app);
+  Q_INVOKABLE bool removeShortcut(QString key);
+  Q_INVOKABLE QString openShortcut(QString key);
+  void requestShortcut(QString file);
   Q_INVOKABLE void setBackground(bool enabled);
   Q_INVOKABLE void appPreference(QString app, QString key, QVariant value);
   Q_INVOKABLE QVariantMap appPreferences(QString app) const;
@@ -96,6 +102,8 @@ signals:
   void catalogChanged();
   void devicesChanged();
   void clientsChanged();
+  void shortcutsChanged();
+  void shortcutRequested(QString key);
   void showWorkspace(int section);
   void operationFinished(const QJsonObject &ack);
 
@@ -151,6 +159,8 @@ private:
   QSettings settings{QStringLiteral("org.zephpane"), QStringLiteral("viewer")};
 #endif
   QString deviceKey() const;
+  QString shortcutRoot() const;
+  QString shortcutFile(QString key) const;
   QString appKey(QString app) const;
   void remember(QString app);
   void catalogItem(QJsonObject app);

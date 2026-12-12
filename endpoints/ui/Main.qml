@@ -113,6 +113,11 @@ ApplicationWindow {
                     }
                 }
                 ZButton {
+                    d: design; visible: root.session.shortcuts.length > 0; glyph: "pin"
+                    hint: d.t("管理 Mac 快捷应用","管理 Mac 快捷應用程式","Manage Mac shortcuts")
+                    onClicked: shelf.openFor("")
+                }
+                ZButton {
                     d: design; objectName: "paletteButton"; glyph: "search"; start: true
                     text: d.t("快速搜索","快速搜尋","Search"); detail: "⌘ K"; Layout.preferredWidth: 166
                     onClicked: commands.open()
@@ -128,6 +133,7 @@ ApplicationWindow {
             }
         }
     }
+    ShortcutShelf { id: shelf; d: design }
     CommandPalette { id: commands; d: design; pages: root.pages; onGo: value => root.navigate(value) }
     Rectangle {
         visible: timer.running; anchors.bottom: parent.bottom; anchors.bottomMargin: 20; anchors.horizontalCenter: parent.horizontalCenter
