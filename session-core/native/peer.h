@@ -1,4 +1,5 @@
 #pragma once
+#include "identity.h"
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -17,6 +18,9 @@ struct Event {
 class Peer {
 public:
   Peer(bool host, const std::string &address);
+  Peer(bool host, const std::string &address, const DeviceKey &device,
+       const Bytes32 &realm = {});
+  const std::string &remoteKey() const;
   ~Peer();
   std::vector<Event> poll();
   std::vector<Frame> frames();

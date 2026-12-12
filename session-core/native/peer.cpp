@@ -20,6 +20,7 @@
 #include "session.h"
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <deque>
 #include <iostream>
@@ -111,13 +112,17 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     w::scoped_refptr<CaptureSource> source;
     w::scoped_refptr<w::RtpTransceiverInterface> transceiver;
   };
+  Handshake auth;
+  bool failed = false;
   std::map<uint64_t, Publication> publications;
   std::map<std::string, std::unique_ptr<Sink>> sinks; // signaling thread
   bool host, initial = true, waiting = false, dirty = false,
              localPending = false;
   bool localPair = false;
   std::vector<uint8_t> signalBuffer = std::vector<uint8_t>(256 * 1024);
-  explicit Impl(bool isHost, const std::string &address) : host(isHost) {
+  explicit Impl(bool isHost, const std::string &address,
+                const DeviceKey &device, const Bytes32 &realm)
+      : auth(isHost, device, realm), host(isHost) {
     static const bool ssl = w::InitializeSSL();
     if (!ssl || !network->Start() || !worker->Start() || !signaling->Start())
       throw std::runtime_error("WebRTC thread initialization failed");
@@ -234,10 +239,14 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       return;
     }
     std::string s(reinterpret_cast<const char *>(b.data.data()), b.data.size());
-    if (s[0] == 'S')
+    if (s[0] == 'H' || s[0] == 'V')
+      q->put('A', std::move(s));
+    else if (s[0] == 'S')
       q->put('S', s.substr(1));
     else if (s[0] == '{')
       q->put('C', std::move(s));
+    else
+      q->put('!', "unsupported protocol message");
   }
   void OnTrack(w::scoped_refptr<w::RtpTransceiverInterface> t) override {
     if (host)
@@ -263,19 +272,16 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
            channel->state() == w::DataChannelInterface::kOpen &&
            channel->Send(w::DataBuffer(s));
   }
-  static std::string fingerprint(std::string_view sdp) {
-    constexpr std::string_view key = "a=fingerprint:sha-256 ";
-    auto at = sdp.find(key);
-    if (at == sdp.npos)
-      return {};
-    auto line = sdp.substr(at + key.size(), 95);
-    if (line.size() != 95 ||
-        line.find_first_not_of("0123456789ABCDEFabcdef:") != line.npos)
-      return {};
-    return std::string(line.substr(0, 23));
-  }
+  std::chrono::steady_clock::time_point proofDeadline =
+      std::chrono::steady_clock::time_point::max();
   std::vector<Event> poll() {
     std::vector<Event> events;
+    auto fail = [this](std::string cause) {
+      failed = true;
+      return std::vector<Event>{{Event::Fault, std::move(cause)}};
+    };
+    if (failed)
+      return {};
     if (signal) {
       int n = zp_signal_poll(signal.get(), signalBuffer.data(),
                              signalBuffer.size());
@@ -298,8 +304,19 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
                   << " bytes=" << s.size()
                   << " gather=" << pc->ice_gathering_state()
                   << " pending=" << localPending << "\n";
-      if (type == '!')
-        events.push_back({Event::Fault, s});
+      if (type == '!') {
+        if (s == "peer closed" && auth.complete()) {
+          failed = true;
+          // Preserve any ordered goodbye already delivered by the channel.
+          events.push_back({Event::Fault, s});
+          return events;
+        }
+        return fail(s);
+      }
+      if ((type == 'C' || type == 'S') && !auth.complete())
+        return fail("premature data");
+      if (type == 'S' && !auth.sameCertificate(s))
+        return fail("certificate changed");
       if (type == 'P')
         events.push_back({Event::Route, s});
       if (type == 'B' && host) {
@@ -345,24 +362,33 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       if (type == 'O') {
         // The answerer may get channel-open before the next poll. Initial SDP
         // has already left.
-        auto codes = signaling->BlockingCall([this] {
+        auto hello = signaling->BlockingCall([this] {
           std::string l, r;
+          if (!pc->local_description() || !pc->remote_description())
+            return std::string{};
           pc->local_description()->ToString(&l);
           pc->remote_description()->ToString(&r);
-          return std::pair{fingerprint(l), fingerprint(r)};
+          return auth.start(l, r);
         });
-        if (codes.first.empty() || codes.second.empty()) {
-          events.push_back({Event::Fault, "missing DTLS fingerprint"});
-          continue;
-        }
-        initial = false;
+        if (hello.empty() || !send(hello))
+          return fail("device greeting failed");
         signal.reset();
-        events.push_back(
-            {Event::Pair, host ? codes.first + " / " + codes.second
-                               : codes.second + " / " + codes.first});
-        events.push_back({Event::Open, {}});
+        proofDeadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      }
+      if (type == 'A') {
+        std::string reply;
+        if (!auth.receive(s, reply) || (!reply.empty() && !send(reply)))
+          return fail("device proof failed");
+        if (auth.complete()) {
+          initial = false;
+          events.push_back({Event::Pair, auth.pairCode()});
+          events.push_back({Event::Open, {}});
+        }
       }
     }
+    if (initial && std::chrono::steady_clock::now() > proofDeadline)
+      return fail("device proof timed out");
     if (!initial && host && dirty && !waiting) {
       dirty = false;
       setLocal();
@@ -370,13 +396,20 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     return events;
   }
 };
-Peer::Peer(bool h, const std::string &a) : p(std::make_unique<Impl>(h, a)) {}
+Peer::Peer(bool h, const std::string &a) : Peer(h, a, DeviceKey{}) {}
+Peer::Peer(bool h, const std::string &a, const DeviceKey &device,
+           const Bytes32 &realm)
+    : p(std::make_unique<Impl>(h, a, device, realm)) {}
+const std::string &Peer::remoteKey() const { return p->auth.peerKey(); }
 Peer::~Peer() = default;
 std::vector<Event> Peer::poll() { return p->poll(); }
 bool Peer::send(const std::string &s) {
-  return !s.empty() && s.front() == '{' && p->send(s);
+  return !p->failed && p->auth.complete() && !s.empty() && s.front() == '{' &&
+         p->send(s);
 }
 std::vector<Frame> Peer::frames() {
+  if (p->failed || !p->auth.complete())
+    return {};
   std::map<uint64_t, Frame> latest;
   {
     std::lock_guard lock(p->q->mutex);
@@ -388,7 +421,8 @@ std::vector<Frame> Peer::frames() {
   return result;
 }
 bool Peer::publish(uint64_t id) {
-  if (!p->host || !id || p->initial || p->publications.contains(id))
+  if (p->failed || !p->host || !id || p->initial ||
+      p->publications.contains(id))
     return false;
   auto source = w::make_ref_counted<CaptureSource>();
   auto track = p->factory->CreateVideoTrack(source, std::to_string(id));

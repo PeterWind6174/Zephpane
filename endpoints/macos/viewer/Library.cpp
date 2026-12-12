@@ -1,5 +1,6 @@
 #include "Viewer.h"
 #include "policy.h"
+#include "trust.h"
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -30,7 +31,9 @@ QString iconData(const QString &bgra) {
   return "data:image/png;base64," + QString::fromLatin1(data.toBase64());
 }
 } // namespace
-QString Viewer::deviceKey() const { return digest("lan:" + device); }
+QString Viewer::deviceKey() const {
+  return digest("lan:" + (peerKey.isEmpty() ? device : peerKey));
+}
 QString Viewer::appKey(QString app) const {
   return "apps/" + deviceKey() + "/" + digest(app);
 }
@@ -57,6 +60,10 @@ QVariantList Viewer::devices() const {
     if (item.isEmpty())
       continue;
     item.remove("endpoint");
+    item.remove("publicKey");
+    item["trusted"] = activeTrust(item, zeph::utcSeconds());
+    item.remove("keyHint");
+    item.remove("trustSince");
     out.append(item);
   }
   std::stable_sort(out.begin(), out.end(), [](auto x, auto y) {
@@ -81,6 +88,12 @@ void Viewer::saveDevice(QString label, QString group) {
   }
   item["key"] = key;
   item["endpoint"] = endpoint;
+  if (!peerKey.isEmpty()) {
+    item["publicKey"] = peerKey;
+    item["trusted"] = remembered;
+    item["keyHint"] = remembered ? keyHint : QString();
+    item["trustSince"] = trustSince;
+  }
   item["listen"] = endpoint.startsWith("listen@");
   item["last"] = QDateTime::currentMSecsSinceEpoch();
   settings.setValue(record, item);
@@ -120,7 +133,7 @@ void Viewer::reconnect(QString key) {
     auto port = address.section(':', -1);
     address = "listen@" + localAddress().section(':', 0, 0) + ":" + port;
   }
-  connectHost(address);
+  loadConnection(address, item["publicKey"].toString());
 }
 void Viewer::pinApp(QString app) {
   if (!connected() || !apps.contains(app) || app.isEmpty())

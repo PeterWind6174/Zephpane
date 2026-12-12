@@ -39,6 +39,7 @@ class LocalApproval {
   static constexpr uint32_t supported = zeph::standard | zeph::Inspect |
                                         zeph::CaptureWindow | zeph::Automate |
                                         zeph::Background | zeph::Layout;
+  Language lang;
   static void refresh(HWND h) {
     unsigned selected = 0;
     for (unsigned i = 0; i < zeph::rightNames.size(); ++i)
@@ -67,9 +68,33 @@ class LocalApproval {
     }
     auto self =
         reinterpret_cast<LocalApproval *>(GetWindowLongPtrW(h, DWLP_USER));
-    if (!self || self->result)
+    if (!self)
       return FALSE;
+    if (self->result) {
+      if (msg == WM_CLOSE ||
+          (msg == WM_COMMAND && (LOWORD(w) == IDNO || LOWORD(w) == IDCANCEL))) {
+        self->result = IDNO;
+        return TRUE;
+      }
+      return FALSE;
+    }
+    if (msg == WM_COMMAND && LOWORD(w) == 128 && HIWORD(w) == CBN_SELCHANGE) {
+      auto n = SendDlgItemMessageW(h, 128, CB_GETCURSEL, 0, 0);
+      // Presets never silently check a data, layout or trust option.
+      const uint32_t preset[] = {zeph::Desktop, zeph::standard,
+                                 zeph::standard | zeph::Inspect};
+      if (n >= 0 && n < 3) {
+        for (unsigned i = 0; i < zeph::rightNames.size(); ++i)
+          if (GetDlgItem(h, 200 + i))
+            CheckDlgButton(h, 200 + i,
+                           (preset[n] & (1u << i)) ? BST_CHECKED
+                                                   : BST_UNCHECKED);
+        refresh(h);
+      }
+      return TRUE;
+    }
     if (msg == WM_COMMAND && LOWORD(w) >= 200 && LOWORD(w) < 217) {
+      SendDlgItemMessageW(h, 128, CB_SETCURSEL, 3, 0);
       refresh(h);
       return TRUE;
     }
@@ -81,13 +106,21 @@ class LocalApproval {
     if (msg == WM_COMMAND && LOWORD(w) == IDYES && HIWORD(w) == BN_CLICKED &&
         reinterpret_cast<HWND>(l) == GetDlgItem(h, IDYES)) {
       self->result = IDYES;
+      for (int id = 200; id <= 216; ++id)
+        EnableWindow(GetDlgItem(h, id), FALSE);
+      for (int id : {IDYES, 126, 128})
+        EnableWindow(GetDlgItem(h, id), FALSE);
+      SetDlgItemTextW(h, 121,
+                      self->lang(L"等待 Mac 确认…", L"等候 Mac 確認…",
+                                 L"Waiting for Mac approval…"));
       return TRUE;
     }
     return FALSE;
   }
 
 public:
-  void show(const wchar_t *codes, Language tr = {}) {
+  void show(const wchar_t *codes, Language tr = {}, bool offerTrust = false) {
+    lang = tr;
     if (dialog || result)
       throw std::runtime_error("unexpected second pairing");
     dialog =
@@ -96,6 +129,15 @@ public:
     if (!dialog || !SetDlgItemTextW(dialog, 102, codes))
       throw std::runtime_error("cannot display pairing codes");
     setApprovalLanguage(dialog, tr);
+    for (auto label :
+         {tr(L"只看", L"僅檢視", L"View only"), tr(L"办公", L"辦公", L"Office"),
+          tr(L"办公与查询", L"辦公與查詢", L"Office + query"),
+          tr(L"自定义", L"自訂", L"Custom")})
+      SendDlgItemMessageW(dialog, 128, CB_ADDSTRING, 0,
+                          reinterpret_cast<LPARAM>(label));
+    SendDlgItemMessageW(dialog, 128, CB_SETCURSEL, 1, 0);
+    if (!offerTrust)
+      ShowWindow(GetDlgItem(dialog, 126), SW_HIDE);
     deadline = GetTickCount64() + 90000;
     ShowWindow(dialog, SW_SHOW);
     SetFocus(GetDlgItem(dialog, IDNO));
@@ -106,6 +148,18 @@ public:
   bool pending() const { return dialog != nullptr; }
   bool expired() const { return GetTickCount64() >= deadline; }
   int decision() const { return result; }
+  bool remember() const {
+    return dialog && IsDlgButtonChecked(dialog, 126) == BST_CHECKED;
+  }
+  void oneTime() {
+    if (!dialog)
+      return;
+    CheckDlgButton(dialog, 126, BST_UNCHECKED);
+    EnableWindow(GetDlgItem(dialog, 126), FALSE);
+    SetDlgItemTextW(dialog, 126,
+                    lang(L"Mac 选择仅本次连接", L"Mac 選擇僅本次連線",
+                         L"Mac requested a one-time session"));
+  }
   uint32_t rights() const {
     uint32_t value = 0;
     for (unsigned i = 0; i < zeph::rightNames.size(); ++i)

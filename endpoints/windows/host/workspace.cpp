@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+#include "trust-store.h"
 #include "workspace.h"
 #include <algorithm>
 #include <array>
@@ -367,6 +368,130 @@ public:
   }
 };
 
+class TrustedDialog {
+  Workspace &owner;
+  Language tr;
+  HWND dialog{};
+  zeph::LocalTrust trust;
+  std::vector<std::string> keys;
+  std::string choice() {
+    auto i = SendDlgItemMessageW(dialog, 341, LB_GETCURSEL, 0, 0);
+    return i < 0 || size_t(i) >= keys.size() ? std::string{}
+                                             : keys.at(size_t(i));
+  }
+  void populate() {
+    const auto k = choice();
+    EnableWindow(GetDlgItem(dialog, 343), !k.empty());
+    if (k.empty()) {
+      set(dialog, 342,
+          tr(L"没有本地受信设备。", L"沒有本機受信裝置。",
+             L"No trusted devices."));
+      return;
+    }
+    auto rights = trust.allows(k, zeph::utcSeconds());
+    std::wstring s;
+    if (rights & zeph::Desktop)
+      s += tr(L"整屏  ", L"整個桌面  ", L"Desktop  ");
+    if (rights & zeph::Fusion)
+      s += tr(L"融合  ", L"融合  ", L"Fusion  ");
+    if (rights & zeph::Input)
+      s += tr(L"键盘鼠标  ", L"鍵盤滑鼠  ", L"Input  ");
+    if (rights & zeph::Launch)
+      s += tr(L"启动应用", L"啟動程式", L"Launch");
+    set(dialog, 342, s.empty() ? tr(L"已过期", L"已到期", L"Expired") : s);
+  }
+  void refresh() {
+    trust = loadTrust(owner.state);
+    keys.clear();
+    SendDlgItemMessageW(dialog, 341, LB_RESETCONTENT, 0, 0);
+    for (auto &[k, g] : trust.entries) {
+      std::wstring label = L"Mac   " + std::wstring(k.begin(), k.begin() + 16);
+      auto now = zeph::utcSeconds();
+      label += L"     ·     ";
+      if (g.valid(now)) {
+        auto days =
+            (g.since + zeph::LocalGrant::lifetime - now + 86399) / 86400;
+        label += std::to_wstring(days) +
+                 tr(L" 天内有效", L" 天內有效", L" days remaining");
+      } else
+        label += tr(L"已过期", L"已到期", L"Expired");
+      if (SendDlgItemMessageW(dialog, 341, LB_ADDSTRING, 0,
+                              reinterpret_cast<LPARAM>(label.c_str())) >= 0)
+        keys.push_back(k);
+    }
+    if (!keys.empty())
+      SendDlgItemMessageW(dialog, 341, LB_SETCURSEL, 0, 0);
+    populate();
+  }
+  static INT_PTR CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM p) noexcept {
+    try {
+      auto self =
+          reinterpret_cast<TrustedDialog *>(GetWindowLongPtrW(h, DWLP_USER));
+      if (msg == WM_INITDIALOG) {
+        SetWindowLongPtrW(h, DWLP_USER, p);
+        self = reinterpret_cast<TrustedDialog *>(p);
+        self->dialog = h;
+        auto tr = self->tr;
+        icon(h);
+        set(h, 0,
+            tr(L"Zephpane · 受信任的设备", L"Zephpane · 受信任的裝置",
+               L"Zephpane · Trusted devices"));
+        set(h, 340,
+            tr(L"仅在本机等待连接、双方设备身份有效时免确认。撤销后，下次需要重"
+               L"新配对。",
+               L"僅於等待連線且兩端裝置身分有效時免確認。撤銷後下次需重新配對"
+               L"。",
+               L"Quick connect requires a waiting host and two verified device "
+               L"keys. Revoking requires pairing again."));
+        set(h, 343, tr(L"撤销信任", L"撤銷信任", L"Revoke"));
+        set(h, IDCANCEL, tr(L"关闭", L"關閉", L"Close"));
+        self->refresh();
+        return TRUE;
+      }
+      if (!self)
+        return FALSE;
+      if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == IDCANCEL)) {
+        EndDialog(h, IDCANCEL);
+        return TRUE;
+      }
+      if (msg != WM_COMMAND)
+        return FALSE;
+      if (LOWORD(w) == 341 && HIWORD(w) == LBN_SELCHANGE) {
+        self->populate();
+        return TRUE;
+      }
+      if (LOWORD(w) != 343 || HWND(p) != GetDlgItem(h, 343))
+        return FALSE;
+      auto k = self->choice();
+      if (k.empty())
+        return TRUE;
+      if (MessageBoxW(h,
+                      self->tr(L"撤销所选 Mac 的信任？",
+                               L"撤銷選取的 Mac 信任？",
+                               L"Revoke trust for this Mac?"),
+                      L"Zephpane",
+                      MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES) {
+        auto live = loadTrust(self->owner.state);
+        live.revoke(k);
+        if (!saveTrust(self->owner.state, live))
+          throw std::runtime_error("revoke");
+        self->refresh();
+      }
+      return TRUE;
+    } catch (...) {
+      EndDialog(h, -1);
+      return TRUE;
+    }
+  }
+
+public:
+  explicit TrustedDialog(Workspace &w) : owner(w), tr(w.prefs.tr) {}
+  INT_PTR show(HWND parent) {
+    return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(108),
+                           parent, proc, reinterpret_cast<LPARAM>(this));
+  }
+};
+
 #define ZP_WIDE2(x) L##x
 #define ZP_WIDE(x) ZP_WIDE2(x)
 
@@ -397,6 +522,7 @@ void homeText(HWND h, Workspace &model) {
       tr(L"本机操作后暂停远程输入", L"本機操作後暫停遠端輸入",
          L"Pause remote input after local activity"));
   set(h, 317, tr(L"应用范围…", L"應用程式範圍…", L"App scope…"));
+  set(h, 332, tr(L"受信任的设备…", L"受信任的裝置…", L"Trusted devices…"));
   set(h, 318, tr(L"保存设置", L"儲存設定", L"Save settings"));
   set(h, IDOK,
       listening ? tr(L"等待连接", L"等候連線", L"Listen")
@@ -495,6 +621,13 @@ INT_PTR CALLBACK home(HWND h, UINT msg, WPARAM w, LPARAM param) noexcept {
       return TRUE;
     }
     const auto tr = model->prefs.tr;
+    if (id == 332) {
+      if (TrustedDialog(*model).show(h) < 0)
+        set(h, 319,
+            tr(L"无法读取或更新信任记录。", L"無法讀取或更新信任記錄。",
+               L"Could not read or update trusts."));
+      return TRUE;
+    }
     if (id == 317) {
       auto result = ApplicationDialog(*model).show(h);
       if (result == IDOK)
@@ -550,6 +683,51 @@ INT_PTR CALLBACK home(HWND h, UINT msg, WPARAM w, LPARAM param) noexcept {
     return TRUE;
   }
 }
+// Send a fixed LAN hint on the interface the host explicitly selected.
+// WebRTC has already initialized Winsock. No listener, identity or key here.
+bool announce(const std::wstring &address) {
+  const auto colon = address.find(L':');
+  if (colon == address.npos)
+    return false;
+  sockaddr_in local{};
+  local.sin_family = AF_INET;
+  if (InetPtonW(AF_INET, address.substr(0, colon).c_str(), &local.sin_addr) !=
+      1)
+    return false;
+  auto a = ntohl(local.sin_addr.s_addr);
+  if ((a >> 24) != 10 && (a >> 20) != 0xac1 && (a >> 16) != 0xc0a8)
+    return false;
+  auto port = std::stoul(address.substr(colon + 1));
+  if (port < 1024 || port > 65535)
+    return false;
+  const char bytes[6] = {'Z',
+                         'P',
+                         'L',
+                         '2',
+                         static_cast<char>(port >> 8),
+                         static_cast<char>(port & 255)};
+  auto sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (sock == INVALID_SOCKET)
+    return false;
+  BOOL yes = TRUE;
+  sockaddr_in to{};
+  to.sin_family = AF_INET;
+  to.sin_port = htons(48733);
+  to.sin_addr.s_addr = INADDR_BROADCAST;
+  int ttl = 1;
+  bool ok =
+      bind(sock, reinterpret_cast<const sockaddr *>(&local), sizeof(local)) ==
+          0 &&
+      setsockopt(sock, SOL_SOCKET, SO_BROADCAST,
+                 reinterpret_cast<const char *>(&yes), sizeof(yes)) == 0 &&
+      setsockopt(sock, IPPROTO_IP, IP_TTL, reinterpret_cast<const char *>(&ttl),
+                 sizeof(ttl)) == 0 &&
+      sendto(sock, bytes, sizeof(bytes), 0,
+             reinterpret_cast<const sockaddr *>(&to),
+             sizeof(to)) == sizeof(bytes);
+  closesocket(sock);
+  return ok;
+}
 INT_PTR CALLBACK waitDialog(HWND h, UINT msg, WPARAM w, LPARAM param) noexcept {
   auto model = reinterpret_cast<Workspace *>(GetWindowLongPtrW(h, DWLP_USER));
   try {
@@ -565,6 +743,27 @@ INT_PTR CALLBACK waitDialog(HWND h, UINT msg, WPARAM w, LPARAM param) noexcept {
       set(h, 343,
           model->address.substr(model->address.starts_with(L"dial@") ? 5 : 0));
       set(h, IDCANCEL, tr(L"停止等待", L"停止等候", L"Stop"));
+      set(h, 344,
+          tr(L"等待时允许局域网发现", L"等候時允許區域網路探索",
+             L"Discoverable on LAN while waiting"));
+      ShowWindow(GetDlgItem(h, 344),
+                 model->address.starts_with(L"dial@") ? SW_HIDE : SW_SHOW);
+      return TRUE;
+    }
+    if (model && !model->address.starts_with(L"dial@") &&
+        ((msg == WM_COMMAND && LOWORD(w) == 344) ||
+         (msg == WM_TIMER && w == 344))) {
+      if (!checked(h, 344))
+        KillTimer(h, 344);
+      else if (!announce(model->address) ||
+               (msg == WM_COMMAND && !SetTimer(h, 344, 1300, nullptr))) {
+        KillTimer(h, 344);
+        mark(h, 344, false);
+        set(h, 344,
+            model->prefs.tr(L"发现不可用，请手动输入",
+                            L"探索無法使用，請手動輸入",
+                            L"Discovery failed. Enter the IP manually."));
+      }
       return TRUE;
     }
     if (model &&
@@ -631,15 +830,17 @@ void setApprovalLanguage(HWND h, const Language &tr) {
   set(h, 0, tr(L"", L"Zephpane — 連線要求", L"Zephpane — Connection request"));
   set(h, 121,
       tr(L"", L"核對 Mac 上的兩組代碼。兩組相同才能允許。",
-         L"Only approve if both codes match your Mac."));
+         L"Both codes must match your Mac."));
   set(h, 122, tr(L"", L"本次共享", L"This session"));
   set(h, 123,
       tr(L"", L"額外權限 · 預設關閉", L"Additional grants · Off by default"));
   set(h, 124, tr(L"", L"僅限允許的應用程式。", L"Only for approved apps."));
   set(h, 125,
-      tr(L"", L"本機操作優先。主螢幕右上角可暫停或結束共享。",
-         L"Local input takes priority. Use the panel at the top right of the "
-         L"main screen to pause or end sharing."));
+      tr(L"", L"本機操作優先。於主螢幕右上角暫停或結束。",
+         L"Local input first. Pause or stop at top right."));
+  set(h, 126,
+      tr(L"", L"信任此 Mac 30 天，僅記住前四項選擇",
+         L"Trust for 30 days (first four choices only)"));
   set(h, 200, tr(L"", L"整個桌面", L"Desktop"));
   set(h, 201, tr(L"", L"應用程式融合", L"Fusion"));
   set(h, 202, tr(L"", L"鍵盤和滑鼠", L"Keyboard & mouse"));

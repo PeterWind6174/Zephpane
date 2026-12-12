@@ -5,6 +5,7 @@
 #include "peer.h"
 #include "session.h"
 #include "sharing.h"
+#include "trust-store.h"
 #include "uia/uia.h"
 #include "workspace.h"
 #include <appmodel.h>
@@ -105,6 +106,7 @@ class Host {
   std::map<std::wstring, std::wstring> cache;
   uint64_t serial = 0, epoch = 0, lastControl = 0, revision = 0;
   bool approved = false, fusion = false, dirty = true;
+  bool linked = false, fastEntry = false;
   bool preview = false, allScreens = false;
   std::wstring display, device;
   std::filesystem::path ruleFile;
@@ -317,6 +319,8 @@ class Host {
       auto j = message(L"reset");
       num(j, L"epoch", epoch);
       str(j, L"device", device);
+      j.Insert(L"remembered", JsonValue::CreateBooleanValue(linked));
+      j.Insert(L"quickEntry", JsonValue::CreateBooleanValue(fastEntry));
       str(j, L"mode", fusion ? L"fusion" : L"desktop");
       stateFields(j);
       send(j);
@@ -1040,7 +1044,8 @@ class Host {
 public:
   Host(const std::string &address, const std::filesystem::path &rules,
        Workspace *workspace = nullptr)
-      : peer(true, address), ruleFile(rules), workspace(workspace),
+      : peer(true, address, *loadHostKey(rules.parent_path())), ruleFile(rules),
+        workspace(workspace),
         options(workspace ? workspace->prefs
                           : HostOptions::load(rules.parent_path())),
         gate(options.delay), panel(gate, options.tr),
@@ -1078,6 +1083,14 @@ public:
       ~Hook() { UnhookWinEvent(h); }
     } guard{hook};
     LocalApproval approval;
+    bool confirmed = false, rememberMac = false;
+    uint32_t savedRights = 0;
+    auto checkTrust = Clock::now();
+    auto permission = [this]() {
+      return workspace ? loadTrust(workspace->state)
+                             .allows(peer.remoteKey(), zeph::utcSeconds())
+                       : 0u;
+    };
     if (workspace)
       workspace->waitForPair();
     for (;;) {
@@ -1113,6 +1126,13 @@ public:
         std::cout << "desktop locked; consent ended\n";
         return 0;
       }
+      if (approved && fastEntry && Clock::now() >= checkTrust) {
+        checkTrust = Clock::now() + 1s;
+        if (permission() != rights) {
+          std::cout << "stop=trust-invalid\n";
+          return 0;
+        }
+      }
       if (approved && focus && !focused())
         release(destroyed.contains(focus) ? "target-destroyed"
                                           : "foreground-lost");
@@ -1144,8 +1164,26 @@ public:
             return 1;
           if (workspace)
             workspace->paired();
-          approval.show(to_hstring(e.text).c_str(), options.tr);
+          approval.show(to_hstring(e.text).c_str(), options.tr,
+                        workspace != nullptr);
           std::cout << "consent=pending\n";
+        }
+        if (e.kind == zeph::Event::Control && !approved) {
+          if (!approval.pending() || confirmed || e.text.size() > 512)
+            return 1;
+          auto confirm = J::Parse(to_hstring(e.text));
+          if (confirm.GetNamedString(L"action", L"") != L"confirm" ||
+              number(confirm, L"version") != 2)
+            return 1;
+          confirmed = true;
+          rememberMac =
+              workspace && confirm.GetNamedBoolean(L"remember", false);
+          if (!rememberMac)
+            approval.oneTime();
+          else if (confirm.GetNamedBoolean(L"quick", false))
+            savedRights = permission();
+          std::cout << "peer=verified\n";
+          continue;
         }
         if (e.kind == zeph::Event::Control && approved) {
           if (readRules() != rules)
@@ -1163,10 +1201,22 @@ public:
                                            : "consent=denied\n");
           return 0;
         }
-        if (approval.decision() == IDYES) {
-          rights = approval.rights();
+        if (confirmed && (approval.decision() == IDYES || savedRights)) {
+          fastEntry = approval.decision() != IDYES && savedRights != 0;
+          rights = fastEntry ? savedRights : approval.rights();
           if (!(rights & (zeph::Desktop | zeph::Fusion)))
             return 1;
+          if (fastEntry) {
+            if (permission() != rights)
+              return 1;
+            linked = true;
+          } else if (workspace && rememberMac && approval.remember()) {
+            auto trust = loadTrust(workspace->state);
+            if (!trust.remember(peer.remoteKey(), rights, zeph::utcSeconds()) ||
+                !saveTrust(workspace->state, trust))
+              return 1;
+            linked = true;
+          }
           fusion = !(rights & zeph::Desktop);
           approval.close();
           panel.show();

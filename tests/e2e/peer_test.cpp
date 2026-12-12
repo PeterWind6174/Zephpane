@@ -11,10 +11,15 @@ int main(int argc, char **argv) {
   // The optional roles exercise the same test across physical machines.
   std::string role = argc > 2 ? argv[2] : "both";
   std::unique_ptr<zeph::Peer> host, viewer;
+  zeph::DeviceKey localHostKey, localViewerKey;
   if (role != "viewer")
-    host = std::make_unique<zeph::Peer>(true, address);
+    host = std::make_unique<zeph::Peer>(true, address, localHostKey);
   if (role != "host")
-    viewer = std::make_unique<zeph::Peer>(false, address);
+    viewer = std::make_unique<zeph::Peer>(false, address, localViewerKey);
+  if (viewer && (viewer->send("{}") || !viewer->remoteKey().empty()))
+    return 11;
+  if (host && host->publish(719))
+    return 12;
   bool uiFixture = argc > 3 && std::string(argv[3]) == "--viewer-fixture";
   bool wgc = uiFixture || (argc > 3 && std::string(argv[3]) == "--wgc");
   bool confirmed = false;
@@ -121,7 +126,10 @@ int main(int argc, char **argv) {
         viewer->send("{\"received\":719}");
       }
     if ((!host || ack) && (!viewer || frame)) {
-      if (host && viewer && (a.empty() || a != b))
+      if (host && viewer &&
+          (a.size() != 49 || a != b ||
+           host->remoteKey() != localViewerKey.publicId() ||
+           viewer->remoteKey() != localHostKey.publicId()))
         return 4;
       if (wgc)
         std::cout << "WGC fixture red -> green; occluder absent at sample\n";

@@ -19,24 +19,40 @@ static QByteArray wire(const QJsonObject &j) {
 }
 Viewer::Viewer() {
   setupAutomation();
-  const QVariantMap defaults{
-      {"desktopIme", "windows"}, {"fusionIme", "mac"},
-      {"scaleMode", "auto"},     {"momentum", true},
-      {"smooth", true},          {"invertWheel", false},
-      {"badge", true},           {"language", "zh-Hans"},
-      {"rawKeys", false},        {"zoom", 1.},
-      {"reduceMotion", false},   {"toolbar", true},
-      {"quality", "balanced"},   {"theme", "system"},
-      {"startFusion", false},    {"keepMenu", true},
-      {"axEnabled", true},       {"axInput", false},
-      {"keepLayout", false},     {"skipHD", false},
-      {"restoreDelay", 30},      {"compact", false},
-      {"contrast", false},       {"opaque", false},
-      {"badgeStyle", "arrow"},   {"hotkey", "off"},
-      {"rememberDevices", true}, {"useSystemAccent", false},
-      {"quitRemote", false},     {"firstLaunch", true},
-      {"singleApp", false},      {"listMode", false},
-      {"accent", "#1465e5"}};
+  const QVariantMap defaults{{"desktopIme", "windows"},
+                             {"fusionIme", "mac"},
+                             {"scaleMode", "auto"},
+                             {"momentum", true},
+                             {"smooth", true},
+                             {"invertWheel", false},
+                             {"badge", true},
+                             {"language", "zh-Hans"},
+                             {"rawKeys", false},
+                             {"zoom", 1.},
+                             {"reduceMotion", false},
+                             {"toolbar", true},
+                             {"quality", "balanced"},
+                             {"theme", "system"},
+                             {"startFusion", false},
+                             {"keepMenu", true},
+                             {"axEnabled", true},
+                             {"axInput", false},
+                             {"keepLayout", false},
+                             {"skipHD", false},
+                             {"restoreDelay", 30},
+                             {"compact", false},
+                             {"contrast", false},
+                             {"opaque", false},
+                             {"badgeStyle", "arrow"},
+                             {"hotkey", "off"},
+                             {"rememberDevices", true},
+                             {"lanKey", false},
+                             {"useSystemAccent", false},
+                             {"quitRemote", false},
+                             {"firstLaunch", true},
+                             {"singleApp", false},
+                             {"listMode", false},
+                             {"accent", "#1465e5"}};
   for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
     prefs[it.key()] = settings.value(it.key(), it.value());
   timer.setInterval(15);
@@ -98,6 +114,14 @@ void Viewer::disconnectHost() {
   epoch = 0;
   clear();
   peer.reset();
+  ++keyRequest;
+  peerKey.clear();
+  pairAlias.clear();
+  trustSince = 0;
+  expectedKey.clear();
+  keyHint.clear();
+  comparison.clear();
+  loadingKey = persistentKey = confirmedPair = quickPair = remembered = false;
   endpoint.clear();
   isFusion = false;
   hiddenView = false;
@@ -119,29 +143,11 @@ QString Viewer::localAddress() const {
           nic.flags().testFlag(QNetworkInterface::IsRunning))
         for (auto addr : nic.addressEntries())
           if (addr.ip().protocol() == QAbstractSocket::IPv4Protocol &&
-              !addr.ip().isLoopback())
+              (addr.ip().isPrivateUse() || addr.ip().isLinkLocal()))
             return addr.ip().toString() + ":48730";
   return {};
 }
-void Viewer::connectHost(QString a) {
-  a = a.trimmed();
-  if (peer && (epoch || endpoint == a))
-    return;
-  if (peer)
-    disconnectHost();
-  device = a;
-  sequence = 0;
-  revision = 0;
-  try {
-    peer = std::make_unique<zeph::Peer>(false, device.toStdString());
-    endpoint = a;
-    note =
-        a.startsWith("listen@") ? "等待 Windows 主机连接" : "正在连接 Windows";
-  } catch (const std::exception &e) {
-    note = QString::fromUtf8(e.what());
-  }
-  emit changed();
-}
+
 quint64 Viewer::send(QJsonObject j) {
   if (!peer || !epoch)
     return 0;
@@ -733,8 +739,12 @@ void Viewer::receive(QJsonObject j) {
         broker.revoke(ticket["key"].toString());
     }
     clear();
-    if (!j["device"].toString().isEmpty())
-      device = j["device"].toString();
+    if (!bindDevice(j)) {
+      disconnectHost();
+      note = "设备验证失败";
+      emit changed();
+      return;
+    }
     epoch = j["epoch"].toInteger();
     isFusion = j["mode"] == "fusion";
     if (isFusion)
@@ -857,8 +867,16 @@ void Viewer::tick() {
   automationTick();
   if (!peer)
     return;
+  if (!peerKey.isEmpty() && !connected() && pairTimeout.hasExpired()) {
+    disconnectHost();
+    note = "配对已超时";
+    emit changed();
+    return;
+  }
   bool update = false;
   for (auto &e : peer->poll()) {
+    if (!peer)
+      return;
     update = true;
     if (e.kind == zeph::Event::Fault) {
       auto error = QString::fromStdString(e.text);
@@ -867,17 +885,25 @@ void Viewer::tick() {
       emit changed();
       return;
     }
-    if (e.kind == zeph::Event::Pair)
-      note = "请在 Windows 核对两组代码并允许连接\n" +
-             QString::fromStdString(e.text);
+    if (e.kind == zeph::Event::Pair &&
+        !acceptKey(QString::fromStdString(e.text)))
+      return;
     if (e.kind == zeph::Event::Route) {
       path = QString::fromStdString(e.text);
       qInfo() << "ICE" << path;
+    }
+    if (e.kind == zeph::Event::Control && !confirmedPair) {
+      disconnectHost();
+      note = "设备验证失败";
+      emit changed();
+      return;
     }
     if (e.kind == zeph::Event::Control)
       receive(
           QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object());
   }
+  if (!peer)
+    return;
   for (auto &f : peer->frames())
     frame(std::move(f));
   if (catalogDirty) {

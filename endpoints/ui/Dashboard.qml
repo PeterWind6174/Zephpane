@@ -97,6 +97,7 @@ PageFlow {
                 options: [[true, d.t("由 Windows 发起","由 Windows 發起","From Windows")], [false, d.t("由 Mac 发起","由 Mac 發起","From Mac")]]
                 onPicked: value => {
                     if (home.listen !== value) {
+                        home.s.findHosts(false)
                         home.listen = value
                         address.text = value ? home.s.localAddress : ""
                         home.focusAddress()
@@ -117,6 +118,9 @@ PageFlow {
                 placeholderText: home.listen ? "Mac IPv4:48730" : "Windows IPv4:48730"
                 onAccepted: home.pair()
             }
+            ZButton { d: home.ui; visible: !home.listen && !home.s.busy; glyph: "search"
+                text: home.s.finding ? d.t("停止查找","停止尋找","Stop") : d.t("查找附近设备","尋找附近裝置","Find nearby")
+                onClicked: home.s.findHosts(!home.s.finding) }
             ZButton { d: home.ui; glyph: "copy"; hint: d.t("复制本机地址","複製本機位址","Copy Mac address"); visible: home.listen; enabled: !!address.text; onClicked: home.copyAddress() }
             ZButton {
                 d: home.ui
@@ -130,13 +134,35 @@ PageFlow {
         }
         ZText {
             d: home.ui; muted: true; px: 12; wrap: true; Layout.fillWidth: true
+            visible: !home.s.busy
             text: home.listen
-                ? d.t("点「等待连接」，在 Windows 端输入上方地址。两端代码一致后，再在 Windows 上允许。","點「等候連線」，在 Windows 端輸入上方位址。兩端代碼一致後，再於 Windows 允許。","Select Listen, then enter this address on Windows. Approve only if both codes match.")
-                : d.t("先让 Windows 等待连接，然后输入它的局域网地址和端口。","先讓 Windows 等候連線，再輸入它的區域網路位址與連接埠。","Start listening on Windows, then enter its local IP address and port.")
+                ? d.t("点「等待连接」，在 Windows 端输入上方地址。核对两组代码后在两端确认。","點「等候連線」，在 Windows 端輸入上方位址。核對兩組代碼後在兩端確認。","Select Listen, then enter this address on Windows. Check both codes and approve on both devices.")
+                : home.s.finding ? d.t("正在查找附近的 Windows，最多 12 秒。选中地址后仍需核对身份。","正在尋找附近的 Windows，最多 12 秒。選取位址後仍需核對身分。","Looking for nearby PCs for 12 seconds. Always verify both codes.")
+                : d.t("在 Windows 点「等待连接」。输入地址，或在 Windows 勾选允许发现后查找。","在 Windows 點「等候連線」。輸入位址或在 Windows 允許探索後尋找。","Select Listen on Windows. Enter its address or allow discovery there and select Find nearby.")
+        }
+        Repeater {
+            model: home.s.nearby
+            delegate: ZButton {
+                required property string modelData
+                d: home.ui; visible: !home.listen && !home.s.busy
+                glyph: "pc"; text: modelData + d.t("  ·  填入地址","  ·  填入位址","  ·  Use address")
+                onClicked: {
+                    address.text = modelData
+                    home.s.findHosts(false)
+                    home.focusAddress()
+                }
+            }
         }
         ZText {
             d: home.ui; strong: true; color: home.s.busy ? d.accent : d.danger
             visible: !!text; wrap: true; Layout.fillWidth: true; text: d.notice
+        }
+        ZToggle {
+            d: home.ui; Layout.fillWidth: true; visible: !home.s.busy
+            text: d.t("使用钥匙串保存本机配对密钥","使用鑰匙圈儲存本機配對金鑰","Use Keychain for a persistent Mac identity")
+            caption: d.t("默认仅本次。常用设备需在 Windows 同时选择信任，30 天内可快速连接。","預設僅限本次。Windows 同時選擇信任後，30 天內可快速連線。","Off by default. Trust this Mac on Windows as well to reconnect for 30 days.")
+            on: !!d.pref.lanKey
+            onUpdateValue: value => home.s.setPreference("lanKey", value)
         }
         Rectangle {
             Layout.fillWidth: true
@@ -149,6 +175,17 @@ PageFlow {
                 anchors.centerIn: parent; horizontalAlignment: Text.AlignHCenter
                 text: d.codes; wrap: true
             }
+        }
+        RowLayout {
+            visible: home.s.checkCodes
+            Layout.fillWidth: true
+            ZText {
+                d: home.ui; Layout.fillWidth: true; muted: true; wrap: true; px: 12
+                text: d.pref.lanKey ? "Mac  ·  " + home.s.localKey : d.t("仅本次授权","僅本次授權","One-time approval")
+            }
+            ZButton { d: home.ui; danger: true; text: d.t("不一致","不一致","Mismatch"); onClicked: home.s.disconnectHost() }
+            ZButton { d: home.ui; primary: true; glyph: "tick"; text: d.t("两组代码一致","兩組代碼一致","Both codes match")
+                objectName: "pairConfirm"; onClicked: home.s.confirmPeer() }
         }
     }
 
@@ -252,7 +289,7 @@ PageFlow {
             ZText {
                 d: home.ui; wrap: true; muted: true; Layout.fillWidth: true
                 text: home.s.devices.length ? d.t("没有匹配的设备","沒有相符的裝置","No matching devices")
-                    : d.t("首次连接后可保存设备。再次连接时仍需在 Windows 上确认。","首次連線後可儲存裝置。重新連線時仍需在 Windows 上確認。","Your saved devices will appear here. Windows still approves each new connection.")
+                    : d.t("首次配对后可保存设备。未建立信任时，每次连接都要确认。","首次配對後可儲存裝置。未建立信任時，每次連線都要確認。","Your paired devices appear here. Each session needs confirmation unless both devices agree to trust.")
             }
         }
     }
@@ -268,7 +305,7 @@ PageFlow {
                 EntryIcon { d: home.ui; glyph: "pc"; size: d.pref.listMode ? 29 : 39 }
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 4
-                    ZText { d: home.ui; text: device.modelData.name; strong: true; Layout.fillWidth: true }
+                    ZText { d: home.ui; text: device.modelData.name + (device.modelData.trusted ? d.t(" · 已配对"," · 已配對"," · Paired") : ""); strong: true; Layout.fillWidth: true }
                     ZText {
                         d: home.ui; text: (device.modelData.group ? device.modelData.group + "   ·   " : "") + Qt.formatDateTime(new Date(device.modelData.last), "MM/dd hh:mm")
                         muted: true; px: 12; Layout.fillWidth: true

@@ -1,5 +1,6 @@
 //! Authority for one interactive session. Each source carries a never-reused
 //! track number. Every directory change is applied on the endpoint event loop.
+mod identity;
 mod transfer;
 
 use std::collections::HashMap;
@@ -123,6 +124,22 @@ fn packet(stream: &mut TcpStream, stop: &AtomicBool) -> Result<Vec<u8>, String> 
     fill(stream, &mut body, stop)?;
     Ok(body)
 }
+// Only the unattended direct socket uses this gate. Account signaling never
+// downgrades to it. In particular, do not bind an ambiguous wildcard.
+fn local_address(addr: SocketAddr) -> bool {
+    addr.port() != 0
+        && match addr.ip() {
+            std::net::IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+            std::net::IpAddr::V6(ip) => {
+                ip.is_loopback()
+                    || ip.is_unique_local()
+                    || ip.is_unicast_link_local()
+                    || ip
+                        .to_ipv4_mapped()
+                        .is_some_and(|v| local_address(SocketAddr::new(v.into(), addr.port())))
+            }
+        }
+}
 fn exchange(
     host: bool,
     listening: Option<mpsc::Sender<()>>,
@@ -141,7 +158,8 @@ fn exchange(
                 return Ok(());
             }
             match listener.accept() {
-                Ok((s, _)) => break s,
+                Ok((s, remote)) if local_address(remote) => break s,
+                Ok(_) => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::park_timeout(Duration::from_millis(40))
                 }
@@ -189,7 +207,7 @@ pub unsafe extern "C" fn zp_signal_new(host: bool, addr: *const c_char) -> *mut 
     let Ok(address) = value.parse::<SocketAddr>() else {
         return std::ptr::null_mut();
     };
-    if address.ip().is_unspecified() || address.port() == 0 {
+    if !local_address(address) {
         return std::ptr::null_mut();
     }
     let (tx, read) = mpsc::sync_channel(1);
@@ -261,6 +279,38 @@ mod tests {
         unsafe { Box::from_raw(zp_signal_new(false, input.as_ptr())) }
     }
 
+    #[test]
+    fn lan_admission_ignores_untrusted_routes() {
+        for addr in [
+            "10.0.1.2:1",
+            "127.0.0.1:5252",
+            "169.254.7.4:65535",
+            "192.168.1.4:48730",
+            "172.31.0.5:2222",
+            "[::1]:10",
+            "[fd00::1]:1234",
+            "[::ffff:192.168.0.8]:11",
+        ] {
+            assert!(local_address(addr.parse().unwrap()));
+        }
+        for addr in [
+            "0.0.0.0:1",
+            "192.168.0.2:0",
+            "172.32.1.1:7",
+            "203.0.113.1:80",
+            "224.0.0.1:111",
+            "255.255.255.255:4444",
+            "[::]:1",
+            "[::ffff:198.51.100.1]:1",
+            "[2001:db8::1]:1",
+        ] {
+            assert!(!local_address(addr.parse().unwrap()));
+            for prefix in ["listen@", "dial@", ""] {
+                let invalid = CString::new(format!("{prefix}{addr}")).unwrap();
+                assert!(unsafe { zp_signal_new(true, invalid.as_ptr()) }.is_null());
+            }
+        }
+    }
     #[test]
     fn cancellation_releases_port_before_returning() {
         let addr = TcpListener::bind("127.0.0.1:0")

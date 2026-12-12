@@ -1,4 +1,5 @@
 #include "../../endpoints/windows/host/catalog.h"
+#include "../../endpoints/windows/host/trust-store.h"
 #include "../../endpoints/windows/host/workspace.h"
 #include "session.h"
 #include <fstream>
@@ -15,9 +16,31 @@ static bool localPreferences() {
     ~Cleanup() {
       std::error_code err;
       fs::remove(directory / L"workspace.dat", err);
+      fs::remove(directory / L"lan-device.dat", err);
+      fs::remove(directory / L"lan-trust.dat", err);
       fs::remove(directory, err);
     }
   } cleanup{state};
+  auto key = loadHostKey(state);
+  auto id = key->publicId();
+  if (id != loadHostKey(state)->publicId())
+    return false;
+  auto trust = loadTrust(state);
+  auto now = zeph::utcSeconds();
+  if (!trust.entries.empty() || !trust.remember(id, zeph::knownRights, now) ||
+      !saveTrust(state, trust) ||
+      loadTrust(state).allows(id, now) != zeph::standard)
+    return false;
+  trust.revoke(id);
+  if (!saveTrust(state, trust) || loadTrust(state).allows(id, now))
+    return false;
+  if (!writePrivate(state / L"lan-trust.dat", "ZP-LAN-2\ninvalid\n"))
+    return false;
+  try {
+    loadTrust(state);
+    return false;
+  } catch (...) {
+  }
   const App app{L"one", L"Demo", {}, L"one", {}};
   auto prefs = HostOptions::load(state);
   if (!prefs.allowsLaunch(app) || !prefs.agentAllow.empty() ||

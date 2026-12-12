@@ -16,6 +16,8 @@ class ViewerTests : public QObject {
 private slots:
   void livePreparation();
   void workspace();
+  void lanPairing();
+  void discovery();
   void mcpScopeAndRevocation() {
     using J = QJsonObject;
     using A = QJsonArray;
@@ -115,6 +117,7 @@ private slots:
     if (addr.isEmpty())
       QSKIP("Run with the separate Windows --viewer-fixture companion");
     Viewer v;
+    connect(&v, &Viewer::codesReady, &v, &Viewer::confirmPeer);
     v.connectHost(addr);
     QTRY_VERIFY_WITH_TIMEOUT(
         v.agents.contains("") && v.agents.at("")->shownTrack == 719, 40000);
@@ -269,6 +272,8 @@ void ViewerTests::livePreparation() {
       paired = true;
       consent.start();
       qInfo().noquote() << "PAIR" << v.status().section('\n', -1);
+      if (which != "abandon")
+        v.confirmPeer();
     }
   });
   v.connectHost(addr);
@@ -997,6 +1002,7 @@ void ViewerTests::livePreparation() {
   QVERIFY(v.agents.empty());
   QVERIFY(v.sources.isEmpty());
 }
+#include "PairTests.h"
 #include "WorkspaceTests.h"
 QTEST_MAIN(ViewerTests)
 #include "ViewerTests.moc"

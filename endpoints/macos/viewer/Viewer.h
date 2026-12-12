@@ -4,22 +4,29 @@
 #include "peer.h"
 #include <QDeadlineTimer>
 #include <QJsonObject>
+#include <QNetworkInterface>
 #include <QObject>
 #include <QProcess>
 #include <QSet>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QUdpSocket>
 #include <QVariantList>
 #include <map>
 class Viewer : public QObject {
   friend class ViewerTests;
   Q_OBJECT
   Q_PROPERTY(QString localAddress READ localAddress CONSTANT)
+  Q_PROPERTY(QStringList nearby READ nearby NOTIFY changed)
+  Q_PROPERTY(bool finding READ finding NOTIFY changed)
   Q_PROPERTY(QString status READ status NOTIFY changed)
   Q_PROPERTY(QString route READ route NOTIFY changed)
   Q_PROPERTY(bool connected READ connected NOTIFY changed)
   Q_PROPERTY(bool busy READ busy NOTIFY changed)
+  Q_PROPERTY(bool checkCodes READ checkCodes NOTIFY changed)
+  Q_PROPERTY(QString localKey READ localKey NOTIFY changed)
+  Q_PROPERTY(bool trusted READ trusted NOTIFY changed)
   Q_PROPERTY(QString deviceName READ deviceName NOTIFY changed)
   Q_PROPERTY(QString deviceGroup READ deviceGroup NOTIFY changed)
   Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
@@ -47,10 +54,23 @@ public:
   Viewer();
   ~Viewer();
   QString localAddress() const;
+  QStringList nearby() const { return addresses; }
+  bool finding() const { return discovery != nullptr; }
+  Q_INVOKABLE void findHosts(bool start);
+  static QString advertised(const QByteArray &message,
+                            const QHostAddress &sender,
+                            const QList<QNetworkAddressEntry> &local);
+  static bool activeTrust(const QVariantMap &item, qint64 now);
   QString status() const { return note; }
   QString route() const { return path; }
   bool connected() const { return epoch != 0; }
-  bool busy() const { return bool(peer); }
+  bool busy() const { return bool(peer) || loadingKey; }
+  bool checkCodes() const {
+    return peer && !peerKey.isEmpty() && !confirmedPair;
+  }
+  bool trusted() const { return connected() && remembered; }
+  QString localKey() const { return keyHint; }
+  Q_INVOKABLE void confirmPeer();
   bool inBackground() const { return hiddenView; }
   QString deviceName() const;
   QString deviceGroup() const;
@@ -110,6 +130,7 @@ signals:
   void clientsChanged();
   void shortcutsChanged();
   void shortcutRequested(QString key);
+  void codesReady();
   void fusionChoiceNeeded(bool enter);
   void showWorkspace(int section);
   void operationFinished(const QJsonObject &ack);
@@ -174,6 +195,21 @@ private:
   QMap<QString, QString> icons, keywords;
   QMap<int, QString> windowKeywords;
   bool catalogDirty = false;
+  void loadConnection(QString address, QString expected);
+  void beginPeer(QString address, const zeph::DeviceKey &identity);
+  bool acceptKey(QString code);
+  bool bindDevice(const QJsonObject &reset);
+  bool loadingKey{}, persistentKey{}, confirmedPair{}, quickPair{},
+      remembered{};
+  quint64 keyRequest{};
+  QString keyHint, peerKey, expectedKey, comparison, pairAlias;
+  qint64 trustSince{};
+  QUdpSocket *discovery{};
+  QStringList addresses;
+  QDeadlineTimer pairTimeout;
+#ifdef ZP_VIEWER_BINARY
+  std::unique_ptr<zeph::DeviceKey> memoryKey;
+#endif
   void applyAccess(const QJsonObject &j);
   quint64 layoutAction(int id, QString screen, bool automatic);
   void autoLayout();
