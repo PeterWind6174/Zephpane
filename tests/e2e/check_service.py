@@ -181,7 +181,7 @@ def main():
     server = args.server.resolve(strict=True)
     app = args.service_test.resolve(strict=True)
     with relay(args.turnserver) as (port, secret):
-        run(server, app, port, secret, False, "direct", 325 if args.renew else 0)
+        run(server, app, port, secret, False, "direct", 625 if args.renew else 0)
         run(server, app, port, secret, False, "auto")
         run(server, app, port, secret, True, "relay")
 
