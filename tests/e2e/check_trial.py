@@ -97,6 +97,15 @@ def check(mac, host, probe, case, masked=""):
     require(all(f == "1" and s == "0" and m != "BAD" for _, m, f, s in markers),
             "inactive recipient, stale operation, or stuck Shift")
     require("destroyed=A" in probe, "probe did not exit")
+    if case == "cycles":
+        rows = re.findall(r"round-trip (\d+) fusion-ms (\d+) desktop-ms (\d+) tracks (\d+) elapsed-ms (\d+)", mac)
+        require([int(row[0]) for row in rows] == list(range(1, 51)) and
+                all(int(row[3]) == int(row[0]) * 2 for row in rows), "missing round trip")
+        require([x[3] for x in handled if x[2] == "mode"] == ["1"] * 100, "mode count")
+        require(markers == [("A", "A2", "1", "0")] and len(activated) == 2,
+                "lost buffered input")
+        result.update(trips=len(rows), elapsed_ms=int(rows[-1][4]), tracks=int(rows[-1][3]))
+        return result
     if case.startswith("layout"):
         require("grants=65551\n" in host, "wrong layout grants")
         require("layout=panel active=1 excluded=1" in host, "private panel not requested")
@@ -182,7 +191,7 @@ def check(mac, host, probe, case, masked=""):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("case", choices=("all views priority readonly edge button q drop expired denied "
-                                    "abandoned ax agent layout layout-drop layout-crash").split())
+                                    "abandoned ax agent cycles layout layout-drop layout-crash").split())
     p.add_argument("mac", type=Path)
     p.add_argument("host", type=Path)
     p.add_argument("probe", nargs="?", type=Path)

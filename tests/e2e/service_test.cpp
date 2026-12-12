@@ -1,6 +1,7 @@
 // Synthetic integration harness. Read one line from the private controller
 // per tick, so no credentials appear on the command line or in the logs.
 #include "service.h"
+#include <algorithm>
 #include <iostream>
 
 using namespace zeph;
@@ -26,10 +27,17 @@ int main(int argc, char **argv) try {
   std::vector<uint8_t> pixels(160 * 90 * 4);
   for (size_t i = 1; i < pixels.size(); i += 4)
     pixels[i] = 224;
-  bool publish = false, ack = false;
+  bool publish = false, ack = false, verified = false;
   while (std::getline(std::cin, input)) {
     if (input == "quit")
       return 0;
+    if (input == "verify-route" && host && publish) {
+      std::fill(pixels.begin(), pixels.end(), 0);
+      for (size_t i = 0; i < pixels.size(); i += 4)
+        pixels[i] = 228;
+      std::cout << ".\n" << std::flush;
+      continue;
+    }
     if (!input.empty() && !service.command(input))
       return 2;
     if (!peer) {
@@ -81,8 +89,17 @@ int main(int argc, char **argv) try {
       }
       if (publish)
         peer->push(520, 160, 90, pixels.data(), 640);
-      if (!host && !ack) {
+      if (!host && !verified) {
         for (auto &frame : peer->frames()) {
+          if (ack) {
+            if (frame.track == 520 && frame.width == 160 &&
+                frame.height == 90 && frame.bgra.at(0) > 185 &&
+                frame.bgra.at(1) < 35) {
+              verified = true;
+              std::cout << "verified\n";
+            }
+            continue;
+          }
           if (frame.track != 520 || frame.width != 160 || frame.height != 90 ||
               frame.bgra.at(1) < 179)
             return 6;

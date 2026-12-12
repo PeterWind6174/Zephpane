@@ -272,8 +272,8 @@ void ViewerTests::livePreparation() {
   QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
   QVERIFY(QStringList({"all", "desktop", "focus", "recover", "edge", "stop",
                        "expired", "abandon", "rejected", "drop", "views",
-                       "priority", "readonly", "agent", "ax", "layout",
-                       "layout-drop", "layout-crash"})
+                       "cycles", "priority", "readonly", "agent", "ax",
+                       "layout", "layout-drop", "layout-crash"})
               .contains(which));
   const auto title = "Zephpane QA " + token;
   Viewer v;
@@ -680,6 +680,54 @@ void ViewerTests::livePreparation() {
   if (which != "desktop") {
     v.switchMode();
     QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && !v.agents.contains(""), 15000);
+  }
+  if (which == "cycles") {
+    QCOMPARE(v.grants(), int(zeph::standard));
+    QSet<qint64> delivered;
+    auto baseEpoch = v.epoch;
+    QElapsedTimer clock, turn;
+    clock.start();
+    int identity = 0;
+    for (int round = 1; round <= 50; round++) {
+      turn.start();
+      if (round > 1)
+        v.switchMode();
+      QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && ready(find(title, mainDisplay)),
+                               18000);
+      auto id = find(title, mainDisplay);
+      auto row = v.sources.value(id);
+      auto track = row["track"].toInteger();
+      QVERIFY(track > 0 && !delivered.contains(track));
+      delivered.insert(track);
+      QCOMPARE(v.epoch, baseEpoch + 2 * (round - 1));
+      if (round == 1) {
+        identity = id;
+        QVERIFY(choose(id, id));
+        // A remains buffered, without a terminator, in the Windows test
+        // window across mode switches. Only the final "2;" may finish it.
+        QVERIFY(accepted(post(row, "text", {{"text", "A"}})));
+      }
+      QCOMPARE(id, identity);
+      if (round == 50) {
+        QVERIFY(choose(id, id));
+        QVERIFY(mark(row, "2"));
+      }
+      auto fusionMs = turn.elapsed();
+      v.switchMode();
+      QTRY_VERIFY_WITH_TIMEOUT(desktop(), 18000);
+      auto displayTrack = v.sources.first()["track"].toInteger();
+      QVERIFY(displayTrack > 0 && !delivered.contains(displayTrack));
+      delivered.insert(displayTrack);
+      QCOMPARE(v.epoch, baseEpoch + 2 * (round - 1) + 1);
+      QVERIFY(!v.agents.contains(row["app"].toString()));
+      qInfo() << "round-trip" << round << "fusion-ms" << fusionMs
+              << "desktop-ms" << turn.elapsed() - fusionMs << "tracks"
+              << delivered.size() << "elapsed-ms" << clock.elapsed();
+    }
+    QCOMPARE(delivered.size(), 100);
+    v.disconnectHost();
+    QVERIFY(!v.peer && v.sources.isEmpty() && v.agents.empty());
+    return;
   }
   if (which.startsWith("layout")) {
     QCOMPARE(v.grants(), 65551);

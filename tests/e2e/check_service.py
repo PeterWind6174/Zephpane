@@ -35,7 +35,7 @@ class Desk:
     def pump(self, action=None):
         if self.has("stop") or self.has("error"):
             return
-        self.write(json.dumps(action) if action else "")
+        self.write(action if action == "verify-route" else json.dumps(action) if action else "")
         while True:
             if not select.select([self.process.stdout], [], [], 12)[0]:
                 raise RuntimeError("fixture stall")
@@ -148,7 +148,35 @@ def run(server, peer, port, secret, temporary, via, hold=0):
                     require(host.event("grant") == viewer.event("grant") == want, "wrong ceiling")
                     require(host.event("pair") == viewer.event("pair"), "pair mismatch")
                     route = "ice relay/udp" if via == "relay" else "ice host/udp"
-                    require(host.event("ice") == viewer.event("ice") == route, "wrong route")
+                    def routes(side):
+                        return [line for line in side.events if line.startswith("ice ")]
+
+                    # During automatic discovery a provisional pair can carry the
+                    # first handshake. Require both ends to settle on direct, then
+                    # deliver a second, different video frame over the final pair.
+                    start = time.monotonic()
+                    stable, previous = start, None
+                    while time.monotonic() - start < 8:
+                        for side in (host, viewer):
+                            side.pump()
+                            require(not side.has("error") and not side.has("stop"),
+                                    "route selection interrupted")
+                        history = [routes(host), routes(viewer)]
+                        if history != previous:
+                            print(f"{via} candidates={history}", flush=True)
+                            previous, stable = history, time.monotonic()
+                        if (time.monotonic() - stable >= 1.5 and
+                                all(rows and rows[-1] == route for rows in history)):
+                            break
+                        time.sleep(0.04)
+                    else:
+                        raise RuntimeError(f"wrong route for {via}, expected {route}: {history}")
+                    host.pump("verify-route")
+                    viewer.wait(lambda: viewer.has("verified"), host)
+                    for side in (host, viewer):
+                        hops = routes(side)
+                        require(hops[-1] == route and (via == "auto" or set(hops) == {route}),
+                                f"route changed during content check: {hops}")
                     require(host.has("received") and viewer.has("video"), "missing data")
                     if hold:
                         # Exercise the 300-second device grant renewal. A
