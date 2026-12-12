@@ -31,6 +31,8 @@ class Viewer : public QObject {
   Q_PROPERTY(QVariantList entries READ entries NOTIFY changed)
   Q_PROPERTY(QVariantList clients READ clients NOTIFY changed)
   Q_PROPERTY(bool agentsPaused READ agentsPaused NOTIFY changed)
+  Q_PROPERTY(QString layoutDisplay READ layoutDisplay NOTIFY changed)
+  Q_PROPERTY(bool panelExcluded READ panelExcluded NOTIFY changed)
   Q_PROPERTY(QStringList activity READ activity NOTIFY changed)
 public:
   Viewer();
@@ -52,6 +54,10 @@ public:
   QVariantList clients() const { return broker.clients(); }
   QStringList activity() const { return audit; }
   bool agentsPaused() const { return automationPaused; }
+  QString layoutDisplay() const { return movedDisplay; }
+  bool panelExcluded() const { return privateOverlay; }
+  Q_INVOKABLE quint64 moveToDisplay(int id, QString screen);
+  Q_INVOKABLE quint64 restoreLayout();
   Q_INVOKABLE QString enableAgent(QString name, bool input, bool capture,
                                   QVariantList ids);
   Q_INVOKABLE void disableAgent(QString key);
@@ -107,6 +113,8 @@ private:
   bool isPreview = false, suspended = false, multi = false;
   uint32_t rights{}, inputVersion{};
   QString displayedScreen;
+  QString movedDisplay;
+  bool privateOverlay{};
   QMap<QString, QJsonObject> displayInfo;
   QSet<QString> parked;
   QVariantMap prefs;

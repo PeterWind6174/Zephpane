@@ -97,6 +97,30 @@ def check(mac, host, probe, case, masked=""):
     require(all(f == "1" and s == "0" and m != "BAD" for _, m, f, s in markers),
             "inactive recipient, stale operation, or stuck Shift")
     require("destroyed=A" in probe, "probe did not exit")
+    if case.startswith("layout"):
+        require("grants=65551\n" in host, "wrong layout grants")
+        require("layout=panel active=1 excluded=1" in host, "private panel not requested")
+        positions = re.findall(r"^observed=A (rect=\S+ dpi=\d+)", probe, re.M)
+        original = re.search(r"^opened=A (rect=\S+ dpi=96)", probe, re.M)
+        require(original and positions and positions[0] == positions[-1] == original[1]
+                and any("dpi=144" in r for r in positions),
+                "independent restore check failed")
+        expected = ["A:A2"]
+        if case == "layout":
+            expected.extend(["A:P", "C:C1", "C:D", "A:RET"])
+            require("layout=verified" in mac or "layout-verified" in mac, "missing mode switch")
+            require("layout=moved child=1" in host and
+                    re.search(r"observed=C rect=\S+ dpi=144", probe), "modal did not follow")
+            require(re.search(r"layout-swatch 1[56] / 16", mac), "missing panel pixel evidence")
+            require(sum(e[2:4] == ("down", "0") for e in handled) == 1, "panel hit not refused")
+            require("stop=viewer-quit" in host, "graceful close not confirmed")
+        elif case == "layout-drop":
+            require("layout=transport-loss seconds=4" in host, "no restore delay")
+        else:
+            require("READY FOR HOST CRASH TEST" in mac, "no guard test")
+        require([a + ":" + b for a, b, _, _ in markers] == expected, "wrong markers")
+        result.update(layout_restored=True, positions=len(positions), input_markers=len(markers))
+        return result
     if case in ("priority", "views"):
         require(re.findall(r"shift-state=(\d)", probe) == list("010"), "wrong Shift sequence")
         require(sum(e[2:4] == ("text", "0") for e in handled) == 3, "missing rejections")
@@ -157,7 +181,8 @@ def check(mac, host, probe, case, masked=""):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("case", choices="all views priority readonly edge button q drop expired denied abandoned ax agent".split())
+    p.add_argument("case", choices=("all views priority readonly edge button q drop expired denied "
+                                    "abandoned ax agent layout layout-drop layout-crash").split())
     p.add_argument("mac", type=Path)
     p.add_argument("host", type=Path)
     p.add_argument("probe", nargs="?", type=Path)

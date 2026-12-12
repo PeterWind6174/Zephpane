@@ -1,6 +1,7 @@
 #include "automation.h"
 #include "capture.h"
 #include "catalog.h"
+#include "layout.h"
 #include "peer.h"
 #include "session.h"
 #include "sharing.h"
@@ -108,6 +109,9 @@ class Host {
   std::filesystem::path ruleFile;
   zeph::ControlGate gate;
   SharingPanel panel{gate};
+  WindowLayout layout;
+  unsigned restoreDelay = 30;
+  bool closing = false;
   uint32_t rights{}, lastVersion{};
   uint64_t inputSource{};
   HWND focus{};
@@ -188,6 +192,9 @@ class Host {
     j.Insert(L"manual", JsonValue::CreateBooleanValue(gate.explicitPause()));
     j.Insert(L"preview", JsonValue::CreateBooleanValue(preview));
     j.Insert(L"allScreens", JsonValue::CreateBooleanValue(allScreens));
+    j.Insert(L"layout", JsonValue::CreateBooleanValue(layout.active()));
+    j.Insert(L"panelExcluded", JsonValue::CreateBooleanValue(panel.excluded()));
+    str(j, L"layoutDisplay", layout.display());
     str(j, L"display", display);
   }
   void updateAccess() {
@@ -248,6 +255,21 @@ class Host {
       reset();
     }
     auto rows = windows(apps, rules);
+    if (layout.active()) {
+      std::set<std::wstring> excluded;
+      for (auto &[id, a] : apps)
+        if (blocked(a, rules))
+          excluded.insert(id);
+      if (layout.follow(rows, screens, excluded,
+                        fusion && zeph::granted(rights, zeph::Layout) &&
+                            !gate.paused() && buttons.empty() &&
+                            keys.empty())) {
+        release("layout-change");
+        automation.cancel();
+        rows = windows(apps, rules);
+      }
+    }
+    panel.status(layout.summary());
     rows.insert(rows.end(), screens.begin(), screens.end());
     std::set<uint64_t> alive;
     for (auto &s : rows) {
@@ -326,7 +348,7 @@ class Host {
                          ? (fusion && (rights & zeph::Fusion))
                          : ((!fusion || preview) && (rights & zeph::Desktop) &&
                             (allScreens || s.display == display));
-      if (!s.window && (rights & zeph::Desktop)) {
+      if (!s.window && (rights & (zeph::Desktop | zeph::Layout))) {
         auto j = message(L"display");
         str(j, L"display", s.display);
         num(j, L"x", s.rect.left);
@@ -335,6 +357,9 @@ class Host {
         num(j, L"height", s.rect.bottom - s.rect.top);
         num(j, L"dpi", s.dpi);
         j.Insert(L"primary", JsonValue::CreateBooleanValue(s.primary));
+        if (rights & zeph::Layout)
+          j.Insert(L"virtualScreen",
+                   JsonValue::CreateBooleanValue(WindowLayout::eligible(s)));
         delta(L"d" + s.display, j, seen);
       }
       if (!visible) {
@@ -373,6 +398,9 @@ class Host {
         if (s.owner && o.source.window == s.owner)
           owner = oid;
       num(j, L"owner", owner);
+      if (s.window && (rights & zeph::Layout))
+        j.Insert(L"migrated",
+                 JsonValue::CreateBooleanValue(layout.contains(s.window)));
       if (s.window && (rights & zeph::Inspect))
         j.Insert(L"inspectable",
                  JsonValue::CreateBooleanValue(agentTarget(id).has_value()));
@@ -509,6 +537,39 @@ class Host {
     if (h) {
       if (!current(s))
         return false;
+      if (action == L"layout") {
+        if (!fusion || !zeph::granted(rights, zeph::Layout) || s.menu ||
+            !buttons.empty() || !keys.empty())
+          return false;
+        auto target = std::wstring(j.GetNamedString(L"display", L""));
+        bool undo = j.GetNamedBoolean(L"restore", false);
+        auto choices = displays();
+        auto screen =
+            std::find_if(choices.begin(), choices.end(), [&](auto &d) {
+              return d.display == target && WindowLayout::eligible(d);
+            });
+        if (undo ? !layout.contains(h)
+                 : (screen == choices.end() || s.owner || s.display == target))
+          return false;
+        release("layout");
+        automation.cancel();
+        bool ok = false;
+        if (undo)
+          ok = layout.restore(s.app);
+        else if (current(s)) {
+          auto app = apps.find(s.app);
+          if (app != apps.end() && !blocked(app->second, rules))
+            ok = layout.begin(s, *screen, app->second.name);
+          if (ok)
+            restoreDelay = unsigned(std::min<uint64_t>(
+                120, j.HasKey(L"delay") ? number(j, L"delay") : 30));
+        }
+        panel.status(layout.summary());
+        scan = {};
+        gate.invalidate();
+        updateAccess();
+        return ok;
+      }
       if (action == L"close") {
         if ((l.closePending && Clock::now() - l.closeIssued < 1500ms) ||
             !IsWindowEnabled(h))
@@ -870,6 +931,12 @@ class Host {
     bool ok = false;
     if (op > lastControl && e == epoch) {
       lastControl = op;
+      if (action == L"goodbye") {
+        closing = true;
+        release("viewer-quit");
+        automation.cancel();
+        return;
+      }
       if (action == L"agent") {
         agentRequest(j, op);
         return;
@@ -882,7 +949,15 @@ class Host {
           gate.accepts(number(j, L"inputVersion")) && (rights & zeph::Input);
       if (mayControl && action != L"blur" && automation.writing())
         automation.cancel();
-      if (action == L"mode" || action == L"display" || action == L"preview") {
+      if (action == L"restoreAll" && (rights & zeph::Layout)) {
+        release("restore-all");
+        automation.cancel();
+        ok = layout.restore();
+        panel.status(layout.summary());
+        gate.invalidate();
+        scan = {};
+      } else if (action == L"mode" || action == L"display" ||
+                 action == L"preview") {
         bool nextFusion = fusion, nextPreview = preview;
         bool nextAll = j.GetNamedBoolean(L"allScreens", false);
         std::wstring selected = j.GetNamedString(L"display", display).c_str();
@@ -910,6 +985,12 @@ class Host {
             stateFields(changed);
             send(changed);
           } else {
+            if (!nextFusion && layout.active() &&
+                !j.GetNamedBoolean(L"keepLayout", false)) {
+              release("leave-fusion");
+              layout.restore();
+              panel.status(layout.summary());
+            }
             fusion = nextFusion;
             reset();
           }
@@ -968,7 +1049,7 @@ class Host {
 
 public:
   Host(const std::string &address, const std::filesystem::path &rules)
-      : peer(true, address), ruleFile(rules) {
+      : peer(true, address), ruleFile(rules), layout(rules.parent_path()) {
     auto file = ruleFile.parent_path() / L"device-id.txt";
     std::ifstream prior(file);
     std::string id;
@@ -986,7 +1067,10 @@ public:
     }
     device = to_hstring(id);
   }
-  ~Host() { release("session-ended"); }
+  ~Host() {
+    release("session-ended");
+    automation.cancel();
+  }
   int run() {
     auto hook = SetWinEventHook(
         EVENT_OBJECT_DESTROY, EVENT_OBJECT_DESTROY, nullptr, lifecycle, 0, 0,
@@ -1010,6 +1094,14 @@ public:
         std::cout << "stop=local-button\n";
         return 0;
       }
+      if (panel.takeRestore()) {
+        release("local-restore");
+        automation.cancel();
+        layout.restore();
+        panel.status(layout.summary());
+        gate.invalidate();
+        scan = {};
+      }
       if (_kbhit() && tolower(_getch()) == 'q') {
         std::cout << "stop=console-q\n";
         return 0;
@@ -1027,6 +1119,13 @@ public:
         refresh();
       for (auto &e : peer.poll()) {
         if (e.kind == zeph::Event::Fault) {
+          if (approved && layout.active() && !closing) {
+            release("transport-loss");
+            automation.cancel();
+            layout.onTransportLoss(restoreDelay);
+            std::cout << "layout=transport-loss seconds=" << restoreDelay
+                      << "\n";
+          }
           if (approval.pending())
             std::cout << "consent=abandoned\n";
           if (e.text == "peer closed") {
@@ -1048,6 +1147,10 @@ public:
           if (readRules() != rules)
             refresh();
           control(J::Parse(to_hstring(e.text)));
+          if (closing) {
+            std::cout << "stop=viewer-quit\n";
+            return 0;
+          }
         }
       }
       if (approval.pending()) {
@@ -1123,6 +1226,9 @@ int wmain(int argc, wchar_t **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   init_apartment(apartment_type::multi_threaded);
   try {
+    if (argc == 5 && !wcscmp(argv[1], L"--layout-guard"))
+      return WindowLayout::guard(argv[2], wcstoul(argv[3], nullptr, 10),
+                                 argv[4]);
     if (argc == 2 && !wcscmp(argv[1], L"--uia-worker"))
       return zeph::uia::worker();
     if (argc == 2 && !wcscmp(argv[1], L"--version")) {
@@ -1134,7 +1240,9 @@ int wmain(int argc, wchar_t **argv) {
         std::wcout << s.display << L" " << s.rect.left << L"," << s.rect.top
                    << L" " << s.rect.right - s.rect.left << L"x"
                    << s.rect.bottom - s.rect.top << L" primary=" << s.primary
-                   << L" dpi=" << s.dpi << L"\n";
+                   << L" dpi=" << s.dpi << L" virtual="
+                   << WindowLayout::eligible(s) << L" adapter="
+                   << WindowLayout::adapter(s) << L"\n";
       return 0;
     }
     if (argc == 2 && !wcscmp(argv[1], L"--probe")) {

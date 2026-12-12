@@ -26,7 +26,8 @@ Viewer::Viewer() {
                              {"reduceMotion", false},   {"toolbar", true},
                              {"quality", "balanced"},   {"theme", "system"},
                              {"startFusion", false},    {"keepMenu", true},
-                             {"axEnabled", true},       {"axInput", false}};
+                             {"axEnabled", true},       {"axInput", false},
+                             {"keepLayout", false},     {"restoreDelay", 30}};
   for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
     prefs[it.key()] = settings.value(it.key(), it.value());
   timer.setInterval(15);
@@ -34,6 +35,8 @@ Viewer::Viewer() {
   timer.start();
 }
 Viewer::~Viewer() {
+  if (connected() && (rights & zeph::Layout))
+    send({{"action", "goodbye"}});
   broker.changed = {};
   broker.cancel = {};
   broker.revoke();
@@ -65,6 +68,8 @@ void Viewer::clear() {
   displays.clear();
 }
 void Viewer::disconnectHost() {
+  if (connected() && (rights & zeph::Layout))
+    send({{"action", "goodbye"}});
   broker.revoke();
   cancelAutomation("disconnected", false);
   automationPaused = false;
@@ -76,6 +81,8 @@ void Viewer::disconnectHost() {
   isPreview = suspended = multi = false;
   rights = inputVersion = 0;
   displayedScreen.clear();
+  movedDisplay.clear();
+  privateOverlay = false;
   path.clear();
   note = "已断开";
   emit changed();
@@ -124,7 +131,29 @@ quint64 Viewer::send(QJsonObject j) {
   return sequence;
 }
 void Viewer::switchMode() {
-  send({{"action", "mode"}, {"mode", isFusion ? "desktop" : "fusion"}});
+  send({{"action", "mode"},
+        {"mode", isFusion ? "desktop" : "fusion"},
+        {"keepLayout", prefs.value("keepLayout").toBool()}});
+}
+quint64 Viewer::moveToDisplay(int id, QString screen) {
+  const auto row = sources.value(id);
+  if (!isFusion || suspended || !zeph::granted(rights, zeph::Layout) ||
+      row["app"].toString().isEmpty() || !row["track"].toInteger() ||
+      (screen.isEmpty()
+           ? !row["migrated"].toBool()
+           : (!displayInfo.value(screen)["virtualScreen"].toBool() ||
+              row["owner"].toInt())))
+    return 0;
+  return send({{"action", "layout"},
+               {"id", id},
+               {"track", row["track"]},
+               {"geometry", row["geometry"]},
+               {"restore", screen.isEmpty()},
+               {"display", screen},
+               {"delay", qBound(0, prefs.value("restoreDelay").toInt(), 120)}});
+}
+quint64 Viewer::restoreLayout() {
+  return (rights & zeph::Layout) ? send({{"action", "restoreAll"}}) : 0;
 }
 void Viewer::selectDisplay(QString d) { showDesktop(d, false, false); }
 void Viewer::showDesktop(QString d, bool temporary, bool all) {
@@ -132,6 +161,7 @@ void Viewer::showDesktop(QString d, bool temporary, bool all) {
     return;
   send({{"action", temporary && isFusion ? "preview" : "display"},
         {"display", d.isEmpty() ? displayedScreen : d},
+        {"keepLayout", prefs.value("keepLayout").toBool()},
         {"allScreens", all},
         {"show", true}});
 }
@@ -170,6 +200,8 @@ void Viewer::setPreference(QString key, QVariant value) {
     return;
   if (key == "zoom")
     value = qBound(.25, value.toDouble(), 4.);
+  if (key == "restoreDelay")
+    value = qBound(0, value.toInt(), 120);
   if (key == "fusionIme" && value.toString() != "mac")
     return;
   if (prefs.value(key) == value)
@@ -205,6 +237,8 @@ void Viewer::applyAccess(const QJsonObject &j) {
   isPreview = j["preview"].toBool();
   multi = j["allScreens"].toBool();
   displayedScreen = j["display"].toString();
+  movedDisplay = j["layoutDisplay"].toString();
+  privateOverlay = j["panelExcluded"].toBool();
   if (suspended || priorVersion != inputVersion) {
     activationOp = 0;
     pendingActivation = {};
@@ -297,6 +331,9 @@ QVariantList Viewer::entries() const {
           {"width", j["width"].toInt()},
           {"height", j["height"].toInt()},
           {"dpi", j["dpi"].toInt()},
+          {"owner", j["owner"].toInt()},
+          {"migrated", j["migrated"].toBool()},
+          {"inspectable", j["inspectable"].toBool()},
           {"parked", parked.contains(j["app"].toString())},
           {"open", true}};
   for (auto j : apps)
@@ -643,6 +680,10 @@ void Viewer::receive(QJsonObject j) {
     if (j["action"] == "activate" &&
         activationOp == quint64(j["op"].toInteger()))
       confirmActivation(j);
+    else if ((j["action"] == "layout" || j["action"] == "restoreAll") &&
+             !j["ok"].toBool())
+      note =
+          "窗口未移动或恢复未完成，请检查虚拟屏、应用兼容性和 Windows 本机提示";
     else if (!j["ok"].toBool())
       note = "操作已暂停，请重新选择窗口或等待新画面";
     emit operationFinished(j);

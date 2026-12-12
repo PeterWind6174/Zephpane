@@ -10,6 +10,7 @@ static std::array<std::string, 3> pending;
 static std::wstring title, stopFile;
 static RECT primary{}, secondary{}, original{};
 static bool dual = false;
+static bool layoutTrial = false;
 static constexpr wchar_t cls[] = L"ZephpaneDesktopProbe";
 static BOOL CALLBACK monitor(HMONITOR m, HDC, LPRECT, LPARAM) {
   MONITORINFO info{sizeof(info)};
@@ -138,7 +139,9 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
 }
 int wmain(int argc, wchar_t **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-  if (argc != 2 || wcslen(argv[1]) < 6 || wcslen(argv[1]) > 24 ||
+  layoutTrial = argc == 3 && !wcscmp(argv[2], L"--layout");
+  if ((argc != 2 && !layoutTrial) || wcslen(argv[1]) < 6 ||
+      wcslen(argv[1]) > 24 ||
       wcsspn(argv[1], L"0123456789abcdef") != wcslen(argv[1]))
     return 2;
   title = std::wstring(L"Zephpane QA ") + argv[1];
@@ -152,12 +155,33 @@ int wmain(int argc, wchar_t **argv) {
   wc.lpszClassName = cls;
   if (!RegisterClassW(&wc) || IsRectEmpty(&primary))
     return 3;
+  HWND sample{};
+  HBRUSH brush{};
+  if (layoutTrial) {
+    brush = CreateSolidBrush(RGB(216, 31, 226));
+    WNDCLASSW sw{};
+    sw.hInstance = wc.hInstance;
+    sw.lpszClassName = L"ZephpanePanelSample";
+    sw.hbrBackground = brush;
+    sw.lpfnWndProc = DefWindowProcW;
+    if (!RegisterClassW(&sw))
+      return 6;
+    sample =
+        CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, sw.lpszClassName,
+                        L"", WS_POPUP, primary.right - 390, primary.top, 390,
+                        185, nullptr, nullptr, wc.hInstance, nullptr);
+    if (!sample)
+      return 7;
+    ShowWindow(sample, SW_SHOWNOACTIVATE);
+    UpdateWindow(sample);
+  }
   if (dual && !create(1, secondary))
     return 4;
   if (!create(0, primary))
     return 5;
   GetWindowRect(windows[0], &original);
   int priorShift = -1;
+  std::array<RECT, 3> previous{};
   auto deadline = GetTickCount64() + 900000;
   while (GetTickCount64() < deadline &&
          GetFileAttributesW(stopFile.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -171,10 +195,24 @@ int wmain(int argc, wchar_t **argv) {
     int shift = !!(GetAsyncKeyState(VK_SHIFT) & 0x8000);
     if (priorShift != shift)
       std::cout << "shift-state=" << (priorShift = shift) << "\n";
+    if (layoutTrial) {
+      for (int i = 0; i < 3; ++i) {
+        RECT rect{};
+        if (windows[i] && GetWindowRect(windows[i], &rect) &&
+            !EqualRect(&previous[i], &rect)) {
+          previous[i] = rect;
+          position(i, "observed");
+        }
+      }
+    }
     MsgWaitForMultipleObjects(0, nullptr, FALSE, 30, QS_ALLINPUT);
   }
   for (auto h : windows)
     if (h)
       DestroyWindow(h);
+  if (sample)
+    DestroyWindow(sample);
+  if (brush)
+    DeleteObject(brush);
   return 0;
 }

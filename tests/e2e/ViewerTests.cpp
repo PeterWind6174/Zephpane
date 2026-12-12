@@ -248,7 +248,8 @@ void ViewerTests::livePreparation() {
   QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
   QVERIFY(QStringList({"all", "desktop", "focus", "recover", "edge", "stop",
                        "expired", "abandon", "rejected", "drop", "views",
-                       "priority", "readonly", "agent", "ax"})
+                       "priority", "readonly", "agent", "ax", "layout",
+                       "layout-drop", "layout-crash"})
               .contains(which));
   const auto title = "Zephpane QA " + token;
   Viewer v;
@@ -653,6 +654,131 @@ void ViewerTests::livePreparation() {
   if (which != "desktop") {
     v.switchMode();
     QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && !v.agents.contains(""), 15000);
+  }
+  if (which.startsWith("layout")) {
+    QCOMPARE(v.grants(), 65551);
+    QTRY_VERIFY_WITH_TIMEOUT(ready(find(title, mainDisplay)), 20000);
+    QString secondary;
+    for (auto monitor : v.monitors()) {
+      auto display = monitor.toMap();
+      if (display["virtualScreen"].toBool()) {
+        QVERIFY(!display["primary"].toBool());
+        QVERIFY(secondary.isEmpty());
+        secondary = display["display"].toString();
+      }
+    }
+    QVERIFY(!secondary.isEmpty());
+    const auto a = find(title, mainDisplay), b = find(title, secondary);
+    QVERIFY(a && b && a != b);
+    const auto original = v.sources.value(a);
+    QVERIFY(!v.moveToDisplay(a, mainDisplay));
+    QVERIFY(
+        accepted(post(original, "layout", {{"display", mainDisplay}}), false));
+    auto migrated = [&] {
+      auto now = v.sources.value(a);
+      return ready(a) && now["display"] == secondary &&
+             now["migrated"].toBool() && now["dpi"].toInt() == 144 &&
+             now["geometry"] != original["geometry"] &&
+             v.layoutDisplay() == secondary;
+    };
+    v.prefs["restoreDelay"] = which == "layout-drop" ? 4 : 30;
+    QVERIFY(accepted(v.moveToDisplay(a, secondary)));
+    QTRY_VERIFY_WITH_TIMEOUT(migrated(), 17000);
+    auto after = v.sources.value(a);
+    QVERIFY(!v.sources.value(b)["migrated"].toBool());
+    qInfo() << "layout-move" << original["width"].toInt()
+            << original["height"].toInt() << after["width"].toInt()
+            << after["height"].toInt() << "dpi" << after["dpi"].toInt();
+    QVERIFY(mark(original, "BAD", false));
+    QVERIFY(click(after, true, "A2", 0));
+    if (which == "layout-drop") {
+      qInfo() << "layout-test abrupt transport loss";
+      v.peer.reset();
+      v.disconnectHost();
+      return;
+    }
+    if (which == "layout-crash") {
+      qInfo() << "READY FOR HOST CRASH TEST";
+      QTRY_VERIFY_WITH_TIMEOUT(!v.peer, 75000);
+      return;
+    }
+    QVERIFY(v.panelExcluded());
+    auto epoch = v.epoch;
+    v.showDesktop(mainDisplay, true, false);
+    auto mainFeed = [&] {
+      for (auto row : std::as_const(v.sources))
+        if (row["app"].toString().isEmpty() && row["display"] == mainDisplay)
+          return row;
+      return QJsonObject{};
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(v.preview() && !mainFeed().isEmpty(), 10000);
+    v.timer.stop();
+    QElapsedTimer watch;
+    watch.start();
+    bool unobstructed = false;
+    while (v.peer && watch.elapsed() < 12000 && !unobstructed) {
+      for (auto &f : v.peer->frames()) {
+        if (f.track == quint64(mainFeed()["track"].toInteger()) &&
+            f.width == 2560 && f.height == 1440) {
+          int matches = 0;
+          for (int y : {29, 69, 104, 142})
+            for (int dx : {49, 114, 202, 279}) {
+              const auto *p = &f.bgra[4 * (y * f.width + f.width - dx)];
+              if (p[0] > 145 && p[1] < 90 && p[2] > 145)
+                ++matches;
+            }
+          unobstructed = matches >= 15;
+          qInfo() << "layout-swatch" << matches << "/ 16";
+        }
+        v.frame(std::move(f));
+      }
+      if (!unobstructed) {
+        v.tick();
+        QTest::qWait(13);
+      }
+    }
+    v.timer.start();
+    QVERIFY(unobstructed);
+    QVERIFY(accepted(
+        post(mainFeed(), "down", {{"x", 2485. / 2560.}, {"y", 69. / 1440.}}),
+        false));
+    QVERIFY(migrated());
+    v.hidePreview();
+    QTRY_VERIFY_WITH_TIMEOUT(!v.preview() && !v.agents.contains(""), 9000);
+    QCOMPARE(v.epoch, epoch);
+    QVERIFY(migrated());
+    QVERIFY(click(v.sources.value(a), true, "P", 0));
+    QTRY_VERIFY_WITH_TIMEOUT(ready(find(title + " modal", secondary)), 16000);
+    auto c = find(title + " modal", secondary);
+    QVERIFY(c != a && c != b && v.sources.value(c)["migrated"].toBool());
+    QCOMPARE(v.sources.value(c)["owner"].toInt(), a);
+    QVERIFY(choose(a, c));
+    QVERIFY(mark(v.sources.value(c), "C1"));
+    QVERIFY(mark(v.sources.value(c), "D"));
+    QTRY_VERIFY_WITH_TIMEOUT(!v.sources.contains(c), 9000);
+    auto restored = [&] {
+      auto now = v.sources.value(a);
+      for (auto property : {"x", "y", "width", "height", "display", "dpi"})
+        if (now[property] != original[property])
+          return false;
+      return ready(a) && !now["migrated"].toBool() &&
+             v.layoutDisplay().isEmpty();
+    };
+    QVERIFY(accepted(v.moveToDisplay(a, {})));
+    QTRY_VERIFY_WITH_TIMEOUT(restored(), 17000);
+    QVERIFY(click(v.sources.value(a), true, "RET", 0));
+    QVERIFY(accepted(v.moveToDisplay(a, secondary)));
+    QTRY_VERIFY_WITH_TIMEOUT(migrated(), 17000);
+    v.prefs["keepLayout"] = false;
+    v.switchMode();
+    QTRY_VERIFY_WITH_TIMEOUT(desktop() && v.layoutDisplay().isEmpty(), 16000);
+    v.switchMode();
+    QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && restored(), 20000);
+    QVERIFY(accepted(v.moveToDisplay(a, secondary)));
+    QTRY_VERIFY_WITH_TIMEOUT(migrated(), 17000);
+    qInfo() << "layout-verified restored mode-exit and per-app";
+    v.disconnectHost();
+    return;
   }
   if (which == "views") {
     QTRY_VERIFY_WITH_TIMEOUT(ready(find(title, mainDisplay)), 20000);

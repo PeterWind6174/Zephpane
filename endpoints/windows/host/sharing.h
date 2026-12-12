@@ -1,7 +1,9 @@
 #pragma once
 #include "policy.h"
 #include <bcrypt.h>
+#include <iostream>
 #include <stdexcept>
+#include <string>
 #include <windows.h>
 
 // Per-process origin tag. It distinguishes our own SendInput echo from
@@ -35,7 +37,7 @@ class LocalApproval {
   ULONGLONG deadline{};
   static constexpr uint32_t supported = zeph::standard | zeph::Inspect |
                                         zeph::CaptureWindow | zeph::Automate |
-                                        zeph::Background;
+                                        zeph::Background | zeph::Layout;
   static void refresh(HWND h) {
     unsigned selected = 0;
     for (unsigned i = 0; i < zeph::rightNames.size(); ++i)
@@ -120,6 +122,26 @@ public:
 // Kept on the host's message loop. Do not activate over the shared app.
 class SharingPanel {
   HWND panel{}, pauseButton{};
+  HWND list{}, restore{}, toggle{};
+  bool expanded = true, restoreNow = false, privatePanel = false;
+  int rowHeight{}, panelWidth{};
+  std::wstring moved;
+  void arrange() {
+    bool active = !moved.empty();
+    SetWindowTextW(toggle, expanded ? L"虚拟屏应用  ▴" : L"虚拟屏应用  ▾");
+    std::wstring label = L"  已移到虚拟屏  " + moved;
+    SetWindowTextW(list, label.c_str());
+    ShowWindow(list, active && expanded ? SW_SHOWNOACTIVATE : SW_HIDE);
+    ShowWindow(restore, active ? SW_SHOWNOACTIVATE : SW_HIDE);
+    ShowWindow(toggle, active ? SW_SHOWNOACTIVATE : SW_HIDE);
+    SetWindowPos(panel, nullptr, 0, 0, panelWidth,
+                 rowHeight * (active ? (expanded ? 4 : 2) : 1),
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    privatePanel =
+        active && SetWindowDisplayAffinity(panel, WDA_EXCLUDEFROMCAPTURE);
+    if (!active)
+      SetWindowDisplayAffinity(panel, WDA_NONE);
+  }
   zeph::ControlGate &gate;
   bool receiveActivity = false;
   bool stopped = false;
@@ -174,6 +196,18 @@ class SharingPanel {
       return MA_NOACTIVATE;
     if (self && msg == WM_INPUT)
       self->activity(reinterpret_cast<HRAWINPUT>(l));
+    if (self && msg == WM_COMMAND && HIWORD(w) == BN_CLICKED &&
+        !self->moved.empty()) {
+      if (LOWORD(w) == 3 && HWND(l) == self->restore) {
+        self->restoreNow = true;
+        return 0;
+      }
+      if (LOWORD(w) == 4 && HWND(l) == self->toggle) {
+        self->expanded = !self->expanded;
+        self->arrange();
+        return 0;
+      }
+    }
     if (self && msg == WM_COMMAND && LOWORD(w) == 2 &&
         HIWORD(w) == BN_CLICKED) {
       self->gate.pause(!self->gate.explicitPause(), GetTickCount64());
@@ -190,6 +224,20 @@ class SharingPanel {
 public:
   explicit SharingPanel(zeph::ControlGate &g) : gate(g) {}
   const char *activitySource() const { return lastOrigin; }
+  bool takeRestore() {
+    bool old = restoreNow;
+    restoreNow = false;
+    return old;
+  }
+  bool excluded() const { return privatePanel; }
+  void status(const std::wstring &value) {
+    if (value == moved)
+      return;
+    moved = value;
+    arrange();
+    std::cout << "layout=panel active=" << !value.empty()
+              << " excluded=" << privatePanel << "\n";
+  }
   void update() {
     SetWindowTextW(pauseButton, gate.explicitPause()
                                     ? L"已暂停 · 交还操作"
@@ -226,6 +274,23 @@ public:
         height, panel, reinterpret_cast<HMENU>(1), cls.hInstance, nullptr);
     if (!button || !pauseButton)
       throw std::runtime_error("cannot create stop button");
+    rowHeight = height;
+    panelWidth = width;
+    toggle = CreateWindowExW(
+        0, L"BUTTON", L"", WS_CHILD | BS_PUSHBUTTON, 0, height, width / 2,
+        height, panel, reinterpret_cast<HMENU>(4), cls.hInstance, nullptr);
+    restore =
+        CreateWindowExW(0, L"BUTTON", L"全部放回原屏", WS_CHILD | BS_PUSHBUTTON,
+                        width / 2, height, width - width / 2, height, panel,
+                        reinterpret_cast<HMENU>(3), cls.hInstance, nullptr);
+    list = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFT | SS_NOPREFIX,
+                           0, 2 * height, width, 2 * height, panel, nullptr,
+                           cls.hInstance, nullptr);
+    if (!list || !toggle || !restore)
+      throw std::runtime_error("cannot create layout control");
+    for (auto item : {list, toggle, restore})
+      SendMessageW(item, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)),
+                   FALSE);
     SendMessageW(button, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)),
                  FALSE);
     SendMessageW(pauseButton, WM_SETFONT,
