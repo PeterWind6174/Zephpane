@@ -35,7 +35,7 @@ struct Capture::State {
   Direct3D11CaptureFramePool pool{nullptr};
   GraphicsCaptureSession session{nullptr};
   com_ptr<ID3D11Texture2D> staging;
-  State(HWND h, HMONITOR m) {
+  State(HWND h, HMONITOR m, bool cursor) {
     static std::weak_ptr<Device> shared;
     gpu = shared.lock();
     if (!gpu) {
@@ -57,6 +57,8 @@ struct Capture::State {
         gpu->runtime, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
         item.Size());
     session = pool.CreateCaptureSession(item);
+    if (!cursor)
+      session.IsCursorCaptureEnabled(false);
     session.StartCapture();
   }
   ~State() {
@@ -66,7 +68,8 @@ struct Capture::State {
       pool.Close();
   }
 };
-Capture::Capture(HWND h, HMONITOR m) : s(std::make_unique<State>(h, m)) {}
+Capture::Capture(HWND h, HMONITOR m, bool cursor)
+    : s(std::make_unique<State>(h, m, cursor)) {}
 Capture::~Capture() = default;
 bool Capture::frame(int w, int h,
                     const std::function<void(const uint8_t *, int)> &consume) {

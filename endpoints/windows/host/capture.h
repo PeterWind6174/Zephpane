@@ -7,7 +7,7 @@ class Capture {
   std::unique_ptr<State> s;
 
 public:
-  Capture(HWND window, HMONITOR monitor);
+  Capture(HWND window, HMONITOR monitor, bool cursor = true);
   ~Capture();
   // Row pitch may exceed the active content width.
   bool frame(int width, int height,
