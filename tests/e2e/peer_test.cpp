@@ -57,7 +57,7 @@ int main(int argc, char **argv) {
           published = peer->publish(outgoingTrack);
           if (uiFixture) {
             peer->send(
-                R"({"type":"reset","epoch":1,"revision":1,"mode":"desktop","device":"WGC-fixture"})");
+                R"({"type":"reset","epoch":1,"revision":1,"mode":"desktop","device":"{BBD2F840-0000-0000-0000-000000000001}","rights":3})");
             peer->send(
                 R"({"type":"source","epoch":1,"revision":2,"id":1,"app":"","title":"WGC test desktop","track":719,"geometry":1,"width":192,"height":128,"dpi":96})");
           }
@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
             outgoingTrack = 720;
             published = peer->publish(outgoingTrack);
             peer->send(
-                R"({"type":"reset","epoch":2,"revision":3,"mode":"fusion","device":"WGC-fixture"})");
+                R"({"type":"reset","epoch":2,"revision":3,"mode":"fusion","device":"{BBD2F840-0000-0000-0000-000000000001}","rights":3})");
             peer->send(
                 R"({"type":"app","epoch":2,"revision":4,"app":"fixture","title":"WGC fixture","launchable":false})");
             peer->send(

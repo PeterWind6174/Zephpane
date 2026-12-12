@@ -1,4 +1,6 @@
-#include "peer.h"
+#ifdef _WIN32
+#include <winsock2.h>
+#endif
 #include "api/audio_codecs/builtin_audio_decoder_factory.h"
 #include "api/audio_codecs/builtin_audio_encoder_factory.h"
 #include "api/create_modular_peer_connection_factory.h"
@@ -15,7 +17,11 @@
 #include "modules/audio_device/include/audio_device_default.h"
 #include "p2p/base/port.h"
 #include "pc/video_track_source.h"
+#include "peer.h"
+#include "rtc_base/network_constants.h"
+#include "rtc_base/rtc_certificate_generator.h"
 #include "rtc_base/ssl_adapter.h"
+#include "rtc_base/ssl_fingerprint.h"
 #include "rtc_base/time_utils.h"
 #include "session.h"
 #include <algorithm>
@@ -31,6 +37,67 @@
 namespace zeph {
 namespace w = webrtc;
 using PC = w::PeerConnectionInterface;
+namespace {
+bool readySsl() {
+  static const bool ok = w::InitializeSSL();
+  return ok;
+}
+} // namespace
+struct MediaIdentity::Impl {
+  w::scoped_refptr<w::RTCCertificate> cert;
+  Bytes32 hash{};
+};
+MediaIdentity::MediaIdentity() : p(std::make_shared<Impl>()) {
+  if (!readySsl())
+    throw std::runtime_error("SSL unavailable");
+  p->cert = w::RTCCertificateGenerator::GenerateCertificate(
+      w::KeyParams::ECDSA(), std::nullopt);
+  if (!p->cert)
+    throw std::runtime_error("certificate generation failed");
+  auto fp = w::SSLFingerprint::Create("sha-256", p->cert->GetSSLCertificate());
+  if (!fp || fp->digest.size() != p->hash.size())
+    throw std::runtime_error("certificate fingerprint unavailable");
+  std::copy_n(fp->digest.data(), fp->digest.size(), p->hash.data());
+}
+Bytes32 MediaIdentity::fingerprint() const { return p->hash; }
+static void configureService(PC::RTCConfiguration &cfg,
+                             const ServiceRoute &route) {
+  if (route.realm == Bytes32{} || route.remoteDevice == Bytes32{} ||
+      route.remoteFingerprint == Bytes32{} ||
+      route.remoteFingerprint == route.local.fingerprint() ||
+      route.servers.size() > 12 || route.username.size() > 512 ||
+      route.password.size() > 512)
+    throw std::invalid_argument("incomplete authorization");
+  if (route.mode == RouteMode::Direct &&
+      (!route.servers.empty() || !route.username.empty() ||
+       !route.password.empty()))
+    throw std::invalid_argument("unexpected relay configuration");
+  bool haveRelay = false;
+  for (auto &url : route.servers) {
+    bool turn = url.starts_with("turn:") || url.starts_with("turns:");
+    if (url.size() > 1024 || url.find('@') != url.npos ||
+        std::any_of(url.begin(), url.end(),
+                    [](unsigned char c) { return c <= 32 || c >= 127; }) ||
+        !(turn ||
+          (url.starts_with("stun:") && route.mode == RouteMode::Automatic)))
+      throw std::invalid_argument("invalid ICE address");
+    PC::IceServer server;
+    server.urls = {url};
+    if (turn) {
+      if (route.username.empty() || route.password.empty())
+        throw std::invalid_argument("missing TURN credentials");
+      haveRelay = true;
+      server.username = route.username;
+      server.password = route.password;
+    }
+    cfg.servers.push_back(std::move(server));
+  }
+  if (route.mode == RouteMode::Relay) {
+    if (!haveRelay)
+      throw std::invalid_argument("relay required");
+    cfg.type = PC::kRelay;
+  }
+}
 class CaptureSource : public w::VideoTrackSource {
 public:
   CaptureSource() : VideoTrackSource(false) { SetState(kLive); }
@@ -99,6 +166,18 @@ private:
   std::shared_ptr<Inbox> q;
 };
 struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
+#ifdef _WIN32
+  // Never depend on Rust's optional TCP signaling socket to start Winsock.
+  // Keep this first so cleanup follows destruction of WebRTC network threads.
+  struct SocketRuntime {
+    SocketRuntime() {
+      WSADATA data{};
+      if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
+        throw std::runtime_error("Winsock unavailable");
+    }
+    ~SocketRuntime() { WSACleanup(); }
+  } sockets;
+#endif
   std::shared_ptr<Inbox> q = std::make_shared<Inbox>();
   std::unique_ptr<w::Thread> network = w::Thread::CreateWithSocketServer(),
                              worker = w::Thread::Create(),
@@ -118,13 +197,33 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   std::map<std::string, std::unique_ptr<Sink>> sinks; // signaling thread
   bool host, initial = true, waiting = false, dirty = false,
              localPending = false;
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point gatherBy = Clock::time_point::max(),
+                    connectBy = Clock::time_point::max();
+  bool haveLocal = false, sawRelay = false;
   bool localPair = false;
+  bool external = false, receivedSignal = false, forcedRelay = false;
+  Bytes32 remoteHash{};
+  std::string expectedDevice;
   std::vector<uint8_t> signalBuffer = std::vector<uint8_t>(256 * 1024);
   explicit Impl(bool isHost, const std::string &address,
-                const DeviceKey &device, const Bytes32 &realm)
+                const DeviceKey &device, const Bytes32 &realm,
+                const ServiceRoute *route = nullptr)
       : auth(isHost, device, realm), host(isHost) {
-    static const bool ssl = w::InitializeSSL();
-    if (!ssl || !network->Start() || !worker->Start() || !signaling->Start())
+    PC::RTCConfiguration cfg;
+    if (route) {
+      configureService(cfg, *route);
+      cfg.certificates = {route->local.p->cert};
+      external = true;
+      forcedRelay = route->mode == RouteMode::Relay;
+      remoteHash = route->remoteFingerprint;
+      expectedDevice =
+          hex(route->remoteDevice.data(), route->remoteDevice.size());
+      if (expectedDevice == device.publicId())
+        throw std::invalid_argument("same device");
+    }
+    if (!readySsl() || !network->Start() || !worker->Start() ||
+        !signaling->Start())
       throw std::runtime_error("WebRTC thread initialization failed");
     w::PeerConnectionFactoryDependencies deps;
     deps.network_thread = network.get();
@@ -145,12 +244,14 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     factory = w::CreateModularPeerConnectionFactory(std::move(deps));
     if (!factory)
       throw std::runtime_error("WebRTC factory unavailable");
-    if (address.starts_with("127.")) {
+    if (address.starts_with("127.") || (route && route->allowLoopback)) {
       w::PeerConnectionFactoryInterface::Options options;
-      options.network_ignore_mask = 0;
+      options.network_ignore_mask =
+          (route && route->allowLoopback && forcedRelay)
+              ? ~int(w::ADAPTER_TYPE_LOOPBACK)
+              : 0;
       factory->SetOptions(options);
     }
-    PC::RTCConfiguration cfg;
     cfg.sdp_semantics = w::SdpSemantics::kUnifiedPlan;
     cfg.bundle_policy = PC::kBundlePolicyMaxBundle;
     auto result = factory->CreatePeerConnectionOrError(
@@ -165,10 +266,14 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     if (!dc.ok())
       throw std::runtime_error(dc.error().message());
     channel = dc.MoveValue();
+    if (!external) {
+      signal.reset(zp_signal_new(host, address.c_str()));
+      if (!signal) {
+        pc->Close();
+        throw std::runtime_error("Enter a local IPv4 address and port");
+      }
+    }
     channel->RegisterObserver(this);
-    signal.reset(zp_signal_new(host, address.c_str()));
-    if (!signal)
-      throw std::runtime_error("Enter a local IPv4 address and port");
     if (host)
       setLocal();
   }
@@ -182,11 +287,19 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     factory = nullptr;
   }
   void setLocal() {
+    if (initial) {
+      haveLocal = false;
+      gatherBy = Clock::now() + std::chrono::seconds(external ? 8 : 5);
+      if (external)
+        connectBy = Clock::now() + std::chrono::seconds(35);
+    }
     localPending = true;
     waiting = host;
     pc->SetLocalDescription(w::make_ref_counted<LocalDone>(q));
   }
   void remote(const std::string &sdp) {
+    if (initial)
+      connectBy = Clock::now() + std::chrono::seconds(35);
     auto desc = w::CreateSessionDescription(
         host ? w::SdpType::kAnswer : w::SdpType::kOffer, sdp);
     if (!desc) {
@@ -199,6 +312,8 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   void OnSignalingChange(PC::SignalingState) override {}
   void OnDataChannel(w::scoped_refptr<w::DataChannelInterface>) override {}
   void OnIceCandidate(const w::IceCandidate *c) override {
+    if (std::string_view(c->candidate().type_name()) == "relay")
+      q->put('T');
     if (std::getenv("ZP_TRACE"))
       std::cerr << "candidate " << c->candidate().address().ToString() << " "
                 << c->candidate().protocol() << "\n";
@@ -221,11 +336,22 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
                        std::string_view(pair.remote.type_name()) == "host" &&
                        pair.local.address().IsPrivateIP() &&
                        pair.remote.address().IsPrivateIP();
+    bool relay = std::string_view(pair.local.type_name()) == "relay";
+    bool remoteRelay = std::string_view(pair.remote.type_name()) == "relay";
+    if (forcedRelay && !relay) {
+      q->put('!', "relay route not selected");
+      return;
+    }
     q->put('B', local ? "lan" : "network");
-    q->put('P', std::string(pair.local.type_name()) + "/" +
-                    pair.local.protocol() + " " +
-                    pair.local.address().ToString() + " -> " +
-                    pair.remote.address().ToString());
+    auto transport = relay && !pair.local.relay_protocol().empty()
+                         ? pair.local.relay_protocol()
+                         : pair.local.protocol();
+    auto kind = std::string(pair.local.type_name());
+    if (remoteRelay != relay || std::string_view(pair.local.type_name()) !=
+                                    std::string_view(pair.remote.type_name()))
+      kind += "+" + std::string(pair.remote.type_name());
+    q->put('P', kind + "/" + transport + " " + pair.local.address().ToString() +
+                    " -> " + pair.remote.address().ToString());
   }
   void OnStateChange() override {
     if (channel->state() == w::DataChannelInterface::kOpen)
@@ -298,6 +424,8 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       std::lock_guard lock(q->mutex);
       items.swap(q->queue);
     }
+    if (initial && localPending && Clock::now() >= gatherBy)
+      items.emplace_back('D', std::string{});
     for (auto &[type, s] : items) {
       if (std::getenv("ZP_TRACE"))
         std::cerr << (host ? "host " : "viewer ") << type
@@ -341,15 +469,32 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         else
           setLocal();
       }
-      if ((type == 'L' || type == 'G') && localPending &&
-          (!initial ||
+      if (type == 'L')
+        haveLocal = true;
+      if (type == 'T' && !sawRelay) {
+        sawRelay = true;
+        if (forcedRelay)
+          gatherBy =
+              std::min(gatherBy, Clock::now() + std::chrono::milliseconds(750));
+      }
+      if ((type == 'D' || type == 'L' || type == 'G') && localPending &&
+          haveLocal &&
+          (!initial || type == 'D' ||
            pc->ice_gathering_state() == PC::kIceGatheringComplete)) {
+        if (initial && forcedRelay && !sawRelay)
+          return fail("TURN unavailable");
         std::string desc;
         signaling->BlockingCall([&] {
           if (auto *local = pc->local_description())
             local->ToString(&desc);
         });
         localPending = false;
+        if (external && initial) {
+          if (desc.empty() || desc.size() > 256 * 1024)
+            return fail("invalid external SDP");
+          events.push_back({Event::Signal, std::move(desc)});
+          continue;
+        }
         bool ok =
             initial
                 ? zp_signal_send(signal.get(),
@@ -373,6 +518,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         if (hello.empty() || !send(hello))
           return fail("device greeting failed");
         signal.reset();
+        connectBy = Clock::time_point::max();
         proofDeadline =
             std::chrono::steady_clock::now() + std::chrono::seconds(15);
       }
@@ -381,12 +527,16 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         if (!auth.receive(s, reply) || (!reply.empty() && !send(reply)))
           return fail("device proof failed");
         if (auth.complete()) {
+          if (external && expectedDevice != auth.peerKey())
+            return fail("wrong device for session");
           initial = false;
           events.push_back({Event::Pair, auth.pairCode()});
           events.push_back({Event::Open, {}});
         }
       }
     }
+    if (initial && Clock::now() > connectBy)
+      return fail("connection timed out");
     if (initial && std::chrono::steady_clock::now() > proofDeadline)
       return fail("device proof timed out");
     if (!initial && host && dirty && !waiting) {
@@ -400,6 +550,21 @@ Peer::Peer(bool h, const std::string &a) : Peer(h, a, DeviceKey{}) {}
 Peer::Peer(bool h, const std::string &a, const DeviceKey &device,
            const Bytes32 &realm)
     : p(std::make_unique<Impl>(h, a, device, realm)) {}
+Peer::Peer(bool h, const DeviceKey &device, const ServiceRoute &route)
+    : p(std::make_unique<Impl>(h, "", device, route.realm, &route)) {}
+bool Peer::acceptSignal(const std::string &sdp) {
+  if (!p->external || p->failed || !p->initial || p->receivedSignal)
+    return false;
+  p->receivedSignal = true;
+  Bytes32 hash{};
+  if (sdp.size() > 256 * 1024 || sdp.find('\0') != sdp.npos ||
+      !certificate(sdp, hash) || hash != p->remoteHash) {
+    p->q->put('!', "SDP fingerprint mismatch");
+    return false;
+  }
+  p->remote(sdp);
+  return true;
+}
 const std::string &Peer::remoteKey() const { return p->auth.peerKey(); }
 Peer::~Peer() = default;
 std::vector<Event> Peer::poll() { return p->poll(); }
