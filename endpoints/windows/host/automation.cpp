@@ -88,10 +88,11 @@ struct Automation::Task {
   }
   void submit(J request) {
     auto &s = window.source;
-    response = zeph::uia::submit(
-        s.window, s.pid, request,
-        {true, write, window.epoch, window.id, window.geometry, s.rect, s.dpi},
-        cancelEvent.get());
+    response =
+        zeph::uia::submit(s.window, s.pid, request,
+                          {true, window.canWrite, window.epoch, window.id,
+                           window.geometry, s.rect, s.dpi, window.content},
+                          cancelEvent.get());
   }
   void check(State phase) {
     state = phase;
@@ -109,7 +110,8 @@ struct Automation::Task {
            now->source.window == window.source.window &&
            now->source.pid == window.source.pid &&
            now->source.app == window.source.app &&
-           (!screenshot || now->capture) && (!write || now->canWrite) &&
+           now->content == window.content && (!screenshot || now->capture) &&
+           (!write || now->canWrite) &&
            WaitForSingleObject(cancelEvent.get(), 0) == WAIT_TIMEOUT;
   }
   bool step(const Reply &reply) {

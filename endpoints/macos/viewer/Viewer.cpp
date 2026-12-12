@@ -17,6 +17,7 @@ static QByteArray wire(const QJsonObject &j) {
   return QJsonDocument(j).toJson(QJsonDocument::Compact);
 }
 Viewer::Viewer() {
+  setupAutomation();
   const QVariantMap defaults{{"desktopIme", "windows"}, {"fusionIme", "mac"},
                              {"scaleMode", "auto"},     {"momentum", true},
                              {"smooth", true},          {"invertWheel", false},
@@ -24,14 +25,21 @@ Viewer::Viewer() {
                              {"rawKeys", false},        {"zoom", 1.},
                              {"reduceMotion", false},   {"toolbar", true},
                              {"quality", "balanced"},   {"theme", "system"},
-                             {"startFusion", false},    {"keepMenu", true}};
+                             {"startFusion", false},    {"keepMenu", true},
+                             {"axEnabled", true},       {"axInput", false}};
   for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
     prefs[it.key()] = settings.value(it.key(), it.value());
   timer.setInterval(15);
   connect(&timer, &QTimer::timeout, this, &Viewer::tick);
   timer.start();
 }
-Viewer::~Viewer() { clear(); }
+Viewer::~Viewer() {
+  broker.changed = {};
+  broker.cancel = {};
+  broker.revoke();
+  pending = {};
+  clear();
+}
 void Viewer::stopAgent(const QString &key) {
   auto it = agents.find(key);
   if (it == agents.end())
@@ -57,6 +65,9 @@ void Viewer::clear() {
   displays.clear();
 }
 void Viewer::disconnectHost() {
+  broker.revoke();
+  cancelAutomation("disconnected", false);
+  automationPaused = false;
   epoch = 0;
   clear();
   peer.reset();
@@ -148,6 +159,10 @@ void Viewer::configure(Agent &a) {
   j["display"] = displayedScreen;
   j["allScreens"] = multi;
   j["canFusion"] = bool(rights & zeph::Fusion);
+  j["axEnabled"] = (rights & zeph::Inspect) && !automationPaused &&
+                   prefs.value("axEnabled").toBool();
+  j["axInput"] = (rights & zeph::Automate) && !automationPaused && !suspended &&
+                 prefs.value("axInput").toBool();
   write(a, wire(j));
 }
 void Viewer::setPreference(QString key, QVariant value) {
@@ -160,6 +175,9 @@ void Viewer::setPreference(QString key, QVariant value) {
   if (prefs.value(key) == value)
     return;
   prefs[key] = value;
+  if ((key == "axEnabled" || key == "axInput") && !value.toBool() &&
+      pending.key.startsWith("AX:"))
+    cancelAutomation("ax-disabled");
   settings.setValue(key, value);
   for (auto &[_, a] : agents)
     configure(*a);
@@ -179,6 +197,11 @@ void Viewer::applyAccess(const QJsonObject &j) {
   rights = zeph::sanitize(uint32_t(j["rights"].toInt(int(zeph::standard))));
   inputVersion = uint32_t(j["inputVersion"].toInteger());
   suspended = j["paused"].toBool();
+  if (!(rights & zeph::Inspect)) {
+    broker.revoke();
+    cancelAutomation("revoked");
+  } else if ((suspended || inputVersion != priorVersion) && pending.writing)
+    cancelAutomation("interrupted");
   isPreview = j["preview"].toBool();
   multi = j["allScreens"].toBool();
   displayedScreen = j["display"].toString();
@@ -311,9 +334,13 @@ Viewer::Agent *Viewer::ensureAgent(const QString &key) {
     return nullptr;
   }
   if (!QFileInfo::exists(binary)) {
+    auto executable = QCoreApplication::applicationDirPath() + "/ZephpaneAgent";
+#ifdef ZP_FIXTURE_BINARY
+    if (qEnvironmentVariable("ZP_AX_TEST") == "1")
+      executable = QString::fromUtf8(ZP_FIXTURE_BINARY);
+#endif
     if (!QDir().mkpath(contents + "/MacOS") ||
-        !QFile::copy(QCoreApplication::applicationDirPath() + "/ZephpaneAgent",
-                     binary)) {
+        !QFile::copy(executable, binary)) {
       note = "无法创建本地窗口代理";
       emit changed();
       return nullptr;
@@ -425,6 +452,10 @@ void Viewer::source(const QJsonObject &j) {
 void Viewer::readAgent(Agent &a) {
   while (a.process.canReadLine()) {
     auto j = QJsonDocument::fromJson(a.process.readLine()).object();
+    if (j["type"] == "accessibility") {
+      readAX(a, j);
+      continue;
+    }
     if (j["type"] == "modalNotice") {
       note = "请先处理 Windows 应用的弹窗，再收起这个应用";
       emit changed();
@@ -529,6 +560,7 @@ void Viewer::receive(QJsonObject j) {
     return;
   revision = next;
   if (t == "reset") {
+    cancelAutomation("view-changed", false);
     clear();
     if (!j["device"].toString().isEmpty())
       device = j["device"].toString();
@@ -536,6 +568,12 @@ void Viewer::receive(QJsonObject j) {
     isFusion = j["mode"] == "fusion";
     note = isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
+  } else if (t == "agentScopeChanged") {
+    cancelAutomation("scope-changed");
+    for (auto &[_, agent] : agents)
+      write(*agent, wire({{"type", "dropAccessibility"}}));
+  } else if (t == "agentChunk" || t == "agentResult") {
+    automationReply(j);
   } else if (t == "access") {
     applyAccess(j);
   } else if (t == "apps") {
@@ -611,6 +649,7 @@ void Viewer::receive(QJsonObject j) {
   }
 }
 void Viewer::tick() {
+  automationTick();
   if (!peer)
     return;
   bool update = false;

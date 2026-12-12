@@ -1,9 +1,11 @@
+#include "automation.h"
 #include "capture.h"
 #include "catalog.h"
 #include "peer.h"
 #include "session.h"
 #include "sharing.h"
 #include "uia/uia.h"
+#include <appmodel.h>
 #include <chrono>
 #include <cmath>
 #include <conio.h>
@@ -12,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <objbase.h>
+#include <optional>
 #include <thread>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -94,6 +97,8 @@ class Host {
                                                              zp_session_free};
   std::map<std::wstring, App> apps;
   std::set<std::wstring> rules;
+  std::set<std::wstring> agentAllow, agentDeny, agentCapture;
+  Automation automation;
   std::map<uint64_t, Live> live;
   std::map<std::wstring, std::wstring> cache;
   uint64_t serial = 0, epoch = 0, lastControl = 0, revision = 0;
@@ -166,6 +171,7 @@ class Host {
     l.presented = false;
   }
   void reset() {
+    automation.cancel();
     release("reset");
     for (auto &[id, l] : live)
       stopTrack(l);
@@ -191,6 +197,8 @@ class Host {
     if (lastVersion == gate.version())
       return;
     release("local-priority");
+    if (automation.writing())
+      automation.cancel();
     panel.update();
     lastVersion = gate.version();
     auto state = message(L"access");
@@ -200,11 +208,12 @@ class Host {
               << " manual=" << gate.explicitPause()
               << " activity=" << panel.activitySource() << "\n";
   }
-  std::set<std::wstring> readRules() {
+  std::set<std::wstring> readRules() { return fileset(ruleFile); }
+  static std::set<std::wstring> fileset(const std::filesystem::path &file) {
     std::set<std::wstring> r;
-    std::ifstream f(ruleFile, std::ios::binary);
-    if (!f && std::filesystem::exists(ruleFile))
-      throw std::runtime_error("cannot read blacklist");
+    std::ifstream f(file, std::ios::binary);
+    if (!f && std::filesystem::exists(file))
+      throw std::runtime_error("cannot read access rules");
     for (std::string s; std::getline(f, s);) {
       if (s.starts_with("\xEF\xBB\xBF"))
         s.erase(0, 3);
@@ -226,6 +235,7 @@ class Host {
     }
   }
   void refresh() {
+    updateAutomationPolicy();
     auto fresh = readRules();
     if (fresh != rules)
       rules = std::move(fresh);
@@ -255,6 +265,7 @@ class Host {
       auto &l = it->second;
       alive.insert(l.id);
       if (!EqualRect(&s.rect, &l.source.rect) || l.source.dpi != s.dpi) {
+        l.retry = {};
         if (l.track)
           stopTrack(l);
         ++l.geometry;
@@ -362,6 +373,9 @@ class Host {
         if (s.owner && o.source.window == s.owner)
           owner = oid;
       num(j, L"owner", owner);
+      if (s.window && (rights & zeph::Inspect))
+        j.Insert(L"inspectable",
+                 JsonValue::CreateBooleanValue(agentTarget(id).has_value()));
       if (!cache.contains(L"s" + std::to_wstring(id)) ||
           cache[L"s" + std::to_wstring(id)] != std::wstring(j.Stringify()))
         std::cout << "source=" << id << " track=" << l.track
@@ -682,6 +696,172 @@ class Host {
     }
     return false;
   }
+
+  void updateAutomationPolicy() {
+    if (!(rights & zeph::Inspect))
+      return;
+    auto nextAllow = fileset(ruleFile.parent_path() / L"agent-allow.txt");
+    auto nextDeny = fileset(ruleFile.parent_path() / L"agent-deny.txt");
+    auto nextCapture = fileset(ruleFile.parent_path() / L"agent-capture.txt");
+    if (agentAllow != nextAllow || agentDeny != nextDeny ||
+        agentCapture != nextCapture) {
+      automation.cancel();
+      agentAllow = std::move(nextAllow);
+      agentDeny = std::move(nextDeny);
+      agentCapture = std::move(nextCapture);
+      if (!dirty)
+        send(message(L"agentScopeChanged"));
+    }
+  }
+  std::optional<Automation::Target> agentTarget(uint64_t id) const {
+    if (!approved || !(rights & zeph::Inspect) || agentAllow.empty())
+      return {};
+    auto it = live.find(id);
+    if (it == live.end())
+      return {};
+    auto &l = it->second;
+    auto &s = l.source;
+    auto app = apps.find(s.app);
+    if (app == apps.end() || s.menu || !current(s) ||
+        blocked(app->second, rules) || blocked(app->second, agentDeny))
+      return {};
+    // Verify actual process images. Window-provided AppUserModelIDs, captions
+    // and filenames alone are not authorities. Don't inherit through an
+    // out-of-process child or an unapproved modal.
+    winrt::handle target{
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, s.pid)};
+    if (!target)
+      return {};
+    wchar_t path[32768]{};
+    DWORD n = 32768;
+    if (!QueryFullProcessImageNameW(target.get(), 0, path, &n))
+      return {};
+    auto identity = lower(std::wstring(path, n));
+    zeph::uia::Content content;
+    if (zeph::uia::hasClass(s.window, L"ApplicationFrameWindow") ||
+        std::filesystem::path(identity).filename() ==
+            L"applicationframehost.exe") {
+      wchar_t system[MAX_PATH]{};
+      auto size = GetSystemDirectoryW(system, MAX_PATH);
+      if (!size || size >= MAX_PATH || s.owner ||
+          identity !=
+              lower(std::wstring(system) + L"\\ApplicationFrameHost.exe") ||
+          agentDeny.contains(identity) ||
+          agentDeny.contains(L"applicationframehost.exe"))
+        return {};
+      content = zeph::uia::framedContent(s.window);
+      if (!content.window || content.pid == s.pid)
+        return {};
+      winrt::handle appProcess{
+          OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, content.pid)};
+      wchar_t appId[2048]{};
+      UINT32 length = 2048;
+      n = 32768;
+      if (!appProcess ||
+          !QueryFullProcessImageNameW(appProcess.get(), 0, path, &n) ||
+          GetApplicationUserModelId(appProcess.get(), &length, appId) !=
+              ERROR_SUCCESS ||
+          !*appId ||
+          (lower(appId) != s.app && lower(appId) != lower(app->second.launch)))
+        return {};
+      identity = lower(std::wstring(path, n));
+    }
+    if (!agentAllow.contains(identity) || agentDeny.contains(identity) ||
+        agentDeny.contains(
+            lower(std::filesystem::path(identity).filename().wstring())))
+      return {};
+    if (s.owner) {
+      DWORD parent{};
+      if (!GetWindowThreadProcessId(s.owner, &parent) || parent != s.pid)
+        return {};
+    }
+    DWORD affinity{};
+    const bool known = GetWindowDisplayAffinity(s.window, &affinity) != FALSE;
+    if ((known && affinity != WDA_NONE) ||
+        (!known && (GetWindowLongPtrW(s.window, GWL_EXSTYLE) & WS_EX_LAYERED)))
+      return {};
+    const bool canWrite =
+        (rights & zeph::Automate) && gate.agentMayWrite(GetTickCount64()) &&
+        keys.empty() && buttons.empty() && IsWindowEnabled(s.window);
+    return Automation::Target{s,
+                              id,
+                              l.geometry,
+                              epoch,
+                              bool(!content.window &&
+                                   (rights & zeph::CaptureWindow) &&
+                                   agentCapture.contains(identity)),
+                              canWrite,
+                              content};
+  }
+  void agentRequest(const J &j, uint64_t op) {
+    auto deny = [&](const wchar_t *why) { send(Automation::failure(op, why)); };
+    if (!zeph::granted(rights, zeph::Inspect))
+      return deny(L"denied");
+    try {
+      updateAutomationPolicy();
+      auto req = j.GetNamedObject(L"request");
+      auto action = req.GetNamedString(L"action");
+      if (action == L"windows") {
+        refresh();
+        JsonArray rows;
+        bool truncated = false;
+        for (auto &[id, l] : live) {
+          auto target = agentTarget(id);
+          if (!target)
+            continue;
+          if (rows.Size() >= 96) {
+            truncated = true;
+            break;
+          }
+          const auto &s = l.source;
+          J item;
+          num(item, L"id", id);
+          num(item, L"geometry", l.geometry);
+          str(item, L"title", std::wstring_view(s.title).substr(0, 160));
+          str(item, L"app",
+              std::wstring_view(apps.at(s.app).name).substr(0, 80));
+          str(item, L"display", s.display);
+          num(item, L"width", s.rect.right - s.rect.left);
+          num(item, L"height", s.rect.bottom - s.rect.top);
+          num(item, L"dpi", s.dpi);
+          item.Insert(L"foreground", JsonValue::CreateBooleanValue(
+                                         s.window == GetForegroundWindow()));
+          item.Insert(L"capture",
+                      JsonValue::CreateBooleanValue(target->capture));
+          item.Insert(L"enabled",
+                      JsonValue::CreateBooleanValue(IsWindowEnabled(s.window)));
+          rows.Append(item);
+        }
+        J value;
+        value.Insert(L"ok", JsonValue::CreateBooleanValue(true));
+        value.Insert(L"windows", rows);
+        value.Insert(L"truncated", JsonValue::CreateBooleanValue(truncated));
+        num(value, L"epoch", epoch);
+        str(value, L"mode", fusion ? L"fusion" : L"desktop");
+        send(Automation::result(op, value));
+        return;
+      }
+      auto target = agentTarget(number(j, L"id"));
+      if (!target || target->geometry != number(j, L"geometry"))
+        return deny(L"denied-or-stale-window");
+      if (!gate.accepts(number(j, L"inputVersion")))
+        target->canWrite = false;
+      if (action == L"activate") {
+        if (!target->canWrite || !foreground(target->source.window) ||
+            !current(target->source))
+          return deny(L"activation-denied");
+        J value;
+        value.Insert(L"ok", JsonValue::CreateBooleanValue(true));
+        num(value, L"id", target->id);
+        send(Automation::result(op, value));
+        return;
+      }
+      automation.begin(op, *target, req, [this](J value) { send(value); });
+    } catch (const winrt::hresult_error &) {
+      deny(L"invalid-request");
+    }
+  }
+
   void control(const J &j) {
     if (!approved || !interactiveDesktop())
       return;
@@ -690,8 +870,18 @@ class Host {
     bool ok = false;
     if (op > lastControl && e == epoch) {
       lastControl = op;
+      if (action == L"agent") {
+        agentRequest(j, op);
+        return;
+      }
+      if (action == L"agentCancel") {
+        automation.cancel();
+        return;
+      }
       const bool mayControl =
           gate.accepts(number(j, L"inputVersion")) && (rights & zeph::Input);
+      if (mayControl && action != L"blur" && automation.writing())
+        automation.cancel();
       if (action == L"mode" || action == L"display" || action == L"preview") {
         bool nextFusion = fusion, nextPreview = preview;
         bool nextAll = j.GetNamedBoolean(L"allScreens", false);
@@ -881,6 +1071,11 @@ public:
           reset();
           refresh();
         }
+      }
+      if (approved && automation.sourceId()) {
+        auto target = agentTarget(automation.sourceId());
+        automation.poll(target ? &*target : nullptr,
+                        [this](J value) { send(value); });
       }
       if (approved)
         for (auto &[id, l] : live)

@@ -16,7 +16,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def check(mac, host, probe, case):
+def check(mac, host, probe, case, masked=""):
     require("0 failed, 0 skipped" in mac and "FAIL!" not in mac, "QtTest incomplete")
     require("PASS   : ViewerTests::livePreparation()" in mac, "missing live test")
     require("consent=pending" in host, "missing consent request")
@@ -53,6 +53,31 @@ def check(mac, host, probe, case):
         require(activated.get(op) == window, f"wrong proxy op {op}")
     result["host_activations"] = len(activated)
     result["mac_key_observed"] = sum(key == "1" for _, _, key in local)
+    if case == "agent":
+        require("grants=127\n" in host, "unexpected automation grants")
+        require("UIA fixture ready mode=masked" in masked and
+                "synthetic-invocations" not in masked, "wrong private fixture")
+        require("UIA fixture ready mode=clear" in probe, "missing public fixture")
+        counters = re.findall(r"synthetic-invocations=(\d+) edit-changes=(\d+)", probe)
+        expected = [("1", "0"), ("1", "1"), ("2", "1"), ("2", "2")]
+        if "AppKit Press" in mac:
+            require(re.search(r"AppKit Press .*AX   invoke   OK", mac), "AX invocation failed")
+            expected.append(("3", "2"))
+            result["ax_invokes"] = 1
+        require(counters == expected, "unexpected invocations or edits")
+        results = re.findall(r"agent-verified ([01]) 2 QSize\((\d+), (\d+)\)", mac)
+        require([r[0] for r in results] == ["0", "1"] and
+                all(int(w) > 0 and int(h) > 0 for _, w, h in results),
+                "missing screenshot or mode")
+        result.update(modes=2, mcp_invokes=2, edits=2, private_edits=0)
+        return result
+    if case == "ax":
+        require("grants=95\n" in host, "unexpected AX grants")
+        require(re.search(r"Calculator UIA nodes [1-9]\d*", mac), "no Calculator tree")
+        calls = re.search(r"AX results (\d+) (\d+)", mac)
+        require(calls and int(calls[1]) >= 1 and int(calls[2]) >= 2, "AX incomplete")
+        result.update(queries=int(calls[1]), invokes=int(calls[2]))
+        return result
     if case == "readonly":
         require("grants=1\n" in host and all(op[3] == "0" for op in handled),
                 "a view-only action escaped the gate")
@@ -132,15 +157,17 @@ def check(mac, host, probe, case):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("case", choices="all views priority readonly edge button q drop expired denied abandoned".split())
+    p.add_argument("case", choices="all views priority readonly edge button q drop expired denied abandoned ax agent".split())
     p.add_argument("mac", type=Path)
     p.add_argument("host", type=Path)
     p.add_argument("probe", nargs="?", type=Path)
+    p.add_argument("--masked", type=Path)
     args = p.parse_args()
     try:
         texts = [path.read_text(encoding="utf-8-sig", errors="replace") if path else ""
                  for path in (args.mac, args.host, args.probe)]
-        print(json.dumps(check(*texts, args.case), sort_keys=True))
+        masked = args.masked.read_text(encoding="utf-8-sig") if args.masked else ""
+        print(json.dumps(check(*texts, args.case, masked), sort_keys=True))
     except (ValueError, OSError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1

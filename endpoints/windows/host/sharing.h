@@ -33,7 +33,9 @@ class LocalApproval {
   HWND dialog{};
   int result{};
   ULONGLONG deadline{};
-  static constexpr uint32_t supported = zeph::standard;
+  static constexpr uint32_t supported = zeph::standard | zeph::Inspect |
+                                        zeph::CaptureWindow | zeph::Automate |
+                                        zeph::Background;
   static void refresh(HWND h) {
     unsigned selected = 0;
     for (unsigned i = 0; i < zeph::rightNames.size(); ++i)

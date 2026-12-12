@@ -180,6 +180,8 @@ winrt::handle launch(HANDLE group, HANDLE input, HANDLE output, HANDLE cancel) {
 Json supervise(Job &job, const std::string &body, bool &started) {
   checkTime(job);
   job.birth = creation(job.pid);
+  if (job.scope.content.window)
+    job.contentBirth = creation(job.scope.content.pid);
   RECT unspecified{};
   if (EqualRect(&job.scope.frame, &unspecified))
     job.scope.frame = bounds(job.root);
@@ -265,6 +267,15 @@ void checkTarget(const Job &job) {
           h != GetShellWindow(), L"stale-target");
   auto born = creation(pid);
   require(CompareFileTime(&born, &job.birth) == 0, L"stale-target");
+  if (job.scope.content.window) {
+    require(job.scope.content == framedContent(h), L"stale-target");
+    auto contentBorn = creation(job.providerPid());
+    DWORD ownerSession{}, contentSession{};
+    require(CompareFileTime(&contentBorn, &job.contentBirth) == 0 &&
+            ProcessIdToSessionId(pid, &ownerSession) &&
+            ProcessIdToSessionId(job.providerPid(), &contentSession) &&
+            ownerSession == contentSession, L"stale-target");
+  }
   require(ProcessIdToSessionId(pid, &session) &&
           ProcessIdToSessionId(GetCurrentProcessId(), &selfSession) &&
           session == selfSession && ordinaryDesktop(GetThreadDesktop(job.thread)),

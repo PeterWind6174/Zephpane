@@ -38,9 +38,11 @@ struct Job {
   DWORD parent{}, pid{}, thread{};
   HWND root{};
   HANDLE cancel{};
-  FILETIME birth{};
+  FILETIME birth{}, contentBirth{};
   ULONGLONG deadline{};
   Access scope{};
+  HWND provider() const { return scope.content.window ? scope.content.window : root; }
+  DWORD providerPid() const { return scope.content.window ? scope.content.pid : pid; }
   std::array<UCHAR, 36> key{}; // 32-byte HMAC key + independent time mask
 };
 inline void checkTime(const Job &job) {

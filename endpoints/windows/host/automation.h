@@ -17,6 +17,7 @@ public:
     Source source;
     uint64_t id{}, geometry{}, epoch{};
     bool capture{}, canWrite{};
+    zeph::uia::Content content{};
   };
   Automation();
   ~Automation();

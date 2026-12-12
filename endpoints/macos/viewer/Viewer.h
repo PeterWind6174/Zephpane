@@ -1,6 +1,8 @@
 #pragma once
+#include "AgentBridge.h"
 #include "FrameMemory.h"
 #include "peer.h"
+#include <QDeadlineTimer>
 #include <QJsonObject>
 #include <QObject>
 #include <QProcess>
@@ -27,6 +29,9 @@ class Viewer : public QObject {
   Q_PROPERTY(QVariantList monitors READ monitors NOTIFY changed)
   Q_PROPERTY(QVariantList screens READ screens NOTIFY changed)
   Q_PROPERTY(QVariantList entries READ entries NOTIFY changed)
+  Q_PROPERTY(QVariantList clients READ clients NOTIFY changed)
+  Q_PROPERTY(bool agentsPaused READ agentsPaused NOTIFY changed)
+  Q_PROPERTY(QStringList activity READ activity NOTIFY changed)
 public:
   Viewer();
   ~Viewer();
@@ -44,6 +49,13 @@ public:
   QVariantList monitors() const;
   QVariantList screens() const;
   QVariantList entries() const;
+  QVariantList clients() const { return broker.clients(); }
+  QStringList activity() const { return audit; }
+  bool agentsPaused() const { return automationPaused; }
+  Q_INVOKABLE QString enableAgent(QString name, bool input, bool capture,
+                                  QVariantList ids);
+  Q_INVOKABLE void disableAgent(QString key);
+  Q_INVOKABLE void pauseAgents(bool value);
   Q_INVOKABLE void connectHost(QString address);
   Q_INVOKABLE void disconnectHost();
   Q_INVOKABLE void switchMode();
@@ -70,6 +82,24 @@ private:
     bool busy = false;
   };
   QTimer timer;
+  AgentBridge broker;
+  QStringList audit;
+  bool automationPaused{};
+  struct Pending {
+    QString key, action;
+    quint64 op{};
+    AgentBridge::Done done;
+    QByteArray image;
+    QDeadlineTimer expiry;
+    bool writing{};
+  } pending;
+  void setupAutomation();
+  void automationCall(QString client, QJsonObject args, AgentBridge::Done done);
+  void automationReply(const QJsonObject &j);
+  void cancelAutomation(QString why, bool notify = true);
+  void finishAutomation(QJsonObject value);
+  void automationTick();
+  void readAX(Agent &a, QJsonObject request);
   QTemporaryDir bundles;
   std::unique_ptr<zeph::Peer> peer;
   QString note = QStringLiteral("等待连接"), path, device, endpoint;

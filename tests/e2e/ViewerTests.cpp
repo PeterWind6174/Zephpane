@@ -1,6 +1,8 @@
 #include "../../endpoints/macos/viewer/Viewer.h"
+#include "McpTestClient.h"
 #include <QFile>
 #include <QGuiApplication>
+#include <QImage>
 #include <QJsonDocument>
 #include <QTcpServer>
 #include <QtTest>
@@ -8,6 +10,53 @@ class ViewerTests : public QObject {
   Q_OBJECT
 private slots:
   void livePreparation();
+  void mcpScopeAndRevocation() {
+    using J = QJsonObject;
+    using A = QJsonArray;
+    AgentBridge broker;
+    int count = 0;
+    broker.request = [&](QString, J args, AgentBridge::Done done) {
+      ++count;
+      if (args["action"] == "windows")
+        done({{"ok", true},
+              {"epoch", 77},
+              {"windows",
+               A{J{{"id", 1}, {"app", "Public"}, {"geometry", 2}},
+                 J{{"id", 5}, {"app", "NotAuthorized"}, {"geometry", 2}}}}});
+      else
+        done({{"ok", true}, {"nodes", A{J{{"actions", A{"toggle"}}}}}});
+    };
+    QVERIFY(broker.issue("", true, true).isEmpty());
+    auto id = broker.issue("Read only", false, false, {1});
+    QVERIFY(!id.isEmpty());
+    McpTestClient client;
+    QVERIFY(client.start(broker.clients().first().toMap()));
+    auto list =
+        client.rpc("tools/list")["result"].toObject()["tools"].toArray();
+    QCOMPARE(list.size(), 3);
+    auto rows = client.call("windows");
+    QCOMPARE(rows["windows"].toArray().size(), 1);
+    QVERIFY(!QJsonDocument(rows).toJson().contains("NotAuthorized"));
+    auto same = client.call("windows", {{"since", rows["snapshot"]}});
+    QVERIFY(same["unchanged"].toBool() && same["windows"].toArray().isEmpty());
+    J query{{"epoch", 77}, {"id", 1}, {"geometry", 2}, {"action", "tree"}};
+    auto info = client.call("controls", query);
+    QVERIFY(info["ok"].toBool());
+    QVERIFY(!QJsonDocument(info).toJson().contains("toggle"));
+    auto calls = count;
+    query["id"] = 5;
+    QCOMPARE(client.call("controls", query)["error"].toString(),
+             QString("invalid-or-denied-window"));
+    query["id"] = 1;
+    query["action"] = "toggle";
+    QVERIFY(client.call("controls", query).isEmpty());
+    QVERIFY(client.call("action", query).isEmpty());
+    QCOMPARE(calls, count);
+    broker.revoke(id);
+    QVERIFY(!QFileInfo::exists(client.path));
+    QVERIFY(broker.clients().isEmpty());
+    client.close();
+  }
   void repeatedWaitAndRealCollision() {
     QTcpServer occupied;
     QVERIFY(occupied.listen(QHostAddress::LocalHost));
@@ -199,7 +248,7 @@ void ViewerTests::livePreparation() {
   QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
   QVERIFY(QStringList({"all", "desktop", "focus", "recover", "edge", "stop",
                        "expired", "abandon", "rejected", "drop", "views",
-                       "priority", "readonly"})
+                       "priority", "readonly", "agent", "ax"})
               .contains(which));
   const auto title = "Zephpane QA " + token;
   Viewer v;
@@ -327,6 +376,201 @@ void ViewerTests::livePreparation() {
   };
   QTRY_VERIFY_WITH_TIMEOUT(desktop(), 20000);
   QTRY_VERIFY_WITH_TIMEOUT(!v.suspended, 5500);
+  if (which == "agent" || which == "ax") {
+    using J = QJsonObject;
+    using A = QJsonArray;
+    const bool native = which == "ax";
+    if (!native)
+      qputenv("ZP_AX_TEST", "1");
+    v.prefs["axEnabled"] = native;
+    v.prefs["axInput"] = native;
+    auto key = v.enableAgent("Zephpane QA", true, !native, {});
+    QVERIFY(!key.isEmpty());
+    McpTestClient client;
+    QVERIFY(client.start(v.clients().first().toMap()));
+    auto lookup = [&](QString caption) {
+      const auto result = client.call("windows");
+      for (auto row : result["windows"].toArray()) {
+        auto item = row.toObject();
+        if (item["title"].toString().contains(caption))
+          return J{{"id", item["id"]},
+                   {"geometry", item["geometry"]},
+                   {"epoch", item["epoch"]}};
+      }
+      return J{};
+    };
+    auto call = [&](QString name, J target, J extra = J{}) {
+      for (auto k : extra.keys())
+        target[k] = extra[k];
+      return client.call(name, target);
+    };
+    if (native) {
+      auto auditLog =
+          connect(&v, &Viewer::changed, &v, [&v, latest = QString{}]() mutable {
+            if (!v.audit.isEmpty() && latest != v.audit.first()) {
+              latest = v.audit.first();
+              qInfo() << "agent status" << latest;
+            }
+          });
+      v.switchMode();
+      QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && !v.sources.isEmpty(), 15000);
+      QTest::qWait(900);
+      auto target = lookup("计算器");
+      if (target.isEmpty())
+        target = lookup("Calculator");
+      QVERIFY(!target.isEmpty());
+      int id = target["id"].toInt();
+      QTRY_VERIFY_WITH_TIMEOUT(ready(id), 12000);
+      auto items = call("controls", target,
+                        {{"action", "tree"}, {"depth", 16}, {"limit", 200}});
+      QVERIFY2(items["ok"].toBool(), qPrintable(items["error"].toString()));
+      qInfo() << "Calculator UIA nodes" << items["nodes"].toArray().size();
+      QVERIFY(call("action", target, {{"action", "activate"}})["ok"].toBool());
+      for (auto node : items["nodes"].toArray()) {
+        auto item = node.toObject();
+        if (item["automationId"] == "num7Button") {
+          qInfo() << "Calculator actions" << item["actions"].toArray();
+          QVERIFY(item["actions"].toArray().contains("invoke"));
+        }
+      }
+      qInfo() << "READY FOR AX CALCULATOR" << id;
+      QElapsedTimer clock;
+      clock.start();
+      while (v.connected() && clock.elapsed() < 155000) {
+        QTest::qWait(250);
+        if (v.audit.filter("AX   invoke   OK").size() >= 2)
+          break;
+      }
+      qInfo() << "AX results" << v.audit.filter("AX   tree   OK").size()
+              << v.audit.filter("AX   invoke   OK").size();
+      disconnect(auditLog);
+      QVERIFY(!v.audit.filter("AX   tree   OK").isEmpty());
+      QVERIFY(v.audit.filter("AX   invoke   OK").size() >= 2);
+      v.disableAgent(key);
+      v.disconnectHost();
+      return;
+    }
+    J previous;
+    for (int mode = 0; mode < 2; ++mode) {
+      if (mode) {
+        v.switchMode();
+        QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && !v.sources.isEmpty(), 12000);
+        QTest::qWait(1000);
+        auto stale = call("controls", previous, {{"action", "tree"}});
+        QVERIFY(stale["error"] == "stale-window");
+      }
+      auto clear = lookup("Zephpane UIA synthetic clear");
+      auto masked = lookup("Zephpane UIA synthetic masked");
+      QVERIFY(!clear.isEmpty() && !masked.isEmpty());
+      previous = clear;
+      QVERIFY(clear["id"] != masked["id"]);
+      auto batch = client.call("inspect_many", {{"targets", A{clear, masked}}});
+      QVERIFY(!QJsonDocument(batch).toJson().contains("SuppressedTestMarker"));
+      auto items = batch["items"].toArray();
+      QCOMPARE(items.size(), 2);
+      for (auto entry : items)
+        QVERIFY(entry.toObject()["ok"].toBool());
+      auto target = clear;
+      QVERIFY(call("action", target, {{"action", "activate"}})["ok"].toBool());
+      auto tree = call("controls", target, {{"action", "tree"}});
+      QVERIFY(tree["ok"].toBool());
+      auto find = [&](QString role) {
+        for (auto node : tree["nodes"].toArray()) {
+          auto row = node.toObject();
+          if (row["role"] == role &&
+              (role != "Button" || row["name"] == "Synthetic Invoke"))
+            return row["element"].toString();
+        }
+        return QString{};
+      };
+      auto button = find("Button"), edit = find("Edit"), box = find("CheckBox");
+      QVERIFY(button.size() == 64 && edit.size() == 64 && box.size() == 64);
+      auto action = [&](QString verb, QString element, QString text = {}) {
+        J args{{"action", verb}, {"element", element}};
+        if (!text.isEmpty())
+          args["text"] = text;
+        return call("action", target, args)["ok"].toBool();
+      };
+      auto state = [&](QString element) {
+        return call("controls", target,
+                    {{"action", "state"}, {"element", element}})["node"]
+            .toObject();
+      };
+      QVERIFY(action("invoke", button));
+      QVERIFY(action("toggle", box));
+      QCOMPARE(state(box)["toggleState"].toInt(-1), mode ? 0 : 1);
+      QVERIFY(action("focus", edit));
+      auto value = QStringLiteral("合成输入 ") + QString::number(mode);
+      QVERIFY(action("setValue", edit, value));
+      tree = call("controls", target, {{"action", "find"}, {"role", "Edit"}});
+      edit = find("Edit");
+      QCOMPARE(state(edit)["value"].toString(), value);
+      auto caret = call("controls", target, {{"action", "caret"}});
+      QVERIFY(caret["ok"].toBool());
+      auto changed = target;
+      changed["geometry"] = changed["geometry"].toInt() + 1;
+      QVERIFY(call("controls", changed, {{"action", "tree"}})["error"] ==
+              "denied-or-stale-window");
+      auto shot = call("capture", target);
+      QVERIFY(shot["ok"].toBool());
+      auto full = QImage::fromData(client.image, "PNG");
+      QVERIFY(full.width() > 300 && full.height() > 250);
+      auto crop =
+          call("capture", target,
+               {{"region",
+                 J{{"x", 20}, {"y", 140}, {"width", 92}, {"height", 32}}}});
+      QVERIFY(crop["ok"].toBool());
+      QCOMPARE(QImage::fromData(client.image, "PNG"),
+               full.copy(20, 140, 92, 32));
+      auto region = call("capture", target, {{"element", button}});
+      QVERIFY(region["ok"].toBool());
+      QVERIFY(region["width"].toInt() < full.width());
+      auto blocked = call("capture", masked);
+      QVERIFY(blocked["error"] == "capture-protected-or-uncertain" &&
+              client.image.isEmpty());
+      qInfo() << "agent-verified" << mode << items.size() << full.size();
+      if (mode) {
+        auto id = target["id"].toInt();
+        QTRY_VERIFY_WITH_TIMEOUT(ready(id), 10000);
+        auto app = v.sources.value(id)["app"].toString();
+        QVERIFY(!app.isEmpty() && v.agents.contains(app));
+        auto &instance = *v.agents.at(app);
+        v.prefs["axEnabled"] = true;
+        v.prefs["axInput"] = true;
+        v.configure(instance);
+        auto exercise = [&](bool read) {
+          v.write(instance,
+                  QJsonDocument(
+                      J{{"type", "fixtureAX"}, {"read", read}, {"id", id}})
+                      .toJson(QJsonDocument::Compact));
+        };
+        exercise(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!v.audit.filter("AX   tree   OK").isEmpty(),
+                                 10000);
+        QTest::qWait(150);
+        exercise(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!v.audit.filter("AX   invoke").isEmpty(),
+                                 9500);
+        qInfo() << "AppKit Press" << v.audit.filter("AX   invoke").first();
+        QCOMPARE(v.audit.filter("AX   invoke   OK").size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!v.pending.op, 8500);
+        v.prefs["axInput"] = false;
+        v.configure(instance);
+        exercise(false);
+        QTest::qWait(650);
+        QCOMPARE(v.audit.filter("AX   invoke").size(), 1);
+        qunsetenv("ZP_AX_TEST");
+      }
+    }
+    v.pauseAgents(true);
+    QVERIFY(client.call("windows")["error"] == "denied-or-paused");
+    v.pauseAgents(false);
+    QVERIFY(client.call("windows")["ok"].toBool());
+    v.disableAgent(key);
+    QVERIFY(!QFileInfo::exists(client.path));
+    v.disconnectHost();
+    return;
+  }
   if (which == "readonly") {
     QCOMPARE(v.grants(), 1);
     auto a = v.sources.first();

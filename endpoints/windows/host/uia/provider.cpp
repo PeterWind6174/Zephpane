@@ -125,7 +125,8 @@ bool supports(const Element &e, PROPERTYID id) {
 }
 bool belongs(HWND h, const Job &job) {
   DWORD pid{};
-  return h && GetWindowThreadProcessId(h, &pid) && pid == job.pid &&
+  return h && GetWindowThreadProcessId(h, &pid) && pid == job.providerPid() &&
+         (h == job.provider() || IsChild(job.provider(), h)) &&
          GetAncestor(h, GA_ROOT) == job.root;
 }
 
@@ -150,11 +151,11 @@ bool metadata(const Element &e, const Job &job, bool root, Meta &m) {
   UIA_HWND native{};
   BOOL password{}, offscreen{};
   RECT bounds{};
-  if (FAILED(e->get_CachedProcessId(&pid)) || DWORD(pid) != job.pid ||
+  if (FAILED(e->get_CachedProcessId(&pid)) || DWORD(pid) != job.providerPid() ||
       FAILED(e->get_CachedNativeWindowHandle(&native)))
     return false;
   m.native = reinterpret_cast<HWND>(native);
-  if ((root && m.native != job.root) ||
+  if ((root && m.native != job.provider()) ||
       (m.native && !belongs(m.native, job)) ||
       FAILED(e->get_CachedControlType(&m.type)) ||
       (!root && m.type == UIA_WindowControlTypeId) ||
@@ -249,6 +250,9 @@ struct Signer {
     add(job.pid);
     add(job.thread);
     add(job.birth);
+    add(job.scope.content.window);
+    add(job.scope.content.pid);
+    add(job.contentBirth);
     label(parent);
     add(n.meta.type);
     add(n.meta.native);
@@ -300,7 +304,7 @@ void describePatterns(Json &j, const Node &n, bool input, bool state) {
   advertise(L"invoke", supports(e, UIA_IsInvokePatternAvailablePropertyId));
   if (supports(e, UIA_IsTogglePatternAvailablePropertyId)) {
     advertise(L"toggle", true);
-    if (state) {
+    {
       auto p = pattern<IUIAutomationTogglePattern>(e, UIA_TogglePatternId);
       ToggleState value{};
       if (p && SUCCEEDED(p->get_CurrentToggleState(&value)))
@@ -309,7 +313,7 @@ void describePatterns(Json &j, const Node &n, bool input, bool state) {
   }
   if (supports(e, UIA_IsSelectionItemPatternAvailablePropertyId)) {
     advertise(L"select", true);
-    if (state) {
+    {
       auto p = pattern<IUIAutomationSelectionItemPattern>(e, UIA_SelectionItemPatternId);
       BOOL value{};
       if (p && SUCCEEDED(p->get_CurrentIsSelected(&value)))
@@ -474,8 +478,20 @@ class Inspector {
     POINT center{LONG((int64_t(b.left) + b.right) / 2),
                  LONG((int64_t(b.top) + b.bottom) / 2)};
     auto hit = WindowFromPoint(center);
-    require(belongs(hit, job) && (!n.meta.native || n.meta.native == hit ||
-            IsChild(n.meta.native, hit)), L"occluded");
+    bool unobstructed = belongs(hit, job) &&
+        (!n.meta.native || n.meta.native == hit || IsChild(n.meta.native, hit));
+    if (!unobstructed && job.scope.content.window) {
+      // UWP has a transparent input sink owned by the already validated
+      // system frame. Never accept a foreign overlay or a sibling app.
+      DWORD sinkPid{};
+      RECT content{};
+      unobstructed = hasClass(hit, L"ApplicationFrameInputSinkWindow") &&
+          GetWindowThreadProcessId(hit, &sinkPid) && sinkPid == job.pid &&
+          GetAncestor(hit, GA_ROOT) == job.root &&
+          GetWindowRect(job.provider(), &content) && PtInRect(&content, center) &&
+          (!n.meta.native || n.meta.native == job.provider());
+    }
+    require(unobstructed, L"occluded");
     if (request.op == Op::focus)
       require(n.meta.focusable, L"unsupported");
     plainControl(n);
@@ -688,7 +704,7 @@ public:
          UIA_IsSelectionItemPatternAvailablePropertyId})
       require(SUCCEEDED(cache->AddProperty(id)), L"provider-error");
     Element root;
-    require(SUCCEEDED(api->ElementFromHandleBuildCache(job.root, cache.get(),
+    require(SUCCEEDED(api->ElementFromHandleBuildCache(job.provider(), cache.get(),
                 root.put())) && root, L"provider-error");
     walk(root, 0);
     if (result && writes(request.op))

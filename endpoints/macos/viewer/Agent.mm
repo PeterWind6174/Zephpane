@@ -1,6 +1,7 @@
 // Each process owns the NSWindows of exactly one remote app. The parent
 // alone owns the WebRTC session. Pipes close when either process exits.
 #include "FrameMemory.h"
+#include "RemoteAccessibility.h"
 #include "Viewport.h"
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -42,7 +43,14 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
 }
 @end
 
-@interface Surface : NSView <NSTextInputClient, NSWindowDelegate>
+@interface Surface
+    : NSView <NSTextInputClient, NSWindowDelegate, RemoteAccessibilityOwner>
+@property(nonatomic, copy) NSDictionary<NSString *, RemoteElement *> *controls;
+@property(nonatomic, copy) NSArray *controlRoots;
+@property(nonatomic) BOOL axPending;
+@property(nonatomic) CFTimeInterval nextAX, axTime, caretAt;
+- (void)discardNodes;
+- (void)receiveAX:(NSDictionary *)j;
 @property(nonatomic, copy) NSDictionary *meta;
 @property(nonatomic, copy) NSDictionary *config;
 @property(nonatomic, copy) NSString *marked;
@@ -104,6 +112,169 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
                        NSHeight(self.bounds), [self isDesktop] ? self.zoom : 1.,
                        self.pan.x, self.pan.y);
 }
+- (BOOL)offersAX {
+  return [self.config[@"axEnabled"] boolValue] &&
+         [self.meta[@"inspectable"] boolValue] && ![self isDesktop] &&
+         self.ready && self.window.visible && !self.window.miniaturized;
+}
+- (void)discardNodes {
+  for (RemoteElement *e in self.controls.allValues) {
+    e.surface = nil;
+    e.node = nil;
+    e.accessibilityLabel = nil;
+    e.accessibilityChildren = @[];
+  }
+  self.controls = nil;
+  self.controlRoots = nil;
+  self.nextAX = 0;
+  self.axPending = NO;
+  self.axTime = 0;
+}
+- (NSRect)elementFrame:(NSDictionary *)node {
+  if (!node || ![self offersAX] || self.controls[node[@"element"]].node != node)
+    return NSZeroRect;
+  auto viewport = [self viewport];
+  double xScale = viewport.width / MAX(1., [self.meta[@"width"] doubleValue]);
+  double yScale = viewport.height / MAX(1., [self.meta[@"height"] doubleValue]);
+  NSRect area = NSMakeRect(
+      viewport.x + xScale * [node[@"x"] doubleValue],
+      viewport.y + viewport.height -
+          yScale * ([node[@"y"] doubleValue] + [node[@"height"] doubleValue]),
+      xScale * [node[@"width"] doubleValue],
+      yScale * [node[@"height"] doubleValue]);
+  return [self.window
+      convertRectToScreen:[self
+                              convertRect:NSIntersectionRect(self.bounds, area)
+                                   toView:nil]];
+}
+- (BOOL)sendAX:(NSDictionary *)request {
+  if (![self offersAX] || self.axPending)
+    return NO;
+  self.axPending = YES;
+  self.nextAX = CACurrentMediaTime() + 1.5;
+  emitJSON(@{
+    @"type" : @"accessibility",
+    @"request" : request,
+    @"id" : self.meta[@"id"],
+    @"geometry" : self.meta[@"geometry"],
+    @"track" : self.meta[@"track"],
+    @"epoch" : self.meta[@"epoch"],
+    @"inputVersion" : self.config[@"inputVersion"] ?: @0
+  });
+  return YES;
+}
+- (BOOL)allowsNode:(NSDictionary *)node {
+  return node && [self offersAX] && [self.config[@"axInput"] boolValue] &&
+         ![self.config[@"paused"] boolValue] && [node[@"enabled"] boolValue] &&
+         self.controls[node[@"element"]].node == node &&
+         CACurrentMediaTime() - self.axTime < 45.;
+}
+- (BOOL)performOnNode:(NSDictionary *)node
+               action:(NSString *)action
+                value:(NSString *)value {
+  if (![self allowsNode:node] || ![node[@"actions"] containsObject:action] ||
+      value.length > 4096)
+    return NO;
+  NSMutableDictionary *req =
+      [@{@"element" : node[@"element"], @"action" : action} mutableCopy];
+  if (value)
+    req[@"text"] = value;
+  return [self sendAX:req];
+}
+- (void)refreshAX {
+  if (![self offersAX] || self.axPending || self.nextAX > CACurrentMediaTime())
+    return;
+  [self sendAX:@{@"action" : @"tree", @"depth" : @10, @"limit" : @160}];
+}
+- (BOOL)isAccessibilityElement {
+  return YES;
+}
+- (NSAccessibilityRole)accessibilityRole {
+  return NSAccessibilityGroupRole;
+}
+- (NSString *)accessibilityLabel {
+  return self.window.title;
+}
+- (NSArray *)accessibilityChildren {
+  if (![self offersAX])
+    return @[];
+  [self refreshAX];
+  return self.controlRoots ?: @[];
+}
+- (void)receiveAX:(NSDictionary *)j {
+  if (![self.meta[@"track"] isEqual:j[@"track"]] ||
+      ![self.meta[@"geometry"] isEqual:j[@"geometry"]] ||
+      ![self.meta[@"epoch"] isEqual:j[@"epoch"]])
+    return;
+  self.axPending = NO;
+  if (![self offersAX]) {
+    [self discardNodes];
+    return;
+  }
+  NSDictionary *result = j[@"result"];
+  if ([j[@"action"] isEqual:@"caret"]) {
+    NSDictionary *caret = result[@"caret"];
+    if ([result[@"ok"] boolValue] && caret) {
+      auto f = [self viewport];
+      self.caret = NSMakePoint(
+          f.x + [caret[@"x"] doubleValue] * f.width /
+                    MAX(1., [self.meta[@"width"] doubleValue]),
+          f.y + f.height -
+              ([caret[@"y"] doubleValue] + [caret[@"height"] doubleValue]) *
+                  f.height / MAX(1., [self.meta[@"height"] doubleValue]));
+      [self.inputContext invalidateCharacterCoordinates];
+    }
+    return;
+  }
+  if (![j[@"action"] isEqual:@"tree"]) {
+    self.nextAX = 0;
+    [self refreshAX];
+    return;
+  }
+  if (![result[@"ok"] boolValue]) {
+    if (![result[@"error"] isEqual:@"busy"] ||
+        CACurrentMediaTime() - self.axTime > 5.)
+      [self discardNodes];
+    self.nextAX = CACurrentMediaTime() + .35;
+    return;
+  }
+  NSMutableDictionary *nodes = [NSMutableDictionary dictionary];
+  NSMutableArray *roots = [NSMutableArray array];
+  for (NSDictionary *row in result[@"nodes"]) {
+    NSString *token = row[@"element"];
+    if (![token isKindOfClass:NSString.class] || token.length != 64 ||
+        nodes[token] || nodes.count >= 256)
+      continue;
+    NSString *name = row[@"name"];
+    if (!name.length)
+      name = row[@"automationId"];
+    RemoteElement *parent = nodes[row[@"parent"] ?: @""];
+    RemoteElement *element =
+        [RemoteElement accessibilityElementWithRole:macRole(row[@"role"] ?: @"")
+                                              frame:NSZeroRect
+                                              label:name ?: @""
+                                             parent:parent ?: self];
+    element.node = row;
+    element.surface = self;
+    element.accessibilityEnabled = [row[@"enabled"] boolValue];
+    element.accessibilityIdentifier = row[@"automationId"];
+    if (parent)
+      [parent accessibilityAddChildElement:element];
+    else
+      [roots addObject:element];
+    nodes[token] = element;
+  }
+  [self discardNodes];
+  self.controls = nodes;
+  self.controlRoots = roots;
+  self.axTime = CACurrentMediaTime();
+  // Keep the presented elements stable between enumerating controls and a
+  // user pressing one. An action or a catalog change refreshes immediately.
+  self.nextAX = self.axTime + 12.;
+  NSAccessibilityPostNotification(self,
+                                  NSAccessibilityLayoutChangedNotification);
+}
+
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];
   if (self.tracking)
@@ -183,6 +354,9 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
     [self action:@"blur" extras:@{}];
     [self clearInteraction];
   }
+  if (reset || ![options[@"axEnabled"] boolValue] ||
+      ![self.config[@"axInput"] isEqual:options[@"axInput"]])
+    [self discardNodes];
   self.config = options;
   self.controlState.stringValue =
       [options[@"paused"] boolValue]
@@ -267,6 +441,8 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
 - (void)update:(NSDictionary *)row {
   BOOL changed = ![self.meta[@"track"] isEqual:row[@"track"]] ||
                  ![self.meta[@"geometry"] isEqual:row[@"geometry"]];
+  if (changed || ![row[@"inspectable"] boolValue])
+    [self discardNodes];
   self.meta = row;
   self.window.title = row[@"title"] ?: @"Windows";
   if (!changed)
@@ -811,6 +987,7 @@ static int virtualKey(NSEvent *e) {
 - (void)insertText:(id)s replacementRange:(NSRange)r {
   NSString *text = [s isKindOfClass:NSAttributedString.class] ? [s string] : s;
   self.marked = nil;
+  self.caretAt = 0;
   [self action:@"text" extras:@{@"text" : text}];
 }
 - (void)setMarkedText:(id)s
@@ -844,6 +1021,9 @@ static int virtualKey(NSEvent *e) {
 - (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)a {
   if (a)
     *a = r;
+  if (CACurrentMediaTime() - self.caretAt > .24 &&
+      [self sendAX:@{@"action" : @"caret"}])
+    self.caretAt = CACurrentMediaTime();
   NSPoint pos = NSEqualPoints(self.caret, NSZeroPoint)
                     ? NSMakePoint(14, NSHeight(self.bounds) - 38)
                     : self.caret;
@@ -1024,6 +1204,35 @@ static int virtualKey(NSEvent *e) {
   NSNumber *key = j[@"id"];
   RemoteWindow *w = key ? self.windows[key] : nil;
   NSString *t = j[@"type"];
+#ifdef ZP_AX_FIXTURE
+  // Only the test agent exercises the selector against its signed-in fixture.
+  if ([t isEqual:@"fixtureAX"] &&
+      [w.title isEqual:@"Zephpane UIA synthetic clear"]) {
+    Surface *s = (Surface *)w.contentView;
+    if ([j[@"read"] boolValue]) {
+      (void)[s accessibilityChildren];
+    } else {
+      for (RemoteElement *e in s.controls.allValues)
+        if ([e.accessibilityLabel isEqual:@"Synthetic Invoke"] &&
+            [e.accessibilityRole isEqual:NSAccessibilityButtonRole] &&
+            [e isAccessibilitySelectorAllowed:@selector(
+                                                  accessibilityPerformPress)]) {
+          [e accessibilityPerformPress];
+          break;
+        }
+    }
+    return;
+  }
+#endif
+  if ([t isEqual:@"accessibility"]) {
+    [(Surface *)w.contentView receiveAX:j];
+    return;
+  }
+  if ([t isEqual:@"dropAccessibility"]) {
+    for (RemoteWindow *current in self.windows.allValues)
+      [(Surface *)current.contentView discardNodes];
+    return;
+  }
   if ([t isEqual:@"config"]) {
     self.options = j;
     NSApp.dockTile.badgeLabel = [j[@"badge"] boolValue] ? @"↗" : nil;

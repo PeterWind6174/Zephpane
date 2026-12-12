@@ -3,6 +3,10 @@
 #include <QQmlApplicationEngine>
 #include <cstdio>
 int main(int argc, char **argv) {
+  if (argc == 3 && QByteArray(argv[1]) == "--mcp") {
+    QCoreApplication service(argc, argv);
+    return AgentBridge::stdio(QString::fromLocal8Bit(argv[2]));
+  }
   if (argc == 2 && QByteArray(argv[1]) == "--version") {
     printf("Zephpane %s / Qt %s\n", ZP_BUILD, qVersion());
     return 0;

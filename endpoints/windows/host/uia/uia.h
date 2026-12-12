@@ -1,4 +1,5 @@
 #pragma once
+#include "frame.h"
 #include <cstdint>
 #include <future>
 #include <windows.h>
@@ -14,6 +15,7 @@ struct Access {
   uint64_t epoch{}, sourceId{}, geometry{};
   RECT frame{}; // DWMWA_EXTENDED_FRAME_BOUNDS in physical desktop pixels
   UINT dpi{};
+  Content content{};
 };
 
 // Call from the host MTA. The request is snapshotted and the manual-reset
