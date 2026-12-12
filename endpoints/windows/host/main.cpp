@@ -3,6 +3,7 @@
 #include "peer.h"
 #include "session.h"
 #include "sharing.h"
+#include "uia/uia.h"
 #include <chrono>
 #include <cmath>
 #include <conio.h>
@@ -47,21 +48,30 @@ struct Live {
   std::unique_ptr<Capture> capture;
   Clock::time_point retry{}, lastFrame{};
   bool presented = false, closePending = false;
-  Clock::time_point repeat{};
+  Clock::time_point closeIssued{};
+  Clock::time_point repeat{}, nextFrame{}, started{};
 };
-static bool button(bool down, bool right) {
+static bool button(bool down, unsigned which) {
   INPUT i{};
   i.type = INPUT_MOUSE;
-  i.mi.dwFlags = right ? (down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP)
-                       : (down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP);
-  return SendInput(1, &i, sizeof(i)) == 1;
+  constexpr DWORD flags[][2] = {{MOUSEEVENTF_LEFTUP, MOUSEEVENTF_LEFTDOWN},
+                                {MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_RIGHTDOWN},
+                                {MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MIDDLEDOWN},
+                                {MOUSEEVENTF_XUP, MOUSEEVENTF_XDOWN},
+                                {MOUSEEVENTF_XUP, MOUSEEVENTF_XDOWN}};
+  if (which >= 5)
+    return false;
+  i.mi.dwFlags = flags[which][down];
+  if (which >= 3)
+    i.mi.mouseData = which == 3 ? XBUTTON1 : XBUTTON2;
+  return sendRemoteInput(1, &i) == 1;
 }
 static bool keyEvent(WORD k, bool down) {
   INPUT i{};
   i.type = INPUT_KEYBOARD;
   i.ki.wVk = k;
   i.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP;
-  return SendInput(1, &i, sizeof(i)) == 1;
+  return sendRemoteInput(1, &i) == 1;
 }
 static bool textInput(const std::wstring &text) {
   if (text.empty() || text.size() > 4096)
@@ -76,8 +86,7 @@ static bool textInput(const std::wstring &text) {
     i.ki.dwFlags |= KEYEVENTF_KEYUP;
     batch.push_back(i);
   }
-  return SendInput(UINT(batch.size()), batch.data(), sizeof(INPUT)) ==
-         batch.size();
+  return sendRemoteInput(UINT(batch.size()), batch.data()) == batch.size();
 }
 class Host {
   zeph::Peer peer;
@@ -89,15 +98,18 @@ class Host {
   std::map<std::wstring, std::wstring> cache;
   uint64_t serial = 0, epoch = 0, lastControl = 0, revision = 0;
   bool approved = false, fusion = false, dirty = true;
+  bool preview = false, allScreens = false;
   std::wstring display, device;
   std::filesystem::path ruleFile;
-  SharingPanel panel;
+  zeph::ControlGate gate;
+  SharingPanel panel{gate};
+  uint32_t rights{}, lastVersion{};
   uint64_t inputSource{};
   HWND focus{};
   DWORD focusPid{};
   HWND localGesture{};
   std::set<WORD> keys;
-  bool left = false, right = false;
+  std::set<unsigned> buttons;
   struct Launch {
     uint64_t operation;
     std::wstring app;
@@ -127,18 +139,16 @@ class Host {
       GetWindowThreadProcessId(h, &focusPid);
   }
   void release(const char *reason) {
-    if (inputSource || !keys.empty() || left || right)
+    if (inputSource || !keys.empty() || !buttons.empty())
       std::cout << "release=" << reason << " source=" << inputSource
-                << " keys=" << keys.size() << " buttons=" << (left + right)
+                << " keys=" << keys.size() << " buttons=" << buttons.size()
                 << "\n";
     for (auto key : keys)
       keyEvent(key, false);
     keys.clear();
-    if (left)
-      button(false, false);
-    if (right)
-      button(false, true);
-    left = right = false;
+    for (auto which : buttons)
+      button(false, which);
+    buttons.clear();
     arm(0, nullptr);
     localGesture = nullptr;
   }
@@ -163,6 +173,32 @@ class Host {
     launches.clear();
     cache.clear();
     dirty = true;
+  }
+  void stateFields(J &j) {
+    num(j, L"protocol", 2);
+    num(j, L"rights", rights);
+    num(j, L"inputVersion", gate.version());
+    j.Insert(L"paused", JsonValue::CreateBooleanValue(gate.paused()));
+    j.Insert(L"manual", JsonValue::CreateBooleanValue(gate.explicitPause()));
+    j.Insert(L"preview", JsonValue::CreateBooleanValue(preview));
+    j.Insert(L"allScreens", JsonValue::CreateBooleanValue(allScreens));
+    str(j, L"display", display);
+  }
+  void updateAccess() {
+    if (!approved)
+      return;
+    gate.tick(GetTickCount64());
+    if (lastVersion == gate.version())
+      return;
+    release("local-priority");
+    panel.update();
+    lastVersion = gate.version();
+    auto state = message(L"access");
+    stateFields(state);
+    send(state);
+    std::cout << "input-version=" << lastVersion << " paused=" << gate.paused()
+              << " manual=" << gate.explicitPause()
+              << " activity=" << panel.activitySource() << "\n";
   }
   std::set<std::wstring> readRules() {
     std::set<std::wstring> r;
@@ -240,7 +276,7 @@ class Host {
       num(j, L"epoch", epoch);
       str(j, L"device", device);
       str(j, L"mode", fusion ? L"fusion" : L"desktop");
-      str(j, L"display", display);
+      stateFields(j);
       send(j);
       dirty = false;
     }
@@ -275,11 +311,19 @@ class Host {
     flush();
     for (auto &[id, l] : live) {
       auto &s = l.source;
-      bool visible =
-          fusion ? bool(s.window) : (!s.window && s.display == display);
-      if (!s.window) {
+      bool visible = s.window
+                         ? (fusion && (rights & zeph::Fusion))
+                         : ((!fusion || preview) && (rights & zeph::Desktop) &&
+                            (allScreens || s.display == display));
+      if (!s.window && (rights & zeph::Desktop)) {
         auto j = message(L"display");
         str(j, L"display", s.display);
+        num(j, L"x", s.rect.left);
+        num(j, L"y", s.rect.top);
+        num(j, L"width", s.rect.right - s.rect.left);
+        num(j, L"height", s.rect.bottom - s.rect.top);
+        num(j, L"dpi", s.dpi);
+        j.Insert(L"primary", JsonValue::CreateBooleanValue(s.primary));
         delta(L"d" + s.display, j, seen);
       }
       if (!visible) {
@@ -293,6 +337,8 @@ class Host {
           if (!peer.publish(l.track))
             throw std::runtime_error("video track");
           l.lastFrame = Clock::now();
+          l.started = l.lastFrame;
+          l.nextFrame = {};
         } catch (...) {
           stopTrack(l);
           l.retry = Clock::now() + 2s;
@@ -450,24 +496,42 @@ class Host {
       if (!current(s))
         return false;
       if (action == L"close") {
-        if (l.closePending || !IsWindowEnabled(h))
+        if ((l.closePending && Clock::now() - l.closeIssued < 1500ms) ||
+            !IsWindowEnabled(h))
           return false;
+        l.closeIssued = Clock::now();
         l.closePending = PostMessageW(h, WM_CLOSE, 0, 0);
         return l.closePending;
       }
+      if (action == L"maximize") {
+        return IsWindowEnabled(h) &&
+               (GetWindowLongPtrW(h, GWL_STYLE) & WS_MAXIMIZEBOX) &&
+               PostMessageW(h, WM_SYSCOMMAND,
+                            IsZoomed(h) ? SC_RESTORE : SC_MAXIMIZE, 0);
+      }
       if (action == L"resize") {
-        int w = int(number(j, L"width")), height = int(number(j, L"height"));
-        if (w < 32 || height < 24 || w > 8192 || height > 8192)
+        auto w = number(j, L"width"), height = number(j, L"height");
+        if (w < 32 || height < 24 || w > 8192 || height > 8192 ||
+            w * height > 16777216 || !IsWindowEnabled(h) ||
+            !(GetWindowLongPtrW(h, GWL_STYLE) & WS_THICKFRAME))
           return false;
+        if (IsZoomed(h)) {
+          ShowWindowAsync(h, SW_RESTORE);
+          return false;
+        }
         RECT outer{};
-        GetWindowRect(h, &outer);
+        if (!GetWindowRect(h, &outer))
+          return false;
         return SetWindowPos(
             h, nullptr, 0, 0,
-            w + (outer.right - outer.left) - (s.rect.right - s.rect.left),
-            height + (outer.bottom - outer.top) - (s.rect.bottom - s.rect.top),
+            int(w) + (outer.right - outer.left) - (s.rect.right - s.rect.left),
+            int(height) + (outer.bottom - outer.top) -
+                (s.rect.bottom - s.rect.top),
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
       }
     }
+    if (action == L"down")
+      localGesture = nullptr;
     if (localGesture && localGesture == h &&
         (action == L"up" || action == L"move")) {
       if (action == L"up")
@@ -475,11 +539,18 @@ class Host {
       return true;
     }
     if (action == L"down" || action == L"up" || action == L"move" ||
-        action == L"wheel") {
+        action == L"wheel" || action == L"zoom") {
       double x = j.GetNamedNumber(L"x", -1), y = j.GetNamedNumber(L"y", -1);
       // A held drag can leave a window to detach a browser tab.
-      bool dragging =
-          left && h && inputSource == l.id && focus == h && focused();
+      bool dragging = !buttons.empty() && inputSource == l.id &&
+                      (!h || focus == h) && focused();
+      if (action == L"move" && !dragging && (!focused() || inputSource != l.id))
+        return true;
+      auto which = number(j, L"button");
+      if (j.GetNamedBoolean(L"right", false))
+        which = 1;
+      if (which > 4)
+        return false;
       if (!std::isfinite(x) || !std::isfinite(y) || x < -1 || x > 2 || y < -1 ||
           y > 2)
         return false;
@@ -500,17 +571,23 @@ class Host {
       HWND target = s.menu ? s.owner : (h ? h : hit);
       if (action == L"down" && (inputSource != l.id || focus != target))
         release("pointer-target");
-      if (h && action == L"down" && !j.GetNamedBoolean(L"right", false)) {
+      if (h && action == L"down" && !which) {
         DWORD_PTR hitCode = 0;
         if (!SendMessageTimeoutW(h, WM_NCHITTEST, 0,
                                  MAKELPARAM(point.x, point.y), SMTO_ABORTIFHUNG,
                                  80, &hitCode))
           return false;
-        if (hitCode == HTCAPTION || hitCode == HTMINBUTTON) {
+        if (hitCode == HTCAPTION || hitCode == HTMINBUTTON ||
+            hitCode == HTMAXBUTTON) {
           localGesture = h;
           auto local = message(L"local");
           num(local, L"id", l.id);
-          str(local, L"kind", hitCode == HTCAPTION ? L"move" : L"minimize");
+          str(local, L"kind",
+              hitCode == HTMINBUTTON
+                  ? L"minimize"
+                  : (hitCode == HTMAXBUTTON || number(j, L"count") == 2
+                         ? L"fit"
+                         : L"move"));
           send(local);
           return true;
         }
@@ -521,17 +598,34 @@ class Host {
         l.closePending = false;
       if (action == L"move")
         return true;
-      if (action == L"wheel") {
+      if (action == L"wheel" || action == L"zoom") {
         INPUT i{};
         i.type = INPUT_MOUSE;
-        i.mi.dwFlags = MOUSEEVENTF_WHEEL;
-        i.mi.mouseData =
-            DWORD(std::clamp(j.GetNamedNumber(L"delta", 0), -1200., 1200.));
-        return SendInput(1, &i, sizeof(i)) == 1;
+        i.mi.dwFlags = j.GetNamedBoolean(L"horizontal", false)
+                           ? MOUSEEVENTF_HWHEEL
+                           : MOUSEEVENTF_WHEEL;
+        double amount = j.GetNamedNumber(L"delta", 0);
+        if (!std::isfinite(amount))
+          return false;
+        i.mi.mouseData = DWORD(LONG(std::clamp(amount, -1200., 1200.)));
+        if (action == L"zoom" && !keys.contains(VK_CONTROL)) {
+          if (!buttons.empty() || GetForegroundWindow() != target ||
+              GetAncestor(WindowFromPoint(point), GA_ROOT) != hit)
+            return false;
+          INPUT ctrl{};
+          ctrl.type = INPUT_KEYBOARD;
+          ctrl.ki.wVk = VK_CONTROL;
+          INPUT batch[] = {ctrl, i, ctrl};
+          batch[2].ki.dwFlags = KEYEVENTF_KEYUP;
+          auto count = sendRemoteInput(3, batch);
+          if (count && count < 3)
+            keyEvent(VK_CONTROL, false);
+          return count == 3;
+        }
+        return sendRemoteInput(1, &i) == 1;
       }
-      bool secondary = j.GetNamedBoolean(L"right", false);
       bool down = action == L"down";
-      if (!down && (inputSource != l.id || !(secondary ? right : left)))
+      if (!down && (inputSource != l.id || !buttons.contains(unsigned(which))))
         return false;
       const HWND previous = GetForegroundWindow();
       if (down) {
@@ -539,11 +633,14 @@ class Host {
           return false;
         arm(l.id, target);
       }
-      if (!button(down, secondary)) {
+      if (!button(down, unsigned(which))) {
         release("button-failed");
         return false;
       }
-      (secondary ? right : left) = down;
+      if (down)
+        buttons.insert(unsigned(which));
+      else
+        buttons.erase(unsigned(which));
       if (down && !h && previous != target) {
         // SendInput returns after queueing, not after WM_MOUSEACTIVATE.
         // A key can already be in this very same batch of control packets.
@@ -593,17 +690,45 @@ class Host {
     bool ok = false;
     if (op > lastControl && e == epoch) {
       lastControl = op;
-      if (action == L"mode" || action == L"display") {
+      const bool mayControl =
+          gate.accepts(number(j, L"inputVersion")) && (rights & zeph::Input);
+      if (action == L"mode" || action == L"display" || action == L"preview") {
+        bool nextFusion = fusion, nextPreview = preview;
+        bool nextAll = j.GetNamedBoolean(L"allScreens", false);
+        std::wstring selected = j.GetNamedString(L"display", display).c_str();
+        const bool valid = std::any_of(live.begin(), live.end(), [&](auto &kv) {
+          return !kv.second.source.window &&
+                 kv.second.source.display == selected;
+        });
         if (action == L"mode")
-          fusion = j.GetNamedString(L"mode", L"") == L"fusion";
-        else {
-          display = j.GetNamedString(L"display", L"");
-          fusion = false;
+          nextFusion = j.GetNamedString(L"mode", L"") == L"fusion";
+        else if (action == L"display")
+          nextFusion = false;
+        nextPreview = nextFusion && action == L"preview" &&
+                      j.GetNamedBoolean(L"show", true);
+        if (valid && (!nextFusion || (rights & zeph::Fusion)) &&
+            ((nextFusion && !nextPreview) || (rights & zeph::Desktop)) &&
+            (action != L"preview" || fusion)) {
+          display = selected;
+          preview = nextPreview;
+          allScreens = nextAll && (!nextFusion || nextPreview);
+          if (action == L"preview") {
+            release("switch-view");
+            gate.invalidate();
+            lastVersion = gate.version();
+            auto changed = message(L"access");
+            stateFields(changed);
+            send(changed);
+          } else {
+            fusion = nextFusion;
+            reset();
+          }
+          refresh();
+          ok = true;
         }
-        reset();
-        refresh();
-        ok = true;
-      } else if (action == L"launch" && fusion) {
+      } else if (action == L"launch" && fusion && mayControl &&
+                 (rights & zeph::Launch)) {
+        gate.human(GetTickCount64());
         auto app = apps.find(std::wstring(j.GetNamedString(L"app", L"")));
         ok = app != apps.end() && !blocked(app->second, rules) &&
              launchApp(app->second);
@@ -615,13 +740,16 @@ class Host {
               launch.existing.insert(id);
           launches.push_back(std::move(launch));
         }
-      } else {
+      } else if (mayControl || action == L"blur") {
         auto id = number(j, L"id");
         auto it = live.find(id);
         if (it != live.end() && it->second.presented &&
             zp_accept(state.get(), e, id, number(j, L"geometry"),
-                      number(j, L"track"), op))
+                      number(j, L"track"), op)) {
+          if (action != L"blur")
+            gate.human(GetTickCount64());
           ok = operate(it->second, j, action);
+        }
         if (!ok && action == L"activate")
           release("activation-rejected");
         if (!ok && id == inputSource &&
@@ -704,6 +832,7 @@ public:
       if (approved && focus && !focused())
         release(destroyed.contains(focus) ? "target-destroyed"
                                           : "foreground-lost");
+      updateAccess();
       if (approved && (Clock::now() >= scan || !destroyed.empty()))
         refresh();
       for (auto &e : peer.poll()) {
@@ -738,9 +867,15 @@ public:
           return 0;
         }
         if (approval.decision() == IDYES) {
+          rights = approval.rights();
+          if (!(rights & (zeph::Desktop | zeph::Fusion)))
+            return 1;
+          fusion = !(rights & zeph::Desktop);
           approval.close();
           panel.show();
           approved = true;
+          lastVersion = gate.version();
+          std::cout << "grants=" << rights << "\n";
           std::cout << "consent=approved\n";
           apps = applications();
           reset();
@@ -749,7 +884,18 @@ public:
       }
       if (approved)
         for (auto &[id, l] : live)
-          if (l.capture) {
+          if (l.capture && Clock::now() >= l.nextFrame) {
+            auto now = Clock::now();
+            const bool foreground = !l.source.window ||
+                                    GetForegroundWindow() == l.source.window ||
+                                    inputSource == l.id;
+            const bool starting = now - l.started < 2s;
+            // Keep a short burst until a new receiver has its first keyframe.
+            // Unfocused windows cannot consume every WGC refresh indefinitely.
+            l.nextFrame =
+                now + (!l.presented
+                           ? 0ms
+                           : (starting ? 44ms : (foreground ? 24ms : 125ms)));
             auto r = l.source.rect;
             try {
               if (l.capture->frame(r.right - r.left, r.bottom - r.top,
@@ -759,10 +905,10 @@ public:
                                    })) {
                 l.presented = true;
                 l.lastFrame = Clock::now();
-                l.repeat = l.lastFrame + 500ms;
+                l.repeat = l.lastFrame + (starting ? 125ms : 500ms);
               } else if (l.presented && Clock::now() >= l.repeat) {
                 peer.repeat(l.track);
-                l.repeat = Clock::now() + 500ms;
+                l.repeat = Clock::now() + (starting ? 125ms : 500ms);
               } else if (!l.presented && Clock::now() - l.lastFrame > 3s) {
                 stopTrack(l);
                 l.retry = Clock::now() + 1s;
@@ -782,6 +928,8 @@ int wmain(int argc, wchar_t **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   init_apartment(apartment_type::multi_threaded);
   try {
+    if (argc == 2 && !wcscmp(argv[1], L"--uia-worker"))
+      return zeph::uia::worker();
     if (argc == 2 && !wcscmp(argv[1], L"--version")) {
       std::cout << "Zephpane " << ZP_BUILD << "\n";
       return 0;

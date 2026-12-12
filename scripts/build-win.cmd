@@ -1,5 +1,6 @@
 @echo off
 setlocal
+set "VSLANG=1033"
 if not defined ZP_TEST_ROOT set "ZP_TEST_ROOT=%USERPROFILE%\ZephpanePhase1"
 set "LK_CUSTOM_WEBRTC=%ZP_TEST_ROOT%\tools\offline\win-x64-release"
 set "RUSTFLAGS=-C target-feature=+crt-static"

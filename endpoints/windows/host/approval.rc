@@ -1,16 +1,32 @@
 #pragma code_page(65001)
 #include <windows.h>
 
-101 DIALOGEX 0, 0, 330, 131
+101 DIALOGEX 0, 0, 355, 305
 STYLE DS_CENTER | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_TOPMOST
 CAPTION "Zephpane — 连接请求"
 FONT 10, "Microsoft YaHei UI"
 BEGIN
-    LTEXT "允许这台 Mac 查看桌面并控制 Windows 应用吗？", -1, 14, 12, 302, 14
-    LTEXT "请核对 Mac 上的两组代码。两组都相同才能允许。", -1, 14, 31, 302, 14
-    CTEXT "", 102, 8, 49, 314, 20, SS_SUNKEN | SS_CENTERIMAGE
-    LTEXT "共享时可点主屏右上角结束共享，或在主机控制台按 Q。", -1, 14, 76, 302, 14
-    PUSHBUTTON "允许(&Y)", IDYES, 146, 98, 80, 23
-    DEFPUSHBUTTON "拒绝(&N)", IDNO, 236, 98, 80, 23
+    LTEXT "请核对 Mac 上的两组代码。两组都相同才能允许。", -1, 14, 11, 327, 14
+    CTEXT "", 102, 10, 29, 335, 21, SS_SUNKEN | SS_CENTERIMAGE
+    GROUPBOX "本次共享", -1, 10, 58, 335, 63
+    AUTOCHECKBOX "整屏桌面", 200, 22, 74, 85, 15
+    AUTOCHECKBOX "应用融合", 201, 118, 74, 90, 15
+    AUTOCHECKBOX "键盘和鼠标", 202, 219, 74, 97, 15
+    AUTOCHECKBOX "启动应用", 203, 22, 96, 85, 15
+    AUTOCHECKBOX "高清融合（允许移动窗口）", 216, 118, 96, 210, 15
+    GROUPBOX "额外权限 · 默认关闭", -1, 10, 127, 335, 99
+    AUTOCHECKBOX "Agent 查询", 204, 22, 142, 90, 15
+    AUTOCHECKBOX "窗口截图", 205, 118, 142, 90, 15
+    AUTOCHECKBOX "Agent 操作", 206, 219, 142, 99, 15
+    AUTOCHECKBOX "剪贴板文字", 209, 22, 162, 94, 15
+    AUTOCHECKBOX "图片", 210, 118, 162, 90, 15
+    AUTOCHECKBOX "共享系统声音", 215, 219, 162, 110, 15
+    AUTOCHECKBOX "发送文件", 212, 22, 182, 90, 15
+    AUTOCHECKBOX "接收文件", 213, 118, 182, 90, 15
+    AUTOCHECKBOX "指定端口转发", 214, 219, 182, 111, 15
+    LTEXT "Agent 的对象还受主机允许名单限制，权限不能相互替代。", -1, 22, 204, 315, 15
+    LTEXT "本机操作优先。点主屏右上角暂停或结束共享，控制台也可输入 Q。", -1, 12, 234, 334, 27
+    PUSHBUTTON "允许(&Y)", IDYES, 164, 269, 82, 24
+    DEFPUSHBUTTON "拒绝(&N)", IDNO, 256, 269, 82, 24
 END

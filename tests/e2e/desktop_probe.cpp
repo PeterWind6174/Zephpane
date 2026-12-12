@@ -47,6 +47,7 @@ static HWND create(int i, RECT area, HWND parent = nullptr) {
   position(i, "opened");
   return h;
 }
+static bool veto = false;
 static void command(int i, std::string s) {
   // Log only the fixed marker vocabulary, never arbitrary pasted text.
   static const std::string allowed =
@@ -60,6 +61,8 @@ static void command(int i, std::string s) {
             << " tick=" << GetTickCount64() << "\n";
   if (i == 0 && s == "F" && windows[1])
     SetForegroundWindow(windows[1]);
+  if (i == 0 && s == "K")
+    veto = true;
   if (i == 0 && s == "P" && !windows[2]) {
     EnableWindow(windows[0], FALSE);
     if (!create(2, primary, windows[0]))
@@ -83,6 +86,12 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
   if (msg == WM_TIMER) {
     RECT indicator{12, 50, 72, 110};
     InvalidateRect(h, &indicator, FALSE);
+    return 0;
+  }
+  if (msg == WM_CLOSE && i == 0 && veto) {
+    veto = false;
+    SetWindowTextW(h, (title + L" saved").c_str());
+    std::cout << "close-veto=A\n";
     return 0;
   }
   if (msg == WM_PAINT) {

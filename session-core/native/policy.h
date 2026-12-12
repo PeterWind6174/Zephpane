@@ -1,0 +1,124 @@
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <string_view>
+
+namespace zeph {
+// All grants originate on the sharing computer. The consent record, a
+// paired device and a delegated client can only narrow each other's scope.
+enum Right : uint32_t {
+  Desktop = 1u << 0,
+  Fusion = 1u << 1,
+  Input = 1u << 2,
+  Launch = 1u << 3,
+  Inspect = 1u << 4,
+  CaptureWindow = 1u << 5,
+  Automate = 1u << 6,
+  Background = 1u << 7,
+  AgentConnect = 1u << 8,
+  ClipText = 1u << 9,
+  ClipImage = 1u << 10,
+  ClipFile = 1u << 11,
+  FileSend = 1u << 12,
+  FileReceive = 1u << 13,
+  Forward = 1u << 14,
+  Audio = 1u << 15,
+  Layout = 1u << 16
+};
+constexpr std::array<std::string_view, 17> rightNames{"desktop",
+                                                      "fusion",
+                                                      "input",
+                                                      "launch",
+                                                      "agent.query",
+                                                      "agent.capture",
+                                                      "agent.input",
+                                                      "agent.background",
+                                                      "agent.connect",
+                                                      "clipboard.text",
+                                                      "clipboard.image",
+                                                      "clipboard.file",
+                                                      "file.send",
+                                                      "file.receive",
+                                                      "tcp",
+                                                      "audio",
+                                                      "layout"};
+constexpr uint32_t knownRights = (1u << rightNames.size()) - 1;
+constexpr uint32_t standard = Desktop | Fusion | Input | Launch;
+constexpr uint32_t agentRights =
+    Inspect | CaptureWindow | Automate | Background | AgentConnect;
+constexpr uint32_t sanitize(uint32_t bits) {
+  bits &= knownRights;
+  if (!(bits & Fusion))
+    bits &= ~(Launch | Layout);
+  if (!(bits & Input))
+    bits &= ~(Launch | Automate | Layout);
+  if (!(bits & Inspect))
+    bits &= ~agentRights;
+  if (!(bits & FileReceive) || !(bits & FileSend))
+    bits &= ~ClipFile;
+  return bits;
+}
+constexpr bool granted(uint32_t have, uint32_t need) {
+  return need && (sanitize(have) & need) == need;
+}
+
+// Clock is monotonic milliseconds supplied by the endpoint. Change the
+// input generation on both sides of a pause so no queued action can replay.
+class ControlGate {
+  uint64_t until = 0, lastHuman = 0;
+  uint64_t motionStart = 0;
+  unsigned motion = 0, delay = 3000;
+  bool manual = false, frozen = false;
+  uint32_t generation = 1;
+  bool advance(bool blocked) {
+    if (frozen == blocked)
+      return false;
+    frozen = blocked;
+    if (!++generation)
+      ++generation;
+    return true;
+  }
+
+public:
+  explicit ControlGate(unsigned ms = 3000)
+      : delay(std::clamp(ms, 500u, 30000u)) {}
+  bool activity(uint64_t now, bool definite, unsigned distance = 0) {
+    if (!definite) {
+      if (now - motionStart > 160) {
+        motion = 0;
+        motionStart = now;
+      }
+      motion += std::min(distance, 64u);
+      if (motion < 8)
+        return false;
+    }
+    motion = 0;
+    until = now + delay;
+    return advance(true);
+  }
+  bool pause(bool value, uint64_t now) {
+    if (frozen && value && !manual)
+      invalidate();
+    manual = value;
+    if (!manual)
+      until = now;
+    return advance(value);
+  }
+  bool tick(uint64_t now) { return advance(manual || now < until); }
+  bool accepts(uint64_t version) const {
+    return !frozen && generation == version;
+  }
+  bool paused() const { return frozen; }
+  bool explicitPause() const { return manual; }
+  uint32_t version() const { return generation; }
+  void invalidate() {
+    if (!++generation)
+      ++generation;
+  }
+  void human(uint64_t now) { lastHuman = now; }
+  bool agentMayWrite(uint64_t now) const {
+    return !frozen && (!lastHuman || now - lastHuman >= delay);
+  }
+};
+} // namespace zeph

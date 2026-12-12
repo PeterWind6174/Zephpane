@@ -1,0 +1,42 @@
+#include "../../endpoints/macos/viewer/Viewport.h"
+#include <cmath>
+#include <iostream>
+int main() {
+  using namespace zeph;
+  if (!sameAspect(1921, 1079, 960, 540) || sameAspect(1920, 1080, 640, 480) ||
+      sameAspect(64, 50, 0, 0))
+    return 7;
+  for (double w : {1., 64., 321., 1920., 3024., 5120.})
+    for (double h : {1., 128., 719., 1890., 2880.})
+      for (double dpi : {96., 120., 144., 192.})
+        for (double backing : {1., 2.}) {
+          double s = viewScale(w, h, dpi, backing, 1390, 888, false, 1.);
+          if (!(s > 0 && s * w <= 1390.00001 && s * h <= 888.00001 &&
+                s * dpi <= 96.00001))
+            return 1;
+          double raw = viewScale(w, h, dpi, backing, 10000, 10000, true, 1.);
+          if (std::abs(raw * backing - 1.) > 1e-6)
+            return 2;
+          auto frame = contain(w, h, 1200, 736);
+          if (!frame.inside(600, 368) ||
+              std::abs(frame.width * h - frame.height * w) > 1e-5)
+            return 3;
+          for (double zoom : {1., 1.25, 4.}) {
+            auto m = contain(w, h, 1200, 736, zoom, 13000, -13000);
+            if (m.width > 1200 && (m.x > 0 || m.width + m.x < 1199.9999))
+              return 4;
+            for (double p : {.01, .4, .75, .999}) {
+              double x = m.x + p * m.width, y = m.y + p * m.height;
+              if (!m.inside(x, y) ||
+                  std::abs((x - m.x) / m.width - p) > .0000001)
+                return 5;
+            }
+          }
+        }
+  auto wide = contain(200, 100, 700, 700);
+  if (wide.inside(350, 0) || wide.inside(350, 650) ||
+      contain(0, 0, 1, 1).inside(0, 0))
+    return 6;
+  std::cout
+      << "DPI, fit, Retina, aspect, bars, zoom and inverse coordinates OK\n";
+}

@@ -1,9 +1,11 @@
 #pragma once
+#include "FrameMemory.h"
 #include "peer.h"
 #include <QJsonObject>
 #include <QObject>
 #include <QProcess>
 #include <QSet>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QVariantList>
@@ -16,6 +18,13 @@ class Viewer : public QObject {
   Q_PROPERTY(QString route READ route NOTIFY changed)
   Q_PROPERTY(bool connected READ connected NOTIFY changed)
   Q_PROPERTY(bool fusion READ fusion NOTIFY changed)
+  Q_PROPERTY(bool preview READ preview NOTIFY changed)
+  Q_PROPERTY(bool paused READ paused NOTIFY changed)
+  Q_PROPERTY(int grants READ grants NOTIFY changed)
+  Q_PROPERTY(bool allScreens READ allScreens NOTIFY changed)
+  Q_PROPERTY(QString selectedScreen READ selectedScreen NOTIFY changed)
+  Q_PROPERTY(QVariantMap preferences READ preferences NOTIFY changed)
+  Q_PROPERTY(QVariantList monitors READ monitors NOTIFY changed)
   Q_PROPERTY(QVariantList screens READ screens NOTIFY changed)
   Q_PROPERTY(QVariantList entries READ entries NOTIFY changed)
 public:
@@ -26,12 +35,23 @@ public:
   QString route() const { return path; }
   bool connected() const { return epoch != 0; }
   bool fusion() const { return isFusion; }
+  bool preview() const { return isPreview; }
+  bool paused() const { return suspended; }
+  int grants() const { return int(rights); }
+  bool allScreens() const { return multi; }
+  QString selectedScreen() const { return displayedScreen; }
+  QVariantMap preferences() const { return prefs; }
+  QVariantList monitors() const;
   QVariantList screens() const;
   QVariantList entries() const;
   Q_INVOKABLE void connectHost(QString address);
   Q_INVOKABLE void disconnectHost();
   Q_INVOKABLE void switchMode();
   Q_INVOKABLE void selectDisplay(QString display);
+  Q_INVOKABLE void showDesktop(QString display, bool temporary, bool all);
+  Q_INVOKABLE void hidePreview();
+  Q_INVOKABLE void setPreference(QString key, QVariant value);
+  Q_INVOKABLE void localAction(QString kind, int id);
   Q_INVOKABLE void selectEntry(QVariantMap entry);
 signals:
   void changed();
@@ -41,9 +61,12 @@ private:
   struct Agent {
     QProcess process;
     QString app;
-    QMap<int, QByteArray> frames;
+    zeph::FrameMemory shared;
+    QMap<int, zeph::Frame> frames;
     QSet<qint64> displayed;
     int previous = 0, shownTrack = 0, windowCount = 0;
+    qint64 outstanding = 0;
+    QSet<qint64> decoded;
     bool busy = false;
   };
   QTimer timer;
@@ -51,6 +74,15 @@ private:
   std::unique_ptr<zeph::Peer> peer;
   QString note = QStringLiteral("等待连接"), path, device, endpoint;
   bool isFusion = false;
+  bool isPreview = false, suspended = false, multi = false;
+  uint32_t rights{}, inputVersion{};
+  QString displayedScreen;
+  QMap<QString, QJsonObject> displayInfo;
+  QSet<QString> parked;
+  QVariantMap prefs;
+  QSettings settings{QStringLiteral("org.zephpane"), QStringLiteral("viewer")};
+  void applyAccess(const QJsonObject &j);
+  void configure(Agent &a);
   unsigned long long epoch = 0, sequence = 0, revision = 0;
   QMap<int, QJsonObject> sources;
   QMap<QString, QJsonObject> apps;

@@ -53,6 +53,11 @@ def check(mac, host, probe, case):
         require(activated.get(op) == window, f"wrong proxy op {op}")
     result["host_activations"] = len(activated)
     result["mac_key_observed"] = sum(key == "1" for _, _, key in local)
+    if case == "readonly":
+        require("grants=1\n" in host and all(op[3] == "0" for op in handled),
+                "a view-only action escaped the gate")
+        require("marker=" not in probe and "down=" not in probe, "unexpected input")
+        return result
     if case == "edge":
         verified = re.findall(r'verified-edge (\d+) "ZP-([a-f0-9]+)-([AB]-\d+)"', mac)
         require([v[2] for v in verified] == ["A-0", "B-1", "A-02", "B-13", "A-024", "B-135"],
@@ -67,6 +72,24 @@ def check(mac, host, probe, case):
     require(all(f == "1" and s == "0" and m != "BAD" for _, m, f, s in markers),
             "inactive recipient, stale operation, or stuck Shift")
     require("destroyed=A" in probe, "probe did not exit")
+    if case in ("priority", "views"):
+        require(re.findall(r"shift-state=(\d)", probe) == list("010"), "wrong Shift sequence")
+        require(sum(e[2:4] == ("text", "0") for e in handled) == 3, "missing rejections")
+        values = [a + ":" + b for a, b, _, _ in markers]
+        if case == "priority":
+            require(values == ["A:A0", "A:RET"], "wrong input around pause")
+            require(re.search(r"paused=1 manual=1.*paused=0 manual=0", host, re.S),
+                    "manual pause and resume not observed")
+        else:
+            require(values == ["A:A2", "A:A3", "A:K"], "wrong recipient")
+            require("preview-two-screens-same-session" in mac and
+                    "true-resize-position-preserved" in mac, "view coverage missing")
+            require("close-veto=A" in probe and "close-veto-then-retry" in mac, "veto not tested")
+            for what in ("resize", "close"):
+                outcomes = [x[3] for x in handled if x[2] == what]
+                require(outcomes == list("1110" if what == "resize" else "101"),
+                        f"wrong {what} sequence")
+        return result
     if case in ("button", "q", "drop"):
         require(markers[0][:2] == ("A", "A2"), "wrong recipient")
         if case == "drop":
@@ -109,7 +132,7 @@ def check(mac, host, probe, case):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("case", choices="all edge button q drop expired denied abandoned".split())
+    p.add_argument("case", choices="all views priority readonly edge button q drop expired denied abandoned".split())
     p.add_argument("mac", type=Path)
     p.add_argument("host", type=Path)
     p.add_argument("probe", nargs="?", type=Path)

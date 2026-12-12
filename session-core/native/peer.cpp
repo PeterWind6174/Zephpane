@@ -4,6 +4,7 @@
 #include "api/create_modular_peer_connection_factory.h"
 #include "api/enable_media.h"
 #include "api/make_ref_counted.h"
+#include "api/transport/bitrate_settings.h"
 #include "api/video/i420_buffer.h"
 #include "api/video_codecs/video_decoder_factory_template.h"
 #include "api/video_codecs/video_decoder_factory_template_libvpx_vp8_adapter.h"
@@ -114,6 +115,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   std::map<std::string, std::unique_ptr<Sink>> sinks; // signaling thread
   bool host, initial = true, waiting = false, dirty = false,
              localPending = false;
+  bool localPair = false;
   std::vector<uint8_t> signalBuffer = std::vector<uint8_t>(256 * 1024);
   explicit Impl(bool isHost, const std::string &address) : host(isHost) {
     static const bool ssl = w::InitializeSSL();
@@ -210,6 +212,11 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   void OnIceSelectedCandidatePairChanged(
       const w::CandidatePairChangeEvent &e) override {
     auto &pair = e.selected_candidate_pair;
+    const bool local = std::string_view(pair.local.type_name()) == "host" &&
+                       std::string_view(pair.remote.type_name()) == "host" &&
+                       pair.local.address().IsPrivateIP() &&
+                       pair.remote.address().IsPrivateIP();
+    q->put('B', local ? "lan" : "network");
     q->put('P', std::string(pair.local.type_name()) + "/" +
                     pair.local.protocol() + " " +
                     pair.local.address().ToString() + " -> " +
@@ -295,6 +302,18 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         events.push_back({Event::Fault, s});
       if (type == 'P')
         events.push_back({Event::Route, s});
+      if (type == 'B' && host) {
+        localPair = s == "lan";
+        // The default camera ramp-up starves the last of several simultaneous
+        // display senders. Apply the LAN start rate only to two host candidates
+        // on private addresses. The congestion controller still adapts it.
+        w::BitrateSettings settings;
+        settings.start_bitrate_bps = localPair ? 18000000 : 2000000;
+        settings.min_bitrate_bps = localPair ? 1200000 : 64000;
+        settings.max_bitrate_bps = localPair ? 64000000 : 12000000;
+        if (!pc->SetBitrate(settings).ok())
+          std::cerr << "WebRTC using default send rate\n";
+      }
       if (type == 'C')
         events.push_back({Event::Control, s});
       if (type == 'S' && !initial)
@@ -376,6 +395,11 @@ bool Peer::publish(uint64_t id) {
   w::RtpTransceiverInit init;
   init.direction = w::RtpTransceiverDirection::kSendOnly;
   init.stream_ids = {"zephpane"};
+  w::RtpEncodingParameters encoding;
+  encoding.min_bitrate_bps = p->localPair ? 220000 : 50000;
+  encoding.max_bitrate_bps = p->localPair ? 16000000 : 7500000;
+  encoding.max_framerate = 60;
+  init.send_encodings.push_back(encoding);
   auto t = p->pc->AddTransceiver(track, init);
   if (!t.ok())
     return false;

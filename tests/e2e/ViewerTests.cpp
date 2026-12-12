@@ -1,6 +1,7 @@
 #include "../../endpoints/macos/viewer/Viewer.h"
 #include <QFile>
 #include <QGuiApplication>
+#include <QJsonDocument>
 #include <QTcpServer>
 #include <QtTest>
 class ViewerTests : public QObject {
@@ -118,6 +119,10 @@ private slots:
     QCOMPARE(v.sources.size(), 3);
     auto *a = v.agents.at("A").get();
     auto *b = v.agents.at("B").get();
+    QVERIFY(a->shared.data() && b->shared.data() &&
+            a->shared.data() != b->shared.data());
+    v.frame({71, 100, 80, std::vector<uint8_t>(31999)});
+    QVERIFY(!a->busy);
     QVERIFY(a->process.processId() > 0 && b->process.processId() > 0);
     QVERIFY(a->process.processId() != b->process.processId());
     QVERIFY(a->process.program() != b->process.program());
@@ -193,7 +198,8 @@ void ViewerTests::livePreparation() {
   const auto which = qEnvironmentVariable("ZP_TEST_CASE", "all");
   QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
   QVERIFY(QStringList({"all", "desktop", "focus", "recover", "edge", "stop",
-                       "expired", "abandon", "rejected", "drop"})
+                       "expired", "abandon", "rejected", "drop", "views",
+                       "priority", "readonly"})
               .contains(which));
   const auto title = "Zephpane QA " + token;
   Viewer v;
@@ -320,6 +326,45 @@ void ViewerTests::livePreparation() {
     return accepted(down) && accepted(up) && received;
   };
   QTRY_VERIFY_WITH_TIMEOUT(desktop(), 20000);
+  QTRY_VERIFY_WITH_TIMEOUT(!v.suspended, 5500);
+  if (which == "readonly") {
+    QCOMPARE(v.grants(), 1);
+    auto a = v.sources.first();
+    QVERIFY(!v.fusion());
+    QVERIFY(accepted(post(a, "activate"), false));
+    QVERIFY(accepted(post(a, "down", {{"x", .5}, {"y", .5}}), false));
+    QVERIFY(accepted(v.send({{"action", "mode"}, {"mode", "fusion"}}), false));
+    QVERIFY(mark(a, "BAD", false));
+    QVERIFY(desktop());
+    v.disconnectHost();
+    return;
+  }
+  if (which == "priority") {
+    auto a = v.sources.first();
+    QVERIFY(click(a, true, "A0", 0));
+    QVERIFY(shift(a));
+    auto oldGeneration = v.inputVersion;
+    qInfo() << "WAITING FOR LOCAL PAUSE";
+    QTRY_VERIFY_WITH_TIMEOUT(v.suspended, 50000);
+    QVERIFY(oldGeneration != v.inputVersion);
+    QVERIFY(mark(a, "BAD", false));
+    qInfo() << "WAITING FOR LOCAL RESUME";
+    QTRY_VERIFY_WITH_TIMEOUT(!v.suspended, 60000);
+    QJsonObject delayed{{"action", "text"},
+                        {"text", "BAD;"},
+                        {"op", qint64(++v.sequence)},
+                        {"epoch", qint64(v.epoch)},
+                        {"inputVersion", qint64(oldGeneration)}};
+    for (auto k : {"id", "track", "geometry"})
+      delayed[k] = a[k];
+    QVERIFY(v.peer->send(
+        QJsonDocument(delayed).toJson(QJsonDocument::Compact).toStdString()));
+    QVERIFY(accepted(v.sequence, false));
+    QVERIFY(mark(a, "BAD", false));
+    QVERIFY(click(a, true, "RET", 0));
+    v.disconnectHost();
+    return;
+  }
   if (which == "desktop" || which == "all") {
     auto a = v.sources.first();
     QVERIFY(click(a, true, "A0", 0));
@@ -364,6 +409,76 @@ void ViewerTests::livePreparation() {
   if (which != "desktop") {
     v.switchMode();
     QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && !v.agents.contains(""), 15000);
+  }
+  if (which == "views") {
+    QTRY_VERIFY_WITH_TIMEOUT(ready(find(title, mainDisplay)), 20000);
+    const int a = find(title, mainDisplay);
+    auto original = v.sources.value(a);
+    QVERIFY(choose(a, a));
+    QVERIFY(mark(original, "A2"));
+    QVERIFY(shift(original));
+    const auto oldEpoch = v.epoch;
+    const auto oldVersion = v.inputVersion;
+    v.showDesktop(mainDisplay, true, true);
+    auto both = [&] {
+      int count = 0;
+      for (const auto &row : std::as_const(v.sources))
+        if (row["app"].toString().isEmpty() && ready(row["id"].toInt()))
+          ++count;
+      return count == 2;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(v.preview() && v.allScreens() && both(), 24000);
+    QVERIFY(v.fusion() && ready(a));
+    QCOMPARE(v.epoch, oldEpoch);
+    QVERIFY(v.inputVersion != oldVersion);
+    QVERIFY(mark(original, "BAD", false));
+    qInfo() << "preview-two-screens-same-session";
+    v.hidePreview();
+    QTRY_VERIFY_WITH_TIMEOUT(!v.preview() && !v.agents.contains(""), 10000);
+    QCOMPARE(v.epoch, oldEpoch);
+    QCOMPARE(original, v.sources.value(a));
+    const int w = original["width"].toInt(), h = original["height"].toInt();
+    auto resized = [&](int dw, int dh) {
+      auto before = v.sources.value(a);
+      if (!accepted(
+              post(before, "resize", {{"width", w + dw}, {"height", h + dh}})))
+        return false;
+      return QTest::qWaitFor(
+          [&] {
+            const auto now = v.sources.value(a);
+            return ready(a) && now["geometry"] != before["geometry"] &&
+                   now["width"].toInt() == w + dw &&
+                   now["height"].toInt() == h + dh &&
+                   now["x"] == original["x"] && now["y"] == original["y"];
+          },
+          17000);
+    };
+    QVERIFY(resized(140, 50));
+    QVERIFY(mark(original, "BAD", false));
+    QVERIFY(resized(-40, 64));
+    QVERIFY(resized(0, 0));
+    qInfo() << "true-resize-position-preserved";
+    QVERIFY(choose(a, a));
+    auto final = v.sources.value(a);
+    QVERIFY(accepted(post(final, "resize", {{"width", 16000}, {"height", 12}}),
+                     false));
+    QVERIFY(mark(final, "A3"));
+    QVERIFY(mark(final, "K"));
+    QTest::qWait(180);
+    QVERIFY(accepted(post(final, "close")));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        v.sources.value(a)["title"].toString().endsWith("saved"), 5000);
+    QVERIFY(accepted(post(final, "close"), false));
+    QTest::qWait(1650);
+    QVERIFY(accepted(post(final, "close")));
+    QTRY_VERIFY_WITH_TIMEOUT(!v.sources.contains(a), 6000);
+    QVERIFY(mark(final, "BAD", false));
+    qInfo() << "close-veto-then-retry";
+    v.showDesktop(mainDisplay, false, true);
+    QTRY_VERIFY_WITH_TIMEOUT(!v.fusion() && v.allScreens() && both(), 24000);
+    QVERIFY(v.epoch != oldEpoch);
+    v.selectDisplay(mainDisplay);
+    QTRY_VERIFY_WITH_TIMEOUT(desktop(), 15000);
   }
   if (which == "focus" || which == "all" || which == "recover" ||
       which == "drop" || which == "stop") {

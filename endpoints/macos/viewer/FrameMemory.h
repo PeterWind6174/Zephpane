@@ -1,0 +1,68 @@
+#pragma once
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace zeph {
+// Each proxy inherits only its own anonymous mapping. A single writer posts
+// a frame header through the pipe, then waits for the copy acknowledgement.
+// The recipient must own the displayed pixels before it sends frameRead.
+class FrameMemory {
+  int descriptor = -1;
+  void *memory = MAP_FAILED;
+
+public:
+  static constexpr size_t capacity = 16777216u * 4;
+  FrameMemory() = default;
+  FrameMemory(const FrameMemory &) = delete;
+  FrameMemory &operator=(const FrameMemory &) = delete;
+  ~FrameMemory() {
+    if (memory != MAP_FAILED)
+      munmap(memory, capacity);
+    closeDescriptor();
+  }
+  void closeDescriptor() {
+    if (descriptor >= 0)
+      close(descriptor);
+    descriptor = -1;
+  }
+  bool create() {
+    if (descriptor >= 0 || data())
+      return false;
+    char key[30]{};
+    std::snprintf(key, sizeof(key), "/zpf-%08x%08x%08x", arc4random(),
+                  arc4random(), arc4random());
+    descriptor = shm_open(key, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (descriptor < 0)
+      return false;
+    if (shm_unlink(key) || fcntl(descriptor, F_SETFD, FD_CLOEXEC) < 0 ||
+        ftruncate(descriptor, capacity)) {
+      closeDescriptor();
+      return false;
+    }
+    memory = mmap(nullptr, capacity, PROT_READ | PROT_WRITE, MAP_SHARED,
+                  descriptor, 0);
+    if (!data())
+      closeDescriptor();
+    return data() != nullptr;
+  }
+  bool receive(int fd) {
+    if (fd < 3 || data())
+      return false;
+    struct stat st{};
+    if (fstat(fd, &st) != 0 || st.st_size != capacity || st.st_uid != geteuid())
+      return false;
+    memory = mmap(nullptr, capacity, PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    return data() != nullptr;
+  }
+  int fd() const { return descriptor; }
+  uint8_t *data() const {
+    return memory == MAP_FAILED ? nullptr : static_cast<uint8_t *>(memory);
+  }
+};
+} // namespace zeph

@@ -1,6 +1,31 @@
 #pragma once
+#include "policy.h"
+#include <bcrypt.h>
 #include <stdexcept>
 #include <windows.h>
+
+// Per-process origin tag. It distinguishes our own SendInput echo from
+// local activity. A hardware device always takes priority, including on
+// collisions. This tag never confers a remote permission.
+inline ULONG remoteInputTag() {
+  static const ULONG value = [] {
+    ULONG tag{};
+    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&tag), sizeof(tag),
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+      throw std::runtime_error("input origin unavailable");
+    return tag | 1ul;
+  }();
+  return value;
+}
+inline UINT sendRemoteInput(UINT count, INPUT *items) {
+  for (UINT n = 0; n < count; ++n) {
+    if (items[n].type == INPUT_MOUSE)
+      items[n].mi.dwExtraInfo = remoteInputTag();
+    else
+      items[n].ki.dwExtraInfo = remoteInputTag();
+  }
+  return SendInput(count, items, sizeof(INPUT));
+}
 
 // Modeless so transport faults, expiry and Q are handled even while the
 // other computer is waiting. No callback from a former session can approve.
@@ -8,9 +33,30 @@ class LocalApproval {
   HWND dialog{};
   int result{};
   ULONGLONG deadline{};
+  static constexpr uint32_t supported = zeph::standard;
+  static void refresh(HWND h) {
+    unsigned selected = 0;
+    for (unsigned i = 0; i < zeph::rightNames.size(); ++i)
+      if (IsDlgButtonChecked(h, 200 + i) == BST_CHECKED)
+        selected |= 1u << i;
+    for (unsigned i = 0; i < zeph::rightNames.size(); ++i) {
+      const auto bit = 1u << i;
+      const bool available = zeph::granted((selected | bit) & supported, bit);
+      if (auto item = GetDlgItem(h, 200 + i)) {
+        EnableWindow(item, available);
+        if (!available)
+          CheckDlgButton(h, 200 + i, BST_UNCHECKED);
+      }
+    }
+    EnableWindow(GetDlgItem(h, IDYES),
+                 selected & (zeph::Desktop | zeph::Fusion));
+  }
   static INT_PTR CALLBACK dispatch(HWND h, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_INITDIALOG) {
       SetWindowLongPtrW(h, DWLP_USER, l);
+      for (int i = 0; i < 4; ++i)
+        CheckDlgButton(h, 200 + i, BST_CHECKED);
+      refresh(h);
       SetFocus(GetDlgItem(h, IDNO));
       return FALSE;
     }
@@ -18,6 +64,10 @@ class LocalApproval {
         reinterpret_cast<LocalApproval *>(GetWindowLongPtrW(h, DWLP_USER));
     if (!self || self->result)
       return FALSE;
+    if (msg == WM_COMMAND && LOWORD(w) >= 200 && LOWORD(w) < 217) {
+      refresh(h);
+      return TRUE;
+    }
     if (msg == WM_CLOSE ||
         (msg == WM_COMMAND && (LOWORD(w) == IDNO || LOWORD(w) == IDCANCEL))) {
       self->result = IDNO;
@@ -50,6 +100,13 @@ public:
   bool pending() const { return dialog != nullptr; }
   bool expired() const { return GetTickCount64() >= deadline; }
   int decision() const { return result; }
+  uint32_t rights() const {
+    uint32_t value = 0;
+    for (unsigned i = 0; i < zeph::rightNames.size(); ++i)
+      if (IsDlgButtonChecked(dialog, 200 + i) == BST_CHECKED)
+        value |= 1u << i;
+    return zeph::sanitize(value & supported);
+  }
   void close() {
     if (dialog)
       DestroyWindow(dialog);
@@ -60,13 +117,66 @@ public:
 
 // Kept on the host's message loop. Do not activate over the shared app.
 class SharingPanel {
-  HWND panel{};
+  HWND panel{}, pauseButton{};
+  zeph::ControlGate &gate;
+  bool receiveActivity = false;
   bool stopped = false;
+  const char *lastOrigin = "none";
+  void activity(HRAWINPUT input) {
+    if (!receiveActivity)
+      return;
+    RAWINPUTHEADER header{};
+    UINT size = sizeof(header);
+    if (GetRawInputData(input, RID_HEADER, &header, &size, sizeof(header)) !=
+        sizeof(header))
+      return;
+    // Only examine the origin tag for synthetic keyboards. Do not inspect
+    // key codes, characters, or messages. A missing tag is local by default.
+    if (header.dwType == RIM_TYPEKEYBOARD) {
+      if (!header.hDevice) {
+        RAWINPUT raw{};
+        size = sizeof(raw);
+        bool own = GetRawInputData(input, RID_INPUT, &raw, &size,
+                                   sizeof(header)) != UINT(-1) &&
+                   raw.data.keyboard.ExtraInformation == remoteInputTag();
+        SecureZeroMemory(&raw, sizeof(raw));
+        if (own)
+          return;
+      }
+      if (gate.activity(GetTickCount64(), true))
+        lastOrigin = header.hDevice ? "keyboard" : "unknown-keyboard";
+    } else if (header.dwType == RIM_TYPEMOUSE) {
+      RAWINPUT data{};
+      size = sizeof(data);
+      if (GetRawInputData(input, RID_INPUT, &data, &size, sizeof(header)) ==
+          UINT(-1))
+        return;
+      const auto &mouse = data.data.mouse;
+      if (!header.hDevice && mouse.ulExtraInformation == remoteInputTag())
+        return;
+      const bool explicitInput = mouse.usButtonFlags != 0;
+      const unsigned amount =
+          (mouse.usFlags & MOUSE_MOVE_ABSOLUTE)
+              ? 8u
+              : unsigned(
+                    std::min<int64_t>(64, std::abs(int64_t(mouse.lLastX)) +
+                                              std::abs(int64_t(mouse.lLastY))));
+      if (gate.activity(GetTickCount64(), explicitInput, amount))
+        lastOrigin = header.hDevice ? "pointer" : "unknown-pointer";
+    }
+  }
   static LRESULT CALLBACK dispatch(HWND h, UINT msg, WPARAM w, LPARAM l) {
     auto self =
         reinterpret_cast<SharingPanel *>(GetWindowLongPtrW(h, GWLP_USERDATA));
     if (msg == WM_MOUSEACTIVATE)
       return MA_NOACTIVATE;
+    if (self && msg == WM_INPUT)
+      self->activity(reinterpret_cast<HRAWINPUT>(l));
+    if (self && msg == WM_COMMAND && LOWORD(w) == 2 &&
+        HIWORD(w) == BN_CLICKED) {
+      self->gate.pause(!self->gate.explicitPause(), GetTickCount64());
+      return 0;
+    }
     if (self && (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == 1 &&
                                      HIWORD(w) == BN_CLICKED))) {
       self->stopped = true;
@@ -76,7 +186,16 @@ class SharingPanel {
   }
 
 public:
+  explicit SharingPanel(zeph::ControlGate &g) : gate(g) {}
+  const char *activitySource() const { return lastOrigin; }
+  void update() {
+    SetWindowTextW(pauseButton, gate.explicitPause()
+                                    ? L"已暂停 · 交还操作"
+                                    : (gate.paused() ? L"本机优先 · 保持暂停"
+                                                     : L"暂停远程操作"));
+  }
   void show() {
+    remoteInputTag();
     WNDCLASSW cls{};
     cls.lpfnWndProc = dispatch;
     cls.hInstance = GetModuleHandleW(nullptr);
@@ -86,8 +205,8 @@ public:
     RECT area{};
     if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0))
       throw std::runtime_error("no work area for stop control");
-    int width = MulDiv(228, GetDpiForSystem(), 96);
-    int height = MulDiv(42, GetDpiForSystem(), 96);
+    int width = MulDiv(316, GetDpiForSystem(), 96);
+    int height = MulDiv(38, GetDpiForSystem(), 96);
     panel = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                             cls.lpszClassName, L"Zephpane", WS_POPUP,
                             area.right - width - 12, area.top + 12, width,
@@ -95,19 +214,36 @@ public:
     if (!panel)
       throw std::runtime_error("cannot create stop control");
     SetWindowLongPtrW(panel, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    pauseButton = CreateWindowExW(
+        0, L"BUTTON", L"暂停远程操作", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0,
+        0, width / 2, height, panel, reinterpret_cast<HMENU>(2), cls.hInstance,
+        nullptr);
     HWND button = CreateWindowExW(
-        0, L"BUTTON", L"Zephpane  正在共享 · 结束共享",
-        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, width, height, panel,
-        reinterpret_cast<HMENU>(1), cls.hInstance, nullptr);
-    if (!button)
+        0, L"BUTTON", L"Zephpane · 结束共享",
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, width / 2, 0, width - width / 2,
+        height, panel, reinterpret_cast<HMENU>(1), cls.hInstance, nullptr);
+    if (!button || !pauseButton)
       throw std::runtime_error("cannot create stop button");
     SendMessageW(button, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)),
                  FALSE);
+    SendMessageW(pauseButton, WM_SETFONT,
+                 WPARAM(GetStockObject(DEFAULT_GUI_FONT)), FALSE);
+    RAWINPUTDEVICE devices[] = {{1, 2, RIDEV_INPUTSINK, panel},
+                                {1, 6, RIDEV_INPUTSINK, panel}};
+    receiveActivity =
+        RegisterRawInputDevices(devices, 2, sizeof(RAWINPUTDEVICE));
+    if (!receiveActivity)
+      throw std::runtime_error("local input priority unavailable");
     ShowWindow(panel, SW_SHOWNOACTIVATE);
   }
   bool requested() const { return stopped || (panel && !IsWindow(panel)); }
   bool owns(HWND h) const { return panel && h == panel; }
   ~SharingPanel() {
+    if (receiveActivity) {
+      RAWINPUTDEVICE devices[] = {{1, 2, RIDEV_REMOVE, nullptr},
+                                  {1, 6, RIDEV_REMOVE, nullptr}};
+      RegisterRawInputDevices(devices, 2, sizeof(RAWINPUTDEVICE));
+    }
     if (panel)
       DestroyWindow(panel);
   }
