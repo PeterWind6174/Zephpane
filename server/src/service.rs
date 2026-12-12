@@ -1,0 +1,183 @@
+use crate::{
+    auth::{Account, AdminCommand, Credentials},
+    crypto::{Proof, hash, random},
+    device::{Device, Grant},
+    error::*,
+    relay::{Node, Report},
+    session::{Assistance, Session},
+    storage::{Store, audit, now},
+};
+use serde_json::{Value, json};
+use std::{collections::HashMap, time::Instant};
+
+pub const POLL_INTERVAL: i64 = 5;
+pub const HEARTBEAT_TTL: i64 = 25;
+pub const GRANT_TTL: i64 = 300;
+pub const LOGIN_TTL: i64 = 900;
+pub const RENEWAL_LIMIT: i64 = 86400;
+
+/// A single short critical section serializes the trust/occupancy checks with their mutations.
+/// All SQLite and KDF work runs on Tokio's blocking pool, never on a reactor thread.
+pub struct Service {
+    pub store: Store,
+    pub boot: String,
+    pub origin: String,
+    pub oidc: bool,
+    pub accounts: HashMap<String, Account>,
+    pub grants: HashMap<String, Grant>,
+    pub nonces: HashMap<(String, String), i64>,
+    pub sessions: HashMap<String, Session>,
+    pub codes: HashMap<String, Assistance>,
+    pub nodes: HashMap<String, Node>,
+    pub last_backup: i64,
+    start: Instant,
+    started: i64,
+    login_attempts: Vec<i64>,
+}
+
+impl Service {
+    pub fn new(store: Store, origin: String, oidc: bool, nodes: Vec<Node>) -> Result<Self> {
+        let mut node_map = HashMap::new();
+        for node in nodes {
+            node.validate()?;
+            store
+                .db
+                .execute("INSERT OR IGNORE INTO nodes(id) VALUES(?)", [&node.id])?;
+            if node_map.insert(node.id.clone(), node).is_some() {
+                return Err(CONFIG);
+            }
+        }
+        Ok(Self {
+            store,
+            origin,
+            oidc,
+            nodes: node_map,
+            boot: random::<24>()?,
+            accounts: HashMap::new(),
+            grants: HashMap::new(),
+            nonces: HashMap::new(),
+            sessions: HashMap::new(),
+            codes: HashMap::new(),
+            last_backup: 0,
+            start: Instant::now(),
+            started: now()?,
+            login_attempts: Vec::new(),
+        })
+    }
+
+    pub fn tick(&mut self) -> Result<i64> {
+        let at = now()?;
+        if (self.started + self.start.elapsed().as_secs() as i64).abs_diff(at) > 5 {
+            // A later clock correction must not revive authority from the uncertain interval.
+            self.accounts.clear();
+            self.grants.clear();
+            self.sessions.clear();
+            self.codes.clear();
+            return Err(CLOCK);
+        }
+        self.expire(at)?;
+        Ok(at)
+    }
+    pub fn expire(&mut self, at: i64) -> Result<()> {
+        self.accounts.retain(|_, a| a.expires > at);
+        self.nonces.retain(|_, expires| *expires > at);
+        self.codes.retain(|_, a| a.expires > at);
+        self.grants.retain(|_, a| a.expires > at);
+        let stale: Vec<_> = self
+            .sessions
+            .iter()
+            .filter_map(|(id, s)| {
+                let dead = !self.online(&s.host, at)
+                    || !self.online(&s.viewer, at)
+                    || (s.answer.is_none() && s.opened + 60 <= at);
+                dead.then(|| id.clone())
+            })
+            .collect();
+        for id in stale {
+            self.close(&id, at, "expired")?;
+        }
+        Ok(())
+    }
+    pub fn online(&self, device: &str, at: i64) -> bool {
+        self.grants
+            .get(device)
+            .is_some_and(|g| g.seen + HEARTBEAT_TTL > at && g.expires > at)
+    }
+
+    pub fn login_budget(&mut self, at: i64) -> Result<()> {
+        // Global cap is deliberate. A loopback TLS proxy cannot safely identify a caller by IP here.
+        self.login_attempts.retain(|t| *t + 60 > at);
+        if self.login_attempts.len() >= 30 {
+            return Err(LIMITED);
+        }
+        self.login_attempts.push(at);
+        Ok(())
+    }
+
+    pub fn info(&self, at: i64) -> Result<Value> {
+        let db = &self.store.db;
+        let setup: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM invites WHERE id='setup' AND expires>?)",
+            [at],
+            |r| r.get(0),
+        )?;
+        Ok(
+            json!({"v":1,"instance":self.store.issuer.id,"public_key":self.store.issuer.public_key,
+            "boot":self.boot,"server_time":at,"origin":self.origin,"setup":setup,
+            "oidc":self.oidc,"poll_seconds":POLL_INTERVAL,"grant_seconds":GRANT_TTL}),
+        )
+    }
+
+    pub fn route(&mut self, endpoint: &str, bearer: &str, body: &[u8]) -> Result<Value> {
+        let at = self.tick()?;
+        match endpoint {
+            "setup" | "login" | "register" | "reset" => {
+                self.login_budget(at)?;
+                let req: Credentials = serde_json::from_slice(body)?;
+                self.credentials(endpoint, req, at)
+            }
+            "logout" => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Empty {}
+                let _: Empty = serde_json::from_slice(body)?;
+                let account = self.authorize(bearer, false)?;
+                self.accounts.remove(&hash(bearer));
+                audit(&self.store.db, at, "logout", &account.id)?;
+                Ok(json!({"ok":true}))
+            }
+            "admin" => {
+                let account = self.authorize(bearer, true)?;
+                let cmd: AdminCommand = serde_json::from_slice(body)?;
+                self.admin(cmd, &account, at)
+            }
+            "enroll" => {
+                let account = self.authorize(bearer, false)?;
+                let proof: Proof = serde_json::from_slice(body)?;
+                self.enroll(&proof, &account, bearer, at)
+            }
+            "device" => {
+                let proof: Proof = serde_json::from_slice(body)?;
+                self.device(proof, at)
+            }
+            "report" => {
+                let report: Report = serde_json::from_slice(body)?;
+                self.report(report, bearer, at)
+            }
+            _ => Err(MISSING),
+        }
+    }
+
+    pub fn end_for(&mut self, id: &str, at: i64) -> Result<()> {
+        self.codes.retain(|_, c| c.host != id);
+        if let Some(session) = self.occupied(id) {
+            self.close(&session, at, "ended")?;
+        }
+        Ok(())
+    }
+
+    pub fn forget(&mut self, device: &Device, at: i64) -> Result<()> {
+        self.grants.remove(&device.id);
+        self.end_for(&device.id, at)
+    }
+}

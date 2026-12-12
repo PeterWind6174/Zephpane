@@ -1,0 +1,381 @@
+use crate::{
+    auth::Account,
+    crypto::{Proof, decode, exact, hash, random},
+    error::*,
+    service::{GRANT_TTL, RENEWAL_LIMIT, Service},
+    session::{Request, Scopes},
+    storage::audit,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[derive(Clone)]
+pub struct Device {
+    pub id: String,
+    pub user: String,
+    pub key: String,
+    pub name: String,
+    pub state: String,
+    pub paused: bool,
+}
+
+impl Device {
+    fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: r.get(0)?,
+            user: r.get(1)?,
+            key: r.get(2)?,
+            name: r.get(3)?,
+            state: r.get(4)?,
+            paused: r.get(5)?,
+        })
+    }
+    pub fn by_id(db: &Connection, id: &str) -> Result<Self> {
+        db.query_row(
+            "SELECT id,user_id,public_key,name,state,paused FROM devices WHERE id=?",
+            [id],
+            Self::row,
+        )
+        .optional()?
+        .ok_or(MISSING)
+    }
+    pub fn for_user(db: &Connection, user: &str) -> Result<Vec<Self>> {
+        let mut query=db.prepare("SELECT id,user_id,public_key,name,state,paused FROM devices WHERE user_id=? ORDER BY name")?;
+        Ok(query
+            .query_map([user], Self::row)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn revoke(&self, tx: &Connection) -> Result<()> {
+        tx.execute("UPDATE devices SET state='revoked' WHERE id=?", [&self.id])?;
+        tx.execute(
+            "DELETE FROM trust WHERE host=? OR viewer=?",
+            params![self.id, self.id],
+        )?;
+        Ok(())
+    }
+}
+
+pub struct Grant {
+    pub id: String,
+    pub proof: Proof,
+    pub expires: i64,
+    pub renew_until: i64,
+    pub seen: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    v: u8,
+    instance: String,
+    boot: String,
+    at: i64,
+    nonce: String,
+    #[serde(default)]
+    device: String,
+    #[serde(default)]
+    grant: String,
+    command: Command,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Command {
+    Enroll {
+        account: String,
+        public_key: String,
+        name: String,
+    },
+    Poll {},
+    Renew {},
+    Logoff {},
+    Approve {
+        device: String,
+    },
+    Revoke {
+        device: String,
+    },
+    Pause {
+        paused: bool,
+    },
+    Trust {
+        viewer: String,
+        scopes: Scopes,
+    },
+    Assist {
+        scopes: Scopes,
+    },
+    CancelAssist {},
+    Connect {
+        host: String,
+        #[serde(default)]
+        code: Option<String>,
+        scopes: Scopes,
+        fingerprint: String,
+        key_exchange: String,
+    },
+    Accept {
+        session: String,
+        scopes: Scopes,
+        fingerprint: String,
+        key_exchange: String,
+    },
+    End {
+        session: String,
+    },
+    Signal {
+        session: String,
+        sequence: u64,
+        kind: String,
+        data: String,
+    },
+    Ack {
+        session: String,
+        sequence: u64,
+    },
+    Relay {
+        session: String,
+        node: String,
+    },
+}
+
+impl Service {
+    fn verify(&mut self, proof: &Proof, bearer: Option<&str>, at: i64) -> Result<Envelope> {
+        let data = decode(&proof.payload)?;
+        let envelope: Envelope = serde_json::from_slice(&data)?;
+        if envelope.v != 1
+            || envelope.instance != self.store.issuer.id
+            || envelope.boot != self.boot
+            || envelope.at.abs_diff(at) > 30
+        {
+            return Err(AUTH);
+        }
+        exact::<18>(&envelope.nonce)?;
+        let public_key = match (&envelope.command, bearer) {
+            (
+                Command::Enroll {
+                    account,
+                    public_key,
+                    ..
+                },
+                Some(bearer),
+            ) => {
+                if *account != hash(bearer)
+                    || !envelope.device.is_empty()
+                    || !envelope.grant.is_empty()
+                {
+                    return Err(AUTH);
+                }
+                public_key.clone()
+            }
+            (Command::Enroll { .. }, None) | (_, Some(_)) => return Err(BAD),
+            (_, None) => {
+                let g = self.grants.get(&envelope.device).ok_or(AUTH)?;
+                if g.id != envelope.grant || g.expires <= at {
+                    return Err(AUTH);
+                }
+                let d = Device::by_id(&self.store.db, &envelope.device)?;
+                if d.state != "active" {
+                    return Err(AUTH);
+                }
+                d.key
+            }
+        };
+        proof.verify(&public_key, &data)?;
+        if self.nonces.len() >= 50_000 {
+            return Err(LIMITED);
+        }
+        let key = (public_key, envelope.nonce.clone());
+        if self.nonces.contains_key(&key) {
+            return Err(AUTH);
+        }
+        self.nonces.insert(key, at + 65);
+        Ok(envelope)
+    }
+
+    pub fn enroll(
+        &mut self,
+        proof: &Proof,
+        account: &Account,
+        bearer: &str,
+        at: i64,
+    ) -> Result<Value> {
+        let cmd = self.verify(proof, Some(bearer), at)?.command;
+        let Command::Enroll {
+            public_key, name, ..
+        } = cmd
+        else {
+            return Err(BAD);
+        };
+        if name.trim().is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
+            return Err(BAD);
+        }
+        let db = &mut self.store.db;
+        let existing = db
+            .query_row(
+                "SELECT id,user_id,public_key,name,state,paused FROM devices WHERE public_key=?",
+                [&public_key],
+                Device::row,
+            )
+            .optional()?;
+        let device = match existing {
+            Some(d) if d.state != "revoked" && d.user == account.id => d,
+            Some(_) => return Err(DENIED),
+            None => {
+                let count: i64 = db.query_row(
+                    "SELECT count(*) FROM devices WHERE user_id=? AND state!='revoked'",
+                    [&account.id],
+                    |r| r.get(0),
+                )?;
+                if count >= 32 {
+                    return Err(LIMITED);
+                }
+                let tx = db.transaction()?;
+                let first = tx.execute(
+                    "UPDATE users SET bootstrap=0 WHERE id=? AND bootstrap=1 AND disabled=0",
+                    [&account.id],
+                )? == 1;
+                let state = if first { "active" } else { "pending" };
+                let id = random::<18>()?;
+                tx.execute(
+                    "INSERT INTO devices(id,user_id,public_key,name,state) VALUES(?,?,?,?,?)",
+                    params![id, account.id, public_key, name, state],
+                )?;
+                audit(&tx, at, if first { "first_device" } else { "pending" }, &id)?;
+                tx.commit()?;
+                Device::by_id(db, &id)?
+            }
+        };
+        if device.state == "pending" {
+            return Ok(json!({"state":"pending","device":device.id}));
+        }
+        self.end_for(&device.id, at)?;
+        self.issue(&device, at, at + RENEWAL_LIMIT)
+    }
+
+    fn issue(&mut self, d: &Device, at: i64, renew_until: i64) -> Result<Value> {
+        if renew_until <= at {
+            return Err(AUTH);
+        }
+        let id = random::<18>()?;
+        let expires = (at + GRANT_TTL).min(renew_until);
+        let proof = self.store.issuer.sign(json!({
+            "v":1,"kind":"device","instance":self.store.issuer.id,"user":d.user,
+            "device":d.id,"public_key":d.key,"grant":id,"issued":at,"expires":expires
+        }))?;
+        let reply = json!({"state":"active","device":d.id,"grant":id,"expires":expires,
+            "renew_until":renew_until,"authorization":proof});
+        self.grants.insert(
+            d.id.clone(),
+            Grant {
+                id,
+                proof,
+                expires,
+                renew_until,
+                seen: at,
+            },
+        );
+        Ok(reply)
+    }
+
+    pub fn revoke(&mut self, id: &str, owner: Option<&str>, at: i64) -> Result<()> {
+        let d = Device::by_id(&self.store.db, id)?;
+        if owner.is_some_and(|user| user != d.user) {
+            return Err(DENIED);
+        }
+        let tx = self.store.db.transaction()?;
+        d.revoke(&tx)?;
+        audit(&tx, at, "revoked", id)?;
+        tx.commit()?;
+        self.forget(&d, at)
+    }
+
+    fn approve(&mut self, id: &str, actor: &Device, at: i64) -> Result<()> {
+        let db = &self.store.db;
+        if db.execute(
+            "UPDATE devices SET state='active' WHERE id=? AND user_id=? AND state='pending'",
+            params![id, actor.user],
+        )? != 1
+        {
+            return Err(DENIED);
+        }
+        audit(db, at, "approved", id)
+    }
+
+    pub fn device(&mut self, proof: Proof, at: i64) -> Result<Value> {
+        let env = self.verify(&proof, None, at)?;
+        let actor = Device::by_id(&self.store.db, &env.device)?;
+        let g = self.grants.get_mut(&env.device).ok_or(AUTH)?;
+        g.seen = at;
+        let renew_until = g.renew_until;
+        match env.command {
+            Command::Enroll { .. } => return Err(BAD),
+            Command::Poll {} => return self.poll(&actor, at),
+            Command::Renew {} => return self.issue(&actor, at, renew_until),
+            Command::Logoff {} => self.forget(&actor, at)?,
+            Command::Approve { device } => self.approve(&device, &actor, at)?,
+            Command::Revoke { device } => self.revoke(&device, Some(&actor.user), at)?,
+            Command::Pause { paused } => {
+                self.store.db.execute(
+                    "UPDATE devices SET paused=? WHERE id=?",
+                    params![paused, actor.id],
+                )?;
+                if paused {
+                    self.end_for(&actor.id, at)?;
+                }
+                audit(
+                    &self.store.db,
+                    at,
+                    if paused { "paused" } else { "resumed" },
+                    &actor.id,
+                )?;
+            }
+            Command::Trust { viewer, scopes } => self.set_trust(&actor, &viewer, &scopes, at)?,
+            Command::Assist { scopes } => return self.assist(&actor, scopes, at),
+            Command::CancelAssist {} => self.codes.retain(|_, c| c.host != actor.id),
+            Command::Connect {
+                host,
+                code,
+                scopes,
+                fingerprint,
+                key_exchange,
+            } => {
+                exact::<32>(&key_exchange)?;
+                return self.connect(
+                    &actor,
+                    Request {
+                        host,
+                        code,
+                        scopes,
+                        fingerprint,
+                        proof,
+                    },
+                    at,
+                );
+            }
+            Command::Accept {
+                session,
+                scopes,
+                fingerprint,
+                key_exchange,
+            } => {
+                exact::<32>(&key_exchange)?;
+                return self.accept(&actor, &session, scopes, fingerprint, proof, at);
+            }
+            Command::End { session } => {
+                self.member(&actor.id, &session)?;
+                self.close(&session, at, "ended")?;
+            }
+            Command::Signal {
+                session,
+                sequence,
+                kind,
+                data,
+            } => self.signal(&actor.id, &session, sequence, &kind, &data, proof)?,
+            Command::Ack { session, sequence } => self.ack(&actor.id, &session, sequence)?,
+            Command::Relay { session, node } => return self.relay(&actor.id, &session, &node, at),
+        }
+        Ok(json!({"ok":true}))
+    }
+}

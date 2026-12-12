@@ -1,0 +1,29 @@
+# Add within an existing nginx http block after verifying available ports and certificates.
+# This loopback-only example assumes config.json origin https://control.example.invalid:8443.
+map $http_upgrade $zp_connection {
+    default upgrade;
+    '' close;
+}
+server {
+    listen 127.0.0.1:8443 ssl;
+    server_name control.example.invalid;
+    ssl_certificate /private/path/fullchain.pem;
+    ssl_certificate_key /private/path/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    access_log off;
+    client_max_body_size 48k;
+    client_body_buffer_size 64k;
+    client_body_timeout 10s;
+    location / {
+        proxy_pass http://127.0.0.1:7474;
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        proxy_set_header Host $http_host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $zp_connection;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 35s;
+    }
+}

@@ -1,0 +1,20 @@
+# Optional supplement to compose.yaml. Use a separately reviewed, digest-pinned image.
+services:
+  turn:
+    image: "${ZP_COTURN_IMAGE:?set the audited coturn image including digest}"
+    user: "${ZP_UID:?set the non-root owner UID}:${ZP_GID:?set the owner GID}"
+    network_mode: host
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
+    restart: "no"
+    entrypoint: ["turnserver"]
+    command: ["-c", "/etc/turnserver.conf"]
+    volumes:
+      - type: bind
+        source: "${ZP_TURN_CONF:?set the absolute path to a private coturn configuration}"
+        target: /etc/turnserver.conf
+        read_only: true
+        bind:
+          create_host_path: false

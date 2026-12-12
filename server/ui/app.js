@@ -1,0 +1,503 @@
+// All visible copy is local. The only persisted browser preference is the language.
+const words = {
+  edition: ['Self-hosted', '自建服务', '自建服務'],
+  admin: ['Administrator', '管理员', '管理員'],
+  account: ['Account', '账号', '帳號'],
+  login: ['Sign in', '登录', '登入'],
+  logout: ['Sign out', '退出登录', '登出'],
+  register: ['Use invitation', '使用邀请注册', '使用邀請註冊'],
+  reset: ['Recover account', '找回账号', '找回帳號'],
+  welcome: ['Set up your instance', '设置自建实例', '設定自建執行個體'],
+  setup: ['Create administrator', '设置管理员', '設定管理員'],
+  start: ['Continue', '继续', '繼續'],
+  back: ['Back', '返回', '返回'],
+  step1: ['Step 1 of 2', '第 1 步，共 2 步', '第 1 步，共 2 步'],
+  step2: ['Step 2 of 2', '第 2 步，共 2 步', '第 2 步，共 2 步'],
+  guide: [
+    'Check this address before connecting devices. The instance owner selects the HTTPS proxy, certificate, identity provider and TURN nodes in the private server configuration.',
+    '请先核对设备登录地址。部署者在服务器私有配置中选择 HTTPS 反向代理、证书、身份提供方和 TURN 节点。',
+    '請先核對裝置登入位址。部署者在伺服器私人設定中選擇 HTTPS 反向代理、憑證、身分提供者和 TURN 節點。',
+  ],
+  keyHint: [
+    'Use the one-time code from setup.key in the private instance directory. It expires after 30 minutes.',
+    '请使用实例私有目录下 setup.key 中的一次性初始化码，有效期 30 分钟。',
+    '請使用執行個體私人目錄下 setup.key 中的一次性初始化碼，有效期 30 分鐘。',
+  ],
+  recoveryHint: [
+    'Use the recovery code from your administrator. The instance owner can recover the administrator offline with the recover command.',
+    '请向管理员索取恢复码。实例所有者可在停服后使用 recover 命令恢复管理员账号。',
+    '請向管理員索取復原碼。執行個體擁有者可在停止服務後使用 recover 命令復原管理員帳號。',
+  ],
+  localHint: [
+    'Use this instance’s local account. Organization sign-in is available in the native client when configured.',
+    '在此使用本实例的本地账号。组织登录需要配置身份提供方，并通过原生客户端发起。',
+    '在此使用本執行個體的本機帳號。組織登入需要設定身分提供者，並透過原生用戶端發起。',
+  ],
+  registered: ['Account ready', '账号已就绪', '帳號已就緒'],
+  signedIn: [
+    'Use this service address to enroll your device. Your administrator manages invitations and access here.',
+    '登记设备时请使用下方服务地址。此页面由管理员管理邀请和访问权限。',
+    '登記裝置時請使用下方服務位址。此頁面由管理員管理邀請和存取權限。',
+  ],
+  code: ['One-time code', '一次性码', '一次性碼'],
+  username: ['Username', '用户名', '使用者名稱'],
+  password: ['Password', '密码', '密碼'],
+  naming: ['Use 3–48 letters, numbers, dots, underscores or hyphens. Choose a password of at least 12 characters.',
+    '用户名用 3 至 48 位英文字母、数字、点、下划线或短横线。密码至少 12 个字符。',
+    '使用者名稱用 3 至 48 位英文字母、數字、點、底線或連字號。密碼至少 12 個字元。'],
+  overview: ['Overview', '概览', '概覽'],
+  users: ['Accounts', '用户', '使用者'],
+  devices: ['Devices', '设备', '裝置'],
+  device: ['Device', '设备', '裝置'],
+  sessions: ['Sessions', '会话', '工作階段'],
+  nodes: ['Relay nodes', '中继节点', '中繼節點'],
+  audit: ['Activity', '审计', '稽核'],
+  online: ['Online', '在线', '線上'],
+  offline: ['Offline', '离线', '離線'],
+  disabled: ['Disabled', '已停用', '已停用'],
+  enabled: ['Enabled', '已启用', '已啟用'],
+  paused: ['Paused', '暂停接入', '暫停連入'],
+  pending: ['Awaiting approval', '待确认', '待確認'],
+  revoked: ['Revoked', '已撤销', '已撤銷'],
+  active: ['Active', '进行中', '進行中'],
+  connected: ['Connected', '已连接', '已連線'],
+  onlineDevices: ['Online devices', '在线设备', '線上裝置'],
+  refresh: ['Refresh', '刷新', '重新整理'],
+  current: ['Updated', '更新于', '更新於'],
+  address: ['Service address', '服务地址', '服務位址'],
+  key: ['Instance public key', '实例公钥', '執行個體公開金鑰'],
+  tls: ['Connection', '连接方式', '連線方式'],
+  local: ['Loopback only · HTTP', '仅本机回环 · HTTP', '僅本機回環 · HTTP'],
+  https: ['HTTPS proxy · check the certificate in your browser', 'HTTPS 反代 · 请在浏览器核验证书', 'HTTPS 反向代理 · 請在瀏覽器核對憑證'],
+  oidc: ['Organization sign-in', '组织登录', '組織登入'],
+  configured: ['Configured', '已配置', '已設定'],
+  version: ['Version', '服务版本', '服務版本'],
+  status: ['Status', '状态', '狀態'],
+  backup: ['Back up now', '立即备份', '立即備份'],
+  backupDone: ['Snapshot saved', '快照已保存', '快照已儲存'],
+  backupHelp: [
+    'Snapshots stay in the private instance directory. Protect them like the database. Restore to a new directory and re-enroll every device.',
+    '快照保存在实例私有目录中，请按数据库的保密等级保管。恢复时使用新目录，所有设备需重新登记。',
+    '快照儲存在執行個體私人目錄中，請依資料庫的保密等級保管。復原時使用新目錄，所有裝置需重新登記。',
+  ],
+  invites: ['Open invitations', '有效邀请', '有效邀請'],
+  invite: ['Invite someone', '邀请用户', '邀請使用者'],
+  oneTime: ['Share privately. This code is shown once and expires in 15 minutes.',
+    '请通过可信渠道传递。此码仅显示一次，有效期 15 分钟。', '請透過可信管道傳遞。此碼僅顯示一次，有效期 15 分鐘。'],
+  expires: ['Expires', '到期时间', '到期時間'],
+  cancelInvite: ['Cancel invitation', '取消邀请', '取消邀請'],
+  disable: ['Disable account', '停用账号', '停用帳號'],
+  enable_oidc: ['Restore sign-in', '恢复登录', '復原登入'],
+  revoke: ['Revoke device', '撤销设备', '撤銷裝置'],
+  warning: [
+    'This immediately ends affected sessions and revokes the associated device keys. New keys must be enrolled.',
+    '这会立即结束相关会话并撤销关联的设备密钥。恢复访问需要登记新密钥。',
+    '這會立即結束相關工作階段並撤銷關聯的裝置金鑰。復原存取權需要登記新金鑰。',
+  ],
+  tag: ['Reference', '标识', '識別碼'],
+  operations: ['Actions', '操作', '操作'],
+  path: ['Device pair', '设备对', '裝置配對'],
+  viewer: ['Controller', '控制端', '控制端'],
+  host: ['Host', '被控端', '受控端'],
+  temporary: ['One-time help', '临时协助', '臨時協助'],
+  opened: ['Requested', '请求时间', '請求時間'],
+  end: ['End session', '结束会话', '結束工作階段'],
+  endHelp: ['Both devices must reauthorize to reconnect.', '两端需要重新授权才能连接。', '兩端需要重新授權才能連線。'],
+  noSessions: ['No session is using a device.', '当前没有会话占用设备。', '目前沒有工作階段占用裝置。'],
+  empty: ['Nothing here yet', '暂无记录', '暫無記錄'],
+  noNodes: ['No self-hosted TURN node is configured. Add a node in config.json and restart. No official relay is used.',
+    '未配置自建 TURN 节点。请在 config.json 中添加并重启服务。不会调用官方中继。',
+    '未設定自建 TURN 節點。請在 config.json 中加入並重新啟動服務。不會呼叫官方中繼。'],
+  relayHelp: [
+    'Limits apply when issuing credentials. Configure traffic shaping on coturn. Usage is the node’s cumulative report since midnight UTC. A dash means no current report.',
+    '限额用于判断是否签发新凭据。实际限速需在 coturn 设置。用量取自节点自 UTC 零时起的累计上报，横线表示暂无有效数据。',
+    '限額用於判斷是否簽發新憑證。實際限速需在 coturn 設定。用量取自節點自 UTC 零時起的累計回報，橫線表示暫無有效資料。',
+  ],
+  available: ['Available', '可用', '可用'],
+  limited: ['Unavailable', '暂不可用', '暫時無法使用'],
+  reserved: ['Reserved slots', '已占名额', '已占名額'],
+  quota: ['Daily quota in bytes', '每日上限（字节）', '每日上限（位元組）'],
+  kbps: ['Bandwidth limit in kbit/s', '带宽上限（kbit/s）', '頻寬上限（kbit/s）'],
+  usage: ['Reported today', '今日已上报用量', '今日已回報用量'],
+  load: ['Reported load', '已上报负载', '已回報負載'],
+  capacity: ['Concurrent sessions', '会话数上限', '工作階段數上限'],
+  policy: ['Edit limits', '调整限额', '調整限額'],
+  meter: ['Zero disables the traffic limit. Disabling a node ends its sessions.',
+    '流量或带宽填 0 表示不限。停用节点会结束相关会话。', '流量或頻寬填 0 表示不限。停用節點會結束相關工作階段。'],
+  unmetered: ['Configure a reporting key before enabling traffic limits. Disabling a node ends its sessions.',
+    '请配置上报密钥后再启用流量限制。停用节点会结束相关会话。', '請設定回報金鑰後再啟用流量限制。停用節點會結束相關工作階段。'],
+  auditHelp: ['Latest 100 events. Only time, event type and reference are recorded.',
+    '显示最近 100 条。仅记录时间、事件类型和标识。', '顯示最近 100 筆。僅記錄時間、事件類型和識別碼。'],
+  clear_audit: ['Clear activity', '清除审计记录', '清除稽核記錄'],
+  clearHelp: ['All stored events will be removed. The clearing action is recorded.',
+    '将清除全部审计记录，并单独记录此次清除操作。', '將清除所有稽核記錄，並單獨記錄此次清除操作。'],
+  time: ['Time', '时间', '時間'],
+  event: ['Event', '事件', '事件'],
+  done: ['Done', '完成', '完成'],
+  cancel: ['Cancel', '取消', '取消'],
+  confirm: ['Confirm', '确认', '確認'],
+  save: ['Save', '保存', '儲存'],
+  updated: ['Changes saved', '已保存', '已儲存'],
+  unauthorized: ['Invalid or expired credentials. Sign in again.', '凭据无效或过期，请重新登录。', '憑證無效或已過期，請重新登入。'],
+  forbidden: ['Access denied', '访问被拒绝', '存取遭拒'],
+  bad_request: ['Check your entries and try again.', '请检查填写内容后重试。', '請檢查填寫內容後再試。'],
+  clock: ['Check the server clock.', '请检查服务器时钟。', '請檢查伺服器時鐘。'],
+  storage: ['Check storage and database permissions.', '请检查存储空间和数据库权限。', '請檢查儲存空間和資料庫權限。'],
+  limit: ['Limit reached. Try again later.', '已达到限制，请稍后重试。', '已達限制，請稍後再試。'],
+  busy: ['Already in use. Refresh and check again.', '已被占用，请刷新后核对。', '已被占用，請重新整理後核對。'],
+  network: ['Service unavailable. Check the connection.', '服务不可用，请检查连接。', '服務無法使用，請檢查連線。'],
+};
+const actions = {
+  started: ['Server started', '服务已启动', '服務已啟動'],
+  setup_opened: ['Setup opened', '开放初始化', '開放初始化'],
+  setup_completed: ['Administrator created', '已设置管理员', '已設定管理員'],
+  restored: ['Snapshot restored', '已恢复快照', '已復原快照'],
+  login: ['Signed in', '登录成功', '登入成功'],
+  login_failed: ['Sign-in failed', '登录失败', '登入失敗'],
+  logout: ['Signed out', '已退出登录', '已登出'],
+  registered: ['Account registered', '注册账号', '註冊帳號'],
+  password_reset: ['Password reset', '重置密码', '重設密碼'],
+  reset_issued: ['Recovery issued', '签发恢复码', '簽發復原碼'],
+  invited: ['Invitation issued', '签发邀请', '簽發邀請'],
+  invite_cancelled: ['Invitation cancelled', '已取消邀请', '已取消邀請'],
+  disabled: ['Account disabled', '停用账号', '停用帳號'],
+  enabled: ['Sign-in restored', '恢复登录', '復原登入'],
+  backup: ['Database backed up', '备份数据库', '備份資料庫'],
+  audit_cleared: ['Activity cleared', '已清除记录', '已清除記錄'],
+  first_device: ['First device enrolled', '登记首台设备', '登記首部裝置'],
+  pending: ['Device enrollment requested', '设备申请登记', '裝置申請登記'],
+  approved: ['Device approved', '已确认设备', '已確認裝置'],
+  revoked: ['Device revoked', '撤销设备', '撤銷裝置'],
+  paused: ['Access paused', '暂停接入', '暫停連入'],
+  resumed: ['Access resumed', '恢复接入', '恢復連入'],
+  trusted: ['Trust updated', '更新信任', '更新信任'],
+  untrusted: ['Trust removed', '移除信任', '移除信任'],
+  assistance: ['Assistance code issued', '签发协助码', '簽發協助碼'],
+  requested: ['Session requested', '请求会话', '請求工作階段'],
+  accepted: ['Session accepted', '同意会话', '同意工作階段'],
+  ended: ['Session ended', '结束会话', '結束工作階段'],
+  expired: ['Session expired', '会话过期', '工作階段過期'],
+  admin_ended: ['Ended by administrator', '管理员结束会话', '管理員結束工作階段'],
+  node_disabled: ['Ended with relay', '节点停用并结束会话', '節點停用並結束工作階段'],
+  relay: ['TURN credentials issued', '签发 TURN 凭据', '簽發 TURN 憑證'],
+  configured: ['Relay policy changed', '更新节点策略', '更新節點原則'],
+};
+
+const byId = (id) => document.getElementById(id);
+const main = byId('content'), locale = byId('locale'), dialog = byId('dialog'), notice = byId('message');
+const languages = ['en', 'zh-Hans', 'zh-Hant'];
+const preferred = navigator.language || 'en';
+let lang = /^zh-(Hant|TW|HK|MO)/i.test(preferred) ? 2 : /^zh/i.test(preferred) ? 1 : 0;
+try {
+  const saved = languages.indexOf(localStorage.getItem('zp-language'));
+  if (saved !== -1) lang = saved;
+} catch { /* Private mode may have no storage. */ }
+locale.value = languages[lang];
+const tr = (key) => words[key]?.[lang] ?? words.network[lang];
+const time = (seconds) => new Date(seconds * 1000).toLocaleString(languages[lang]);
+let info, account, data, view = 'overview', step = 'login', waiting = false, logoutTimer, noticeTimer;
+
+function el(tag, css, ...children) {
+  const item = document.createElement(tag);
+  if (css) item.className = css;
+  item.append(...children);
+  return item;
+}
+function button(label, callback, css = '') {
+  const item = el('button', css, label);
+  item.type = 'button';
+  item.addEventListener('click', () => {
+    if (!waiting) callback();
+  });
+  return item;
+}
+const primary = (key, action) => button(tr(key), action, 'primary');
+const row = (...items) => el('div', 'row', ...items);
+const pill = (key, style = '') => el('span', 'pill ' + style, tr(key));
+const section = (...items) => el('section', 'panel stack', ...items);
+const title = (key, ...buttons) => el('div', 'heading', el('h2', '', tr(key)), row(...buttons));
+
+function message(label, error = false) {
+  clearTimeout(noticeTimer);
+  notice.className = error ? 'error' : '';
+  notice.textContent = label;
+  notice.hidden = false;
+  noticeTimer = setTimeout(() => { notice.hidden = true; }, 6500);
+}
+function present(label, ...items) {
+  const heading = el('h2', '', label);
+  heading.id = 'dialog-title';
+  dialog.replaceChildren(el('div', 'stack', heading, ...items));
+  if (!dialog.open) dialog.showModal();
+}
+dialog.addEventListener('close', () => dialog.replaceChildren());
+const close = () => dialog.close();
+
+function clearAccount() {
+  clearTimeout(logoutTimer);
+  close();
+  account = data = undefined;
+  step = 'login';
+  view = 'overview';
+}
+
+async function api(path, body) {
+  const headers = {'Content-Type': 'application/json'};
+  if (account) headers.Authorization = 'Bearer ' + account.token;
+  const response = await fetch('/v1/' + path, {
+    method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body),
+    cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000),
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    if (response.status === 401 && account) {
+      clearAccount();
+      render();
+    }
+    throw new Error(result.error);
+  }
+  return result;
+}
+const admin = (op, args = {}) => api('admin', {op, ...args});
+async function run(action) {
+  if (waiting) return;
+  waiting = true;
+  main.setAttribute('aria-busy', 'true');
+  locale.disabled = true;
+  try {
+    await action();
+  } catch (error) {
+    if (dialog.open) close();
+    message(tr(error.message), true);
+  } finally {
+    waiting = false;
+    locale.disabled = false;
+    main.setAttribute('aria-busy', 'false');
+  }
+}
+
+function field(caption, type = 'text', config = {}) {
+  const input = el('input');
+  Object.assign(input, {type, required: true, ...config});
+  const label = el('label', '', tr(caption), input);
+  if (type === 'checkbox') label.prepend(input);
+  return {label, input};
+}
+function form(buttonLabel, action, ...fields) {
+  const submit = el('button', 'primary', tr(buttonLabel));
+  submit.type = 'submit';
+  const form = el('form', '', ...fields, submit);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    run(action);
+  });
+  return form;
+}
+const details = (...fields) => el('dl', '', ...fields.flatMap(([key, value]) => [el('dt', '', tr(key)), el('dd', '', value)]));
+const address = () => details(['address', el('code', '', info.origin)],
+  ['tls', tr(info.origin.startsWith('https:') ? 'https' : 'local')],
+  ['oidc', tr(info.oidc ? 'configured' : 'disabled')], ['key', el('code', '', info.public_key)]);
+
+function wizard() {
+  const card = el('section', 'wizard stack panel');
+  const change = (page) => { step = page; render(); byId('main').focus(); };
+  if (!info) {
+    card.append(el('h1', '', tr('network')), primary('refresh', boot));
+  } else if (account) {
+    card.append(el('h1', '', tr('registered')), el('p', '', tr('signedIn')), address());
+  } else if (step === 'welcome') {
+    card.append(el('span', 'eyebrow', tr('step1')), el('h1', '', tr('welcome')),
+      el('p', '', tr('guide')), address(), primary('start', () => change('setup')));
+  } else {
+    const creating = step !== 'login';
+    if (step === 'setup') card.append(el('span', 'eyebrow', tr('step2')));
+    card.append(el('h1', '', tr(step)));
+    const intro = {setup: 'keyHint', login: 'localHint', reset: 'recoveryHint'}[step];
+    if (intro) card.append(el('p', '', tr(intro)));
+    const code = field('code', 'password', {autocomplete: 'one-time-code', maxLength: 128});
+    const user = field('username', 'text', {autocomplete: 'username', maxLength: 48,
+      minLength: 3, pattern: '[a-zA-Z0-9._\\-]{3,48}', autocapitalize: 'off'});
+    const pass = field('password', 'password', {autocomplete: creating ? 'new-password' : 'current-password',
+      minLength: 12, maxLength: 256});
+    const fields = [user.label, pass.label];
+    if (creating) fields.unshift(el('small', '', tr('naming')), code.label);
+    card.append(form(step, async () => {
+      const request = {login: user.input.value.trim(), password: pass.input.value};
+      if (creating) request.code = code.input.value.trim();
+      pass.input.value = code.input.value = '';
+      account = await api(step, request);
+      logoutTimer = setTimeout(() => { clearAccount(); render(); message(tr('unauthorized'), true); }, 900000);
+      info = await api('info');
+      if (account.admin) await refresh();
+      else render();
+    }, ...fields));
+    const pages = info.setup ? ['welcome'] : ['login', 'register', 'reset'].filter((key) => key !== step);
+    card.append(row(...pages.map((key) => button(tr(key === 'welcome' ? 'back' : key), () => change(key), 'quiet'))));
+  }
+  return card;
+}
+
+function table(label, columns, rows, empty = 'empty') {
+  if (!rows.length) return el('p', 'empty', tr(empty));
+  const heads = columns.map((key) => el('th', '', tr(key)));
+  heads.forEach((th) => { th.scope = 'col'; });
+  const list = rows.map((items) => el('tr', '', ...items.map((item) => el('td', '', item))));
+  const table = el('table', '', el('thead', '', el('tr', '', ...heads)), el('tbody', '', ...list));
+  table.setAttribute('aria-label', tr(label));
+  const scroller = el('div', 'table', table);
+  scroller.tabIndex = 0;
+  scroller.setAttribute('role', 'region');
+  scroller.setAttribute('aria-label', tr(label));
+  return scroller;
+}
+const nameOf = (uid) => data.users.find((u) => u.id === uid)?.login || '—';
+const idTag = (id) => el('small', '', id.slice(0, 10));
+function codeDialog(result) {
+  const key = field('code', 'text', {value: result.code, readOnly: true, autocomplete: 'off'});
+  key.input.addEventListener('focus', () => key.input.select());
+  present(tr('code'), el('p', '', tr('oneTime')), key.label,
+    el('small', '', tr('expires') + ' ' + time(result.expires)), primary('done', close));
+}
+async function change(op, args) {
+  const result = await admin(op, args);
+  close();
+  if (result.code) codeDialog(result);
+  else if (result.file) {
+    present(tr('backupDone'), el('code', 'info', result.file), el('p', '', tr('backupHelp')), primary('done', close));
+  } else message(tr('updated'));
+  await refresh();
+}
+function confirmAction(label, summary, op, args, help = '') {
+  const action = button(tr(label), () => {
+    present(tr(label), el('p', 'info', summary), ...(help ? [el('p', '', tr(help))] : []),
+      row(button(tr('cancel'), close), primary('confirm', () => run(() => change(op, args)))));
+  }, 'action' + (op === 'enable_oidc' ? '' : ' danger'));
+  action.setAttribute('aria-label', tr(label) + ' ' + summary);
+  return action;
+}
+function navigate(key) {
+  view = key;
+  render();
+  byId('main').focus();
+}
+function overview() {
+  const metrics = el('div', 'metrics');
+  for (const [key, value, page] of [
+    ['users', data.users.length, 'users'],
+    ['onlineDevices', data.devices.filter((d) => d.online).length, 'devices'],
+    ['sessions', data.sessions.length, 'sessions'],
+    ['nodes', data.nodes.length, 'nodes'],
+  ]) {
+    const item = button(tr(key), () => navigate(page), 'metric');
+    item.append(el('strong', '', String(value)));
+    metrics.append(item);
+  }
+  return [metrics, section(title('address', pill('connected', 'good')), address(),
+    details(['admin', data.login], ['version', data.version])),
+    section(title('backup', primary('backup', () => run(() => change('backup')))), el('p', '', tr('backupHelp')))];
+}
+function users() {
+  const rows = data.users.map((user) => {
+    const ops = row();
+    if (!user.admin) {
+      if (user.oidc && user.disabled) ops.append(confirmAction('enable_oidc', user.login, 'enable_oidc', {user: user.id}));
+      if (!user.oidc) ops.append(confirmAction('reset', user.login, 'reset', {user: user.id}, 'warning'));
+      if (!user.disabled) ops.append(confirmAction('disable', user.login, 'disable', {user: user.id}, 'warning'));
+    }
+    return [el('div', '', user.login, idTag(user.id)), user.admin ? tr('admin') : user.oidc ? 'OIDC' : tr('account'),
+      user.disabled ? pill('disabled', 'dim') : pill('enabled', 'good'), ops];
+  });
+  const invites = data.invites.map((i) => [idTag(i.id), i.account ? nameOf(i.account) : tr('register'),
+    time(i.expires), confirmAction('cancelInvite', i.id.slice(0, 10), 'cancel_invite', {id: i.id})]);
+  return [section(title('users', primary('invite', () => run(() => change('invite')))),
+    table('users', ['username', 'account', 'status', 'operations'], rows)),
+    section(title('invites'), table('invites', ['tag', 'account', 'expires', 'operations'], invites))];
+}
+function devices() {
+  const rows = data.devices.map((d) => {
+    const state = d.state !== 'active' ? d.state : d.paused ? 'paused' : d.online ? 'online' : 'offline';
+    return [el('div', '', d.name, idTag(d.id)), nameOf(d.user), pill(state, state === 'online' ? 'good' : 'dim'),
+      d.state === 'revoked' ? '—' : confirmAction('revoke', d.name + ' · ' + d.id.slice(0, 10), 'revoke', {device: d.id}, 'warning')];
+  });
+  return [section(title('devices'), table('devices', ['device', 'account', 'status', 'operations'], rows))];
+}
+function sessions() {
+  const deviceName = (id) => data.devices.find((d) => d.id === id)?.name || id.slice(0, 10);
+  const rows = data.sessions.map((s) => {
+    const pair = deviceName(s.viewer) + ' → ' + deviceName(s.host);
+    return [el('div', '', pair, idTag(s.id)), s.temporary ? tr('temporary') : tr('account'),
+      pill(s.active ? 'active' : 'pending', s.active ? 'good' : ''), time(s.opened),
+      confirmAction('end', pair + ' · ' + s.id.slice(0, 10), 'end', {session: s.id}, 'endHelp')];
+  });
+  return [section(title('sessions'), table('sessions', ['path', 'account', 'status', 'opened', 'operations'], rows, 'noSessions'))];
+}
+function editNode(n) {
+  const enabled = field('enabled', 'checkbox', {checked: n.limits.enabled, required: false});
+  const sessions = field('capacity', 'number', {value: n.limits.sessions, min: 1, max: 128});
+  const kbps = field('kbps', 'number', {value: n.limits.kbps, min: 0, max: 100000000, disabled: !n.reporting});
+  const quota = field('quota', 'number', {value: n.limits.quota, min: 0, max: Number.MAX_SAFE_INTEGER, disabled: !n.reporting});
+  present(tr('policy') + ' · ' + n.id, el('p', '', tr(n.reporting ? 'meter' : 'unmetered')),
+    form('save', () => change('node', {id: n.id, limits: {
+      enabled: enabled.input.checked, sessions: sessions.input.valueAsNumber,
+      quota: quota.input.valueAsNumber, kbps: kbps.input.valueAsNumber,
+    }}), enabled.label, sessions.label, kbps.label, quota.label), button(tr('cancel'), close));
+}
+function nodes() {
+  const rows = data.nodes.map((n) => [n.id,
+    pill(!n.limits.enabled ? 'disabled' : n.available ? 'available' : 'limited', n.available ? 'good' : 'dim'),
+    n.reserved + ' / ' + n.limits.sessions,
+    n.bytes === null ? '—' : n.bytes.toLocaleString(languages[lang]) + ' B',
+    n.load === null ? '—' : n.load.toLocaleString(languages[lang]) + ' kbit/s',
+    button(tr('policy'), () => editNode(n), 'action')]);
+  return [section(title('nodes'), el('p', '', tr('relayHelp')),
+    table('nodes', ['tag', 'status', 'reserved', 'usage', 'load', 'operations'], rows, 'noNodes'))];
+}
+function audit() {
+  const rows = data.audit.map((a) => [time(a.at), actions[a.action]?.[lang] || '—', a.object ? idTag(a.object) : '—']);
+  return [section(title('audit', confirmAction('clear_audit', tr('clearHelp'), 'clear_audit', {})),
+    el('p', '', tr('auditHelp')), table('audit', ['time', 'event', 'tag'], rows))];
+}
+const pages = {overview, users, devices, sessions, nodes, audit};
+
+function render() {
+  document.documentElement.lang = languages[lang];
+  document.title = 'Zephpane · ' + tr('edition');
+  byId('edition').textContent = tr('edition');
+  byId('logout').hidden = !account;
+  byId('logout').textContent = tr('logout');
+  if (!data) { main.replaceChildren(wizard()); return; }
+  const nav = el('nav');
+  for (const key of Object.keys(pages)) {
+    const tab = button(tr(key), () => navigate(key));
+    if (key === view) tab.setAttribute('aria-current', 'page');
+    nav.append(tab);
+  }
+  const meta = row(el('small', '', tr('current') + ' ' + time(data.server_time)),
+    button(tr('refresh'), () => run(refresh)));
+  main.replaceChildren(nav, el('div', 'heading', el('h1', '', tr(view)), meta), ...pages[view]());
+}
+async function refresh() {
+  const current = account;
+  const snapshot = await admin('overview');
+  if (current && account === current) {
+    data = snapshot;
+    render();
+  }
+}
+byId('logout').addEventListener('click', () => run(async () => {
+  try { await api('logout', {}); } finally { clearAccount(); render(); }
+}));
+locale.addEventListener('change', () => {
+  lang = languages.indexOf(locale.value);
+  try { localStorage.setItem('zp-language', locale.value); } catch { /* optional */ }
+  render();
+});
+window.addEventListener('pagehide', () => { clearAccount(); main.replaceChildren(); });
+window.addEventListener('pageshow', (event) => { if (event.persisted) boot(); });
+function boot() {
+  return run(async () => {
+    try { info = await api('info'); step = info.setup ? 'welcome' : 'login'; }
+    finally { render(); }
+  });
+}
+boot();

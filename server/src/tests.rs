@@ -1,0 +1,286 @@
+use super::*;
+use crate::{
+    auth::Account,
+    crypto::{CLIENT_PREFIX, Proof, decode, encode, hash, random},
+    service::{GRANT_TTL, HEARTBEAT_TTL, RENEWAL_LIMIT},
+    storage::now,
+};
+use ring::{
+    rand::SystemRandom,
+    signature::{Ed25519KeyPair, KeyPair},
+};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).expect("clean isolated fixture");
+    }
+}
+
+fn fixture() -> (Scratch, Service) {
+    let path = std::env::temp_dir().join(format!("zp-test-{}", random::<18>().unwrap()));
+    let store = Store::create(path.clone(), None).unwrap();
+    let service = Service::new(store, "http://127.0.0.1:7474".into(), false, vec![]).unwrap();
+    (Scratch(path), service)
+}
+
+struct DeviceKey {
+    id: String,
+    key: Ed25519KeyPair,
+}
+
+fn signed(key: &Ed25519KeyPair, envelope: Value) -> Proof {
+    let payload = serde_json::to_vec(&envelope).unwrap();
+    Proof {
+        payload: encode(&payload),
+        signature: encode(key.sign(&[CLIENT_PREFIX, &payload].concat())),
+    }
+}
+
+impl DeviceKey {
+    fn enroll(service: &mut Service, at: i64, account: &Account, approve: Option<&Self>) -> Self {
+        let key = Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+                .unwrap()
+                .as_ref(),
+        )
+        .unwrap();
+        let public = encode(key.public_key().as_ref());
+        let bearer = random::<32>().unwrap();
+        let enroll = |s: &mut Service| {
+            let proof = signed(
+                &key,
+                json!({
+                    "v":1,"instance":s.store.issuer.id,"boot":s.boot,
+                    "at":at,"nonce":random::<18>().unwrap(),
+                    "command":{"op":"enroll","account":hash(&bearer),"public_key":public,"name":"Synthetic"}
+                }),
+            );
+            s.enroll(&proof, account, &bearer, at).unwrap()
+        };
+        let reply = enroll(service);
+        let id = reply["device"].as_str().unwrap().to_owned();
+        if let Some(peer) = approve {
+            assert_eq!(reply["state"], "pending");
+            peer.run(service, at, json!({"op":"approve","device":id}))
+                .unwrap();
+            assert_eq!(enroll(service)["state"], "active");
+        } else {
+            assert_eq!(reply["state"], "active");
+        }
+        Self { id, key }
+    }
+    fn proof(&self, s: &Service, at: i64, cmd: Value) -> Proof {
+        signed(
+            &self.key,
+            json!({
+                "v":1,"instance":s.store.issuer.id,"boot":s.boot,"device":self.id,"grant":s.grants[&self.id].id,
+                "at":at,"nonce":random::<18>().unwrap(),"command":cmd,
+            }),
+        )
+    }
+    fn run(&self, s: &mut Service, at: i64, cmd: Value) -> Result<Value> {
+        let proof = self.proof(s, at, cmd);
+        s.expire(at)?;
+        s.device(proof, at)
+    }
+}
+
+fn pair(s: &mut Service, at: i64) -> (DeviceKey, DeviceKey) {
+    let id = random::<18>().unwrap();
+    s.store
+        .db
+        .execute("INSERT INTO users(id,login) VALUES(?,'synthetic')", [&id])
+        .unwrap();
+    let account = Account {
+        id,
+        login: "synthetic".to_owned(),
+        admin: false,
+        expires: at + 900,
+    };
+    let host = DeviceKey::enroll(s, at, &account, None);
+    let viewer = DeviceKey::enroll(s, at, &account, Some(&host));
+    (host, viewer)
+}
+fn connect(s: &mut Service, at: i64, host: &DeviceKey, viewer: &DeviceKey) -> String {
+    let reply = viewer
+        .run(
+            s,
+            at,
+            json!({"op":"connect","host":host.id,"scopes":["desktop"],
+        "fingerprint":random::<32>().unwrap(),"key_exchange":random::<32>().unwrap()}),
+        )
+        .unwrap();
+    reply["session"].as_str().unwrap().to_owned()
+}
+fn accept(s: &mut Service, at: i64, host: &DeviceKey, id: &str) {
+    host.run(
+        s,
+        at,
+        json!({"op":"accept","session":id,"scopes":["desktop"],
+        "fingerprint":random::<32>().unwrap(),"key_exchange":random::<32>().unwrap()}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn two_renewals_and_earlier_peer_expiry() {
+    let (_scratch, mut service) = fixture();
+    let at = now().unwrap();
+    let (host, viewer) = pair(&mut service, at);
+    let id = connect(&mut service, at, &host, &viewer);
+    accept(&mut service, at, &host, &id);
+    let old = viewer.proof(&service, at, json!({"op":"poll"}));
+    // Advance a synthetic clock, never the host's. Both peers must keep sending signed pulses.
+    for dt in (10..=600).step_by(10) {
+        let current = at + dt;
+        let host_cmd = if dt == 150 || dt == 350 {
+            "renew"
+        } else {
+            "poll"
+        };
+        let viewer_cmd = if dt == 200 || dt == 400 {
+            "renew"
+        } else {
+            "poll"
+        };
+        host.run(&mut service, current, json!({"op":host_cmd}))
+            .unwrap();
+        viewer
+            .run(&mut service, current, json!({"op":viewer_cmd}))
+            .unwrap();
+    }
+    assert_eq!(service.grants[&host.id].expires, at + 350 + GRANT_TTL);
+    assert_eq!(service.grants[&viewer.id].expires, at + 400 + GRANT_TTL);
+    let poll = viewer
+        .run(&mut service, at + 600, json!({"op":"poll"}))
+        .unwrap();
+    let claim: Value = serde_json::from_slice(
+        &decode(
+            poll["session"]["authorization"]["payload"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(claim["expires"], at + 650);
+    assert!(service.device(old, at + 600).is_err());
+    for dt in [620, 640] {
+        host.run(&mut service, at + dt, json!({"op":"poll"}))
+            .unwrap();
+        viewer
+            .run(&mut service, at + dt, json!({"op":"poll"}))
+            .unwrap();
+    }
+    assert!(
+        host.run(&mut service, at + 650, json!({"op":"renew"}))
+            .is_err()
+    );
+    assert!(service.sessions.is_empty());
+    assert!(
+        viewer
+            .run(&mut service, at + 650, json!({"op":"poll"}))
+            .unwrap()["session"]
+            .is_null()
+    );
+}
+
+#[test]
+fn rolling_grant_cannot_extend_absolute_login_lifetime() {
+    let (_scratch, mut service) = fixture();
+    let at = now().unwrap();
+    let (host, _) = pair(&mut service, at);
+    for dt in (240..RENEWAL_LIMIT).step_by(240) {
+        let reply = host
+            .run(&mut service, at + dt, json!({"op":"renew"}))
+            .unwrap();
+        assert_eq!(reply["renew_until"], at + RENEWAL_LIMIT);
+    }
+    assert_eq!(service.grants[&host.id].expires, at + RENEWAL_LIMIT);
+    assert!(
+        host.run(&mut service, at + RENEWAL_LIMIT, json!({"op":"renew"}))
+            .is_err()
+    );
+}
+
+#[test]
+fn paused_heartbeat_and_unanswered_admission_free_both_slots() {
+    let (_scratch, mut service) = fixture();
+    let at = now().unwrap();
+    let (host, viewer) = pair(&mut service, at);
+    let first = connect(&mut service, at, &host, &viewer);
+    accept(&mut service, at, &host, &first);
+    host.run(&mut service, at + HEARTBEAT_TTL - 1, json!({"op":"poll"}))
+        .unwrap();
+    assert_eq!(service.sessions.len(), 1);
+    service.expire(at + HEARTBEAT_TTL).unwrap();
+    assert!(service.sessions.is_empty());
+    let second = connect(&mut service, at + HEARTBEAT_TTL, &host, &viewer);
+    for dt in [40, 60, 80] {
+        host.run(&mut service, at + dt, json!({"op":"poll"}))
+            .unwrap();
+        viewer
+            .run(&mut service, at + dt, json!({"op":"poll"}))
+            .unwrap();
+    }
+    assert!(service.sessions.contains_key(&second));
+    service.expire(at + HEARTBEAT_TTL + 60).unwrap();
+    assert!(service.sessions.is_empty());
+}
+
+#[test]
+fn expired_assistance_and_cancelled_code_cannot_be_reused() {
+    let (_scratch, mut service) = fixture();
+    let at = now().unwrap();
+    let (host, viewer) = pair(&mut service, at);
+    let code = host
+        .run(&mut service, at, json!({"op":"assist","scopes":["input"]}))
+        .unwrap();
+    host.run(&mut service, at, json!({"op":"cancel_assist"}))
+        .unwrap();
+    let cmd = |code: &Value| {
+        json!({"op":"connect","host":host.id,"code":code["code"],"scopes":["input"],
+        "fingerprint":random::<32>().unwrap(),"key_exchange":random::<32>().unwrap()})
+    };
+    assert!(viewer.run(&mut service, at, cmd(&code)).is_err());
+    let code = host
+        .run(&mut service, at, json!({"op":"assist","scopes":["input"]}))
+        .unwrap();
+    for dt in [200, 299] {
+        for d in [&host, &viewer] {
+            d.run(&mut service, at + dt, json!({"op":"renew"})).unwrap();
+        }
+    }
+    assert!(viewer.run(&mut service, at + 300, cmd(&code)).is_err());
+    assert!(service.codes.is_empty());
+}
+
+#[test]
+fn configured_origin_requires_canonical_https() {
+    let addr = "127.0.0.1:7474".parse().unwrap();
+    assert!(origin(Some("https://example.invalid:8443".into()), addr).is_ok());
+    for invalid in [
+        "http://example.invalid",
+        "https://example.invalid/path",
+        "https://user@example.invalid",
+        "https://example.invalid?x=1",
+    ] {
+        assert!(origin(Some(invalid.to_owned()), addr).is_err());
+    }
+}
+
+#[test]
+fn attempts_limited_and_salted_password_policy() {
+    let (_scratch, mut service) = fixture();
+    for _ in 0..30 {
+        service.login_budget(100).unwrap();
+    }
+    assert!(service.login_budget(159).is_err());
+    assert!(service.login_budget(160).is_ok());
+    assert!(crypto::password("四个汉字").is_err());
+    assert!(crypto::password("             ").is_err());
+}

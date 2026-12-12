@@ -1,0 +1,8 @@
+/target/
+/data/
+/deploy/state/
+*.db
+*.db-*
+*.sqlite*
+*.pem
+*.key

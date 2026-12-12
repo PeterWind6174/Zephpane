@@ -1,0 +1,97 @@
+:root {
+  font: 16px/1.52 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --bg: #f4f7fb; --panel: #fff; --line: #d9e2ee; --text: #17283b; --dim: #51677d;
+  --accent: #0564c6; --strong: #07549f; --teal: #006d64; --alert: #b62733;
+  --blue-bg: #e6f2ff; --aqua-bg: #e0f6f1; --shadow: 0 8px 30px #1e38540a;
+  color: var(--text); background-color: var(--bg);
+}
+* { box-sizing: border-box }
+body { margin: 0; min-height: 100vh; background: radial-gradient(ellipse at 80% 10%, #04c6d10b, transparent 48%) }
+button, input, select { font: inherit; min-height: 42px; border-radius: 10px; border: 1px solid var(--line); padding: .52rem .85rem; color: var(--text); background-color: var(--panel) }
+button, select { cursor: pointer; font-size: .92rem }
+button { font-weight: 560 }
+button:hover { background: var(--blue-bg) }
+button.primary { background-color: var(--accent); border-color: transparent; color: white }
+button.primary:hover { background-color: var(--strong) }
+button:disabled, input:disabled { opacity: .55; cursor: default }
+button.danger { color: var(--alert) }
+button.action { padding: .36rem .65rem; min-height: 36px }
+input, label { display: block; width: 100% }
+input { margin-top: .3rem }
+input[type=checkbox] { display: inline-block; margin: 0 .55rem 0 0; vertical-align: middle; width: 20px; height: 20px; min-height: 0 }
+label { font-size: .92rem; font-weight: 550 }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px }
+header, main { max-width: 1216px; padding: 1.4rem clamp(1rem, 4vw, 3rem); margin: auto }
+header, .brand, nav, .tools, .heading, .row { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem }
+header, .heading { justify-content: space-between }
+.brand { font-size: 1.24rem; font-weight: 680; letter-spacing: -.03rem }
+.brand small { font-weight: 500; font-size: .8rem; letter-spacing: 0; border-left: 1px solid var(--line); padding-left: .75rem }
+h1, h2, h3, p { margin: 0; overflow-wrap: anywhere }
+h1 { font-size: clamp(1.5rem, 3.4vw, 2rem); letter-spacing: -.04em; font-weight: 660 }
+h2 { font-size: 1.15rem; font-weight: 600 }
+p, small, dt { color: var(--dim) }
+small { font-size: .84rem }
+code, time, .metric strong { font-variant-numeric: tabular-nums }
+code { font-size: .9rem; overflow-wrap: anywhere }
+.panel, .metric, dialog {
+  border: 1px solid var(--line); border-radius: 20px; background: var(--panel);
+  padding: clamp(1.1rem, 3.4vw, 1.75rem); box-shadow: var(--shadow);
+}
+.stack, form, #content { display: grid; gap: 1.1rem; grid-template-columns: minmax(0, 1fr) }
+.wizard { margin: clamp(1rem, 7vh, 6rem) auto; width: min(100%, 30rem); padding: clamp(1.2rem,4vw,2.2rem) }
+.wizard .row { justify-content: center }
+.eyebrow, .pill { font-size: .82rem; font-weight: 620; color: var(--accent) }
+.pill { display: inline-block; border-radius: 1.5rem; background-color: var(--blue-bg); padding: .23rem .68rem; white-space: nowrap }
+.pill.good { background-color: var(--aqua-bg); color: var(--teal) }
+.pill.dim { background-color: var(--bg); color: var(--dim) }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%),1fr)); gap: 1rem }
+.metric { display: grid; gap: .5rem; text-align: left; font-weight: 520; color: var(--dim) }
+.metric strong { color: var(--text); font-size: 2rem; font-weight: 610 }
+nav { border-bottom: 1px solid var(--line); padding-bottom: .75rem; gap: .34rem }
+nav button, .quiet { border: none; color: var(--dim); background-color: transparent }
+nav [aria-current], .quiet:hover { color: var(--accent); background-color: var(--blue-bg) }
+dl { display: grid; grid-template-columns: minmax(7rem, 1fr) 2fr; gap: .65rem 1.3rem; margin: 0 }
+dd { margin: 0; overflow-wrap: anywhere }
+.table { overflow-x: auto; scrollbar-width: thin }
+table { border-collapse: collapse; width: 100%; font-size: .92rem; line-height: 1.45 }
+th, td { text-align: left; vertical-align: middle; padding: .85rem .75rem; overflow-wrap: anywhere; min-width: 6.25rem; max-width: 28rem }
+th { font-size: .8rem; color: var(--dim); font-weight: 560; background-color: var(--bg) }
+td { border-bottom: 1px solid var(--line) }
+td:last-child { min-width: 8rem }
+td .row { gap: .4rem }
+td small { display: block; margin-top: .25rem }
+tr:last-child td { border-bottom: 0 }
+.empty { text-align: center; padding: 1.6rem 0 }
+.info { padding: .9rem 1rem; border-radius: 12px; background-color: var(--bg); font-size: .93rem }
+dialog { color: var(--text); margin: auto; width: min(94%,30rem); max-height: 90dvh; overflow-y: auto }
+dialog::backdrop { background: #0b1a316b }
+#message {
+  position: fixed; bottom: 1.4rem; left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw;
+  background: var(--text); color: var(--panel); padding: .9rem 1.3rem; border-radius: 16px; box-shadow: var(--shadow); z-index: 5;
+}
+#message.error { background: var(--alert); color: white }
+[hidden] { display: none !important }
+@media (max-width: 640px) {
+  header { padding-bottom: 0 }
+  .brand small { display: none }
+  .brand { font-size: 1.07rem }
+  .tools, header { gap: .35rem }
+  .metrics { grid-template-columns: 1fr 1fr; gap: .6rem }
+  .metric { padding: 1rem }
+  dl { grid-template-columns: 1fr; gap: .2rem }
+  dd { margin-bottom: .6rem }
+  nav button { padding: .4rem .62rem }
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101721; --panel: #182333; --line: #35485d; --text: #f1f6ff; --dim: #aabfd4;
+    --accent: #79c1ff; --strong: #1a63ae; --teal: #86e6db; --alert: #ff98a0;
+    --blue-bg: #153751; --aqua-bg: #143b3f;
+  }
+  button.primary { background-color: #116ccb }
+  #message.error { background-color: #a52837 }
+}
+@media (prefers-contrast: more) {
+  :root { --line: currentColor; --dim: var(--text) }
+  button, input, select { border: 2px solid currentColor }
+}

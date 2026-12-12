@@ -1,0 +1,26 @@
+name: zephpane-local
+services:
+  control:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      network: none
+    image: zephpane-local:0.1.0
+    platform: linux/amd64
+    user: "${ZP_UID:?set the non-root owner UID}:${ZP_GID:?set the owner GID}"
+    network_mode: host
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
+    restart: "no"
+    environment:
+      ZP_STATE: /state/instance
+      ZP_LISTEN: "127.0.0.1:7474"
+    volumes:
+      - type: bind
+        source: "${ZP_STORE:?set the dedicated state parent directory}"
+        target: /state
+        bind:
+          create_host_path: false
+    command: ["serve"]
