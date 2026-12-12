@@ -51,11 +51,11 @@ Button {
             spacing: b.start ? 10 : 6
             Glyph { name: b.glyph; ink: b.ink; size: b.glyphSize }
             ZText {
-                d: b.d; visible: !!b.text; text: b.text; color: b.ink; px: b.small ? 12 : 13
+                Accessible.ignored: true; d: b.d; visible: !!b.text; text: b.text; color: b.ink; px: b.small ? 12 : 13
                 strong: b.primary || b.selected
                 Layout.fillWidth: true
             }
-            ZText { d: b.d; visible: !!b.detail; text: b.detail; px: 11; muted: true }
+            ZText { Accessible.ignored: true; d: b.d; visible: !!b.detail; text: b.detail; px: 11; muted: true }
         }
     }
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "policy.h"
+#include "workspace.h"
 #include <bcrypt.h>
 #include <iostream>
 #include <stdexcept>
@@ -86,7 +87,7 @@ class LocalApproval {
   }
 
 public:
-  void show(const wchar_t *codes) {
+  void show(const wchar_t *codes, Language tr = {}) {
     if (dialog || result)
       throw std::runtime_error("unexpected second pairing");
     dialog =
@@ -94,6 +95,7 @@ public:
                            nullptr, dispatch, reinterpret_cast<LPARAM>(this));
     if (!dialog || !SetDlgItemTextW(dialog, 102, codes))
       throw std::runtime_error("cannot display pairing codes");
+    setApprovalLanguage(dialog, tr);
     deadline = GetTickCount64() + 90000;
     ShowWindow(dialog, SW_SHOW);
     SetFocus(GetDlgItem(dialog, IDNO));
@@ -121,6 +123,7 @@ public:
 
 // Kept on the host's message loop. Do not activate over the shared app.
 class SharingPanel {
+  Language tr;
   HWND panel{}, pauseButton{};
   HWND list{}, restore{}, toggle{};
   bool expanded = true, restoreNow = false, privatePanel = false;
@@ -128,8 +131,13 @@ class SharingPanel {
   std::wstring moved;
   void arrange() {
     bool active = !moved.empty();
-    SetWindowTextW(toggle, expanded ? L"虚拟屏应用  ▴" : L"虚拟屏应用  ▾");
-    std::wstring label = L"  已移到虚拟屏  " + moved;
+    SetWindowTextW(
+        toggle, expanded
+                    ? tr(L"虚拟屏应用  ▴", L"虛擬螢幕程式  ▴", L"HD apps  ▴")
+                    : tr(L"虚拟屏应用  ▾", L"虛擬螢幕程式  ▾", L"HD apps  ▾"));
+    std::wstring label = tr(L"  已移到虚拟屏  ", L"  已移至虛擬螢幕  ",
+                            L"  On virtual display  ") +
+                         moved;
     SetWindowTextW(list, label.c_str());
     ShowWindow(list, active && expanded ? SW_SHOWNOACTIVATE : SW_HIDE);
     ShowWindow(restore, active ? SW_SHOWNOACTIVATE : SW_HIDE);
@@ -222,7 +230,8 @@ class SharingPanel {
   }
 
 public:
-  explicit SharingPanel(zeph::ControlGate &g) : gate(g) {}
+  explicit SharingPanel(zeph::ControlGate &g, Language language = {})
+      : tr(language), gate(g) {}
   const char *activitySource() const { return lastOrigin; }
   bool takeRestore() {
     bool old = restoreNow;
@@ -239,10 +248,14 @@ public:
               << " excluded=" << privatePanel << "\n";
   }
   void update() {
-    SetWindowTextW(pauseButton, gate.explicitPause()
-                                    ? L"已暂停 · 交还操作"
-                                    : (gate.paused() ? L"本机优先 · 保持暂停"
-                                                     : L"暂停远程操作"));
+    SetWindowTextW(
+        pauseButton,
+        gate.explicitPause()
+            ? tr(L"已暂停 · 交还操作", L"已暫停 · 交還操作", L"Resume control")
+            : (gate.paused()
+                   ? tr(L"本机优先 · 保持暂停", L"本機優先 · 保持暫停",
+                        L"Keep paused")
+                   : tr(L"暂停远程操作", L"暫停遠端操作", L"Pause control")));
   }
   void show() {
     remoteInputTag();
@@ -250,7 +263,7 @@ public:
     cls.lpfnWndProc = dispatch;
     cls.hInstance = GetModuleHandleW(nullptr);
     cls.lpszClassName = L"ZephpaneSharing";
-    if (!RegisterClassW(&cls))
+    if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
       throw std::runtime_error("cannot register stop control");
     RECT area{};
     if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0))
@@ -265,11 +278,12 @@ public:
       throw std::runtime_error("cannot create stop control");
     SetWindowLongPtrW(panel, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     pauseButton = CreateWindowExW(
-        0, L"BUTTON", L"暂停远程操作", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0,
-        0, width / 2, height, panel, reinterpret_cast<HMENU>(2), cls.hInstance,
-        nullptr);
+        0, L"BUTTON", tr(L"暂停远程操作", L"暫停遠端操作", L"Pause control"),
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, width / 2, height, panel,
+        reinterpret_cast<HMENU>(2), cls.hInstance, nullptr);
     HWND button = CreateWindowExW(
-        0, L"BUTTON", L"Zephpane · 结束共享",
+        0, L"BUTTON",
+        tr(L"Zephpane · 结束共享", L"Zephpane · 結束共享", L"Stop sharing"),
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, width / 2, 0, width - width / 2,
         height, panel, reinterpret_cast<HMENU>(1), cls.hInstance, nullptr);
     if (!button || !pauseButton)
@@ -279,10 +293,10 @@ public:
     toggle = CreateWindowExW(
         0, L"BUTTON", L"", WS_CHILD | BS_PUSHBUTTON, 0, height, width / 2,
         height, panel, reinterpret_cast<HMENU>(4), cls.hInstance, nullptr);
-    restore =
-        CreateWindowExW(0, L"BUTTON", L"全部放回原屏", WS_CHILD | BS_PUSHBUTTON,
-                        width / 2, height, width - width / 2, height, panel,
-                        reinterpret_cast<HMENU>(3), cls.hInstance, nullptr);
+    restore = CreateWindowExW(
+        0, L"BUTTON", tr(L"全部放回原屏", L"全部還原", L"Restore all"),
+        WS_CHILD | BS_PUSHBUTTON, width / 2, height, width - width / 2, height,
+        panel, reinterpret_cast<HMENU>(3), cls.hInstance, nullptr);
     list = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFT | SS_NOPREFIX,
                            0, 2 * height, width, 2 * height, panel, nullptr,
                            cls.hInstance, nullptr);

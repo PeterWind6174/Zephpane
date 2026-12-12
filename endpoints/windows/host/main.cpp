@@ -6,6 +6,7 @@
 #include "session.h"
 #include "sharing.h"
 #include "uia/uia.h"
+#include "workspace.h"
 #include <appmodel.h>
 #include <chrono>
 #include <cmath>
@@ -107,6 +108,8 @@ class Host {
   bool preview = false, allScreens = false;
   std::wstring display, device;
   std::filesystem::path ruleFile;
+  Workspace *workspace{};
+  HostOptions options;
   zeph::ControlGate gate;
   SharingPanel panel{gate};
   WindowLayout layout;
@@ -259,7 +262,7 @@ class Host {
     if (layout.active()) {
       std::set<std::wstring> excluded;
       for (auto &[id, a] : apps)
-        if (blocked(a, rules))
+        if (blocked(a, rules) || !options.allowsView(a))
           excluded.insert(id);
       if (layout.follow(rows, screens, excluded,
                         fusion && zeph::granted(rights, zeph::Layout) &&
@@ -328,13 +331,14 @@ class Host {
       }
     };
     for (auto &[id, a] : apps) {
-      if (!fusion || background || blocked(a, rules))
+      if (!fusion || background || blocked(a, rules) || !options.allowsView(a))
         continue;
       auto j = message(L"app");
       str(j, L"app", id);
       str(j, L"title", a.name);
       str(j, L"icon", a.icon);
-      j.Insert(L"launchable", JsonValue::CreateBooleanValue(!a.launch.empty()));
+      j.Insert(L"launchable",
+               JsonValue::CreateBooleanValue(options.allowsLaunch(a)));
       auto key = L"a" + id;
       seen.insert(key);
       auto value = std::wstring(j.Stringify());
@@ -349,7 +353,8 @@ class Host {
     for (auto &[id, l] : live) {
       auto &s = l.source;
       bool visible = s.window
-                         ? (fusion && (rights & zeph::Fusion))
+                         ? (fusion && (rights & zeph::Fusion) &&
+                            !options.hide.contains(s.app))
                          : ((!fusion || preview) && (rights & zeph::Desktop) &&
                             (allScreens || s.display == display));
       if (!s.window && (rights & (zeph::Desktop | zeph::Layout))) {
@@ -429,11 +434,12 @@ class Host {
     for (auto it = launches.begin(); it != launches.end();) {
       uint64_t target = 0;
       for (const auto &[id, l] : live)
-        if (l.source.app == it->app && l.source.window &&
-            (!it->existing.contains(id) ||
-             GetForegroundWindow() == l.source.window)) {
+        if (l.source.app == it->app && l.source.window && !l.source.owner &&
+            !it->existing.contains(id) && !l.source.menu && l.track &&
+            !blocked(apps.at(it->app), rules)) {
           target = id;
-          break;
+          if (GetForegroundWindow() == l.source.window)
+            break;
         }
       if (!target && Clock::now() < it->deadline &&
           !blocked(apps.at(it->app), rules)) {
@@ -562,7 +568,8 @@ class Host {
           ok = layout.restore(s.app);
         else if (current(s)) {
           auto app = apps.find(s.app);
-          if (app != apps.end() && !blocked(app->second, rules))
+          if (app != apps.end() && !blocked(app->second, rules) &&
+              options.allowsView(app->second))
             ok = layout.begin(s, *screen, app->second.name);
           if (ok)
             restoreDelay = unsigned(std::min<uint64_t>(
@@ -768,6 +775,10 @@ class Host {
     auto nextAllow = fileset(ruleFile.parent_path() / L"agent-allow.txt");
     auto nextDeny = fileset(ruleFile.parent_path() / L"agent-deny.txt");
     auto nextCapture = fileset(ruleFile.parent_path() / L"agent-capture.txt");
+    nextAllow.insert(options.agentAllow.begin(), options.agentAllow.end());
+    nextDeny.insert(options.agentDeny.begin(), options.agentDeny.end());
+    nextCapture.insert(options.agentCapture.begin(),
+                       options.agentCapture.end());
     if (agentAllow != nextAllow || agentDeny != nextDeny ||
         agentCapture != nextCapture) {
       automation.cancel();
@@ -790,56 +801,11 @@ class Host {
     if (app == apps.end() || s.menu || !current(s) ||
         blocked(app->second, rules) || blocked(app->second, agentDeny))
       return {};
-    // Verify actual process images. Window-provided AppUserModelIDs, captions
-    // and filenames alone are not authorities. Don't inherit through an
-    // out-of-process child or an unapproved modal.
-    winrt::handle target{
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, s.pid)};
-    if (!target)
+    auto image = applicationImage(s, app->second, agentDeny);
+    if (!image || !agentAllow.contains(image->path))
       return {};
-    wchar_t path[32768]{};
-    DWORD n = 32768;
-    if (!QueryFullProcessImageNameW(target.get(), 0, path, &n))
-      return {};
-    auto identity = lower(std::wstring(path, n));
-    zeph::uia::Content content;
-    if (zeph::uia::hasClass(s.window, L"ApplicationFrameWindow") ||
-        std::filesystem::path(identity).filename() ==
-            L"applicationframehost.exe") {
-      wchar_t system[MAX_PATH]{};
-      auto size = GetSystemDirectoryW(system, MAX_PATH);
-      if (!size || size >= MAX_PATH || s.owner ||
-          identity !=
-              lower(std::wstring(system) + L"\\ApplicationFrameHost.exe") ||
-          agentDeny.contains(identity) ||
-          agentDeny.contains(L"applicationframehost.exe"))
-        return {};
-      content = zeph::uia::framedContent(s.window);
-      if (!content.window || content.pid == s.pid)
-        return {};
-      winrt::handle appProcess{
-          OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, content.pid)};
-      wchar_t appId[2048]{};
-      UINT32 length = 2048;
-      n = 32768;
-      if (!appProcess ||
-          !QueryFullProcessImageNameW(appProcess.get(), 0, path, &n) ||
-          GetApplicationUserModelId(appProcess.get(), &length, appId) !=
-              ERROR_SUCCESS ||
-          !*appId ||
-          (lower(appId) != s.app && lower(appId) != lower(app->second.launch)))
-        return {};
-      identity = lower(std::wstring(path, n));
-    }
-    if (!agentAllow.contains(identity) || agentDeny.contains(identity) ||
-        agentDeny.contains(
-            lower(std::filesystem::path(identity).filename().wstring())))
-      return {};
-    if (s.owner) {
-      DWORD parent{};
-      if (!GetWindowThreadProcessId(s.owner, &parent) || parent != s.pid)
-        return {};
-    }
+    const auto &identity = image->path;
+    const auto &content = image->content;
     DWORD affinity{};
     const bool known = GetWindowDisplayAffinity(s.window, &affinity) != FALSE;
     if ((known && affinity != WDA_NONE) ||
@@ -1014,6 +980,10 @@ class Host {
         gate.human(GetTickCount64());
         auto app = apps.find(std::wstring(j.GetNamedString(L"app", L"")));
         ok = app != apps.end() && !blocked(app->second, rules) &&
+             options.allowsLaunch(app->second) &&
+             std::none_of(
+                 launches.begin(), launches.end(),
+                 [&](auto &launch) { return launch.app == app->first; }) &&
              launchApp(app->second);
         if (ok) {
           Launch launch{
@@ -1060,8 +1030,14 @@ class Host {
   }
 
 public:
-  Host(const std::string &address, const std::filesystem::path &rules)
-      : peer(true, address), ruleFile(rules), layout(rules.parent_path()) {
+  Host(const std::string &address, const std::filesystem::path &rules,
+       Workspace *workspace = nullptr)
+      : peer(true, address), ruleFile(rules), workspace(workspace),
+        options(workspace ? workspace->prefs
+                          : HostOptions::load(rules.parent_path())),
+        gate(options.delay), panel(gate, options.tr),
+        layout(rules.parent_path()) {
+    destroyed.clear();
     auto file = ruleFile.parent_path() / L"device-id.txt";
     std::ifstream prior(file);
     std::string id;
@@ -1094,10 +1070,13 @@ public:
       ~Hook() { UnhookWinEvent(h); }
     } guard{hook};
     LocalApproval approval;
+    if (workspace)
+      workspace->waitForPair();
     for (;;) {
       MSG msg;
       while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-        if (approval.dispatchKey(msg))
+        if (approval.dispatchKey(msg) ||
+            (workspace && workspace->dispatch(msg)))
           continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
@@ -1114,7 +1093,9 @@ public:
         gate.invalidate();
         scan = {};
       }
-      if (_kbhit() && tolower(_getch()) == 'q') {
+      if (workspace && workspace->cancel)
+        return 0;
+      if (!workspace && _kbhit() && tolower(_getch()) == 'q') {
         std::cout << "stop=console-q\n";
         return 0;
       }
@@ -1152,7 +1133,9 @@ public:
         if (e.kind == zeph::Event::Pair) {
           if (!interactiveDesktop())
             return 1;
-          approval.show(to_hstring(e.text).c_str());
+          if (workspace)
+            workspace->paired();
+          approval.show(to_hstring(e.text).c_str(), options.tr);
           std::cout << "consent=pending\n";
         }
         if (e.kind == zeph::Event::Control && approved) {
@@ -1235,6 +1218,7 @@ public:
   }
 };
 int wmain(int argc, wchar_t **argv) {
+  const bool gui = argc == 1 || (argc == 3 && !wcscmp(argv[1], L"--workspace"));
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   init_apartment(apartment_type::multi_threaded);
   try {
@@ -1279,7 +1263,7 @@ int wmain(int argc, wchar_t **argv) {
         std::wcout << a.name << L" | " << id << L" | " << a.exe << L"\n";
       return 0;
     }
-    if (argc < 2) {
+    if (!gui && argc < 2) {
       std::cerr << "Usage: ZephpaneHost 192.168.x.x:48730 [blacklist.txt]\n";
       return 2;
     }
@@ -1296,6 +1280,23 @@ int wmain(int argc, wchar_t **argv) {
       return 2;
     }
     std::cout << std::unitbuf;
+    if (gui) {
+      DWORD owners[2]{};
+      if (GetConsoleProcessList(owners, 2) == 1)
+        FreeConsole();
+      Workspace home(argc == 3 ? argv[2] : L"");
+      while (home.show()) {
+        try {
+          Host host(to_string(home.address), home.state / L"blacklist.txt",
+                    &home);
+          home.failed = host.run() != 0;
+        } catch (...) {
+          home.failed = true;
+        }
+        home.paired();
+      }
+      return 0;
+    }
     Host host(to_string(argv[1]), argc > 2 ? argv[2] : L"blacklist.txt");
     return host.run();
   } catch (const hresult_error &e) {
@@ -1303,5 +1304,10 @@ int wmain(int argc, wchar_t **argv) {
   } catch (const std::exception &e) {
     std::cerr << e.what() << "\n";
   }
+  if (gui)
+    MessageBoxW(nullptr,
+                L"无法打开主机设置。请检查本机目录和权限。\nCannot open local "
+                L"host settings.",
+                L"Zephpane", MB_ICONERROR | MB_OK);
   return 1;
 }

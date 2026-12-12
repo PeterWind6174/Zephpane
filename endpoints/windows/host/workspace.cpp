@@ -1,0 +1,661 @@
+// IP_ADAPTER_ADDRESSES requires Winsock declarations before iphlpapi.h.
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include "workspace.h"
+#include <algorithm>
+#include <array>
+#include <commctrl.h>
+#include <iostream>
+#include <iphlpapi.h>
+#include <netioapi.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <stdexcept>
+#include <winrt/base.h>
+
+namespace fs = std::filesystem;
+namespace {
+void set(HWND h, int id, const std::wstring &str) {
+  if (!id)
+    SetWindowTextW(h, str.c_str());
+  else
+    SetDlgItemTextW(h, id, str.c_str());
+}
+std::wstring get(HWND h, int id) {
+  wchar_t buffer[1024]{};
+  GetDlgItemTextW(h, id, buffer, 1024);
+  return buffer;
+}
+void mark(HWND h, int id, bool value) {
+  CheckDlgButton(h, id, value ? BST_CHECKED : BST_UNCHECKED);
+}
+bool checked(HWND h, int id) {
+  return IsDlgButtonChecked(h, id) == BST_CHECKED;
+}
+void icon(HWND h) {
+  HICON image = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+  SendMessageW(h, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(image));
+  SendMessageW(h, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(image));
+}
+void add(HWND h, int id, const wchar_t *text) {
+  SendDlgItemMessageW(h, id, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
+}
+std::wstring localAddress() {
+  ULONG bytes = 16384;
+  std::vector<unsigned char> data(bytes);
+  for (unsigned i = 0; i < 3; ++i) {
+    auto first = reinterpret_cast<IP_ADAPTER_ADDRESSES *>(data.data());
+    auto err = GetAdaptersAddresses(
+        AF_INET,
+        GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+            GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_INCLUDE_GATEWAYS,
+        nullptr, first, &bytes);
+    if (err == ERROR_BUFFER_OVERFLOW) {
+      data.resize(bytes);
+      continue;
+    }
+    if (err)
+      break;
+    std::wstring fallback;
+    int best{};
+    for (auto item = first; item; item = item->Next) {
+      if (item->OperStatus != IfOperStatusUp ||
+          (item->IfType != IF_TYPE_ETHERNET_CSMACD &&
+           item->IfType != IF_TYPE_IEEE80211))
+        continue;
+      MIB_IF_ROW2 row{};
+      row.InterfaceIndex = item->IfIndex;
+      const bool physical = GetIfEntry2(&row) == NO_ERROR &&
+                            row.InterfaceAndOperStatusFlags.HardwareInterface;
+      for (auto ip = item->FirstUnicastAddress; ip; ip = ip->Next) {
+        auto addr = reinterpret_cast<sockaddr_in *>(ip->Address.lpSockaddr);
+        wchar_t buf[INET_ADDRSTRLEN]{};
+        if (!addr || addr->sin_family != AF_INET ||
+            !InetNtopW(AF_INET, &addr->sin_addr, buf, INET_ADDRSTRLEN))
+          continue;
+        std::wstring result(buf);
+        if (result.starts_with(L"169.254.") || result.starts_with(L"127."))
+          continue;
+        const auto &bytes = addr->sin_addr.S_un.S_un_b;
+        const bool privateAddress =
+            bytes.s_b1 == 10 ||
+            (bytes.s_b1 == 172 && bytes.s_b2 >= 16 && bytes.s_b2 < 32) ||
+            (bytes.s_b1 == 192 && bytes.s_b2 == 168);
+        if (!privateAddress)
+          continue;
+        int score =
+            1 + (physical ? 4 : 0) + (item->FirstGatewayAddress ? 2 : 0);
+        if (score > best) {
+          fallback = result + L":48730";
+          best = score;
+        }
+      }
+    }
+    return fallback;
+  }
+  return {};
+}
+bool normalize(std::wstring &text) {
+  if (text.find_first_not_of(L"0123456789.:") != text.npos || text.empty() ||
+      text.size() > 21)
+    return false;
+  auto n = text.find(L':');
+  if (n == text.npos) {
+    n = text.size();
+    text += L":48730";
+  }
+  if (text.find(L':', n + 1) != text.npos || text.size() - n > 6)
+    return false;
+  wchar_t *end{};
+  auto port = wcstoul(text.c_str() + n + 1, &end, 10);
+  if (!end || *end)
+    return false;
+  IN_ADDR ip{};
+  return port && port <= 65535 &&
+         InetPtonW(AF_INET, text.substr(0, n).c_str(), &ip) == 1 &&
+         ip.S_un.S_addr && ip.S_un.S_un_b.s_b1 < 224;
+}
+
+struct AppRow {
+  std::wstring key, label, path;
+  bool live{}, framed{}, configured{};
+};
+class ApplicationDialog {
+  HostOptions working;
+  std::vector<AppRow> apps;
+  std::vector<size_t> visible;
+  HWND hwnd{};
+  Workspace &owner;
+  const Language tr;
+  AppRow *choice() {
+    auto i = SendDlgItemMessageW(hwnd, 322, LB_GETCURSEL, 0, 0);
+    if (i < 0 || size_t(i) >= visible.size())
+      return nullptr;
+    return &apps[visible[size_t(i)]];
+  }
+  void refresh() {
+    auto catalog = applications();
+    auto rows = windows(catalog, {});
+    apps.clear();
+    std::set<std::wstring> added;
+    auto picked = [&](auto &path) {
+      return working.agentAllow.contains(path) ||
+             working.agentDeny.contains(path) ||
+             working.agentCapture.contains(path);
+    };
+    for (const auto &s : rows) {
+      if (s.owner || s.menu || !catalog.contains(s.app))
+        continue;
+      auto &entry = catalog.at(s.app);
+      auto real = applicationImage(s, entry);
+      if (!real || !added.insert(s.app + L"\n" + real->path).second)
+        continue;
+      apps.push_back({s.app, entry.name, real->path, true,
+                      real->content.window != nullptr, picked(real->path)});
+    }
+    for (const auto &[id, a] : catalog)
+      if (!a.launch.empty() &&
+          std::none_of(apps.begin(), apps.end(),
+                       [&](auto &item) { return item.key == id; }))
+        apps.push_back(
+            {id,
+             a.name,
+             {},
+             false,
+             false,
+             working.hide.contains(id) || working.noLaunch.contains(id)});
+    // Keep grants for removed apps visible and revocable, with no ability to
+    // grant new access via arbitrary paths or an unverified old selection.
+    for (auto source :
+         {&working.agentAllow, &working.agentDeny, &working.agentCapture})
+      for (auto &path : *source)
+        if (std::none_of(apps.begin(), apps.end(),
+                         [&](auto &item) { return item.path == path; }))
+          apps.push_back({{},
+                          fs::path(path).filename().wstring(),
+                          path,
+                          false,
+                          false,
+                          true});
+    for (auto source : {&working.hide, &working.noLaunch})
+      for (auto &id : *source)
+        if (std::none_of(apps.begin(), apps.end(),
+                         [&](auto &item) { return item.key == id; }))
+          apps.push_back({id, id, {}, false, false, true});
+    std::stable_sort(apps.begin(), apps.end(), [](auto &a, auto &b) {
+      if (a.live != b.live)
+        return a.live;
+      if (a.configured != b.configured)
+        return a.configured;
+      return lower(a.label) < lower(b.label);
+    });
+    filter();
+  }
+  void filter() {
+    visible.clear();
+    SendDlgItemMessageW(hwnd, 322, LB_RESETCONTENT, 0, 0);
+    auto query = lower(get(hwnd, 321));
+    for (size_t index = 0; index < apps.size(); ++index) {
+      const auto &app = apps[index];
+      if (!query.empty() && lower(app.label).find(query) == query.npos &&
+          app.path.find(query) == query.npos &&
+          app.key.find(query) == query.npos)
+        continue;
+      std::wstring label = app.live         ? L"●  "
+                           : app.configured ? L"◇  "
+                                            : L"    ";
+      label += app.label;
+      if (SendDlgItemMessageW(hwnd, 322, LB_ADDSTRING, 0,
+                              reinterpret_cast<LPARAM>(label.c_str())) >= 0)
+        visible.push_back(index);
+    }
+    if (!visible.empty())
+      SendDlgItemMessageW(hwnd, 322, LB_SETCURSEL, 0, 0);
+    populate();
+  }
+  void populate() {
+    auto item = choice();
+    for (int i = 325; i <= 329; ++i) {
+      EnableWindow(GetDlgItem(hwnd, i), FALSE);
+      mark(hwnd, i, false);
+    }
+    set(hwnd, 323,
+        item ? item->label
+             : tr(L"无匹配项", L"無相符項目", L"No matching apps"));
+    set(hwnd, 324, item ? (!item->path.empty() ? item->path : item->key) : L"");
+    if (!item) {
+      set(hwnd, 330, L"");
+      return;
+    }
+    const auto &id = item->key, &path = item->path;
+    const bool denied = working.agentDeny.contains(path);
+    const bool allowed = working.agentAllow.contains(path) && !denied;
+    mark(hwnd, 325, working.hide.contains(id));
+    mark(hwnd, 326, working.noLaunch.contains(id));
+    mark(hwnd, 327, denied);
+    mark(hwnd, 328, allowed);
+    mark(hwnd, 329, allowed && working.agentCapture.contains(path));
+    EnableWindow(GetDlgItem(hwnd, 325), !id.empty());
+    EnableWindow(GetDlgItem(hwnd, 326), !id.empty());
+    EnableWindow(GetDlgItem(hwnd, 327), item->live || denied);
+    EnableWindow(GetDlgItem(hwnd, 328), !denied && (item->live || allowed));
+    EnableWindow(GetDlgItem(hwnd, 329),
+                 allowed && !item->framed &&
+                     (item->live || working.agentCapture.contains(path)));
+    set(hwnd, 330,
+        !item->live
+            ? tr(L"先打开应用并刷新以验证进程。已保存的旧授权可在此撤销。",
+                 L"先開啟程式並重新整理以驗證程序。在此可撤銷舊授權。",
+                 L"Open the app and refresh to verify it. You can revoke "
+                 L"existing grants here.")
+        : item->framed
+            ? tr(L"系统外框不提供截图。每次连接仍需确认 Agent 权限。",
+                 L"系統外框不提供截圖。每次連線仍須確認 Agent 權限。",
+                 L"Shared frame capture is off. Each session still requires "
+                 L"approval.")
+            : tr(L"按实际程序路径授权。下次连接仍需确认。禁止优先，整屏仍显示实"
+                 L"际桌面。",
+                 L"依實際程式路徑授權。下次連線仍須確認。禁止優先，整個桌面仍可"
+                 L"見。",
+                 L"Matches the actual executable. Deny wins. The desktop "
+                 L"remains visible. Each session requires consent."));
+  }
+  void change(int control) {
+    auto app = choice();
+    if (!app || !IsWindowEnabled(GetDlgItem(hwnd, control)))
+      return;
+    bool yes = checked(hwnd, control);
+    auto update = [](auto &items, const auto &value, bool add) {
+      if (value.empty())
+        return;
+      if (add)
+        items.insert(value);
+      else
+        items.erase(value);
+    };
+    if (control == 325)
+      update(working.hide, app->key, yes);
+    if (control == 326)
+      update(working.noLaunch, app->key, yes);
+    if (control == 327)
+      update(working.agentDeny, app->path, yes);
+    if (control == 328)
+      update(working.agentAllow, app->path, yes);
+    if (control == 329)
+      update(working.agentCapture, app->path, yes);
+    if (working.agentDeny.contains(app->path))
+      working.agentAllow.erase(app->path);
+    if (!working.agentAllow.contains(app->path))
+      working.agentCapture.erase(app->path);
+    populate();
+  }
+  static INT_PTR CALLBACK proc(HWND h, UINT msg, WPARAM w,
+                               LPARAM param) noexcept {
+    auto self =
+        reinterpret_cast<ApplicationDialog *>(GetWindowLongPtrW(h, DWLP_USER));
+    try {
+      if (msg == WM_INITDIALOG) {
+        self = reinterpret_cast<ApplicationDialog *>(param);
+        SetWindowLongPtrW(h, DWLP_USER, param);
+        self->hwnd = h;
+        const auto tr = self->tr;
+        icon(h);
+        set(h, 0,
+            tr(L"Zephpane · 应用范围", L"Zephpane · 應用程式範圍",
+               L"Zephpane · App scope"));
+        SendDlgItemMessageW(h, 321, EM_SETCUEBANNER, TRUE,
+                            reinterpret_cast<LPARAM>(
+                                tr(L"搜索应用或文件名", L"搜尋應用程式或檔名",
+                                   L"Search app or filename")));
+        set(h, 325,
+            tr(L"从融合中排除", L"從融合中排除", L"Exclude from Fusion"));
+        set(h, 326,
+            tr(L"禁止远程启动", L"禁止遠端啟動", L"Block remote launch"));
+        set(h, 327,
+            tr(L"禁止 Agent 访问", L"禁止 Agent 存取", L"Block agent access"));
+        set(h, 328,
+            tr(L"允许 Agent 查询", L"允許 Agent 查詢",
+               L"Allow agent inspection"));
+        set(h, 329,
+            tr(L"允许 Agent 窗口截图", L"允許 Agent 視窗截圖",
+               L"Allow agent window capture"));
+        set(h, 331, tr(L"刷新应用", L"重新整理", L"Refresh"));
+        set(h, IDOK, tr(L"保存", L"儲存", L"Save"));
+        set(h, IDCANCEL, tr(L"取消", L"取消", L"Cancel"));
+        self->refresh();
+        return TRUE;
+      }
+      if (!self)
+        return FALSE;
+      auto id = LOWORD(w);
+      if (msg == WM_CLOSE || (msg == WM_COMMAND && id == IDCANCEL)) {
+        EndDialog(h, IDCANCEL);
+        return TRUE;
+      }
+      if (msg != WM_COMMAND)
+        return FALSE;
+      if (id == 321 && HIWORD(w) == EN_CHANGE)
+        self->filter();
+      else if (id == 322 && HIWORD(w) == LBN_SELCHANGE)
+        self->populate();
+      else if (id >= 325 && id <= 329 && HIWORD(w) == BN_CLICKED)
+        self->change(id);
+      else if (id == 331)
+        self->refresh();
+      else if (id == IDOK) {
+        if (!self->working.store(self->owner.state))
+          throw std::runtime_error("store");
+        self->owner.prefs = self->working;
+        self->owner.saved();
+        EndDialog(h, IDOK);
+      } else
+        return FALSE;
+      return TRUE;
+    } catch (...) {
+      EndDialog(h, -1);
+      return TRUE;
+    }
+  }
+
+public:
+  explicit ApplicationDialog(Workspace &host)
+      : working(host.prefs), owner(host), tr(working.tr) {}
+  INT_PTR show(HWND h) {
+    return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(106), h,
+                           proc, reinterpret_cast<LPARAM>(this));
+  }
+};
+
+#define ZP_WIDE2(x) L##x
+#define ZP_WIDE(x) ZP_WIDE2(x)
+
+constexpr std::array<unsigned, 5> delays{1, 3, 5, 10, 30};
+void homeText(HWND h, Workspace &model) {
+  const auto tr = model.prefs.tr;
+  const bool listening = checked(h, 312);
+  set(h, 309,
+      tr(L"共享已登录的桌面", L"共享已登入的桌面",
+         L"Share this Windows desktop"));
+  set(h, 310, tr(L"局域网连接", L"區域網路連線", L"Local network"));
+  set(h, 311, tr(L"连接到 Mac", L"連線至 Mac", L"Connect to Mac"));
+  set(h, 312, tr(L"等待 Mac 连接", L"等候 Mac 連線", L"Listen for a Mac"));
+  set(h, 314,
+      listening ? tr(L"这是本机地址。点「等待连接」后在 Mac "
+                     L"输入这个地址。连接前要核对两组代码。",
+                     L"這是本機位址。點「等候連線」後在 Mac "
+                     L"輸入此位址，並核對兩組代碼。",
+                     L"This is your Windows address. Click Listen and enter it "
+                     L"on the Mac. Verify both codes before sharing.")
+                : tr(L"先在 Mac 点「等待连接」，再输入 Mac "
+                     L"显示的局域网地址。默认端口 48730。",
+                     L"先在 Mac 點「等候連線」，再輸入 Mac "
+                     L"顯示的區域網路位址。預設連接埠 48730。",
+                     L"Select Listen on the Mac, then enter its local address. "
+                     L"The default port is 48730."));
+  set(h, 315,
+      tr(L"本机操作后暂停远程输入", L"本機操作後暫停遠端輸入",
+         L"Pause remote input after local activity"));
+  set(h, 317, tr(L"应用范围…", L"應用程式範圍…", L"App scope…"));
+  set(h, 318, tr(L"保存设置", L"儲存設定", L"Save settings"));
+  set(h, IDOK,
+      listening ? tr(L"等待连接", L"等候連線", L"Listen")
+                : tr(L"连接", L"連線", L"Connect"));
+  set(h, 320, tr(L"退出", L"結束", L"Quit"));
+  set(h, 319,
+      model.failed
+          ? tr(L"连接已结束，请检查两端地址和版本。",
+               L"連線已結束，請檢查兩端位址與版本。",
+               L"Connection failed. Check addresses and versions.")
+          : tr(L"默认不授权 Agent。应用范围和每次连接的权限同时生效。",
+               L"預設不授權 Agent。應用程式範圍與每次連線的權限同時生效。",
+               L"Agents are off by default. App scope and session grants both "
+               L"apply."));
+}
+INT_PTR CALLBACK home(HWND h, UINT msg, WPARAM w, LPARAM param) noexcept {
+  auto model = reinterpret_cast<Workspace *>(GetWindowLongPtrW(h, DWLP_USER));
+  try {
+    if (msg == WM_INITDIALOG) {
+      SetWindowLongPtrW(h, DWLP_USER, param);
+      model = reinterpret_cast<Workspace *>(param);
+      icon(h);
+      set(h, 308, L"Zephpane   ·   " + std::wstring(ZP_WIDE(ZP_BUILD)));
+      add(h, 301, L"简体中文");
+      add(h, 301, L"繁體中文");
+      add(h, 301, L"English");
+      SendDlgItemMessageW(h, 301, CB_SETCURSEL, model->prefs.tr.value, 0);
+      for (size_t i = 0; i < delays.size(); ++i) {
+        add(h, 316, (std::to_wstring(delays[i]) + L" s").c_str());
+        if (model->prefs.delay == delays[i] * 1000)
+          SendDlgItemMessageW(h, 316, CB_SETCURSEL, i, 0);
+      }
+      CheckRadioButton(h, 311, 312, 311);
+      SendDlgItemMessageW(h, 313, EM_SETLIMITTEXT, 64, 0);
+      set(h, 313, model->prefs.mac);
+      homeText(h, *model);
+      SetFocus(GetDlgItem(h, 313));
+      return FALSE;
+    }
+    if (!model)
+      return FALSE;
+    int id = LOWORD(w);
+    // The workspace is the top-level window. Esc can be generated while
+    // leaving a composing edit or by a remote keyboard. Only an explicit
+    // Quit or WM_CLOSE should dismiss it.
+    if (msg == WM_COMMAND && id == IDCANCEL) {
+      std::cout << "workspace=escape\n";
+      return TRUE;
+    }
+    if (msg == WM_CLOSE || (msg == WM_COMMAND && id == 320)) {
+      auto mac = checked(h, 312) ? model->prefs.mac : get(h, 313);
+      if (!mac.empty())
+        normalize(mac);
+      bool dirty = mac != model->savedMac ||
+                   model->prefs.delay != model->savedDelay ||
+                   model->prefs.tr.value != model->savedLanguage;
+      if (dirty &&
+          MessageBoxW(h,
+                      model->prefs.tr(L"放弃未保存的设置并退出？",
+                                      L"捨棄未儲存的設定並結束？",
+                                      L"Quit and discard unsaved settings?"),
+                      L"Zephpane",
+                      MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+        return TRUE;
+      std::cout << "workspace=quit button="
+                << (msg == WM_COMMAND && param != 0 &&
+                    HWND(param) == GetDlgItem(h, 320))
+                << " close=" << (msg == WM_CLOSE) << "\n";
+      EndDialog(h, IDCANCEL);
+      return TRUE;
+    }
+    if (msg != WM_COMMAND)
+      return FALSE;
+    if (id == 301 && HIWORD(w) == CBN_SELCHANGE) {
+      model->prefs.tr.value =
+          int(SendDlgItemMessageW(h, 301, CB_GETCURSEL, 0, 0));
+      homeText(h, *model);
+      return TRUE;
+    }
+    if (id == 316 && HIWORD(w) == CBN_SELCHANGE) {
+      auto i = SendDlgItemMessageW(h, 316, CB_GETCURSEL, 0, 0);
+      if (i >= 0 && size_t(i) < delays.size())
+        model->prefs.delay = 1000 * delays[i];
+      return TRUE;
+    }
+    if (id == 311 || id == 312) {
+      if (id == 312 && !GetPropW(h, L"Listening")) {
+        auto mac = get(h, 313);
+        if (normalize(mac))
+          model->prefs.mac = mac;
+        set(h, 313, localAddress());
+        SetPropW(h, L"Listening", reinterpret_cast<HANDLE>(1));
+      } else if (id == 311 && RemovePropW(h, L"Listening"))
+        set(h, 313, model->prefs.mac);
+      homeText(h, *model);
+      return TRUE;
+    }
+    const auto tr = model->prefs.tr;
+    if (id == 317) {
+      auto result = ApplicationDialog(*model).show(h);
+      if (result == IDOK)
+        set(h, 319,
+            tr(L"应用范围已保存。", L"應用程式範圍已儲存。",
+               L"App scope saved."));
+      if (result < 0)
+        set(h, 319,
+            tr(L"无法加载或保存应用范围。", L"無法載入或儲存應用程式範圍。",
+               L"Cannot load or save app scope."));
+      return TRUE;
+    }
+    if (id != IDOK && id != 318)
+      return FALSE;
+    auto address = get(h, 313);
+    if ((id == IDOK || !address.empty()) && !normalize(address)) {
+      set(h, 319,
+          tr(L"请输入有效的局域网 IPv4 地址和端口。",
+             L"請輸入有效的區域網路 IPv4 位址與連接埠。",
+             L"Enter a valid local IPv4 address and port."));
+      SetFocus(GetDlgItem(h, 313));
+      return TRUE;
+    }
+    if (!checked(h, 312))
+      model->prefs.mac = address;
+    if (!model->prefs.store(model->state)) {
+      set(h, 319,
+          tr(L"无法保存本机设置。", L"無法儲存本機設定。",
+             L"Could not save settings."));
+      return TRUE;
+    }
+    model->saved();
+    if (id == 318) {
+      set(h, 313, address);
+      std::cout << "workspace=saved\n";
+      set(h, 319, tr(L"设置已保存。", L"設定已儲存。", L"Settings saved."));
+      return TRUE;
+    }
+    model->address = checked(h, 312) ? address : L"dial@" + address;
+    EndDialog(h, IDOK);
+    return TRUE;
+  } catch (const winrt::hresult_error &e) {
+    std::cerr << "workspace=hresult code=" << e.code().value << "\n";
+    set(h, 319, L"无法应用设置 / Settings unavailable");
+    return TRUE;
+  } catch (const std::exception &e) {
+    std::cerr << "workspace=exception " << e.what() << "\n";
+    set(h, 319, L"无法应用设置 / Settings unavailable");
+    return TRUE;
+  } catch (...) {
+    std::cerr << "workspace=unknown-error\n";
+    set(h, 319, L"无法应用设置 / Settings unavailable");
+    return TRUE;
+  }
+}
+INT_PTR CALLBACK waitDialog(HWND h, UINT msg, WPARAM w, LPARAM param) noexcept {
+  auto model = reinterpret_cast<Workspace *>(GetWindowLongPtrW(h, DWLP_USER));
+  try {
+    if (msg == WM_INITDIALOG) {
+      SetWindowLongPtrW(h, DWLP_USER, param);
+      model = reinterpret_cast<Workspace *>(param);
+      icon(h);
+      const auto tr = model->prefs.tr;
+      set(h, 342,
+          model->address.starts_with(L"dial@")
+              ? tr(L"正在连接 Mac", L"正在連線至 Mac", L"Connecting to Mac")
+              : tr(L"等待 Mac 连接", L"等候 Mac 連線", L"Listening for a Mac"));
+      set(h, 343,
+          model->address.substr(model->address.starts_with(L"dial@") ? 5 : 0));
+      set(h, IDCANCEL, tr(L"停止等待", L"停止等候", L"Stop"));
+      return TRUE;
+    }
+    if (model &&
+        (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == IDCANCEL))) {
+      model->cancel = true;
+      return TRUE;
+    }
+  } catch (...) {
+    if (model)
+      model->cancel = true;
+  }
+  return FALSE;
+}
+} // namespace
+Workspace::Workspace(const fs::path &directory) : state(directory) {
+  if (state.empty()) {
+    PWSTR raw{};
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw)))
+      throw std::runtime_error("Windows profile unavailable");
+    state = fs::path(raw) / L"Zephpane" / L"Host";
+    CoTaskMemFree(raw);
+  }
+  state = fs::absolute(state).lexically_normal();
+  fs::create_directories(state);
+  if (GetFileAttributesW(state.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT)
+    throw std::runtime_error("host state must be local");
+  prefs = HostOptions::load(state);
+  saved();
+}
+Workspace::~Workspace() { paired(); }
+bool Workspace::show() {
+  paired();
+  cancel = false;
+  address.clear();
+  auto response =
+      DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(105), nullptr,
+                      home, reinterpret_cast<LPARAM>(this));
+  std::cout << "workspace=closed result=" << response << "\n";
+  if (response != IDOK && response != IDCANCEL)
+    throw std::runtime_error("host window unavailable");
+  return response == IDOK && !address.empty();
+}
+void Workspace::waitForPair() {
+  waiting =
+      CreateDialogParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(107),
+                         nullptr, waitDialog, reinterpret_cast<LPARAM>(this));
+  if (!waiting)
+    throw std::runtime_error("no waiting window");
+  ShowWindow(waiting, SW_SHOW);
+}
+void Workspace::paired() {
+  if (waiting)
+    DestroyWindow(waiting);
+  waiting = nullptr;
+}
+bool Workspace::dispatch(MSG &msg) {
+  return waiting && IsDialogMessageW(waiting, &msg);
+}
+
+void setApprovalLanguage(HWND h, const Language &tr) {
+  icon(h);
+  if (!tr.value)
+    return;
+  set(h, 0, tr(L"", L"Zephpane — 連線要求", L"Zephpane — Connection request"));
+  set(h, 121,
+      tr(L"", L"核對 Mac 上的兩組代碼。兩組相同才能允許。",
+         L"Only approve if both codes match your Mac."));
+  set(h, 122, tr(L"", L"本次共享", L"This session"));
+  set(h, 123,
+      tr(L"", L"額外權限 · 預設關閉", L"Additional grants · Off by default"));
+  set(h, 124, tr(L"", L"僅限允許的應用程式。", L"Only for approved apps."));
+  set(h, 125,
+      tr(L"", L"本機操作優先。主螢幕右上角可暫停或結束共享。",
+         L"Local input takes priority. Use the panel at the top right of the "
+         L"main screen to pause or end sharing."));
+  set(h, 200, tr(L"", L"整個桌面", L"Desktop"));
+  set(h, 201, tr(L"", L"應用程式融合", L"Fusion"));
+  set(h, 202, tr(L"", L"鍵盤和滑鼠", L"Keyboard & mouse"));
+  set(h, 203, tr(L"", L"啟動程式", L"Launch apps"));
+  set(h, 204, tr(L"", L"Agent 查詢", L"Agent query"));
+  set(h, 205, tr(L"", L"視窗截圖", L"Capture"));
+  set(h, 206, tr(L"", L"Agent 操作", L"Agent actions"));
+  set(h, 207, tr(L"", L"背景 Agent", L"Background agent"));
+  set(h, 209, tr(L"", L"剪貼簿文字", L"Text clipboard"));
+  set(h, 210, tr(L"", L"圖片", L"Images"));
+  set(h, 212, tr(L"", L"傳送檔案", L"Send files"));
+  set(h, 213, tr(L"", L"接收檔案", L"Receive files"));
+  set(h, 214, tr(L"", L"指定連接埠轉送", L"TCP forwarding"));
+  set(h, 215, tr(L"", L"共享系統聲音", L"System audio"));
+  set(h, 216,
+      tr(L"", L"高畫質融合（允許移動視窗）", L"HD Fusion (move windows)"));
+  set(h, IDYES, tr(L"", L"允許(&Y)", L"Allow (&Y)"));
+  set(h, IDNO, tr(L"", L"拒絕(&N)", L"Deny (&N)"));
+}

@@ -103,6 +103,27 @@ void ViewerTests::workspace() {
   v.selectEntry(first);
   QVERIFY(v.agents.empty());
   v.sources[1]["track"] = 101;
+  // Stale, pre-existing and other-app results must never activate a window.
+  v.existingAtLaunch.insert(1);
+  v.launching = "A";
+  v.launchOp = 20;
+  auto result = [&](int rev, int op, int id) {
+    v.receive({{"type", "launchResult"},
+               {"revision", rev},
+               {"epoch", 21},
+               {"op", op},
+               {"id", id}});
+    QVERIFY(v.agents.empty());
+    QVERIFY(v.pendingActivation.isEmpty());
+  };
+  result(1, 19, 1);
+  QCOMPARE(v.launchOp, 20u);
+  result(2, 20, 1);
+  QCOMPARE(v.launchOp, 0u);
+  v.launchOp = 21;
+  result(3, 21, 2);
+  QCOMPARE(v.launchOp, 0u);
+  v.note = "融合视图";
   const auto key = v.enableAgent("Fixture", true, false, {1});
   QVERIFY(!key.isEmpty());
   QVERIFY(!v.enableAgent("All", false, false, {}).isEmpty());
@@ -136,7 +157,7 @@ void ViewerTests::workspace() {
     }
   }
   v.receive({{"type", "reset"},
-             {"revision", 1},
+             {"revision", 4},
              {"epoch", 22},
              {"mode", "desktop"},
              {"rights", int(v.rights)}});

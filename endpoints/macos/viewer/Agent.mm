@@ -214,6 +214,8 @@ static void workspace(NSInteger section) {
   return self.window.title;
 }
 - (NSArray *)accessibilityChildren {
+  if ([self isDesktop] && self.floating && !self.floating.hidden)
+    return NSAccessibilityUnignoredChildren(self.buttons.arrangedSubviews);
   if (![self offersAX])
     return @[];
   [self refreshAX];
@@ -1145,7 +1147,8 @@ static int virtualKey(NSEvent *e) {
 - (void)placeTools {
   if (!self.floating)
     return;
-  auto width = MIN(442., NSWidth(self.bounds) - 24.);
+  auto width = MIN(MAX(308., self.buttons.fittingSize.width + 16.),
+                   NSWidth(self.bounds) - 24.);
   self.floating.frame =
       NSMakeRect(round((NSWidth(self.bounds) - width) / 2.),
                  self.bottom ? 12 : NSHeight(self.bounds) - 54., width, 42);

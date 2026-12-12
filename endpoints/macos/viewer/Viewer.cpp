@@ -83,6 +83,9 @@ void Viewer::clear() {
   displayInfo.clear();
   parked.clear();
   solo.clear();
+  launching.clear();
+  launchOp = 0;
+  existingAtLaunch.clear();
   pendingActivation = {};
   activationOp = 0;
   while (!agents.empty())
@@ -284,6 +287,7 @@ void Viewer::applyAccess(const QJsonObject &j) {
   movedDisplay = j["layoutDisplay"].toString();
   privateOverlay = j["panelExcluded"].toBool();
   if (suspended || priorVersion != inputVersion) {
+    launchOp = 0;
     activationOp = 0;
     pendingActivation = {};
   }
@@ -312,8 +316,15 @@ void Viewer::selectEntry(QVariantMap entry) {
     return;
   remember(app);
   parked.remove(app);
+  launchOp = 0;
   if (!id) {
-    send({{"action", "launch"}, {"app", app}});
+    pendingActivation = {};
+    activationOp = 0;
+    existingAtLaunch.clear();
+    for (auto it = sources.cbegin(); it != sources.cend(); ++it)
+      existingAtLaunch.insert(it.key());
+    launching = app;
+    launchOp = send({{"action", "launch"}, {"app", app}});
     return;
   }
   auto row = sources.value(id);
@@ -632,6 +643,7 @@ void Viewer::readAgent(Agent &a) {
         (suspended && j["action"] != "blur"))
       continue;
     if (j["action"] == "down" || j["action"] == "activate") {
+      launchOp = 0;
       pendingActivation = {};
       activationOp = 0;
     }
@@ -773,9 +785,13 @@ void Viewer::receive(QJsonObject j) {
       }
     }
   } else if (t == "launchResult") {
+    if (!launchOp || launchOp != quint64(j["op"].toInteger()))
+      return;
+    launchOp = 0;
     int id = j["id"].toInt();
-    if (sources.contains(id))
-      selectEntry({{"id", id}, {"app", sources[id]["app"].toString()}});
+    if (id && !existingAtLaunch.contains(id) && sources.contains(id) &&
+        sources.value(id)["app"].toString() == launching)
+      selectEntry({{"id", id}, {"app", launching}});
     else
       note = "Windows 尚未返回可用窗口";
   } else if (t == "local") {
@@ -783,6 +799,8 @@ void Viewer::receive(QJsonObject j) {
     if (it != agents.end())
       write(*it->second, wire(j));
   } else if (t == "ack") {
+    if (!j["ok"].toBool() && launchOp == quint64(j["op"].toInteger()))
+      launchOp = 0;
     if (j["action"] == "resize") {
       auto it = agents.find(sources.value(j["id"].toInt())["app"].toString());
       if (it != agents.end())

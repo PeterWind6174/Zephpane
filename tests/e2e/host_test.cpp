@@ -1,7 +1,52 @@
 #include "../../endpoints/windows/host/catalog.h"
+#include "../../endpoints/windows/host/workspace.h"
 #include "session.h"
+#include <fstream>
 #include <iostream>
+#include <winrt/base.h>
+static bool localPreferences() {
+  namespace fs = std::filesystem;
+  auto state = fs::temp_directory_path() /
+               (L"Zephpane-test-" + std::to_wstring(GetCurrentProcessId()));
+  if (!fs::create_directory(state))
+    return false;
+  struct Cleanup {
+    fs::path directory;
+    ~Cleanup() {
+      std::error_code err;
+      fs::remove(directory / L"workspace.dat", err);
+      fs::remove(directory, err);
+    }
+  } cleanup{state};
+  const App app{L"one", L"Demo", {}, L"one", {}};
+  auto prefs = HostOptions::load(state);
+  if (!prefs.allowsLaunch(app) || !prefs.agentAllow.empty() ||
+      prefs.delay != 3000)
+    return false;
+  prefs.noLaunch.insert(L"one");
+  prefs.agentAllow.insert(L"c:\\test\\样例.exe");
+  prefs.delay = 5000;
+  prefs.tr.value = 2;
+  if (!prefs.store(state) || !prefs.store(state))
+    return false;
+  auto second = HostOptions::load(state);
+  if (second.allowsLaunch(app) || !second.allowsView(app) ||
+      second.agentAllow != prefs.agentAllow || second.delay != 5000 ||
+      second.tr.value != 2)
+    return false;
+  std::ofstream(state / L"workspace.dat", std::ios::binary | std::ios::trunc)
+      << "corrupt";
+  try {
+    HostOptions::load(state);
+  } catch (...) {
+    return true;
+  }
+  return false;
+}
 int main() {
+  winrt::init_apartment(winrt::apartment_type::multi_threaded);
+  if (!localPreferences())
+    return 18;
   App desktop{L"c:\\windows\\notepad.exe",
               L"Notepad",
               L"C:\\Windows\\NOTEPAD.exe",

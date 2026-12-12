@@ -166,6 +166,9 @@ private:
   std::map<QString, std::unique_ptr<Agent>> agents;
   QJsonObject pendingActivation;
   quint64 activationOp = 0;
+  quint64 launchOp = 0;
+  QString launching;
+  QSet<int> existingAtLaunch;
   void requestActivation();
   void confirmActivation(const QJsonObject &ack);
   void tick();
