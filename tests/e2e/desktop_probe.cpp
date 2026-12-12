@@ -11,6 +11,7 @@ static std::wstring title, stopFile;
 static RECT primary{}, secondary{}, original{};
 static bool dual = false;
 static bool layoutTrial = false;
+static bool mediaTrial = false, blue = false, still = false;
 static constexpr wchar_t cls[] = L"ZephpaneDesktopProbe";
 static BOOL CALLBACK monitor(HMONITOR m, HDC, LPRECT, LPARAM) {
   MONITORINFO info{sizeof(info)};
@@ -35,6 +36,10 @@ static void position(int i, const char *event) {
 static HWND create(int i, RECT area, HWND parent = nullptr) {
   int x = (area.left + area.right) / 2 - 280;
   int y = (area.top + area.bottom) / 2 - 170;
+  if (mediaTrial) {
+    x -= 700;
+    y -= 360;
+  }
   HWND h = CreateWindowExW(0, cls, (i == 2 ? title + L" modal" : title).c_str(),
                            WS_OVERLAPPEDWINDOW, x, y, 560, 340, parent, nullptr,
                            GetModuleHandleW(nullptr), nullptr);
@@ -52,7 +57,7 @@ static bool veto = false;
 static void command(int i, std::string s) {
   // Log only the fixed marker vocabulary, never arbitrary pasted text.
   static const std::string allowed =
-      " A0 A1 A5 B0 B1 B5 RET A2 B2 A3 B3 F P C1 D M R X K BAD REC END ";
+      " A0 A1 A5 B0 B1 B5 RET A2 B2 A3 B3 F P C1 D M R X K BAD REC END L S ";
   if (s.empty() || s.size() > 3 || s.find(' ') != std::string::npos ||
       allowed.find(" " + s + " ") == std::string::npos)
     return;
@@ -60,6 +65,16 @@ static void command(int i, std::string s) {
             << " foreground=" << (GetForegroundWindow() == windows[i])
             << " shift=" << !!(GetAsyncKeyState(VK_SHIFT) & 0x8000)
             << " tick=" << GetTickCount64() << "\n";
+  if (mediaTrial && i == 0 && (s == "L" || s == "S")) {
+    if (s == "L")
+      blue = !blue;
+    if (s == "S") {
+      still = true;
+      KillTimer(windows[0], 1);
+    }
+    InvalidateRect(windows[0], nullptr, FALSE);
+    UpdateWindow(windows[0]);
+  }
   if (i == 0 && s == "F" && windows[1])
     SetForegroundWindow(windows[1]);
   if (i == 0 && s == "K")
@@ -100,15 +115,24 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
     auto dc = BeginPaint(h, &p);
     RECT r;
     GetClientRect(h, &r);
-    auto brush = CreateSolidBrush(i == 0   ? RGB(22, 210, 52)
-                                  : i == 1 ? RGB(35, 55, 220)
-                                           : RGB(245, 185, 35));
+    auto brush =
+        CreateSolidBrush(i == 0   ? (blue ? RGB(26, 66, 222) : RGB(22, 210, 52))
+                         : i == 1 ? RGB(35, 55, 220)
+                                  : RGB(245, 185, 35));
     FillRect(dc, &r, brush);
     DeleteObject(brush);
     RECT indicator{12, 50, 72, 110};
     FillRect(dc, &indicator,
              HBRUSH(GetStockObject(GetTickCount64() / 240 % 2 ? BLACK_BRUSH
                                                               : WHITE_BRUSH)));
+    if (mediaTrial) {
+      for (int x = 50; x < r.right - 190; x += 187) {
+        TextOutW(dc, x, 130, L"Zephpane 12345", 14);
+        TextOutW(dc, x, 167, L"ClearType Aa Ww", 15);
+      }
+      if (still)
+        TextOutW(dc, 25, 208, L"Stopped", 7);
+    }
     std::wstring label = L"Zephpane QA  ";
     label += wchar_t('A' + i);
     TextOutW(dc, 12, 18, label.c_str(), int(label.size()));
@@ -140,7 +164,8 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
 int wmain(int argc, wchar_t **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   layoutTrial = argc == 3 && !wcscmp(argv[2], L"--layout");
-  if ((argc != 2 && !layoutTrial) || wcslen(argv[1]) < 6 ||
+  mediaTrial = argc == 3 && !wcscmp(argv[2], L"--media");
+  if ((argc != 2 && !layoutTrial && !mediaTrial) || wcslen(argv[1]) < 6 ||
       wcslen(argv[1]) > 24 ||
       wcsspn(argv[1], L"0123456789abcdef") != wcslen(argv[1]))
     return 2;
@@ -175,7 +200,7 @@ int wmain(int argc, wchar_t **argv) {
     ShowWindow(sample, SW_SHOWNOACTIVATE);
     UpdateWindow(sample);
   }
-  if (dual && !create(1, secondary))
+  if (dual && !mediaTrial && !create(1, secondary))
     return 4;
   if (!create(0, primary))
     return 5;

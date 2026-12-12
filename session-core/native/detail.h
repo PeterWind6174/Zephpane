@@ -1,0 +1,46 @@
+#pragma once
+#include "peer.h"
+#include <chrono>
+#include <functional>
+
+namespace zeph {
+// Only already authorized video tracks can publish a still. After decoding,
+// the receiver asks for a second check on the ordered control channel.
+// A changed or retired track cannot commit a pending still.
+struct StillId {
+  uint64_t track{}, revision{};
+  bool operator==(const StillId &) const = default;
+};
+struct StillStats {
+  uint64_t changes{}, repeats{}, bytes{}, commits{};
+  bool held{};
+};
+class StillPublisher {
+  struct Impl;
+  std::unique_ptr<Impl> p;
+
+public:
+  explicit StillPublisher(DataPort &);
+  ~StillPublisher();
+  void profile(unsigned settleMs, unsigned kibPerSecond);
+  // true when the normal video encoder should receive this frame.
+  bool observe(uint64_t track, int w, int h, const uint8_t *bgra, int stride);
+  void forget(uint64_t track);
+  bool tick(const std::function<void(StillId)> &invalidate);
+  bool confirm(StillId key);
+  StillStats stats(uint64_t track) const;
+};
+class StillReceiver {
+  struct Impl;
+  std::unique_ptr<Impl> p;
+
+public:
+  explicit StillReceiver(DataPort &);
+  ~StillReceiver();
+  using Permit = std::function<bool(uint64_t, int, int)>;
+  bool tick(const Permit &, const std::function<void(StillId)> &verify);
+  Frame commit(StillId key, const Permit &);
+  void forget(uint64_t track);
+  void clear();
+};
+} // namespace zeph

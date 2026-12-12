@@ -1,0 +1,326 @@
+#include "Viewer.h"
+#include "policy.h"
+#include <IOKit/ps/IOPSKeys.h>
+#include <IOKit/ps/IOPowerSources.h>
+#include <QDesktopServices>
+#include <QDir>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QRegularExpression>
+#include <QTemporaryFile>
+#include <QUrl>
+#include <ctime>
+#include <mach/mach.h>
+
+namespace {
+bool onBattery() {
+  auto info = IOPSCopyPowerSourcesInfo();
+  if (!info)
+    return false;
+  auto source = IOPSGetProvidingPowerSourceType(info);
+  bool battery = source && CFEqual(source, CFSTR(kIOPSBatteryPowerValue));
+  CFRelease(info);
+  return battery;
+}
+qint64 resident() {
+  mach_task_basic_info_data_t info{};
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
+    return -1;
+  return qint64(info.resident_size);
+}
+} // namespace
+void Viewer::clearVideo(bool all) {
+  held.clear();
+  interest.clear();
+  retiredForWake.clear();
+  shown.clear();
+  previousStats.clear();
+  reportTime.invalidate();
+  videoView.clear();
+  controlProbe = 0;
+  lastControlMs = -1;
+  supportsMedia = false;
+  if (detail)
+    detail->clear();
+  if (all) {
+    detail.reset();
+    series.clear();
+  }
+  emit videoChanged();
+}
+void Viewer::retireVideo(qint64 track) {
+  if (!track)
+    return;
+  held.remove(track);
+  shown.remove(track);
+  previousStats.remove(track);
+  interest.remove(track);
+  retiredForWake.remove(track);
+  if (detail)
+    detail->forget(track);
+}
+void Viewer::configureVideo() {
+  if (!supportsMedia || !peer || !(rights & (zeph::Desktop | zeph::Fusion)))
+    return;
+  if (!detail) {
+    try {
+      detail = std::make_unique<zeph::StillReceiver>(
+          peer->port(zeph::Stream::Detail));
+    } catch (...) {
+    }
+  }
+  auto profiles = QStringList{"balanced", "office", "smooth", "economy",
+                              "original", "custom", "auto"};
+  auto index = profiles.indexOf(prefs["quality"].toString());
+  if (index < 0)
+    index = 0;
+  send({{"action", "media"},
+        {"profile", int(index)},
+        {"fps", qBound(1, prefs["frameLimit"].toInt(), 240)},
+        {"kbps", qBound(256, prefs["bitrate"].toInt(), 64000)},
+        {"detail", bool(detail) && prefs["stillImages"].toBool()},
+        {"battery", onBattery()}});
+  powerTime.start();
+}
+void Viewer::updateInterest(const QJsonObject &row, int level) {
+  auto track = row["track"].toInteger();
+  if (!supportsMedia || !track || !peer || level < 0 || level > 3 ||
+      interest.value(track, -1) == level)
+    return;
+  auto old = interest.value(track, 2);
+  interest[track] = level;
+  if (!level || (old == 1 && level > 1)) {
+    held.remove(track);
+    if (detail)
+      detail->forget(track);
+  }
+  if (!level) {
+    retiredForWake.insert(track);
+    auto agent = agents.find(row["app"].toString());
+    if (agent != agents.end()) {
+      agent->second->frames.remove(row["id"].toInt());
+      agent->second->displayed.remove(track);
+    }
+  }
+  send({{"action", "visibility"},
+        {"id", row["id"]},
+        {"geometry", row["geometry"]},
+        {"track", track},
+        {"level", level}});
+}
+bool Viewer::permitsStill(uint64_t track, int width, int height) const {
+  if (!peer || !supportsMedia || hiddenView || retiredForWake.contains(track) ||
+      !interest.value(track, 2))
+    return false;
+  for (const auto &row : sources)
+    if (quint64(row["track"].toInteger()) == track) {
+      auto app = row["app"].toString();
+      auto it = agents.find(app);
+      return (rights & (app.isEmpty() ? zeph::Desktop : zeph::Fusion)) &&
+             row["epoch"].toInteger() == qint64(epoch) &&
+             row["width"].toInt() == width && row["height"].toInt() == height &&
+             it != agents.end() &&
+             it->second->process.state() == QProcess::Running &&
+             !parked.contains(app);
+    }
+  return false;
+}
+void Viewer::mediaTick() {
+  if (!supportsMedia || !peer)
+    return;
+  if (detail && !detail->tick([this](auto t, int w,
+                                     int h) { return permitsStill(t, w, h); },
+                              [this](auto key) {
+                                send({{"action", "verifyStill"},
+                                      {"serial", qint64(key.revision)},
+                                      {"track", qint64(key.track)}});
+                              })) {
+    detail.reset();
+    held.clear();
+  }
+  if (!controlTime.isValid() ||
+      controlTime.elapsed() > (controlProbe ? 4000 : 1000)) {
+    controlTime.start();
+    controlProbe = send({{"action", "report"}});
+  }
+  if (powerTime.isValid() && powerTime.elapsed() >= 20000 &&
+      prefs["quality"] == "auto")
+    configureVideo();
+}
+void Viewer::mediaEvent(const QJsonObject &j) {
+  if (!supportsMedia || !peer)
+    return;
+  auto type = j["type"].toString();
+  auto track = j["track"].toInteger(), serial = j["serial"].toInteger();
+  if (type == "report") {
+    if (controlProbe && j["op"].toInteger() == qint64(controlProbe)) {
+      lastControlMs = controlTime.elapsed();
+      controlProbe = 0;
+    }
+  } else if (type == "still" && detail) {
+    auto f = detail->commit(
+        {uint64_t(track), uint64_t(serial)},
+        [this](auto t, int w, int h) { return permitsStill(t, w, h); });
+    if (f.track) {
+      held[track] = serial;
+      frame(std::move(f));
+    }
+  } else if (type == "resumeVideo") {
+    if (held.value(track) == serial)
+      held.remove(track);
+    if (detail)
+      detail->forget(track);
+  } else if (type == "detailReset") {
+    held.clear();
+    if (detail)
+      detail->clear();
+  } else if (type == "videoStats") {
+    auto now = reportTime.isValid() ? reportTime.elapsed() : 0;
+    reportTime.start();
+    auto cpu = qint64(1000. * double(std::clock()) / CLOCKS_PER_SEC);
+    auto cpuHost = j["cpuMs"].toInteger();
+    auto hostAt = j["time"].toInteger();
+    double winMs = lastHostTime ? double(hostAt - lastHostTime) : 0;
+    double localCpu = now ? 100. * (cpu - lastCpu) / now : -1;
+    double remoteCpu =
+        now && winMs > 0 ? 100. * (cpuHost - lastHostCpu) / winMs : -1;
+    lastHostTime = hostAt;
+    lastCpu = cpu;
+    lastHostCpu = cpuHost;
+    std::map<uint64_t, zeph::StreamStats> inbound;
+    for (auto &m : peer->statistics())
+      inbound[m.track] = m;
+    QVariantList rows;
+    double total = 0;
+    for (auto value : j["rows"].toArray()) {
+      if (rows.size() >= 96)
+        break;
+      auto raw = value.toObject();
+      auto id = raw["track"].toInteger();
+      if (!id)
+        continue;
+      int source = 0;
+      for (auto &row : std::as_const(sources))
+        if (row["track"].toInteger() == id)
+          source = row["id"].toInt();
+      if (!source)
+        continue;
+      auto m = inbound.find(id);
+      auto old = previousStats.value(id);
+      QVariantMap row;
+      for (auto k :
+           {"captured", "pushed", "repeat", "encoded", "sent", "bytes",
+            "detailBytes", "exact", "interest", "target", "width", "height",
+            "encodeMs", "rtt", "lost", "efficient", "configured"})
+        if (raw[k].isDouble() || raw[k].isBool())
+          row[k] = raw[k].toVariant();
+      auto safe = [](QString key) {
+        key.truncate(64);
+        static QRegularExpression permitted("^[a-zA-Z0-9 .,()/+_-]{0,64}$");
+        return permitted.match(key).hasMatch() ? key : QString{};
+      };
+      for (auto k : {"encoder", "codec", "limited"})
+        row[k] = safe(raw[k].toString());
+      if (m != inbound.end()) {
+        row["decoded"] = qint64(m->second.frames);
+        row["received"] = qint64(m->second.delivered);
+        row["decoder"] = safe(QString::fromStdString(m->second.implementation));
+        row["decodeMs"] = m->second.codecMs;
+        row["decodePower"] = m->second.efficient;
+      }
+      row["track"] = id;
+      row["source"] = source;
+      row["shown"] = qint64(shown.value(id));
+      row["fixed"] = held.contains(id);
+      auto rate = [&](const char *key, double dt) {
+        auto value = row.value(key).toLongLong() - old.value(key).toLongLong();
+        if (dt <= 0 || value < 0 || !old.contains(key) || !row.contains(key))
+          return -1.;
+        return double(value) * 1000. / dt;
+      };
+      for (auto key : {"encoded", "captured", "sent", "repeat", "bytes",
+                       "detailBytes", "pushed"})
+        row[QString(key) + "Rate"] = rate(key, winMs);
+      for (auto key : {"shown", "decoded", "received"})
+        row[QString(key) + "Rate"] = rate(key, now);
+      total += std::max(0., row.value("bytesRate").toDouble()) +
+               std::max(0., row.value("detailBytesRate").toDouble());
+      row["sourceW"] = sources.value(source)["width"].toInt();
+      row["sourceH"] = sources.value(source)["height"].toInt();
+      previousStats[id] = row;
+      row["label"] = sources.value(source)["title"].toString().left(120);
+      rows.append(row);
+    }
+    // No device names, titles, addresses, user content or key data in history.
+    auto route = path.section(' ', 0, 0);
+    static const QRegularExpression routeType(
+        "^(host|srflx|prflx|relay)/(tcp|udp|tls)$");
+    if (!routeType.match(route).hasMatch())
+      route = QStringLiteral("unknown");
+    QVariantMap sample{{"hostCpu", remoteCpu},
+                       {"macCpu", localCpu},
+                       {"hostMB", j["resident"].toDouble() / 1048576.},
+                       {"macMB", double(resident()) / 1048576.},
+                       {"controlMs", lastControlMs},
+                       {"mbps", total * 8 / 1e6},
+                       {"streams", rows.size()},
+                       {"route", route},
+                       {"span", now}};
+    series.append(sample);
+    while (series.size() > 90)
+      series.removeFirst();
+    videoView = sample;
+    videoView["series"] = series;
+    videoView["rows"] = rows;
+    videoView["fps"] = j["fps"].toInt();
+    videoView["kbps"] = j["kbps"].toInt();
+    emit videoChanged();
+  }
+}
+QString Viewer::diagnostics() const {
+  auto view = videoView;
+  QVariantList streams;
+  for (auto r : view.value("rows").toList()) {
+    auto row = r.toMap();
+    row.remove("label");
+    // Free-form implementation names should remain visible locally, but a
+    // diagnostics download must not carry a peer-supplied string as a name.
+    static const QRegularExpression formats(
+        "^(video/"
+        ")?(VP8|VP9|H264|H265|AV1|libvpx|OpenH264|FFmpeg|VideoToolbox|"
+        "MediaFoundation|MF H264|VT H264|none|cpu|bandwidth|other)$",
+        QRegularExpression::CaseInsensitiveOption);
+    for (auto key : {"encoder", "decoder", "codec", "limited"})
+      if (row.contains(key) && !formats.match(row[key].toString()).hasMatch())
+        row[key] = "unknown";
+    streams.append(row);
+  }
+  view["rows"] = streams;
+  view["version"] = QStringLiteral(ZP_BUILD);
+  return QString::fromUtf8(
+      QJsonDocument::fromVariant(view).toJson(QJsonDocument::Indented));
+}
+bool Viewer::exportStats() {
+  if (videoView.isEmpty())
+    return false;
+#ifdef ZP_FIXTURE_BINARY
+  auto dir = QDir(bundles.path()).canonicalPath() + "/Diagnostics";
+#else
+  auto dir = QDir::home().canonicalPath() +
+             "/Library/Application Support/Zephpane/Diagnostics";
+#endif
+  if (!QDir().mkpath(dir) || QDir(dir).canonicalPath() != dir)
+    return false;
+  QTemporaryFile f(dir + "/video-XXXXXX.json");
+  auto bytes = diagnostics().toUtf8();
+  if (!f.open() || f.write(bytes) != bytes.size() || !f.flush())
+    return false;
+  f.setAutoRemove(false);
+  f.close();
+#ifndef ZP_FIXTURE_BINARY
+  QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+#endif
+  return true;
+}

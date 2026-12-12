@@ -270,10 +270,11 @@ void ViewerTests::livePreparation() {
   const auto token = qEnvironmentVariable("ZP_TEST_TOKEN");
   const auto which = qEnvironmentVariable("ZP_TEST_CASE", "all");
   QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
-  QVERIFY(QStringList({"all", "desktop", "focus", "recover", "edge", "stop",
-                       "expired", "abandon", "rejected", "drop", "views",
-                       "cycles", "priority", "readonly", "agent", "ax",
-                       "layout", "layout-drop", "layout-crash"})
+  QVERIFY(QStringList({"all",      "desktop",  "focus",       "recover",
+                       "edge",     "stop",     "expired",     "abandon",
+                       "rejected", "drop",     "views",       "cycles",
+                       "media",    "priority", "readonly",    "agent",
+                       "ax",       "layout",   "layout-drop", "layout-crash"})
               .contains(which));
   const auto title = "Zephpane QA " + token;
   Viewer v;
@@ -680,6 +681,117 @@ void ViewerTests::livePreparation() {
   if (which != "desktop") {
     v.switchMode();
     QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && !v.agents.contains(""), 15000);
+  }
+  if (which == "media") {
+    QCOMPARE(v.grants(), int(zeph::standard));
+    QTRY_VERIFY_WITH_TIMEOUT(ready(find(title, mainDisplay)), 18000);
+    int id = find(title, mainDisplay);
+    auto row = v.sources.value(id);
+    auto app = row["app"].toString();
+    QVERIFY(!app.isEmpty() && !row.value("owner").toInt());
+    v.focusApp(app);
+    QVERIFY(choose(id, id));
+    QVERIFY(accepted(post(row, "resize", {{"width", 1920}, {"height", 1080}})));
+    QTRY_VERIFY_WITH_TIMEOUT(ready(id) &&
+                                 v.sources.value(id)["width"].toInt() == 1920 &&
+                                 v.sources.value(id)["height"].toInt() == 1080,
+                             15000);
+    row = v.sources.value(id);
+    auto track = row["track"].toInteger();
+    auto stats = [&] {
+      auto rows = v.video()["rows"].toList();
+      for (auto &r : rows)
+        if (r.toMap()["track"].toLongLong() == track)
+          return r.toMap();
+      return QVariantMap{};
+    };
+    v.updateInterest(row, 3);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        stats().contains("encoded") && stats().contains("decoded"), 10000);
+    QVERIFY(stats()["configured"].toBool());
+    qInfo() << "media-configured" << stats().value("codec")
+            << stats().value("encoder") << stats().value("decoder")
+            << "rtp-size" << stats().value("width") << stats().value("height");
+    QVERIFY(choose(id, id));
+    QVERIFY(mark(row, "S"));
+    QElapsedTimer good;
+    good.start();
+    QTRY_VERIFY_WITH_TIMEOUT(v.held.contains(track), 12000);
+    qInfo() << "still-committed-ms" << good.elapsed();
+    auto seq = v.held.value(track);
+    QVERIFY(v.video()["controlMs"].toInt() >= 0);
+    QVERIFY(!v.diagnostics().contains(token) &&
+            !v.diagnostics().contains(v.endpoint));
+    int expected = -1;
+    QElapsedTimer timing;
+    qint64 sample = 0;
+    v.layerProbe = [&](qint64 frame, int state) {
+      if (expected >= 0 && frame == track && state == expected && !sample)
+        sample = timing.nsecsElapsed();
+    };
+    QVector<double> samples;
+    for (int i = 0; i < 54; i++) {
+      QVERIFY(v.connected() && ready(id));
+      expected = (i + 1) % 2;
+      sample = 0;
+      timing.start();
+      auto op = post(row, "text", {{"text", "L;"}});
+      QVERIFY(accepted(op));
+      QVERIFY(QTest::qWaitFor([&] { return sample != 0; }, 4200));
+      auto delay = double(sample) / 1e6;
+      if (i >= 4)
+        samples.append(delay);
+      qInfo() << "paint-sample" << i << "ms" << delay;
+      QVERIFY(!v.held.contains(track) || v.held[track] != seq);
+      QTest::qWait(17 + i % 5);
+    }
+    v.layerProbe = {};
+    std::sort(samples.begin(), samples.end());
+    qInfo() << "input-to-layer samples" << samples.size() << "p50"
+            << samples[24] << "p95" << samples[47] << "p99" << samples[49];
+    QTRY_VERIFY_WITH_TIMEOUT(v.held.contains(track), 12000);
+    QVERIFY(v.held[track] > seq);
+    v.updateInterest(row, 0);
+    QTRY_VERIFY_WITH_TIMEOUT(stats().value("interest", -1) == 0, 5500);
+    auto prior = stats().value("captured").toLongLong();
+    QTest::qWait(1400);
+    QCOMPARE(stats().value("captured").toLongLong(), prior);
+    QVERIFY(!v.held.contains(track));
+    QElapsedTimer wake;
+    wake.start();
+    QVERIFY(!ready(id));
+    v.updateInterest(row, 3);
+    auto oldTrack = track;
+    QVERIFY(QTest::qWaitFor(
+        [&] {
+          return ready(id) &&
+                 v.sources.value(id)["track"].toInteger() != oldTrack;
+        },
+        4000));
+    track = v.sources.value(id)["track"].toInteger();
+    QVERIFY(track > oldTrack && !v.held.contains(oldTrack));
+    qInfo() << "reactivation-ms" << wake.elapsed() << "fresh-track" << oldTrack
+            << track;
+    QTRY_VERIFY_WITH_TIMEOUT(v.held.contains(track), 12000);
+    v.setPreference("quality", "economy");
+    QTRY_VERIFY_WITH_TIMEOUT(
+        v.video()["fps"].toInt() == 15 && !v.held.contains(track), 6000);
+    v.setPreference("quality", "office");
+    QTRY_VERIFY_WITH_TIMEOUT(
+        v.video()["fps"].toInt() == 30 && v.held.contains(track), 12000);
+    QTRY_VERIFY_WITH_TIMEOUT(stats().value("configured").toBool() &&
+                                 stats().value("decoded").toInt() > 0 &&
+                                 stats().value("encoded").toInt() > 0,
+                             5500);
+    auto status = stats();
+    status.remove("label");
+    qInfo().noquote() << "video-record"
+                      << QString::fromUtf8(
+                             QJsonDocument::fromVariant(status).toJson(
+                                 QJsonDocument::Compact));
+    v.disconnectHost();
+    QVERIFY(v.video().isEmpty() && !v.detail && v.held.isEmpty());
+    return;
   }
   if (which == "cycles") {
     QCOMPARE(v.grants(), int(zeph::standard));

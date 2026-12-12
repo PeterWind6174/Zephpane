@@ -12,6 +12,13 @@ struct Frame {
   int width{}, height{};
   std::vector<uint8_t> bgra;
 };
+struct StreamStats {
+  uint64_t track{}, frames{}, bytes{}, delivered{};
+  int width{}, height{};
+  double frameRate{-1}, codecMs{-1}, rttMs{-1}, lost{-1};
+  std::string codec, implementation, limited;
+  int efficient{-1};
+};
 struct Event {
   enum Kind { Pair, Open, Control, Route, Signal, ServiceStatus, Fault } kind;
   std::string text;
@@ -53,7 +60,11 @@ public:
   bool send(const std::string &json);
   DataPort &port(Stream);
   bool publish(uint64_t track);
+  bool configureVideo(uint64_t track, unsigned fps, unsigned kbps, bool sharp);
+  std::vector<StreamStats> statistics();
+  bool localNetwork() const;
   void repeat(uint64_t track);
+  void idle(uint64_t track);
   void remove(uint64_t track);
   void push(uint64_t track, int width, int height, const uint8_t *bgra,
             int stride);

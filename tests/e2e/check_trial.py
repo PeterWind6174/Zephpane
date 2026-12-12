@@ -97,6 +97,20 @@ def check(mac, host, probe, case, masked=""):
     require(all(f == "1" and s == "0" and m != "BAD" for _, m, f, s in markers),
             "inactive recipient, stale operation, or stuck Shift")
     require("destroyed=A" in probe, "probe did not exit")
+    if case == "media":
+        require([(m[0], m[1]) for m in markers] == [("A", "S")] + [("A", "L")] * 54,
+                "unexpected paint markers")
+        sample = re.search(r"input-to-layer samples 50 p50 ([\d.]+) p95 ([\d.]+) p99 ([\d.]+)", mac)
+        still = re.search(r"still-committed-ms (\d+)", mac)
+        wake = re.search(r"reactivation-ms (\d+)", mac)
+        record = re.search(r"video-record (\{.+\})", mac)
+        require(sample and still and wake and record, "missing timings")
+        stats = json.loads(record[1])
+        require(stats["configured"] and stats["encoded"] and stats["decoded"] and
+                stats["sourceW"] == 1920 and stats["sourceH"] == 1080, "missing video stats")
+        result.update(input_ms=[float(n) for n in sample.groups()], still_ms=int(still[1]),
+                      wake_ms=int(wake[1]), encoder=stats["encoder"], decoder=stats["decoder"])
+        return result
     if case == "cycles":
         rows = re.findall(r"round-trip (\d+) fusion-ms (\d+) desktop-ms (\d+) tracks (\d+) elapsed-ms (\d+)", mac)
         require([int(row[0]) for row in rows] == list(range(1, 51)) and
@@ -191,7 +205,7 @@ def check(mac, host, probe, case, masked=""):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("case", choices=("all views priority readonly edge button q drop expired denied "
-                                    "abandoned ax agent cycles layout layout-drop layout-crash").split())
+                                    "abandoned ax agent media cycles layout layout-drop layout-crash").split())
     p.add_argument("mac", type=Path)
     p.add_argument("host", type=Path)
     p.add_argument("probe", nargs="?", type=Path)

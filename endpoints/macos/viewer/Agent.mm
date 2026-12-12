@@ -84,6 +84,8 @@ static void workspace(NSInteger section) {
 @property(nonatomic, strong) NSTrackingArea *tracking;
 @property(nonatomic) NSSize desired, issued;
 @property(nonatomic) NSUInteger edges;
+@property(nonatomic) NSInteger sentInterest;
+- (void)reportInterest;
 @property(nonatomic) NSRect dragStart;
 @property(nonatomic) CFTimeInterval geometryAt, activationAt;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *held;
@@ -487,6 +489,7 @@ static void workspace(NSInteger section) {
   self.needsLayout = YES;
   ++_resizeToken;
   self.geometryAt = CACurrentMediaTime();
+  self.sentInterest = -1;
   if (NSEqualSizes(self.desired, self.issued))
     self.desired = NSZeroSize;
   self.issued = NSZeroSize;
@@ -536,6 +539,7 @@ static void workspace(NSInteger section) {
   }
   self.ready = YES;
   self.waiting.hidden = YES;
+  [self reportInterest];
   if (self.pendingFocus) {
     self.pendingFocus = NO;
     [self action:@"activate" extras:@{}];
@@ -592,7 +596,41 @@ static void workspace(NSInteger section) {
   self.desired = self.bounds.size;
   [self requestSize];
 }
+- (void)reportInterest {
+  if (!self.meta || ![self.meta[@"track"] longLongValue] || !self.window ||
+      !self.ready)
+    return;
+  NSInteger level =
+      self.window.miniaturized || NSApp.hidden                        ? 0
+      : !(self.window.occlusionState & NSWindowOcclusionStateVisible) ? 1
+      : self.window.keyWindow                                         ? 3
+                                                                      : 2;
+  if (level == self.sentInterest)
+    return;
+  self.sentInterest = level;
+  emitJSON(@{
+    @"type" : @"visibility",
+    @"id" : self.meta[@"id"],
+    @"epoch" : self.meta[@"epoch"],
+    @"geometry" : self.meta[@"geometry"],
+    @"track" : self.meta[@"track"],
+    @"level" : @(level)
+  });
+}
+- (void)windowDidChangeOcclusionState:(NSNotification *)n {
+  [self reportInterest];
+}
+- (void)windowDidMiniaturize:(NSNotification *)n {
+  [self reportInterest];
+}
+- (void)windowDidDeminiaturize:(NSNotification *)n {
+  [self reportInterest];
+}
+- (void)windowDidBecomeKey:(NSNotification *)n {
+  [self reportInterest];
+}
 - (void)windowDidResignKey:(NSNotification *)n {
+  [self reportInterest];
   self.pendingFocus = NO;
   [self action:@"blur" extras:@{}];
   [self clearInteraction];
@@ -1127,6 +1165,7 @@ static int virtualKey(NSEvent *e) {
   };
   item(0, @"网络与会话…", @"網路與連線…", @"Network & session…");
   item(3, @"显示与输入…", @"顯示與輸入…", @"Display & input…");
+  item(4, @"传输与声音…", @"傳輸與音訊…", @"Transfers & sound…");
   item(2, @"Agent 中心…", @"Agent 中心…", @"Agent center…");
   [menu addItem:NSMenuItem.separatorItem];
   if (self.floating) {
@@ -1279,6 +1318,14 @@ static int virtualKey(NSEvent *e) {
     [s action:@"activate" extras:@{}];
   else
     s.pendingFocus = YES;
+}
+- (void)applicationDidHide:(NSNotification *)n {
+  for (NSWindow *window in self.windows.allValues)
+    [(Surface *)window.contentView reportInterest];
+}
+- (void)applicationDidUnhide:(NSNotification *)n {
+  for (NSWindow *window in self.windows.allValues)
+    [(Surface *)window.contentView reportInterest];
 }
 - (void)applicationDidBecomeActive:(NSNotification *)n {
   if (self.confirmingActivation) {

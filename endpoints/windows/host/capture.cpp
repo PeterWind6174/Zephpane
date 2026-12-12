@@ -78,6 +78,12 @@ bool Capture::frame(int w, int h,
   auto f = s->pool.TryGetNextFrame();
   if (!f)
     return false;
+  // The frame pool has two slots. When a slow subscription falls behind,
+  // prefer the newest frame and close the older one before the GPU copy.
+  if (auto newer = s->pool.TryGetNextFrame()) {
+    f.Close();
+    f = std::move(newer);
+  }
   auto size = f.ContentSize();
   if (size.Width != w || size.Height != h)
     throw std::runtime_error("capture geometry changed");

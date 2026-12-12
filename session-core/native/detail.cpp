@@ -1,0 +1,327 @@
+#include "detail.h"
+#include "packet.h"
+#include "third_party/zlib/zlib.h"
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <future>
+#include <map>
+#include <stdexcept>
+
+namespace zeph {
+namespace {
+using namespace wire;
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+constexpr size_t maxDecoded = 16777216u * 4;
+constexpr size_t maxRetained = 128u * 1024 * 1024;
+constexpr size_t maxEncoded = maxDecoded + 128 * 1024;
+constexpr size_t blockSize = DataPort::maxPacket - 29;
+constexpr uint8_t wireVersion = 1;
+bool valid(int width, int height) {
+  return width > 0 && height > 0 && width <= 65535 && height <= 65535 &&
+         uint64_t(width) * height * 4 <= maxDecoded;
+}
+struct Image {
+  StillId key;
+  int width{}, height{};
+  Bytes bytes;
+};
+Bytes pack(const Bytes &bytes) {
+  Bytes out(compressBound(static_cast<uLong>(bytes.size())));
+  uLongf size = static_cast<uLongf>(out.size());
+  if (compress2(out.data(), &size, bytes.data(),
+                static_cast<uLong>(bytes.size()), Z_BEST_SPEED) != Z_OK ||
+      size > maxEncoded)
+    return {};
+  out.resize(size);
+  return out;
+}
+Image unpack(Image image) {
+  Bytes out(size_t(image.width) * image.height * 4);
+  uLongf n = static_cast<uLongf>(out.size());
+  uLong used = static_cast<uLong>(image.bytes.size());
+  if (uncompress2(out.data(), &n, image.bytes.data(), &used) != Z_OK ||
+      n != out.size() || used != image.bytes.size())
+    return {};
+  image.bytes = std::move(out);
+  return image;
+}
+struct Record {
+  std::shared_ptr<Bytes> pixels;
+  int w{}, h{};
+  uint64_t revision{};
+  Clock::time_point due = Clock::time_point::max();
+  StillStats stats;
+};
+} // namespace
+
+struct StillPublisher::Impl {
+  DataPort &port;
+  std::map<uint64_t, Record> entries;
+  size_t retained{}, offset{};
+  uint64_t nextRevision{};
+  std::future<Bytes> compressing;
+  Image active;
+  std::vector<StillId> invalid;
+  std::chrono::milliseconds settle{550};
+  unsigned kib = 1536;
+  Clock::time_point schedule{}, expires{};
+  explicit Impl(DataPort &port) : port(port) {
+    if (!port.begin())
+      throw std::runtime_error("still channel unavailable");
+  }
+  ~Impl() { port.end(); }
+  void invalidate(uint64_t track, Record &r) {
+    if (r.stats.held)
+      invalid.push_back({track, r.revision});
+    r.stats.held = false;
+    r.revision = ++nextRevision;
+    r.due = Clock::now() + settle;
+    if (active.key.track == track) {
+      active = {};
+      offset = 0;
+    }
+  }
+  bool tick(const std::function<void(StillId)> &notify) {
+    for (auto key : invalid)
+      notify(key);
+    invalid.clear();
+    if (!port.online())
+      return false;
+    auto now = Clock::now();
+    if (compressing.valid()) {
+      if (compressing.wait_for(0ms) != std::future_status::ready)
+        return true;
+      auto data = compressing.get();
+      if (active.key.track && !data.empty()) {
+        active.bytes = std::move(data);
+        schedule = now;
+      } else
+        active = {};
+    }
+    if (!active.key.track) {
+      // One encoded image per connection. Reusing a retained raw image here
+      // keeps compression off the capture and control threads.
+      auto it = std::min_element(entries.begin(), entries.end(),
+                                 [](const auto &a, const auto &b) {
+                                   return a.second.due < b.second.due;
+                                 });
+      if (it == entries.end() || it->second.due > now)
+        return true;
+      auto &[id, r] = *it;
+      r.due = Clock::time_point::max();
+      r.revision = ++nextRevision;
+      active = {{id, r.revision}, r.w, r.h, {}};
+      offset = 0;
+      compressing = std::async(std::launch::async,
+                               [pixels = r.pixels] { return pack(*pixels); });
+      return true;
+    }
+    if (offset == active.bytes.size()) {
+      if (now >= expires)
+        active = {};
+      return true;
+    }
+    // Allow a small burst per tick but never make up seconds of missed
+    // capacity at once. Delivery::Busy leaves the current slice untouched.
+    schedule = std::max(schedule, now - 32ms);
+    while (schedule <= now && offset < active.bytes.size()) {
+      auto n = std::min(blockSize, active.bytes.size() - offset);
+      auto packet = Packet(wireVersion)
+                        .number(active.key.track)
+                        .number(active.key.revision)
+                        .number(active.width, 2)
+                        .number(active.height, 2)
+                        .number(active.bytes.size(), 4)
+                        .number(offset, 4)
+                        .bytes({active.bytes.data() + offset, n})
+                        .data;
+      auto result = port.send(packet);
+      if (result == Delivery::Busy)
+        return true;
+      if (result == Delivery::Closed)
+        return false;
+      offset += n;
+      entries.at(active.key.track).stats.bytes += packet.size();
+      schedule += std::chrono::microseconds(packet.size() * 1000000ULL /
+                                            (1024ULL * kib));
+    }
+    if (offset == active.bytes.size())
+      expires = now + 5s;
+    return true;
+  }
+};
+StillPublisher::StillPublisher(DataPort &port)
+    : p(std::make_unique<Impl>(port)) {}
+StillPublisher::~StillPublisher() = default;
+void StillPublisher::profile(unsigned ms, unsigned speed) {
+  p->settle = std::chrono::milliseconds(std::clamp(ms, 100u, 4000u));
+  p->kib = std::clamp(speed, 64u, 8192u);
+}
+bool StillPublisher::observe(uint64_t id, int w, int h, const uint8_t *bgra,
+                             int stride) {
+  if (!id || !bgra || !valid(w, h) || stride < w * 4)
+    return true;
+  auto n = size_t(w) * h * 4;
+  if (p->entries.contains(id) &&
+      (p->entries.at(id).w != w || p->entries.at(id).h != h))
+    forget(id);
+  auto it = p->entries.find(id);
+  if (it == p->entries.end()) {
+    if (p->retained + n > maxRetained || p->entries.size() >= 48)
+      return true;
+    it = p->entries.try_emplace(id).first;
+    it->second.w = w;
+    it->second.h = h;
+    p->retained += n;
+  }
+  auto &r = it->second;
+  auto rowBytes = size_t(w) * 4;
+  if (r.pixels) {
+    int y = 0;
+    for (; y < h && !std::memcmp(r.pixels->data() + y * rowBytes,
+                                 bgra + size_t(y) * stride, rowBytes);
+         y++) {
+    }
+    if (y == h) {
+      ++r.stats.repeats;
+      return false;
+    }
+  }
+  p->invalidate(id, r);
+  if (!r.pixels || r.pixels.use_count() != 1)
+    r.pixels = std::make_shared<Bytes>(n);
+  for (int y = 0; y < h; y++)
+    std::memcpy(r.pixels->data() + y * rowBytes, bgra + size_t(y) * stride,
+                rowBytes);
+  ++r.stats.changes;
+  return true;
+}
+void StillPublisher::forget(uint64_t id) {
+  auto it = p->entries.find(id);
+  if (it == p->entries.end())
+    return;
+  p->invalidate(id, it->second);
+  p->retained -= it->second.pixels->size();
+  p->entries.erase(it);
+}
+bool StillPublisher::tick(const std::function<void(StillId)> &fn) {
+  return p->tick(fn);
+}
+bool StillPublisher::confirm(StillId key) {
+  if (!key.track || p->active.key != key || p->active.bytes.empty() ||
+      p->offset != p->active.bytes.size())
+    return false;
+  auto &r = p->entries.at(key.track);
+  ++r.stats.commits;
+  r.stats.held = true;
+  p->active = {};
+  return true;
+}
+StillStats StillPublisher::stats(uint64_t id) const {
+  auto it = p->entries.find(id);
+  return it == p->entries.end() ? StillStats{} : it->second.stats;
+}
+struct StillReceiver::Impl {
+  DataPort &port;
+  Image receiving, waiting;
+  size_t total{};
+  uint64_t highest{};
+  std::future<Image> decoding;
+  StillId pending{};
+  explicit Impl(DataPort &p) : port(p) {
+    if (!port.begin())
+      throw std::runtime_error("still channel unavailable");
+  }
+  ~Impl() { port.end(); }
+  bool tick(const Permit &allow, const std::function<void(StillId)> &verify) {
+    if (!port.online())
+      return false;
+    if (decoding.valid()) {
+      if (decoding.wait_for(0ms) != std::future_status::ready)
+        return true;
+      auto image = decoding.get();
+      if (image.key.track && image.key == pending &&
+          allow(image.key.track, image.width, image.height)) {
+        waiting = std::move(image);
+        verify(waiting.key);
+      }
+      pending = {};
+    }
+    for (int count = 0; count < 16; count++) {
+      auto bytes = port.take();
+      if (bytes.empty())
+        break;
+      Cursor cursor(std::move(bytes));
+      expect(cursor.tag() == wireVersion);
+      StillId key{cursor.number(), cursor.number()};
+      const auto w = int(cursor.number(2)), h = int(cursor.number(2));
+      const auto size = cursor.number(4), offset = cursor.number(4);
+      auto body = cursor.tail();
+      expect(key.revision && key.track && valid(w, h) && size &&
+             size <= maxEncoded && offset < size &&
+             body.size() == std::min<uint64_t>(blockSize, size - offset));
+      if (!offset) {
+        if (key.revision <= highest)
+          continue;
+        highest = key.revision;
+        receiving = {};
+        waiting = {};
+        if (!allow(key.track, w, h))
+          continue;
+        receiving = {key, w, h, {}};
+        total = size;
+      }
+      if (receiving.key != key)
+        continue;
+      expect(total == size && receiving.width == w && receiving.height == h &&
+             receiving.bytes.size() == offset);
+      receiving.bytes.insert(receiving.bytes.end(), body.begin(), body.end());
+      if (receiving.bytes.size() == total) {
+        if (allow(key.track, w, h)) {
+          pending = key;
+          decoding =
+              std::async(std::launch::async, unpack, std::move(receiving));
+        }
+        receiving = {};
+        break;
+      }
+    }
+    return true;
+  }
+};
+StillReceiver::StillReceiver(DataPort &port)
+    : p(std::make_unique<Impl>(port)) {}
+StillReceiver::~StillReceiver() = default;
+bool StillReceiver::tick(const Permit &permit,
+                         const std::function<void(StillId)> &verify) try {
+  return p->tick(permit, verify);
+} catch (const wire::Malformed &) {
+  clear();
+  p->port.end();
+  return false;
+}
+Frame StillReceiver::commit(StillId key, const Permit &allow) {
+  if (!key.track || p->waiting.key != key)
+    return {};
+  auto image = std::move(p->waiting);
+  p->waiting = {};
+  if (!allow(key.track, image.width, image.height))
+    return {};
+  return {key.track, image.width, image.height, std::move(image.bytes)};
+}
+void StillReceiver::forget(uint64_t id) {
+  if (p->receiving.key.track == id)
+    p->receiving = {};
+  if (p->waiting.key.track == id)
+    p->waiting = {};
+  if (p->pending.track == id)
+    p->pending = {};
+}
+void StillReceiver::clear() {
+  p->receiving = {};
+  p->waiting = {};
+  p->pending = {};
+}
+} // namespace zeph

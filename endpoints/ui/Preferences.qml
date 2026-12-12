@@ -26,6 +26,7 @@ PageFlow {
             onPicked: value => prefs.update(line.setting, value)
         }
     }
+    VideoPanel { d: prefs.ui }
     Box {
         d: prefs.ui
         PanelTitle { d: prefs.ui; glyph: "prefs"; text: d.t("外观与语言","外觀與語言","Appearance & language") }

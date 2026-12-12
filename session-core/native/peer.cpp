@@ -6,12 +6,16 @@
 #include "api/create_modular_peer_connection_factory.h"
 #include "api/enable_media.h"
 #include "api/make_ref_counted.h"
+#include "api/stats/rtc_stats_collector_callback.h"
+#include "api/stats/rtc_stats_report.h"
+#include "api/stats/rtcstats_objects.h"
 #include "api/transport/bitrate_settings.h"
 #include "api/video/i420_buffer.h"
 #include "api/video_codecs/video_decoder_factory_template.h"
 #include "api/video_codecs/video_decoder_factory_template_libvpx_vp8_adapter.h"
 #include "api/video_codecs/video_encoder_factory_template.h"
 #include "api/video_codecs/video_encoder_factory_template_libvpx_vp8_adapter.h"
+#include "interactive.h"
 #include "libyuv.h"
 #include "media/base/video_broadcaster.h"
 #include "modules/audio_device/include/audio_device_default.h"
@@ -283,6 +287,104 @@ struct BinaryPort final : DataPort, w::DataChannelObserver {
     return data;
   }
 };
+struct MediaSample {
+  std::mutex mutex;
+  bool pending{};
+  std::vector<StreamStats> latest;
+};
+class StatsReport : public w::RTCStatsCollectorCallback {
+  std::shared_ptr<MediaSample> data;
+  bool sending;
+  std::map<std::string, uint64_t> mids;
+  uint64_t id(std::string_view track,
+              const std::optional<std::string> &mid) const {
+    if (!track.empty()) {
+      uint64_t result{};
+      auto parsed =
+          std::from_chars(track.data(), track.data() + track.size(), result);
+      if (parsed.ec == std::errc() && parsed.ptr == track.data() + track.size())
+        return result;
+    }
+    return mid && mids.contains(*mid) ? mids.at(*mid) : 0;
+  }
+
+public:
+  StatsReport(std::shared_ptr<MediaSample> data, bool outgoing,
+              std::map<std::string, uint64_t> mids)
+      : data(std::move(data)), sending(outgoing), mids(std::move(mids)) {}
+  void OnStatsDelivered(
+      const w::scoped_refptr<const w::RTCStatsReport> &report) override {
+    std::vector<StreamStats> result;
+    auto codec = [&](const auto &row) {
+      if (row.codec_id)
+        if (auto c = report->GetAs<w::RTCCodecStats>(*row.codec_id))
+          return c->mime_type.value_or("");
+      return std::string{};
+    };
+    if (sending) {
+      for (auto *s : report->GetStatsOfType<w::RTCOutboundRtpStreamStats>()) {
+        if (s->kind != "video")
+          continue;
+        StreamStats st;
+        auto *source =
+            s->media_source_id
+                ? report->GetAs<w::RTCVideoSourceStats>(*s->media_source_id)
+                : nullptr;
+        st.track =
+            id(source ? source->track_identifier.value_or("") : "", s->mid);
+        if (!st.track)
+          continue;
+        st.frames = s->frames_encoded.value_or(0);
+        st.delivered = s->frames_sent.value_or(0);
+        st.bytes = s->bytes_sent.value_or(0);
+        st.width = s->frame_width.value_or(0);
+        st.height = s->frame_height.value_or(0);
+        st.frameRate = s->frames_per_second.value_or(-1);
+        st.implementation = s->encoder_implementation.value_or("");
+        st.limited = s->quality_limitation_reason.value_or("");
+        if (s->power_efficient_encoder)
+          st.efficient = *s->power_efficient_encoder;
+        if (s->total_encode_time && st.frames)
+          st.codecMs = *s->total_encode_time * 1000. / st.frames;
+        st.codec = codec(*s);
+        if (s->remote_id)
+          if (auto remote = report->GetAs<w::RTCRemoteInboundRtpStreamStats>(
+                  *s->remote_id)) {
+            if (remote->round_trip_time)
+              st.rttMs = *remote->round_trip_time * 1000;
+            if (remote->fraction_lost)
+              st.lost = *remote->fraction_lost;
+          }
+        result.push_back(std::move(st));
+      }
+    } else {
+      for (auto *s : report->GetStatsOfType<w::RTCInboundRtpStreamStats>()) {
+        if (s->kind != "video")
+          continue;
+        StreamStats st;
+        st.track = id(s->track_identifier.value_or(""), s->mid);
+        if (!st.track)
+          continue;
+        st.frames = s->frames_decoded.value_or(0);
+        st.delivered = s->frames_received.value_or(0);
+        st.bytes = s->bytes_received.value_or(0);
+        st.width = s->frame_width.value_or(0);
+        st.height = s->frame_height.value_or(0);
+        st.frameRate = s->frames_per_second.value_or(-1);
+        if (s->total_decode_time && st.frames)
+          st.codecMs = *s->total_decode_time * 1000. / st.frames;
+        st.implementation = s->decoder_implementation.value_or("");
+        if (s->power_efficient_decoder)
+          st.efficient = *s->power_efficient_decoder;
+        st.codec = codec(*s);
+        result.push_back(std::move(st));
+      }
+    }
+    std::lock_guard guard(data->mutex);
+    data->latest = std::move(result);
+    data->pending = false;
+  }
+};
 struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
 #ifdef _WIN32
   // Never depend on Rust's optional TCP signaling socket to start Winsock.
@@ -313,6 +415,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   Handshake auth;
   bool failed = false;
   std::map<uint64_t, Publication> publications;
+  std::shared_ptr<MediaSample> media = std::make_shared<MediaSample>();
   std::map<std::string, std::unique_ptr<Sink>> sinks; // signaling thread
   bool host, initial = true, waiting = false, dirty = false,
              localPending = false;
@@ -349,8 +452,9 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     deps.worker_thread = worker.get();
     deps.signaling_thread = signaling.get();
     deps.socket_factory = network->socketserver();
-    deps.video_encoder_factory = std::make_unique<
-        w::VideoEncoderFactoryTemplate<w::LibvpxVp8EncoderTemplateAdapter>>();
+    deps.video_encoder_factory =
+        std::make_unique<w::VideoEncoderFactoryTemplate<
+            Interactive<w::LibvpxVp8EncoderTemplateAdapter>>>();
     deps.video_decoder_factory = std::make_unique<
         w::VideoDecoderFactoryTemplate<w::LibvpxVp8DecoderTemplateAdapter>>();
     deps.audio_encoder_factory = w::CreateBuiltinAudioEncoderFactory();
@@ -504,6 +608,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     auto track = t->receiver()->track();
     if (track->kind() != "video")
       return;
+    t->receiver()->SetJitterBufferMinimumDelay(0.0);
     auto label = track->id();
     uint64_t id{};
     auto parsed =
@@ -710,6 +815,50 @@ std::vector<Frame> Peer::frames() {
     result.push_back(std::move(f));
   return result;
 }
+bool Peer::localNetwork() const { return p->localPair; }
+bool Peer::configureVideo(uint64_t track, unsigned fps, unsigned kbps,
+                          bool sharp) {
+  auto it = p->publications.find(track);
+  if (it == p->publications.end() || !fps || fps > 1000 || kbps < 128 ||
+      kbps > 64000)
+    return false;
+  auto sender = it->second.transceiver->sender();
+  if (!sender)
+    return false;
+  auto params = sender->GetParameters();
+  if (params.encodings.empty())
+    return false;
+  for (auto &en : params.encodings) {
+    en.min_bitrate_bps =
+        p->localPair ? std::min(220000, int(kbps * 500)) : 50000;
+    en.max_bitrate_bps = int(kbps * 1000);
+    en.max_framerate = fps;
+  }
+  params.degradation_preference =
+      sharp ? w::DegradationPreference::MAINTAIN_RESOLUTION
+            : w::DegradationPreference::MAINTAIN_FRAMERATE;
+  return sender->SetParameters(params).ok();
+}
+std::vector<StreamStats> Peer::statistics() {
+  if (p->failed || !p->auth.complete())
+    return {};
+  std::vector<StreamStats> result;
+  {
+    std::lock_guard guard(p->media->mutex);
+    result = p->media->latest;
+    if (p->media->pending)
+      return result;
+    p->media->pending = true;
+  }
+  std::map<std::string, uint64_t> ids;
+  for (auto &[track, pub] : p->publications)
+    if (auto m = pub.transceiver->mid())
+      ids[*m] = track;
+  p->pc->GetStats(
+      w::make_ref_counted<StatsReport>(p->media, p->host, std::move(ids))
+          .get());
+  return result;
+}
 bool Peer::publish(uint64_t id) {
   if (p->failed || !p->host || !id || p->initial ||
       p->publications.contains(id))
@@ -752,6 +901,11 @@ void Peer::push(uint64_t id, int width, int height, const uint8_t *bgra,
     return;
   i->second.source->last = b;
   repeat(id);
+}
+void Peer::idle(uint64_t id) {
+  auto i = p->publications.find(id);
+  if (i != p->publications.end())
+    i->second.source->last = nullptr;
 }
 void Peer::repeat(uint64_t id) {
   auto i = p->publications.find(id);

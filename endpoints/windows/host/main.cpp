@@ -1,6 +1,7 @@
 #include "automation.h"
 #include "capture.h"
 #include "catalog.h"
+#include "detail.h"
 #include "exchange.h"
 #include "layout.h"
 #include "peer.h"
@@ -9,6 +10,7 @@
 #include "sharing.h"
 #include "trust-store.h"
 #include "uia/uia.h"
+#include "video-policy.h"
 #include "win-clipboard.h"
 #include "win-sound.h"
 #include "workspace.h"
@@ -22,6 +24,7 @@
 #include <iostream>
 #include <objbase.h>
 #include <optional>
+#include <psapi.h>
 #include <thread>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -60,6 +63,9 @@ struct Live {
   bool presented = false, closePending = false;
   Clock::time_point closeIssued{};
   Clock::time_point repeat{}, nextFrame{}, started{};
+  unsigned interest = 2, target{};
+  bool configured{};
+  uint64_t captures{}, pushed{}, repeated{};
 };
 static bool button(bool down, unsigned which) {
   INPUT i{};
@@ -409,10 +415,16 @@ class Host {
     if (inputSource == l.id)
       release("source-stopped");
     if (l.track) {
+      if (detail)
+        detail->forget(l.track);
       peer.remove(l.track);
       zp_remove(state.get(), l.id);
     }
     l.track = 0;
+    l.interest = 2;
+    l.configured = false;
+    l.target = 0;
+    l.captures = l.pushed = l.repeated = 0;
     l.capture.reset();
     l.presented = false;
   }
@@ -429,6 +441,7 @@ class Host {
   }
   void stateFields(J &j) {
     num(j, L"protocol", 2);
+    num(j, L"mediaVersion", 1);
     num(j, L"rights", rights);
     j.Insert(L"writeback", JsonValue::CreateBooleanValue(allowWriteback));
     num(j, L"inputVersion", gate.version());
@@ -619,12 +632,14 @@ class Host {
         stopTrack(l);
         continue;
       }
-      if (!l.capture && Clock::now() >= l.retry) {
+      if (!l.capture && l.interest && Clock::now() >= l.retry) {
         try {
           l.capture = std::make_unique<Capture>(s.window, s.monitor);
-          l.track = zp_bind(state.get(), id, l.geometry);
-          if (!peer.publish(l.track))
-            throw std::runtime_error("video track");
+          if (!l.track) {
+            l.track = zp_bind(state.get(), id, l.geometry);
+            if (!peer.publish(l.track))
+              throw std::runtime_error("video track");
+          }
           l.lastFrame = Clock::now();
           l.started = l.lastFrame;
           l.nextFrame = {};
@@ -1145,6 +1160,251 @@ class Host {
     }
   }
 
+  zeph::VideoPolicy policy = zeph::chooseVideo(0, false, false, 30, 6000, true);
+  std::unique_ptr<zeph::StillPublisher> detail;
+  bool videoClient{};
+  unsigned profile{}, customFps = 30, customKbps = 6000;
+  bool useDetail = true, macBattery{}, detailEnabled{};
+  Clock::time_point nextReport{}, powerCheck{};
+  void changeVideo() {
+    SYSTEM_POWER_STATUS power{};
+    auto onBattery = GetSystemPowerStatus(&power) && power.ACLineStatus == 0;
+    policy =
+        zeph::chooseVideo(profile, peer.localNetwork(), onBattery || macBattery,
+                          customFps, customKbps, useDetail);
+    for (auto &[_, l] : live)
+      l.configured = false;
+    bool enabled = videoClient && useDetail && policy.stillDelay;
+    if (enabled) {
+      if (!detail)
+        try {
+          detail = std::make_unique<zeph::StillPublisher>(
+              peer.port(zeph::Stream::Detail));
+        } catch (...) {
+        }
+      if (detail)
+        detail->profile(policy.stillDelay, policy.stillKiB);
+    }
+    enabled = enabled && bool(detail);
+    if (detailEnabled != enabled) {
+      for (auto &[_, l] : live) {
+        if (!l.track)
+          continue;
+        if (!enabled && detail)
+          detail->forget(l.track);
+        if (enabled && l.capture) {
+          // A completely idle WGC item may have no new dirty region.
+          // Reopen once to refill the full resolution snapshot.
+          l.capture.reset();
+          l.retry = {};
+          l.presented = false;
+        }
+      }
+      if (!enabled)
+        send(message(L"detailReset"));
+      else
+        scan = {};
+      // Keep the sequence space for the lifetime of the connection.
+      detailEnabled = enabled;
+    }
+  }
+  bool mediaCommand(const std::wstring &action, const J &j, uint64_t op) {
+    if (action == L"media") {
+      videoClient = true;
+      profile = unsigned(std::min<uint64_t>(number(j, L"profile"), 6));
+      customFps = unsigned(std::min<uint64_t>(number(j, L"fps"), 240));
+      customKbps = unsigned(std::min<uint64_t>(number(j, L"kbps"), 64000));
+      useDetail = j.GetNamedBoolean(L"detail", true);
+      macBattery = j.GetNamedBoolean(L"battery", false);
+      changeVideo();
+      return true;
+    }
+    if (action == L"verifyStill") {
+      zeph::StillId key{number(j, L"track"), number(j, L"serial")};
+      if (detail && detail->confirm(key)) {
+        auto result = message(L"still");
+        num(result, L"track", key.track);
+        num(result, L"serial", key.revision);
+        send(result);
+      }
+      return true;
+    }
+    if (action == L"report") {
+      if (videoClient) {
+        auto reply = message(L"report");
+        num(reply, L"op", op);
+        send(reply);
+      }
+      return true;
+    }
+    if (action != L"visibility")
+      return false;
+    auto it = live.find(number(j, L"id"));
+    if (!videoClient || it == live.end() || !j.HasKey(L"level"))
+      return true;
+    auto &l = it->second;
+    auto level = number(j, L"level");
+    if (level > 3 || !l.track || l.track != number(j, L"track") ||
+        l.geometry != number(j, L"geometry"))
+      return true;
+    if (l.interest != level) {
+      const auto before = l.interest;
+      l.interest = unsigned(level);
+      l.nextFrame = {};
+      if (!level) {
+        if (inputSource == l.id)
+          release("hidden");
+        if (detail)
+          detail->forget(l.track);
+        peer.idle(l.track);
+        l.capture.reset();
+        l.presented = false;
+      } else if (!before) {
+        // Never let a queued pre-hide RTP frame count as the wake frame.
+        stopTrack(l);
+        l.interest = unsigned(level);
+        l.retry = {};
+        scan = {};
+      } else if (level >= 2 && before == 1) {
+        if (detail)
+          detail->forget(l.track);
+        l.repeat = {};
+      }
+    }
+    return true;
+  }
+  void reportMedia() {
+    if (!videoClient)
+      return;
+    auto now = Clock::now();
+    if (now >= powerCheck) {
+      if (profile == 6)
+        changeVideo();
+      powerCheck = now + 20s;
+    }
+    if (detail && !detail->tick([this](auto key) {
+          auto j = message(L"resumeVideo");
+          num(j, L"track", key.track);
+          num(j, L"serial", key.revision);
+          send(j);
+        })) {
+      detail.reset();
+      detailEnabled = false;
+      send(message(L"detailReset"));
+    }
+    if (now < nextReport)
+      return;
+    nextReport = now + 1s;
+    auto stats = peer.statistics();
+    auto report = message(L"videoStats");
+    num(report, L"fps", policy.hz);
+    num(report, L"kbps", policy.kbps);
+    PROCESS_MEMORY_COUNTERS memory{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)))
+      num(report, L"resident", memory.WorkingSetSize);
+    FILETIME started{}, exited{}, kernel{}, user{};
+    if (GetProcessTimes(GetCurrentProcess(), &started, &exited, &kernel,
+                        &user)) {
+      auto count = [](FILETIME t) {
+        return (uint64_t(t.dwHighDateTime) << 32) + t.dwLowDateTime;
+      };
+      num(report, L"cpuMs", double(count(kernel) + count(user)) / 1e4);
+    }
+    num(report, L"time", GetTickCount64());
+    JsonArray rows;
+    for (auto &[id, l] : live) {
+      if (!l.track)
+        continue;
+      if (!l.configured)
+        l.configured =
+            peer.configureVideo(l.track, policy.hz, policy.kbps, policy.sharp);
+      auto s = detail ? detail->stats(l.track) : zeph::StillStats{};
+      J row;
+      num(row, L"track", l.track);
+      num(row, L"captured", l.captures);
+      num(row, L"pushed", l.pushed);
+      num(row, L"repeat", l.repeated);
+      num(row, L"detailBytes", s.bytes);
+      num(row, L"exact", s.commits);
+      num(row, L"interest", l.interest);
+      num(row, L"target", l.interest ? l.target : 0u);
+      row.Insert(L"configured", JsonValue::CreateBooleanValue(l.configured));
+      for (auto &m : stats)
+        if (m.track == l.track) {
+          num(row, L"encoded", m.frames);
+          num(row, L"sent", m.delivered);
+          num(row, L"bytes", m.bytes);
+          num(row, L"width", m.width);
+          num(row, L"height", m.height);
+          num(row, L"encodeMs", m.codecMs);
+          num(row, L"rtt", m.rttMs);
+          num(row, L"lost", m.lost);
+          num(row, L"efficient", m.efficient);
+          str(row, L"codec", to_hstring(m.codec));
+          str(row, L"encoder", to_hstring(m.implementation));
+          str(row, L"limited", to_hstring(m.limited));
+          break;
+        }
+      rows.Append(row);
+      if (rows.Size() >= 96)
+        break;
+    }
+    report.Insert(L"rows", rows);
+    send(report);
+  }
+  void feedVideo() {
+    for (auto &[id, l] : live) {
+      auto now = Clock::now();
+      if (!l.capture || now < l.nextFrame || !l.interest)
+        continue;
+      const bool front = !l.source.window ||
+                         GetForegroundWindow() == l.source.window ||
+                         inputSource == id;
+      const bool starting = now - l.started < 1700ms;
+      unsigned fps = policy.foreground(l.interest, front);
+      if (starting)
+        fps = std::max(24u, fps);
+      l.target = fps;
+      // A poll that had no fresh image must not spend a frame interval.
+      const auto delay = std::chrono::microseconds(1000000 / fps);
+      auto r = l.source.rect;
+      auto width = r.right - r.left, height = r.bottom - r.top;
+      try {
+        bool updated = false;
+        l.capture->frame(width, height, [&](auto pixels, int stride) {
+          ++l.captures;
+          l.nextFrame = now + delay;
+          if (detailEnabled && detail &&
+              !detail->observe(l.track, width, height, pixels, stride))
+            return;
+          peer.push(l.track, width, height, pixels, stride);
+          updated = true;
+          ++l.pushed;
+        });
+        if (updated) {
+          l.presented = true;
+          l.lastFrame = Clock::now();
+          l.repeat = l.lastFrame + (starting ? 125ms : 700ms);
+        } else if (l.presented && now >= l.repeat) {
+          if (!detail || !detail->stats(l.track).held) {
+            peer.repeat(l.track);
+            ++l.repeated;
+          }
+          l.repeat = Clock::now() + (starting ? 125ms : 700ms);
+        } else if (!l.presented && now - l.lastFrame > 3s) {
+          stopTrack(l);
+          l.retry = Clock::now() + 1s;
+          scan = {};
+        }
+      } catch (...) {
+        stopTrack(l);
+        l.retry = Clock::now() + 1s;
+        scan = {};
+      }
+    }
+    reportMedia();
+  }
+
   void control(const J &j) {
     if (!approved || !interactiveDesktop())
       return;
@@ -1153,6 +1413,8 @@ class Host {
     bool ok = false;
     if (op > lastControl && e == epoch) {
       lastControl = op;
+      if (mediaCommand(action, j, op))
+        return;
       if (action == L"goodbye") {
         closing = true;
         release("viewer-quit");
@@ -1335,6 +1597,11 @@ public:
       HWINEVENTHOOK h;
       ~Hook() { UnhookWinEvent(h); }
     } guard{hook};
+    // High resolution, process-local wait during active use. This does not
+    // change the system clock period or rely on another active app's timer.
+    winrt::handle pace{CreateWaitableTimerExW(
+        nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        TIMER_MODIFY_STATE | SYNCHRONIZE)};
     LocalApproval approval;
     bool confirmed = false, rememberMac = false;
     uint32_t savedRights = 0;
@@ -1413,8 +1680,10 @@ public:
           std::cerr << e.text << "\n";
           return 1;
         }
-        if (e.kind == zeph::Event::Route)
+        if (e.kind == zeph::Event::Route) {
           std::cout << "ICE " << e.text << "\n";
+          changeVideo();
+        }
         if (e.kind == zeph::Event::Pair) {
           if (!interactiveDesktop())
             return 1;
@@ -1497,44 +1766,20 @@ public:
                         [this](J value) { send(value); });
       }
       if (approved)
-        for (auto &[id, l] : live)
-          if (l.capture && Clock::now() >= l.nextFrame) {
-            auto now = Clock::now();
-            const bool foreground = !l.source.window ||
-                                    GetForegroundWindow() == l.source.window ||
-                                    inputSource == l.id;
-            const bool starting = now - l.started < 2s;
-            // Keep a short burst until a new receiver has its first keyframe.
-            // Unfocused windows cannot consume every WGC refresh indefinitely.
-            l.nextFrame =
-                now + (!l.presented
-                           ? 0ms
-                           : (starting ? 44ms : (foreground ? 24ms : 125ms)));
-            auto r = l.source.rect;
-            try {
-              if (l.capture->frame(r.right - r.left, r.bottom - r.top,
-                                   [&](auto p, int stride) {
-                                     peer.push(l.track, r.right - r.left,
-                                               r.bottom - r.top, p, stride);
-                                   })) {
-                l.presented = true;
-                l.lastFrame = Clock::now();
-                l.repeat = l.lastFrame + (starting ? 125ms : 500ms);
-              } else if (l.presented && Clock::now() >= l.repeat) {
-                peer.repeat(l.track);
-                l.repeat = Clock::now() + (starting ? 125ms : 500ms);
-              } else if (!l.presented && Clock::now() - l.lastFrame > 3s) {
-                stopTrack(l);
-                l.retry = Clock::now() + 1s;
-                scan = {};
-              }
-            } catch (...) {
-              stopTrack(l);
-              l.retry = Clock::now() + 1s;
-              scan = {};
-            }
-          }
-      std::this_thread::sleep_for(15ms);
+        feedVideo();
+      if (!approved || background) {
+        std::this_thread::sleep_for(15ms);
+      } else {
+        LARGE_INTEGER due{};
+        due.QuadPart = -(policy.hz >= 90                  ? 17000LL
+                         : inputSource || policy.hz >= 60 ? 30000LL
+                                                          : 65000LL);
+        if (pace &&
+            SetWaitableTimer(pace.get(), &due, 0, nullptr, nullptr, FALSE))
+          WaitForSingleObject(pace.get(), 16);
+        else
+          std::this_thread::sleep_for(4ms);
+      }
     }
   }
 };

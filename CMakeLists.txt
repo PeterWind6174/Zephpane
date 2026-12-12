@@ -21,7 +21,7 @@ set(core "${CMAKE_BINARY_DIR}/cargo/release/${rustlib}")
 file(GLOB_RECURSE session_sources CONFIGURE_DEPENDS "session-core/src/*.rs")
 add_custom_command(OUTPUT "${core}" COMMAND "${CARGO}" build --locked --offline --release --target-dir "${CMAKE_BINARY_DIR}/cargo" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" DEPENDS Cargo.lock Cargo.toml rust-toolchain.toml session-core/Cargo.toml ${session_sources})
 add_custom_target(session_core DEPENDS "${core}")
-add_library(transport STATIC session-core/native/peer.cpp session-core/native/exchange.cpp session-core/native/clipboard.cpp session-core/native/tcp.cpp session-core/native/sound.cpp)
+add_library(transport STATIC session-core/native/peer.cpp session-core/native/exchange.cpp session-core/native/clipboard.cpp session-core/native/tcp.cpp session-core/native/sound.cpp session-core/native/detail.cpp)
 add_dependencies(transport session_core)
 target_include_directories(transport PUBLIC session-core/native)
 if(NOT EXISTS "${ZP_WEBRTC}/webrtc.ninja")
@@ -47,9 +47,10 @@ elseif(WIN32)
   target_compile_definitions(transport PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
   target_link_libraries(transport PUBLIC ws2_32 advapi32 bcrypt userenv ntdll iphlpapi secur32 winmm dmoguids wmcodecdspuuid msdmo strmiids d3d11 gdi32 dxgi dwmapi shcore mfplat mf mfuuid crypt32 ole32 oleaut32 version kernel32 user32 shell32 uuid synchronization dbghelp setupapi powrprof)
 endif()
-add_executable(peer_test tests/e2e/peer_test.cpp tests/e2e/exchange_fixture.cpp tests/e2e/clipboard_fixture.cpp tests/e2e/tcp_fixture.cpp tests/e2e/sound_fixture.cpp)
+add_executable(peer_test tests/e2e/peer_test.cpp tests/e2e/exchange_fixture.cpp tests/e2e/clipboard_fixture.cpp tests/e2e/tcp_fixture.cpp tests/e2e/sound_fixture.cpp tests/e2e/detail_fixture.cpp)
 target_link_libraries(peer_test PRIVATE transport)
 add_test(NAME encrypted_peer_video_control COMMAND peer_test)
+add_test(NAME lossless_still_pixels COMMAND peer_test 127.0.0.1:48764 both --detail)
 add_test(NAME sound_permissions_and_loss COMMAND peer_test 127.0.0.1:48763 both --sound)
 add_test(NAME loopback_tcp_grant COMMAND peer_test 127.0.0.1:48762 both --tcp)
 add_test(NAME clipboard_scope_and_direction COMMAND peer_test 127.0.0.1:48761 both --clipboard)
@@ -132,6 +133,7 @@ if(APPLE)
   target_compile_options(ZephpaneAgent PRIVATE -fobjc-arc)
   target_link_libraries(ZephpaneAgent PRIVATE "-framework AppKit" "-framework QuartzCore")
   set(viewer_sources endpoints/macos/viewer/Viewer.cpp endpoints/macos/viewer/Viewer.h
+      endpoints/macos/viewer/ViewerVideo.cpp
       endpoints/macos/viewer/Library.cpp endpoints/macos/viewer/Shortcuts.cpp endpoints/macos/viewer/Fusion.cpp endpoints/macos/viewer/Pairing.cpp
       endpoints/macos/viewer/Activation.mm endpoints/macos/viewer/AgentBridge.cpp
       endpoints/macos/viewer/AutomationClient.cpp

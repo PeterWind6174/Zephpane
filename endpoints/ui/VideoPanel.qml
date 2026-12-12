@@ -1,0 +1,162 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls.Basic
+
+Box {
+    id: panel
+    objectName: "videoPanel"
+    property bool expanded: false
+    property bool preview: false
+    property bool exported: false
+    readonly property var settings: d.pref
+    readonly property var stats: d.session.video
+    readonly property var rows: stats.rows ?? []
+    readonly property var samples: stats.series ?? []
+    readonly property bool live: stats.fps !== undefined
+    readonly property string chosen: settings.quality || "balanced"
+    function change(key: string, value) { d.session.setPreference(key,value) }
+    function num(n, precision: int): string {
+        return typeof n === "number" && n >= 0 ? n.toFixed(precision) : "—"
+    }
+    function frames(row): string {
+        return [row.capturedRate,row.encodedRate,row.receivedRate,row.decodedRate,row.shownRate].map(n => num(n,1)).join("   /   ")
+    }
+    PanelTitle {
+        d: panel.d; glyph: "pc"; text: d.t("画质与性能","畫質與效能","Picture & performance")
+        hint: panel.live ? panel.stats.route : ""
+    }
+    Flow {
+        id: modes
+        Layout.fillWidth: true; spacing: 6
+        Repeater {
+            model: [["auto",panel.d.t("自动","自動","Auto")],["office",panel.d.t("高清办公","高畫質辦公","Office")],
+                    ["balanced",panel.d.t("均衡","均衡","Balanced")],["smooth",panel.d.t("流畅","流暢","Smooth")],
+                    ["economy",panel.d.t("节能省流","節能省流","Economy")],["original",panel.d.t("原画","原畫","Original")],
+                    ["custom",panel.d.t("自定义","自訂","Custom")]]
+            ZButton {
+                required property var modelData
+                d: panel.d; small: true; text: modelData[1]; selected: modelData[0] === panel.chosen
+                Accessible.checkable: true; Accessible.checked: selected
+                onClicked: panel.change("quality",modelData[0])
+            }
+        }
+    }
+    ZText {
+        d: panel.d; Layout.fillWidth: true; wrap: true; muted: true; px: 12
+        text: panel.chosen === "auto" ? d.t("结合两端供电和实际连接路径调整。","依雙端電源與實際連線調整。","Uses power status on both ends and the selected route.")
+            : panel.chosen === "smooth" ? d.t("优先连续动态画面，目标 60 帧。","優先連續動態畫面，目標 60 幀。","Prioritizes motion with a target of 60 fps.")
+            : panel.chosen === "economy" ? d.t("目标 15 帧，减少后台与静止画面流量。","目標 15 幀，減少背景及靜止畫面的流量。","Targets 15 fps with less background traffic.")
+            : panel.chosen === "custom" ? d.t("填写目标帧率和单路码率上限。实际值受设备与网络限制。","輸入目標幀率及單路位元速率上限。實際值受裝置及網路限制。","Set target fps and a bitrate ceiling per stream. Hardware and network conditions affect actual rates.")
+            : d.t("动态画面优先响应，静止后补传源像素。显示缩放仍会影响文字。","動態畫面優先回應，靜止時補傳來源像素。顯示縮放仍會影響文字。","Motion favors responsiveness. Still images recover source pixels. Display scaling can still soften text.")
+    }
+    RowLayout {
+        visible: panel.chosen === "custom"; spacing: 8
+        ZInput {
+            d: panel.d; placeholderText: "FPS"; text: panel.settings.frameLimit.toString(); code: true
+            Layout.preferredWidth: 74; validator: IntValidator { bottom: 1; top: 240 }
+            onEditingFinished: panel.change("frameLimit",Number(text))
+        }
+        ZText { d: panel.d; text: "FPS"; muted: true }
+        ZInput {
+            d: panel.d; placeholderText: "kbps"; text: panel.settings.bitrate.toString(); code: true
+            Layout.leftMargin: 16; Layout.preferredWidth: 96; validator: IntValidator { bottom: 256; top: 64000 }
+            onEditingFinished: panel.change("bitrate",Number(text))
+        }
+        ZText { d: panel.d; text: "kbps"; muted: true }
+        Item { Layout.fillWidth: true }
+        ZToggle {
+            d: panel.d; on: panel.settings.stillImages; text: d.t("静帧无损","靜幀無損","Lossless stills")
+            onUpdateValue: value => panel.change("stillImages",value)
+        }
+    }
+    RowLayout {
+        visible: panel.live; Layout.fillWidth: true
+        ZText { d: panel.d; strong: true; Layout.fillWidth: true; wrap: true
+            text: d.t("控制往返 ","控制往返 ","Control RTT  ") + panel.num(panel.stats.controlMs,0) + " ms     " +
+                panel.num(panel.stats.mbps,2) + " Mbps    " + d.t("目标 ","目標 ","Target  ") + panel.num(panel.stats.fps,0) + " fps" }
+        ZButton { d: panel.d; text: panel.expanded ? d.t("收起","收合","Collapse") : d.t("详细诊断","詳細診斷","Diagnostics")
+            onClicked: panel.expanded = !panel.expanded }
+    }
+    ColumnLayout {
+        visible: panel.live && panel.expanded
+        Layout.fillWidth: true; spacing: 9
+        ZText { d: panel.d; Layout.fillWidth: true; wrap: true; px: 12; muted: true
+            text: "Windows  " + panel.num(panel.stats.hostCpu,1) + "% CPU  ·  " + panel.num(panel.stats.hostMB,0) +
+                " MiB        Mac  " + panel.num(panel.stats.macCpu,1) + "% CPU  ·  " + panel.num(panel.stats.macMB,0) + " MiB" }
+        Rectangle {
+            Layout.fillWidth: true; implicitHeight: 84; radius: 9; color: panel.d.faint
+            Canvas {
+                id: plot
+                anchors.fill: parent; anchors.margins: 10
+                readonly property var history: panel.samples
+                onHistoryChanged: requestPaint()
+                onVisibleChanged: if (visible) requestPaint()
+                onPaint: {
+                    let ctx = getContext("2d")
+                    ctx.clearRect(0,0,width,height)
+                    for (let field of ["hostCpu","macCpu"]) {
+                        let top = 100
+                        for (let s of history) top = Math.max(top,s.hostCpu,s.macCpu)
+                        ctx.strokeStyle = field === "hostCpu" ? panel.d.accent : panel.d.success
+                        ctx.lineWidth = 2
+                        ctx.beginPath()
+                        for (let i=0; i<history.length; ++i) {
+                            let x = width * i / Math.max(12,history.length-1)
+                            let y = height - 2 - (height-4)*Math.max(0,history[i][field])/top
+                            if (i) ctx.lineTo(x,y)
+                            else ctx.moveTo(x,y)
+                        }
+                        ctx.stroke()
+                    }
+                }
+            }
+        }
+        RowLayout {
+            ZText { d: panel.d; color: d.accent; px: 12; text: "Windows" }
+            ZText { d: panel.d; color: d.success; px: 12; text: "Mac" }
+            ZText { d: panel.d; Layout.fillWidth: true; wrap: true; muted: true; px: 12
+                text: d.t("主进程 CPU · 单核 100% · 最近 90 个样本","主程序 CPU · 單核 100% · 最近 90 個樣本","Main processes · 100% per core · Last 90 samples") }
+        }
+        ZText { d: panel.d; muted: true; px: 12; wrap: true; Layout.fillWidth: true
+            text: d.t("每秒采集 / 编码 / 接收 / 解码 / 提交图层。时间为累计帧均值。","每秒擷取 / 編碼 / 接收 / 解碼 / 提交圖層。耗時為累計幀平均。","Capture / encode / receive / decode / layer updates per second. Times are cumulative frame averages.") }
+        Repeater {
+            model: panel.rows.length
+            Rectangle {
+                id: stream
+                required property int index
+                readonly property var row: panel.rows[index] ?? ({})
+                implicitHeight: detail.implicitHeight+22; Layout.fillWidth: true; radius: 10
+                color: panel.d.canvas; border.color: panel.d.line
+                ColumnLayout {
+                    id: detail
+                    x: 12; y: 11; width: parent.width - 24; spacing: 5
+                    RowLayout {
+                        ZText { d: panel.d; Layout.fillWidth: true; strong: true; text: stream.row.label || "Windows" }
+                        ZText { d: panel.d; px: 12; color: stream.row.fixed ? d.success : d.quiet
+                            text: !stream.row.interest ? d.t("暂停采集","暫停擷取","Capture paused") :
+                               stream.row.fixed ? d.t("已补原图","已補原圖","Source pixels") : (stream.row.codec || "—") + "  " +
+                               panel.num(stream.row.width,0) + " × " + panel.num(stream.row.height,0) }
+                    }
+                    ZText { d: panel.d; Layout.fillWidth: true; px: 12; wrap: true
+                        text: panel.frames(stream.row) + "   fps    ·    " + panel.num(stream.row.sourceW,0) + " × " + panel.num(stream.row.sourceH,0) }
+                    ZText { d: panel.d; Layout.fillWidth: true; px: 12; muted: true; wrap: true
+                        text: (stream.row.encoder || "—") + "  " + panel.num(stream.row.encodeMs,2) + " ms    →    " +
+                            (stream.row.decoder || "—") + "  " + panel.num(stream.row.decodeMs,2) + " ms     RTP RTT  " + panel.num(stream.row.rtt,1) + " ms" }
+                }
+            }
+        }
+        RowLayout {
+            ZButton { d: panel.d; text: d.t("预览脱敏数据","預覽去識別資料","Preview redacted data"); onClicked: panel.preview = !panel.preview }
+            ZButton { d: panel.d; enabled: panel.preview; text: d.t("导出 JSON","匯出 JSON","Export JSON")
+                onClicked: panel.exported = panel.d.session.exportStats() }
+            ZText { d: panel.d; visible: panel.exported; text: d.t("已导出","已匯出","Exported"); color: d.success }
+        }
+        ScrollView {
+            visible: panel.preview
+            Layout.fillWidth: true; Layout.preferredHeight: 182
+            TextArea { text: panel.preview ? panel.d.session.diagnostics : ""; readOnly: true
+                font.family: "Menlo"; font.pixelSize: 11; color: panel.d.ink; selectByMouse: true }
+        }
+    }
+}

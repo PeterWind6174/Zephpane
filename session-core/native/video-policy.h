@@ -1,0 +1,40 @@
+#pragma once
+#include <algorithm>
+#include <cstdint>
+namespace zeph {
+struct VideoPolicy {
+  unsigned hz, kbps, stillDelay, stillKiB;
+  bool sharp;
+  unsigned foreground(unsigned interest, bool nativeFront) const {
+    if (interest == 0)
+      return 0;
+    if (interest == 1)
+      return std::min(hz, 3u);
+    if (interest == 2 && !nativeFront)
+      return std::min(hz, 12u);
+    return hz;
+  }
+};
+constexpr VideoPolicy chooseVideo(unsigned profile, bool lan, bool battery,
+                                  unsigned fps, unsigned kbps, bool detail) {
+  const unsigned high = lan ? 30000u : 8500u;
+  if (profile == 6)
+    profile = battery ? 3 : (lan ? 1 : 0);
+  switch (profile) {
+  case 1:
+    return {30, lan ? 16000u : 6000u, 340, lan ? 2500u : 320u, true};
+  case 2:
+    return {60, high, 0, 0, false};
+  case 3:
+    return {15, 1500, 0, 0, false};
+  case 4:
+    return {60, high, 200, lan ? 4096u : 560u, true};
+  case 5:
+    return {std::clamp(fps, 1u, 240u),
+            std::clamp(kbps, 256u, lan ? 64000u : 12000u), detail ? 450u : 0u,
+            std::clamp(kbps / 16, 64u, lan ? 4096u : 512u), true};
+  default:
+    return {30, lan ? 12500u : 4200u, 600, lan ? 1700u : 224u, false};
+  }
+}
+} // namespace zeph

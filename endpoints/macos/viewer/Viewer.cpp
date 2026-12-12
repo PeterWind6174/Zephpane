@@ -20,47 +20,35 @@ static QByteArray wire(const QJsonObject &j) {
 Viewer::Viewer() {
   soundCenter.command = [this](QJsonObject request) { return send(request); };
   setupAutomation();
-  const QVariantMap defaults{{"desktopIme", "windows"},
-                             {"fusionIme", "mac"},
-                             {"scaleMode", "auto"},
-                             {"momentum", true},
-                             {"smooth", true},
-                             {"invertWheel", false},
-                             {"badge", true},
-                             {"language", "zh-Hans"},
-                             {"rawKeys", false},
-                             {"zoom", 1.},
-                             {"reduceMotion", false},
-                             {"toolbar", true},
-                             {"quality", "balanced"},
-                             {"theme", "system"},
-                             {"startFusion", false},
-                             {"keepMenu", true},
-                             {"axEnabled", true},
-                             {"axInput", false},
-                             {"keepLayout", false},
-                             {"skipHD", false},
-                             {"restoreDelay", 30},
-                             {"compact", false},
-                             {"contrast", false},
-                             {"opaque", false},
-                             {"badgeStyle", "arrow"},
-                             {"hotkey", "off"},
-                             {"rememberDevices", true},
-                             {"lanKey", false},
-                             {"useSystemAccent", false},
-                             {"quitRemote", false},
-                             {"firstLaunch", true},
-                             {"singleApp", false},
-                             {"listMode", false},
-                             {"accent", "#1465e5"}};
+  const QVariantMap defaults{
+      {"desktopIme", "windows"}, {"fusionIme", "mac"},
+      {"scaleMode", "auto"},     {"momentum", true},
+      {"smooth", true},          {"invertWheel", false},
+      {"badge", true},           {"language", "zh-Hans"},
+      {"rawKeys", false},        {"zoom", 1.},
+      {"reduceMotion", false},   {"toolbar", true},
+      {"quality", "balanced"},   {"frameLimit", 30},
+      {"bitrate", 8000},         {"stillImages", true},
+      {"theme", "system"},       {"startFusion", false},
+      {"keepMenu", true},        {"axEnabled", true},
+      {"axInput", false},        {"keepLayout", false},
+      {"skipHD", false},         {"restoreDelay", 30},
+      {"compact", false},        {"contrast", false},
+      {"opaque", false},         {"badgeStyle", "arrow"},
+      {"hotkey", "off"},         {"rememberDevices", true},
+      {"lanKey", false},         {"useSystemAccent", false},
+      {"quitRemote", false},     {"firstLaunch", true},
+      {"singleApp", false},      {"listMode", false},
+      {"accent", "#1465e5"}};
   for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
     prefs[it.key()] = settings.value(it.key(), it.value());
+  timer.setTimerType(Qt::PreciseTimer);
   timer.setInterval(15);
   connect(&timer, &QTimer::timeout, this, &Viewer::tick);
   timer.start();
 }
 Viewer::~Viewer() {
+  clearVideo(true);
   soundCenter.close();
   dataControls.close();
   fileCenter.close();
@@ -110,6 +98,7 @@ void Viewer::clear() {
   displays.clear();
 }
 void Viewer::disconnectHost() {
+  clearVideo(true);
   soundCenter.close();
   dataControls.close();
   fileCenter.close();
@@ -267,6 +256,10 @@ void Viewer::configure(Agent &a) {
 void Viewer::setPreference(QString key, QVariant value) {
   if (!prefs.contains(key))
     return;
+  if (key == "frameLimit")
+    value = qBound(1, value.toInt(), 240);
+  if (key == "bitrate")
+    value = qBound(256, value.toInt(), 64000);
   if (key == "zoom")
     value = qBound(.25, value.toDouble(), 4.);
   if (key == "restoreDelay")
@@ -280,6 +273,9 @@ void Viewer::setPreference(QString key, QVariant value) {
       pending.key.startsWith("AX:"))
     cancelAutomation("ax-disabled");
   settings.setValue(key, value);
+  if (key == "quality" || key == "frameLimit" || key == "bitrate" ||
+      key == "stillImages")
+    configureVideo();
   if (key == "singleApp" && !value.toBool())
     focusApp({});
   for (auto &[_, a] : agents)
@@ -388,8 +384,11 @@ void Viewer::selectEntry(QVariantMap entry) {
   if (auto *agent = ensureAgent(app)) {
     if (absent)
       for (const auto &item : std::as_const(sources))
-        if (item["app"].toString() == app)
+        if (item["app"].toString() == app) {
+          updateInterest(item, 2);
           write(*agent, wire(item));
+        }
+    updateInterest(row, 3);
     pendingActivation = row;
     activationOp = 0;
     requestActivation();
@@ -454,8 +453,12 @@ void Viewer::focusApp(const QString &app) {
   for (const auto &[name, _] : agents)
     if (filtered(name))
       hide.insert(name);
-  for (const auto &name : hide)
+  for (const auto &name : hide) {
+    for (auto &row : std::as_const(sources))
+      if (row["app"].toString() == name)
+        updateInterest(row, 0);
     stopAgent(name);
+  }
   if (isFusion && !hiddenView) {
     QSet<QString> waking;
     for (const auto &row : std::as_const(sources)) {
@@ -463,6 +466,7 @@ void Viewer::focusApp(const QString &app) {
       if (!name.isEmpty() && !parked.contains(name) && !filtered(name) &&
           (!agents.contains(name) || waking.contains(name))) {
         if (auto *a = ensureAgent(name)) {
+          updateInterest(row, 2);
           write(*a, wire(row));
           waking.insert(name);
         }
@@ -601,6 +605,8 @@ void Viewer::source(const QJsonObject &j) {
   if (!id || j["epoch"].toInteger() != qint64(epoch))
     return;
   const auto prior = sources.value(id);
+  if (prior["track"] != j["track"])
+    retireVideo(prior["track"].toInteger());
   if (prior["title"] != j["title"])
     windowKeywords[id] = searchWords(j["title"].toString());
   sources[id] = j;
@@ -608,16 +614,20 @@ void Viewer::source(const QJsonObject &j) {
   if (hiddenView)
     return;
   const auto app = j["app"].toString();
-  if (filtered(app) && pendingActivation.value("app") != app)
+  if (filtered(app) && pendingActivation.value("app") != app) {
+    updateInterest(j, 0);
     return;
+  }
   if (!solo.isEmpty() && j["owner"].toInt() && !agents.contains(app)) {
     focusApp(solo);
     if (agents.contains(app))
       return;
   }
   if (parked.contains(j["app"].toString())) {
-    if (!j["owner"].toInt())
+    if (!j["owner"].toInt()) {
+      updateInterest(j, 0);
       return;
+    }
     note = "收起的应用需要处理弹窗，请唤回该应用";
     return;
   }
@@ -647,7 +657,18 @@ void Viewer::readAgent(Agent &a) {
       emit changed();
       continue;
     }
+    if (j["type"] == "visibility") {
+      auto row = sources.value(j["id"].toInt());
+      if (!row.isEmpty() && row["app"].toString() == a.app &&
+          row["epoch"] == j["epoch"] && row["geometry"] == j["geometry"] &&
+          row["track"] == j["track"])
+        updateInterest(row, j["level"].toInt(2));
+      continue;
+    }
     if (j["type"] == "quitLocal") {
+      for (auto &row : std::as_const(sources))
+        if (row["app"].toString() == a.app)
+          updateInterest(row, 0);
       if (!a.app.isEmpty())
         parked.insert(a.app);
       emit catalogChanged();
@@ -678,8 +699,14 @@ void Viewer::readAgent(Agent &a) {
     if (j.contains("frameRead")) {
       if (!a.busy || j["frameRead"].toInteger() != a.outstanding)
         continue;
-      if (j["shown"].toBool() && a.decoded.contains(a.outstanding)) {
+      if (j["shown"].toBool() && a.decoded.contains(a.outstanding) &&
+          !retiredForWake.contains(a.outstanding)) {
         a.shownTrack = j["frameRead"].toInt();
+        ++shown[a.shownTrack];
+#ifdef ZP_FIXTURE_BINARY
+        if (layerProbe)
+          layerProbe(a.shownTrack, a.probe);
+#endif
         a.displayed.insert(a.shownTrack);
         requestActivation();
       }
@@ -720,6 +747,15 @@ void Viewer::pump(Agent &a) {
   else
     packet.append(reinterpret_cast<const char *>(f.bgra.data()), f.bgra.size());
   a.outstanding = f.track;
+#ifdef ZP_FIXTURE_BINARY
+  if (layerProbe && f.width > 0 && f.height > 0) {
+    auto *pixel =
+        f.bgra.data() + 4 * (size_t(f.height / 2) * f.width + f.width / 4);
+    a.probe = pixel[0] > 160 && pixel[1] < 110   ? 1
+              : pixel[1] > 150 && pixel[0] < 115 ? 0
+                                                 : -1;
+  }
+#endif
   write(a, std::move(packet));
   a.frames.erase(it);
   a.busy = true;
@@ -755,6 +791,7 @@ void Viewer::receive(QJsonObject j) {
   revision = next;
   if (t == "reset") {
     bool first = !epoch;
+    clearVideo(false);
     cancelAutomation("view-changed", false);
     for (auto v : broker.clients()) {
       const auto ticket = v.toMap();
@@ -774,6 +811,8 @@ void Viewer::receive(QJsonObject j) {
       plannedDisplay = fusionTarget();
     note = isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
+    supportsMedia = j["mediaVersion"].toInt() == 1;
+    configureVideo();
     if (first && prefs.value("rememberDevices").toBool())
       saveDevice({}, {});
     if (first && prefs.value("startFusion").toBool() && !isFusion &&
@@ -782,6 +821,9 @@ void Viewer::receive(QJsonObject j) {
         if (connected() && !isFusion)
           switchMode();
       });
+  } else if (t == "report" || t == "videoStats" || t == "resumeVideo" ||
+             t == "still" || t == "detailReset") {
+    mediaEvent(j);
   } else if (t == "sound") {
     soundCenter.event(j);
   } else if (t == "agentScopeChanged") {
@@ -822,6 +864,7 @@ void Viewer::receive(QJsonObject j) {
       int id = key.mid(1).toInt();
       windowKeywords.remove(id);
       const auto removed = sources.take(id);
+      retireVideo(removed["track"].toInteger());
       if (removed.isEmpty())
         return;
       if (pendingActivation.value("id").toInt() == id) {
@@ -889,6 +932,12 @@ void Viewer::receive(QJsonObject j) {
   }
 }
 void Viewer::tick() {
+  const int interval =
+      peer && supportsMedia && !hiddenView && interest.values().contains(3)
+          ? 4
+          : 15;
+  if (timer.interval() != interval)
+    timer.setInterval(interval);
   if (service && !peer)
     accountTick();
   automationTick();
@@ -934,7 +983,9 @@ void Viewer::tick() {
   if (!peer)
     return;
   for (auto &f : peer->frames())
-    frame(std::move(f));
+    if (!held.contains(f.track) && !retiredForWake.contains(f.track))
+      frame(std::move(f));
+  mediaTick();
   if (catalogDirty) {
     scheduling = true;
     catalogDirty = false;

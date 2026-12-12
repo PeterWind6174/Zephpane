@@ -4,9 +4,11 @@
 #include "FrameMemory.h"
 #include "SoundCenter.h"
 #include "TransferCenter.h"
+#include "detail.h"
 #include "peer.h"
 #include "service.h"
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QJsonObject>
 #include <QNetworkInterface>
 #include <QObject>
@@ -21,6 +23,8 @@
 class Viewer : public QObject {
   friend class ViewerTests;
   Q_OBJECT
+  Q_PROPERTY(QVariantMap video READ video NOTIFY videoChanged)
+  Q_PROPERTY(QString diagnostics READ diagnostics NOTIFY videoChanged)
   Q_PROPERTY(QObject *sharing READ sharing CONSTANT)
   Q_PROPERTY(QObject *transfers READ transfers CONSTANT)
   Q_PROPERTY(QString localAddress READ localAddress CONSTANT)
@@ -63,6 +67,9 @@ public:
   Viewer();
   ~Viewer();
   QObject *sound() { return &soundCenter; }
+  QVariantMap video() const { return videoView; }
+  QString diagnostics() const;
+  Q_INVOKABLE bool exportStats();
   QObject *sharing() { return &dataControls; }
   QObject *transfers() { return &fileCenter; }
   QString localAddress() const;
@@ -143,6 +150,7 @@ public:
   Q_INVOKABLE void selectEntry(QVariantMap entry);
 signals:
   void changed();
+  void videoChanged();
   void catalogChanged();
   void devicesChanged();
   void clientsChanged();
@@ -164,7 +172,13 @@ private:
     qint64 outstanding = 0;
     QSet<qint64> decoded;
     bool busy = false;
+#ifdef ZP_FIXTURE_BINARY
+    int probe = -1;
+#endif
   };
+#ifdef ZP_FIXTURE_BINARY
+  std::function<void(qint64, int)> layerProbe;
+#endif
   QTimer timer;
   AgentBridge broker;
   QStringList audit;
@@ -189,6 +203,25 @@ private:
   TransferCenter fileCenter;
   DataControls dataControls{fileCenter};
   SoundCenter soundCenter;
+  std::unique_ptr<zeph::StillReceiver> detail;
+  QMap<qint64, qint64> held;
+  QMap<qint64, int> interest;
+  QSet<qint64> retiredForWake;
+  QMap<qint64, quint64> shown;
+  bool supportsMedia{};
+  QElapsedTimer reportTime, controlTime, powerTime;
+  qint64 lastControlMs{-1}, lastCpu{}, lastHostCpu{}, lastHostTime{};
+  quint64 controlProbe{};
+  QVariantList series;
+  QVariantMap videoView;
+  QMap<qint64, QVariantMap> previousStats;
+  void configureVideo();
+  bool permitsStill(uint64_t, int, int) const;
+  void clearVideo(bool all);
+  void updateInterest(const QJsonObject &row, int level);
+  void retireVideo(qint64 track);
+  void mediaTick();
+  void mediaEvent(const QJsonObject &event);
   QString note = QStringLiteral("等待连接"), path, device, endpoint;
   bool isFusion = false, hiddenView = false;
   bool isPreview = false, suspended = false, multi = false;

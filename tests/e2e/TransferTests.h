@@ -86,6 +86,45 @@ void ViewerTests::testTransfer(bool live) {
   QCOMPARE(v.rights & fileRights, live ? uint32_t(FileSend) : fileRights);
   QCOMPARE(model.state()["writeback"].toBool(), !live);
   if (!live) {
+    // The diagnostics preview and the file on disk must both exclude the
+    // endpoint, user titles and injected strings, even in numeric fields.
+    v.supportsMedia = true;
+    v.sources[88] = {{"track", 131},
+                     {"id", 88},
+                     {"title", "PrivateWindow42"},
+                     {"width", 777},
+                     {"height", 333}};
+    QJsonObject stream{{"track", 131},
+                       {"captured", "PrivateCounter42"},
+                       {"encoded", 17},
+                       {"codec", "video/VP8"},
+                       {"encoder", "PrivateCodec42"},
+                       {"device", "PrivateDevice42"}};
+    auto originalPath = v.path;
+    v.path = "host/udp 10.88.16.13:4777 -> 10.24.0.1:8000";
+    for (int i = 0; i < 94; ++i)
+      v.mediaEvent({{"type", "videoStats"},
+                    {"time", i * 1000},
+                    {"rows", QJsonArray{stream}}});
+    QCOMPARE(v.video()["series"].toList().size(), 90);
+    QCOMPARE(v.video()["rows"].toList().first().toMap()["label"].toString(),
+             QString("PrivateWindow42"));
+    auto preview = v.diagnostics();
+    QVERIFY(preview.contains("host/udp") && preview.contains("video/VP8"));
+    QVERIFY(!preview.contains("Private") && !preview.contains("10.88.") &&
+            !preview.contains(v.endpoint));
+    QVERIFY(v.exportStats());
+    QDir reports(QDir(v.bundles.path()).canonicalPath() + "/Diagnostics");
+    auto list = reports.entryList({"video-*.json"}, QDir::Files);
+    QCOMPARE(list.size(), 1);
+    QFile report(reports.filePath(list.first()));
+    QVERIFY(report.open(QIODevice::ReadOnly));
+    QCOMPARE(report.readAll(), preview.toUtf8());
+    report.close();
+    v.path = originalPath;
+    v.sources.remove(88);
+    v.clearVideo(true);
+    QVERIFY(!v.exportStats());
     QTRY_VERIFY_WITH_TIMEOUT(data.tunnel()["ready"].toBool(), 5000);
     QCOMPARE(rules().size(), 2);
     for (auto &item : rules()) {

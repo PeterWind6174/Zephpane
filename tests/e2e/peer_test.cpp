@@ -6,6 +6,7 @@
 #include <iostream>
 #include <thread>
 using namespace std::chrono_literals;
+int detailFixture(std::string, const std::string &);
 int soundFixture(std::string, const std::string &);
 int forwardingFixture(std::string, const std::string &);
 int clipboardFixture(std::string, const std::string &);
@@ -22,6 +23,8 @@ int main(int argc, char **argv) {
     return clipboardFixture(address, role);
   if (argc == 4 && std::string(argv[3]) == "--sound")
     return soundFixture(address, role);
+  if (argc == 4 && std::string(argv[3]) == "--detail")
+    return detailFixture(address, role);
   if (argc == 4 && std::string(argv[3]) == "--tcp")
     return forwardingFixture(address, role);
   std::unique_ptr<zeph::Peer> host, viewer;
