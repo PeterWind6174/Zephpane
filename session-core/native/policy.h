@@ -43,6 +43,9 @@ constexpr std::array<std::string_view, 17> rightNames{"desktop",
                                                       "tcp",
                                                       "audio",
                                                       "layout"};
+constexpr uint32_t fileRights = FileSend | FileReceive;
+constexpr uint32_t dataRights =
+    ClipText | ClipImage | ClipFile | fileRights | Forward | Audio;
 constexpr uint32_t knownRights = (1u << rightNames.size()) - 1;
 constexpr uint32_t standard = Desktop | Fusion | Input | Launch;
 constexpr uint32_t agentRights =

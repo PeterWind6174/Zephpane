@@ -1,0 +1,360 @@
+#include "exchange.h"
+#include "peer.h"
+#include "policy.h"
+#include "transfer.h"
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+#include <thread>
+using namespace zeph;
+using namespace std::chrono_literals;
+
+namespace {
+namespace fs = std::filesystem;
+using Time = std::chrono::steady_clock;
+void require(bool ok, const char *where) {
+  if (!ok)
+    throw std::runtime_error(where);
+}
+std::string utf8(const fs::path &name) {
+  auto s = name.u8string();
+  return std::string(s.begin(), s.end());
+}
+struct Scratch {
+  fs::path root;
+  Scratch(bool needed) {
+    if (!needed)
+      return;
+    auto unique = std::to_string(std::random_device{}()) + "-" +
+                  std::to_string(std::random_device{}());
+    auto temp =
+        fs::canonical(fs::temp_directory_path()) / ("zp-exchange-" + unique);
+    require(fs::create_directory(temp), "scratch");
+    root = temp;
+  }
+  ~Scratch() {
+    if (!root.empty()) {
+      std::error_code ec;
+      fs::remove_all(root, ec);
+    }
+  }
+};
+constexpr uint64_t GiB = 1ULL << 30;
+constexpr char expected[] =
+    "3cf98b7116fb7e80ae9440953378bea34ab7af64712274683d8328aec831f063";
+void pattern(const fs::path &path, uint64_t size, bool verify) {
+  std::array<uint32_t, 16384> words{}, other{};
+  std::fstream io(path,
+                  std::ios::binary | (verify ? std::ios::in : std::ios::out));
+  uint32_t seed = 0x6570685a;
+  for (uint64_t i = 0; i < size / sizeof(words); ++i) {
+    for (auto &w : words) {
+      seed ^= seed << 13;
+      seed ^= seed >> 17;
+      seed ^= seed << 5;
+      w = seed;
+    }
+    std::memcpy(words.data(), &i, sizeof(i));
+    if (!verify)
+      io.write(reinterpret_cast<const char *>(words.data()), sizeof(words));
+    else {
+      io.read(reinterpret_cast<char *>(other.data()), sizeof(other));
+      require(other == words, "read-back mismatch");
+    }
+    require(io.good(), "scratch IO");
+  }
+  if (verify)
+    require(io.peek() == EOF, "trailing bytes");
+  io.close();
+}
+std::string readFile(const fs::path &file) {
+  std::ifstream in(file, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), {}};
+}
+const std::string ready = R"({"files":"ready"})", finish = R"({"files":"end"})",
+                  done = R"({"files":"ok"})", ping = R"({"files":"ping"})",
+                  pong = R"({"files":"pong"})";
+struct Fixture {
+  bool asHost, asViewer;
+  uint64_t size;
+  Scratch windows, mac;
+  DeviceKey hostKey, viewerKey;
+  std::string firstMac, firstWin;
+  fs::path unicode = fs::path(u8"sheet/工程/说明.txt");
+  Fixture(const std::string &role, bool large)
+      : asHost(role != "viewer"), asViewer(role != "host"),
+        size(large ? GiB : 2 * 1024 * 1024), windows(asHost), mac(asViewer) {
+    require(role == "both" || role == "viewer" || role == "host", "role");
+    if (asHost) {
+      pattern(windows.root / "sample.bin", size, false);
+      std::ofstream(windows.root / "kept.txt") << "original";
+    }
+    if (asViewer) {
+      fs::create_directories((mac.root / unicode).parent_path());
+      fs::create_directory(mac.root / "sheet" / "empty");
+      std::ofstream(mac.root / unicode, std::ios::binary) << "integration";
+      std::ofstream(mac.root / "sheet" / "zero");
+      std::ofstream(mac.root / "edit.txt") << "update";
+    }
+  }
+  void round(std::string address, int pass) {
+    std::unique_ptr<Peer> host, viewer;
+    if (asHost)
+      host = std::make_unique<Peer>(true, address, hostKey);
+    if (asViewer)
+      viewer = std::make_unique<Peer>(false, address, viewerKey);
+    std::unique_ptr<Exchange> shared, local;
+    std::string a, b;
+    bool allowed = false, closing = false, ack = false, serverDone = false,
+         paused = false;
+    uint64_t current = 0;
+    std::vector<double> times;
+    auto start = Time::now(), timer = start + 10s,
+         stop = start + (size == GiB ? 3600s : 40s);
+    auto pingAt = start, pausedAt = start, connected = start;
+    bool waiting = false;
+    int step = 0;
+    std::string original;
+    unsigned frames = 0;
+    std::vector<uint8_t> pixels(192 * 108 * 4);
+    auto publish = start;
+    while (Time::now() < stop) {
+      auto now = Time::now();
+      for (auto *peer : {host.get(), viewer.get()})
+        if (peer)
+          for (auto &e : peer->poll()) {
+            if (e.kind == Event::Fault) {
+              if (serverDone && !asViewer)
+                return;
+              throw std::runtime_error(e.text);
+            }
+            if (e.kind == Event::Route)
+              std::cout << "ice=" << e.text.substr(0, e.text.find(' ')) << "\n";
+            if (e.kind == Event::Pair)
+              (peer == host.get() ? a : b) = e.text;
+            if (e.kind == Event::Open) {
+              auto &old = (peer == host.get() ? firstMac : firstWin);
+              require(!peer->remoteKey().empty() &&
+                          (!pass || old == peer->remoteKey()),
+                      "wrong device");
+              old = peer->remoteKey();
+              if (peer == host.get()) {
+                shared = std::make_unique<Exchange>(
+                    host->port(Stream::Files), true, FileSend | FileReceive,
+                    utf8(windows.root), true);
+                require(host->send(ready) && host->publish(315), "host ready");
+              }
+            }
+            if (e.kind == Event::Control) {
+              if (peer == host.get()) {
+                if (e.text == ping)
+                  require(host->send(pong), "pong");
+                else {
+                  require(e.text == finish, "unexpected control");
+                  shared->revoke();
+                  require(host->send(done), "done");
+                  serverDone = true;
+                }
+              } else if (e.text == ready)
+                allowed = true;
+              else if (e.text == done)
+                ack = true;
+              else if (e.text == pong && waiting) {
+                times.push_back(
+                    std::chrono::duration<double, std::milli>(now - pingAt)
+                        .count());
+                waiting = false;
+              } else
+                throw std::runtime_error("unexpected command");
+            }
+          }
+      if (shared && !serverDone && now >= publish) {
+        publish = now + 64ms;
+        pixels[1]++;
+        host->push(315, 192, 108, pixels.data(), 768);
+      }
+      if (viewer)
+        for (auto &f : viewer->frames())
+          if (f.track == 315 && f.width == 192 && f.height == 108)
+            ++frames;
+      if (allowed && !local) {
+        require(!b.empty() && (!asHost || a == b), "pair mismatch");
+        connected = now;
+        local =
+            std::make_unique<Exchange>(viewer->port(Stream::Files), false,
+                                       FileSend | FileReceive, utf8(mac.root));
+        require(!local->submit({FileOp::Download, "../sample.bin", "test"}) &&
+                    !local->submit(
+                        {FileOp::Upload, "sheet/zero", std::string("x\0y", 3)}),
+                "invalid path");
+        if (!pass)
+          local->limit(1536);
+        current = local->submit({FileOp::Download, "sample.bin", "sample.bin"});
+        require(current, "download submit");
+      }
+      if (local && !closing) {
+        auto status = local->progress();
+        if (!waiting && now > pingAt + 120ms) {
+          require(viewer->send(ping), "ping");
+          pingAt = now;
+          waiting = true;
+        }
+        if (now > timer) {
+          std::cout << "seconds="
+                    << std::chrono::duration<double>(now - connected).count()
+                    << " bytes=" << status.bytes
+                    << " resumed=" << status.resumed << " frames=" << frames
+                    << " replies=" << times.size() << "\n";
+          timer = now + 10s;
+        }
+        if (!pass &&
+            status.bytes >= (size == GiB ? 4 * 1024 * 1024 : 256 * 1024)) {
+          if (!paused) {
+            local->pause(true);
+            pausedAt = now;
+            paused = true;
+          } else if (now > pausedAt + 250ms && frames && !times.empty()) {
+            require(local->progress().paused &&
+                        !fs::exists(mac.root / "sample.bin"),
+                    "premature delivery");
+            local->revoke();
+            require(!local->active() && !local->submit({FileOp::RemoteList}),
+                    "revocation");
+            std::cout << "revoked-at=" << status.bytes << " complete=0\n";
+            closing = true;
+          }
+        }
+        for (auto &r : local->results()) {
+          require(r.id == current && pass, "job order");
+          if (r.status != 0)
+            std::cout << "step=" << step << " status=" << r.status << "\n";
+          auto submit = [&](FileJob job) {
+            current = local->submit(std::move(job));
+            require(current, "queue");
+          };
+          switch (step++) {
+          case 0: {
+            require(!r.status && r.progress.resumed > 0 &&
+                        r.progress.bytes == size &&
+                        (size != GiB || r.digest == expected),
+                    "resume");
+            auto seconds =
+                std::chrono::duration<double>(now - connected).count();
+            std::cout << "received=" << size
+                      << " resumed=" << r.progress.resumed
+                      << " seconds=" << seconds << " Mbps="
+                      << (size - r.progress.resumed) * 8 / 1e6 / seconds
+                      << " sha256=" << r.digest << "\n";
+            pattern(mac.root / "sample.bin", size, true);
+            submit({FileOp::RemoteList});
+            break;
+          }
+          case 1:
+            require(!r.status && r.entries.size() == 2, "remote list");
+            submit({FileOp::Upload, "sheet", "sheet", true});
+            break;
+          case 2:
+            require(!r.status && r.progress.files == 2, "send folder");
+            submit({FileOp::Download, "sheet", "returned", true});
+            break;
+          case 3:
+            require(!r.status && r.progress.files == 2 &&
+                        fs::is_directory(mac.root / "returned" / "empty") &&
+                        fs::file_size(mac.root / "returned" / "zero") == 0 &&
+                        readFile(mac.root / "returned" /
+                                 unicode.lexically_relative("sheet")) ==
+                            "integration",
+                    "receive folder");
+            submit({FileOp::Download, "kept.txt", "copy.txt"});
+            break;
+          case 4:
+            require(!r.status && readFile(mac.root / "copy.txt") == "original",
+                    "original");
+            original = r.digest;
+            submit({FileOp::Upload, "edit.txt", "kept.txt"});
+            break;
+          case 5:
+            require(!r.status && r.actual != "kept.txt", "collision");
+            submit({FileOp::Upload, "edit.txt", "kept.txt", false, original});
+            break;
+          case 6:
+            require(!r.status && !r.backup.empty() && !r.conflict, "backup");
+            submit({FileOp::Upload, "edit.txt", "kept.txt", false, original});
+            break;
+          case 7:
+            require(!r.status && r.conflict && r.actual != "kept.txt",
+                    "write conflict");
+            submit({FileOp::Download, "missing", "unused"});
+            break;
+          case 8:
+            require(r.status == ZP_FILE_MISSING, "missing");
+            submit({FileOp::LocalList});
+            break;
+          case 9:
+            require(!r.status && r.entries.size() >= 4, "local list");
+            local->limit(1024);
+            submit({FileOp::Upload, "sample.bin", "cancel.bin"});
+            break;
+          case 10:
+            require(r.status == ZP_FILE_STOPPED, "cancel status");
+            submit({FileOp::RemoteList});
+            break;
+          case 11:
+            require(!r.status && std::ranges::none_of(r.entries,
+                                                      [](const FileEntry &i) {
+                                                        return i.path ==
+                                                               "cancel.bin";
+                                                      }),
+                    "cancelled published");
+            closing = true;
+            break;
+          default:
+            throw std::runtime_error("step");
+          }
+        }
+        if (step == 10 && status.id == current && status.bytes > 0)
+          local->cancel(current);
+        if (closing) {
+          local->revoke();
+          require(viewer->send(finish), "finish");
+        }
+      }
+      if (ack) {
+        require(!times.empty() && frames > 0, "concurrent data");
+        std::sort(times.begin(), times.end());
+        std::cout << "pass=" << pass << " frames=" << frames
+                  << " pings=" << times.size()
+                  << " control_p50=" << times[times.size() / 2]
+                  << " p95=" << times[times.size() * 95 / 100]
+                  << " p99=" << times[times.size() * 99 / 100] << "\n";
+        return;
+      }
+      std::this_thread::sleep_for(3ms);
+    }
+    throw std::runtime_error("fixture timeout");
+  }
+};
+} // namespace
+int exchangeFixture(std::string address, const std::string &role,
+                    bool large) try {
+  std::cout << std::unitbuf;
+  Fixture fixture(role, large);
+  fixture.round(address, 0);
+  auto colon = address.rfind(':');
+  require(colon != address.npos, "address");
+  address = address.substr(0, colon + 1) +
+            std::to_string(1 + std::stoi(address.substr(colon + 1)));
+  std::this_thread::sleep_for(role == "host" ? 750ms : 100ms);
+  fixture.round(address, 1);
+  std::cout << "files ok\n";
+  return 0;
+} catch (const std::exception &e) {
+  std::cerr << e.what() << "\n";
+  return 1;
+}

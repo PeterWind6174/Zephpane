@@ -25,8 +25,11 @@
 #include "rtc_base/time_utils.h"
 #include "session.h"
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <deque>
 #include <iostream>
@@ -165,6 +168,121 @@ public:
 private:
   std::shared_ptr<Inbox> q;
 };
+// One bounded inbox per negotiated stream. Observers never perform file I/O,
+// acquire endpoint locks or send on a WebRTC callback stack.
+struct BinaryPort final : DataPort, w::DataChannelObserver {
+  w::scoped_refptr<w::DataChannelInterface> wire;
+  std::mutex mutex;
+  std::condition_variable wake;
+  std::deque<Bytes> packets;
+  std::atomic<bool> accepting{}, broken{};
+  bool realtime = false;
+  size_t queued = 0, maxBuffered = 256 * 1024;
+  void create(PC &pc, Stream feature) {
+    w::DataChannelInit init;
+    init.negotiated = true;
+    init.id = 2 + 2 * static_cast<int>(feature);
+    realtime = feature == Stream::Audio;
+    if (realtime) {
+      init.ordered = false;
+      init.maxRetransmits = 0;
+      maxBuffered = 12 * 1024;
+    }
+    const auto priority =
+        realtime ? w::Priority::kHigh
+        : feature == Stream::Files || feature == Stream::Detail
+            ? w::Priority::kVeryLow
+            : w::Priority::kLow;
+    init.priority = w::PriorityValue(priority);
+    auto dc = pc.CreateDataChannelOrError(
+        "zephpane/stream/1/" + std::to_string(init.id), &init);
+    if (!dc.ok())
+      throw std::runtime_error(dc.error().message());
+    wire = dc.MoveValue();
+    wire->RegisterObserver(this);
+  }
+  void detach() {
+    if (wire) {
+      end();
+      wire->UnregisterObserver();
+      wire = nullptr;
+    }
+  }
+  ~BinaryPort() override { detach(); }
+  bool begin() override {
+    std::lock_guard lock(mutex);
+    if (broken || accepting || !wire)
+      return false;
+    accepting = true;
+    return true;
+  }
+  void end() override {
+    std::lock_guard lock(mutex);
+    accepting = false;
+    packets.clear();
+    queued = 0;
+    wake.notify_all();
+  }
+  void OnStateChange() override {
+    // state() is checked by the consumer outside the callback.
+    wake.notify_all();
+  }
+  void OnMessage(const w::DataBuffer &b) override {
+    if (!accepting)
+      return;
+    std::lock_guard lock(mutex);
+    if (!accepting || broken)
+      return;
+    if (realtime && packets.size() >= 12) {
+      queued -= packets.front().size();
+      packets.pop_front();
+    }
+    if (!b.binary || b.size() == 0 || b.size() > maxPacket ||
+        packets.size() >= 2048 || queued + b.size() > 4 * 1024 * 1024) {
+      broken = true;
+      packets.clear();
+      queued = 0;
+      wake.notify_all();
+      return;
+    }
+    auto p = b.data.data();
+    packets.emplace_back(p, p + b.size());
+    queued += b.size();
+    wake.notify_one();
+  }
+  bool online() const override {
+    return accepting && !broken &&
+           wire->state() == w::DataChannelInterface::kOpen;
+  }
+  Delivery send(std::span<const uint8_t> bytes) override {
+    if (!accepting || broken || bytes.empty() || bytes.size() > maxPacket)
+      return Delivery::Closed;
+    auto st = wire->state();
+    if (st == w::DataChannelInterface::kConnecting)
+      return Delivery::Busy;
+    if (st != w::DataChannelInterface::kOpen)
+      return Delivery::Closed;
+    if (wire->buffered_amount() >= maxBuffered)
+      return Delivery::Busy;
+    if (accepting &&
+        wire->Send(w::DataBuffer(
+            w::CopyOnWriteBuffer(bytes.data(), bytes.size()), true)))
+      return Delivery::Queued;
+    return Delivery::Closed;
+  }
+  Bytes take(std::chrono::milliseconds timeout) override {
+    std::unique_lock lock(mutex);
+    if (timeout.count() > 0 && packets.empty())
+      wake.wait_for(lock, timeout,
+                    [&] { return !accepting || broken || !packets.empty(); });
+    if (packets.empty())
+      return {};
+    auto data = std::move(packets.front());
+    packets.pop_front();
+    queued -= data.size();
+    return data;
+  }
+};
 struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
 #ifdef _WIN32
   // Never depend on Rust's optional TCP signaling socket to start Winsock.
@@ -185,6 +303,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   w::scoped_refptr<w::PeerConnectionFactoryInterface> factory;
   w::scoped_refptr<PC> pc;
   w::scoped_refptr<w::DataChannelInterface> channel;
+  std::array<BinaryPort, static_cast<size_t>(Stream::Count)> ports;
   std::unique_ptr<Signal, decltype(&zp_signal_free)> signal{nullptr,
                                                             zp_signal_free};
   struct Publication {
@@ -262,6 +381,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     w::DataChannelInit init;
     init.negotiated = true;
     init.id = 0;
+    init.priority = w::PriorityValue(w::Priority::kHigh);
     auto dc = pc->CreateDataChannelOrError("zephpane/1", &init);
     if (!dc.ok())
       throw std::runtime_error(dc.error().message());
@@ -273,11 +393,15 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         throw std::runtime_error("Enter a local IPv4 address and port");
       }
     }
+    for (size_t i = 0; i < ports.size(); i++)
+      ports[i].create(*pc, static_cast<Stream>(i));
     channel->RegisterObserver(this);
     if (host)
       setLocal();
   }
   ~Impl() {
+    for (auto &port : ports)
+      port.detach();
     channel->UnregisterObserver();
     pc->Close();
     signaling->BlockingCall([this] { sinks.clear(); });
@@ -552,6 +676,7 @@ Peer::Peer(bool h, const std::string &a, const DeviceKey &device,
     : p(std::make_unique<Impl>(h, a, device, realm)) {}
 Peer::Peer(bool h, const DeviceKey &device, const ServiceRoute &route)
     : p(std::make_unique<Impl>(h, "", device, route.realm, &route)) {}
+DataPort &Peer::port(Stream s) { return p->ports.at(static_cast<size_t>(s)); }
 bool Peer::acceptSignal(const std::string &sdp) {
   if (!p->external || p->failed || !p->initial || p->receivedSignal)
     return false;

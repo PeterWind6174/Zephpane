@@ -60,6 +60,7 @@ Viewer::Viewer() {
   timer.start();
 }
 Viewer::~Viewer() {
+  fileCenter.close();
   if (connected() && (rights & zeph::Layout))
     send({{"action", "goodbye"}});
   broker.changed = {};
@@ -106,6 +107,7 @@ void Viewer::clear() {
   displays.clear();
 }
 void Viewer::disconnectHost() {
+  fileCenter.close();
   if (connected() && (rights & zeph::Layout))
     send({{"action", "goodbye"}});
   broker.revoke();
@@ -293,6 +295,13 @@ void Viewer::applyAccess(const QJsonObject &j) {
   rights = zeph::sanitize(uint32_t(j["rights"].toInt(int(zeph::standard))) &
                           (service ? service->ceiling() : zeph::knownRights));
   inputVersion = uint32_t(j["inputVersion"].toInteger());
+#ifdef ZP_FIXTURE_BINARY
+  auto folder = QDir(bundles.path()).canonicalPath() + "/Exchange";
+#else
+  auto folder = QDir::home().canonicalPath() +
+                "/Library/Application Support/Zephpane/Exchange";
+#endif
+  fileCenter.bind(peer.get(), rights, j["writeback"].toBool(), folder);
   suspended = j["paused"].toBool();
   if (!(rights & zeph::Inspect)) {
     if (!broker.clients().isEmpty())

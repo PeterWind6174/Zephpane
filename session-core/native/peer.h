@@ -1,5 +1,6 @@
 #pragma once
 #include "identity.h"
+#include "port.h"
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -50,6 +51,7 @@ public:
   std::vector<Event> poll();
   std::vector<Frame> frames();
   bool send(const std::string &json);
+  DataPort &port(Stream);
   bool publish(uint64_t track);
   void repeat(uint64_t track);
   void remove(uint64_t track);

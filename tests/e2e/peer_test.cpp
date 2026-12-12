@@ -6,10 +6,15 @@
 #include <iostream>
 #include <thread>
 using namespace std::chrono_literals;
+int exchangeFixture(std::string, const std::string &, bool);
 int main(int argc, char **argv) {
   const std::string address = argc > 1 ? argv[1] : "127.0.0.1:48731";
   // The optional roles exercise the same test across physical machines.
   std::string role = argc > 2 ? argv[2] : "both";
+  if (argc == 4 && (std::string(argv[3]) == "--files" ||
+                    std::string(argv[3]) == "--files-large"))
+    return exchangeFixture(address, role,
+                           std::string(argv[3]) == "--files-large");
   std::unique_ptr<zeph::Peer> host, viewer;
   zeph::DeviceKey localHostKey, localViewerKey;
   if (role != "viewer")

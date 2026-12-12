@@ -38,6 +38,7 @@ enum { ZP_FILE_CHUNK = 65536, ZP_FILE_DIGEST = 65 };
 // existing absolute directory. Never accept a root or rights from the wire.
 // All other paths are root-relative UTF-8 with '/' separators. Reject embedded
 // NULs before converting wire strings to C strings. Errors are negative.
+bool zp_file_valid(const char *relative);
 ZpFiles *zp_files_new(const char *absoluteRoot, uint32_t rights);
 // May run concurrently with transfers. Revocation is permanent. Free also
 // revokes. Never free an object while another call is using that object.
@@ -57,11 +58,12 @@ int zp_files_mkdir(const ZpFiles *, const char *relative);
 // Run on file workers. Serialize calls per task. One task is one file.
 // Hashes are 64 SHA-256 hex digits followed by NUL. A null base requests a
 // separate copy. A non-null base is the original content hash captured before
-// editing and requires explicit local writeback approval plus CREATE permission.
-// Missing or changed originals keep both versions and set conflict.
+// editing and requires explicit local writeback approval plus CREATE
+// permission. Missing or changed originals keep both versions and set conflict.
 int zp_file_send(const ZpFiles *, const char *relative, ZpTransfer **out);
 int zp_file_receive(const ZpFiles *, const char *relative, uint64_t size,
-                    const char *sha256, const char *baseSha256, ZpTransfer **out);
+                    const char *sha256, const char *baseSha256,
+                    ZpTransfer **out);
 uint64_t zp_file_size(const ZpTransfer *);
 uint64_t zp_file_offset(const ZpTransfer *);
 // Borrowed until the next mutating call or free. After receiver finish, path

@@ -1,6 +1,7 @@
 #pragma once
 #include "AgentBridge.h"
 #include "FrameMemory.h"
+#include "TransferCenter.h"
 #include "peer.h"
 #include "service.h"
 #include <QDeadlineTimer>
@@ -18,6 +19,7 @@
 class Viewer : public QObject {
   friend class ViewerTests;
   Q_OBJECT
+  Q_PROPERTY(QObject *transfers READ transfers CONSTANT)
   Q_PROPERTY(QString localAddress READ localAddress CONSTANT)
   Q_PROPERTY(QStringList nearby READ nearby NOTIFY changed)
   Q_PROPERTY(bool finding READ finding NOTIFY changed)
@@ -56,6 +58,7 @@ class Viewer : public QObject {
 public:
   Viewer();
   ~Viewer();
+  QObject *transfers() { return &fileCenter; }
   QString localAddress() const;
   QStringList nearby() const { return addresses; }
   bool finding() const { return discovery != nullptr; }
@@ -177,6 +180,7 @@ private:
   void readAX(Agent &a, QJsonObject request);
   QTemporaryDir bundles;
   std::unique_ptr<zeph::Peer> peer;
+  TransferCenter fileCenter;
   QString note = QStringLiteral("等待连接"), path, device, endpoint;
   bool isFusion = false, hiddenView = false;
   bool isPreview = false, suspended = false, multi = false;

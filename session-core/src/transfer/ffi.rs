@@ -57,6 +57,11 @@ pub(super) extern "C" fn zp_file_error(code: i32) -> *const c_char {
 }
 
 #[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn zp_file_valid(path: *const c_char) -> bool {
+    unsafe { text(path) }.and_then(validate).is_ok()
+}
+
+#[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn zp_files_new(
     root: *const c_char,
     rights: u32,

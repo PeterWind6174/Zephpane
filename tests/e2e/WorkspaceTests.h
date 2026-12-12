@@ -264,7 +264,7 @@ void ViewerTests::workspace() {
       v.setPreference("theme", width == 812 ? "dark" : "light");
       v.setPreference("contrast",
                       width == 812 && QByteArray(lang) == "zh-Hant");
-      for (int i = 0; i != 4; ++i) {
+      for (int i = 0; i != 5; ++i) {
         shell.show(i);
         QCOMPARE(w->property("section").toInt(), i);
         capture(QString("%1-%2-%3").arg(lang).arg(width).arg(i));

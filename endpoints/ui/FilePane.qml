@@ -1,0 +1,117 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+Rectangle {
+    id: pane
+    required property Design d
+    required property bool host
+    required property var center
+    readonly property var api: d.session.transfers
+    readonly property var info: api.state
+    readonly property string path: host ? info.remote : info.local
+    readonly property bool readable: !host || info.download
+    readonly property bool canCopy: host ? info.download : info.upload
+    property var selected: []
+    property var edit: null
+    function toggle(row: var) {
+        if (selected.includes(row.path)) {
+            selected = selected.filter(p => p !== row.path)
+            edit = null
+        } else {
+            selected = selected.concat(row.path)
+            edit = row.edit ? row : null
+        }
+    }
+    function visit(where: string) {
+        if (api.browse(host,where)) { selected = []; edit = null }
+    }
+    Connections {
+        target: pane.api
+        function onListsChanged() {
+            const rows = pane.host ? pane.api.remote : pane.api.local
+            pane.selected = pane.selected.filter(p => rows.some(r => r.path === p))
+            pane.edit = rows.find(r => r.edit && pane.selected.includes(r.path)) || null
+        }
+    }
+    Layout.fillWidth: true; Layout.preferredWidth: 310; Layout.fillHeight: true
+    radius: 14; color: d.panel; border.color: d.line
+    ColumnLayout {
+        anchors.fill: parent; anchors.margins: 13; spacing: 8
+        RowLayout {
+            Glyph { name: pane.host ? "pc" : "devices"; size: 17; ink: pane.d.accent }
+            ZText { d: pane.d; text: pane.host ? "Windows" : "Mac"; strong: true; px: 15; Layout.fillWidth: true }
+            ZButton { d: pane.d; glyph: "up"; small: true; quiet: true; enabled: pane.readable && !!pane.path && !pane.info.loading
+                hint: d.t("上级目录","上層目錄","Parent folder")
+                onClicked: pane.visit(pane.path.split("/").slice(0,-1).join("/")) }
+            ZButton { d: pane.d; glyph: "refresh"; small: true; quiet: true; enabled: pane.readable && !pane.info.loading
+                hint: d.t("刷新","重新整理","Refresh"); onClicked: pane.visit(pane.path) }
+        }
+        ZText { d: pane.d; text: "Exchange" + (pane.path ? " / " + pane.path : ""); px: 12; muted: true
+            Layout.fillWidth: true; elide: Text.ElideLeft }
+        Rectangle { color: pane.d.line; implicitHeight: 1; Layout.fillWidth: true }
+        ListView {
+            id: entries
+            model: pane.host ? pane.api.remote : pane.api.local
+            Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 1; currentIndex: -1
+            ScrollBar.vertical: ScrollBar {}
+            ZText {
+                d: pane.d; visible: !entries.count; muted: true; horizontalAlignment: Text.AlignHCenter
+                width: Math.max(20, parent.width-26); anchors.centerIn: parent; wrap: true
+                text: !pane.readable ? d.t("仅允许向此目录发送文件","僅允許傳送至此目錄","Upload only. File listing is off.")
+                  : pane.info.loading ? d.t("正在读取…","正在讀取…","Loading…")
+                  : (pane.host ? d.t("在 Windows 共享条打开交换目录，添加文件后刷新。","在 Windows 共享列開啟交換目錄，加入檔案後重新整理。","Open Exchange on the Windows sharing bar. Add files and refresh.")
+                     : d.t("在 Finder 打开交换目录，添加文件后刷新。","在 Finder 開啟交換目錄，加入檔案後重新整理。","Use Show in Finder to add items, then refresh."))
+            }
+            delegate: RowLayout {
+                id: row
+                required property var modelData
+                width: entries.width-10; height: 33; spacing: 2
+                ZButton {
+                    d: pane.d; small: true; quiet: true; start: true; Layout.fillWidth: true; Layout.minimumWidth: 24
+                    Accessible.checkable: true; Accessible.checked: selected
+                    glyph: selected ? "tick" : row.modelData.folder ? "folder" : "doc"
+                    selected: pane.selected.includes(row.modelData.path); text: row.modelData.name
+                    hint: row.modelData.path; detail: row.modelData.folder ? "" : pane.center.bytes(row.modelData.size)
+                    onClicked: pane.toggle(row.modelData)
+                }
+                ZButton { d: pane.d; visible: row.modelData.folder; small: true; quiet: true; glyph: "chevron"
+                    hint: d.t("打开 ","開啟 ","Open ") + row.modelData.name; enabled: !pane.info.loading
+                    onClicked: pane.visit(row.modelData.path) }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            ZButton {
+                d: pane.d; text: pane.host ? d.t("下载到 Mac","下載到 Mac","Copy to Mac") : d.t("发送到 Windows","傳送到 Windows","Copy to Windows")
+                primary: true; enabled: pane.canCopy && !!pane.selected.length && !pane.info.loading
+                detail: pane.selected.length ? String(pane.selected.length) : ""
+                onClicked: {
+                    const n = pane.api.copyItems(pane.host,pane.selected)
+                    if (n) { pane.selected = []; pane.edit = null }
+                }
+            }
+            ZButton { d: pane.d; visible: !pane.host && pane.info.writeback; enabled: pane.selected.length === 1 && !!pane.edit
+                text: d.t("写回…","寫回…","Write back…"); onClicked: confirm.open() }
+        }
+    }
+    Popup {
+        id: confirm
+        anchors.centerIn: Overlay.overlay; parent: Overlay.overlay; modal: true; width: 440; padding: 20
+        background: Rectangle { color: pane.d.panel; radius: 15; border.color: pane.d.line }
+        contentItem: ColumnLayout {
+            spacing: 16
+            ZText { d: pane.d; px: 16; strong: true; text: d.t("更新 Windows 原文件？","更新 Windows 原檔案？","Update the Windows original?") }
+            ZText { d: pane.d; text: pane.edit ? pane.edit.origin : ""; wrap: true; Layout.fillWidth: true }
+            ZText { d: pane.d; wrap: true; muted: true; Layout.fillWidth: true
+                text: d.t("写回前备份原件。远端版本有变化时，保留两份。","寫回前備份原檔。遠端版本有變更時保留兩份。","Back up the original first. If it changed, keep both versions.") }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                ZButton { d: pane.d; text: d.t("取消","取消","Cancel"); onClicked: confirm.close() }
+                ZButton { d: pane.d; enabled: !!pane.edit; text: d.t("备份并写回","備份並寫回","Back up and update"); primary: true
+                    onClicked: { if (pane.edit) pane.api.writeBack(pane.edit.path); confirm.close() } }
+            }
+        }
+    }
+}

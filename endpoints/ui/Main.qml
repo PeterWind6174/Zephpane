@@ -17,7 +17,8 @@ ApplicationWindow {
         {id: 0, icon: "devices", label: design.t("设备","裝置","Devices"), keys: "shebei lianjie connect network 配对网络"},
         {id: 1, icon: "grid", label: design.t("应用","應用程式","Apps"), keys: "yingyong qidongqi windows launcher 窗口启动器"},
         {id: 2, icon: "agent", label: design.t("Agent 中心","Agent 中心","Agent center"), keys: "mcp ax access shouquan agent pause 授权"},
-        {id: 3, icon: "prefs", label: design.t("设置","設定","Settings"), keys: "shezhi pianhao yuyan 显示输入法键盘画质 about language appearance shortcuts"}
+        {id: 3, icon: "prefs", label: design.t("设置","設定","Settings"), keys: "shezhi pianhao yuyan 显示输入法键盘画质 about language appearance shortcuts"},
+        {id: 4, icon: "transfer", label: design.t("传输与声音","傳輸與聲音","Transfers & sound"), keys: "chuanshu wenjian jian tie ban yinpin file clipboard sound audio port tcp"}
     ]
     Design { id: design; session: root.session; shell: root.shell }
     function navigate(page: int) {
@@ -41,6 +42,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+1"; onActivated: root.navigate(0) }
     Shortcut { sequence: "Ctrl+2"; onActivated: root.navigate(1) }
     Shortcut { sequence: "Ctrl+3"; onActivated: root.navigate(2) }
+    Shortcut { sequence: "Ctrl+4"; onActivated: root.navigate(4) }
     Shortcut { sequence: "Ctrl+L"; onActivated: { root.navigate(0); dashboard.focusAddress() } }
     Shortcut { sequence: "Ctrl+F"; onActivated: root.navigate(root.session.fusion ? 1 : 10) }
     component Nav: ZButton {
@@ -51,7 +53,7 @@ ApplicationWindow {
         Layout.leftMargin: 12; Layout.rightMargin: 12
         glyph: root.pages[slot].icon
         text: root.compact ? "" : root.pages[slot].label
-        hint: root.pages[slot].label + "   ⌘" + (slot === 3 ? "," : slot + 1)
+        hint: root.pages[slot].label + "   ⌘" + (slot === 3 ? "," : slot === 4 ? 4 : slot + 1)
         quiet: true; start: !root.compact; selected: root.section === slot
         glyphSize: 19
         onClicked: root.navigate(slot)
@@ -77,6 +79,7 @@ ApplicationWindow {
                 Nav { slot: 0 }
                 Nav { slot: 1 }
                 Nav { slot: 2 }
+                Nav { slot: 4 }
                 Item { Layout.fillHeight: true }
                 ZButton {
                     d: design; glyph: "off"; danger: true; quiet: true; start: !root.compact
@@ -130,6 +133,7 @@ ApplicationWindow {
                 AppLibrary { id: apps; d: design; onPage: value => root.navigate(value); onToast: message => root.toast(message) }
                 AgentCenter { d: design; onToast: message => root.toast(message) }
                 Preferences { d: design }
+                DataCenter { d: design; onToast: message => root.toast(message) }
             }
         }
     }

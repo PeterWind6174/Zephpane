@@ -1,6 +1,7 @@
 #include "automation.h"
 #include "capture.h"
 #include "catalog.h"
+#include "exchange.h"
 #include "layout.h"
 #include "peer.h"
 #include "service.h"
@@ -117,6 +118,58 @@ class Host {
   HostOptions options;
   zeph::ControlGate gate;
   SharingPanel panel{gate};
+  std::unique_ptr<zeph::Exchange> files;
+  std::filesystem::path exchangeFolder;
+  bool allowWriteback = false;
+  void dataPanel() {
+    std::wstring notice;
+    if (rights & zeph::dataRights)
+      notice =
+          options.tr(L"停止数据共享", L"停止資料共享", L"Stop data sharing");
+    panel.data(exchangeFolder, notice);
+  }
+  void beginData() {
+    if (rights & zeph::fileRights) {
+      try {
+        auto dir =
+            std::filesystem::absolute(ruleFile).parent_path() / L"Exchange";
+        std::filesystem::create_directory(dir);
+        files = std::make_unique<zeph::Exchange>(
+            peer.port(zeph::Stream::Files), true, rights,
+            to_string(dir.wstring()), allowWriteback);
+        exchangeFolder = dir;
+      } catch (...) {
+        rights &= ~(zeph::fileRights | zeph::ClipFile);
+        allowWriteback = false;
+        std::cout << "exchange=folder-unavailable\n";
+      }
+    }
+    dataPanel();
+  }
+  void endData() {
+    if (files)
+      files->revoke();
+    files.reset();
+    exchangeFolder.clear();
+    rights &= ~zeph::dataRights;
+    allowWriteback = false;
+  }
+  void tickData() {
+    if (panel.takeRevoke()) {
+      endData();
+      dataPanel();
+      gate.invalidate();
+      std::cout << "data=revoked\n";
+    } else if (files && !files->active()) {
+      files.reset();
+      exchangeFolder.clear();
+      rights &= ~(zeph::fileRights | zeph::ClipFile);
+      allowWriteback = false;
+      dataPanel();
+      gate.invalidate();
+      std::cout << "exchange=stopped\n";
+    }
+  }
   WindowLayout layout;
   unsigned restoreDelay = 30;
   bool localRestore = false;
@@ -196,6 +249,7 @@ class Host {
   void stateFields(J &j) {
     num(j, L"protocol", 2);
     num(j, L"rights", rights);
+    j.Insert(L"writeback", JsonValue::CreateBooleanValue(allowWriteback));
     num(j, L"inputVersion", gate.version());
     j.Insert(L"paused", JsonValue::CreateBooleanValue(gate.paused()));
     j.Insert(L"manual", JsonValue::CreateBooleanValue(gate.explicitPause()));
@@ -1076,6 +1130,7 @@ public:
     device = to_hstring(id);
   }
   ~Host() {
+    endData();
     release("session-ended");
     automation.cancel();
   }
@@ -1143,12 +1198,15 @@ public:
       if (approved && focus && !focused())
         release(destroyed.contains(focus) ? "target-destroyed"
                                           : "foreground-lost");
+      if (approved)
+        tickData();
       updateAccess();
       if (approved && (Clock::now() >= scan || !destroyed.empty()))
         refresh();
       for (auto &e : account ? account->pump(peer) : peer.poll()) {
         if (e.kind == zeph::Event::Fault) {
           if (approved && layout.active() && !closing) {
+            endData();
             release("transport-loss");
             automation.cancel();
             layout.onTransportLoss(restoreDelay);
@@ -1226,8 +1284,10 @@ public:
             linked = true;
           }
           fusion = !(rights & zeph::Desktop);
+          allowWriteback = !fastEntry && approval.writeback();
           approval.close();
           panel.show();
+          beginData();
           approved = true;
           lastVersion = gate.version();
           std::cout << "grants=" << rights << "\n";

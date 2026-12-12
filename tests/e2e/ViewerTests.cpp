@@ -13,9 +13,12 @@
 #include <QtTest>
 class ViewerTests : public QObject {
   Q_OBJECT
+  void testTransfer(bool live);
 private slots:
   void livePreparation();
   void workspace();
+  void transferCenter();
+  void liveFiles();
   void lanPairing();
   void discovery();
   void mcpScopeAndRevocation() {
@@ -1003,6 +1006,7 @@ void ViewerTests::livePreparation() {
   QVERIFY(v.sources.isEmpty());
 }
 #include "PairTests.h"
+#include "TransferTests.h"
 #include "WorkspaceTests.h"
 QTEST_MAIN(ViewerTests)
 #include "ViewerTests.moc"

@@ -3,8 +3,10 @@
 #include "workspace.h"
 #include <bcrypt.h>
 #include <iostream>
+#include <shellapi.h>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <windows.h>
 
 // Per-process origin tag. It distinguishes our own SendInput echo from
@@ -36,9 +38,9 @@ class LocalApproval {
   HWND dialog{};
   int result{};
   ULONGLONG deadline{};
-  static constexpr uint32_t supported = zeph::standard | zeph::Inspect |
-                                        zeph::CaptureWindow | zeph::Automate |
-                                        zeph::Background | zeph::Layout;
+  static constexpr uint32_t supported =
+      zeph::standard | zeph::Inspect | zeph::CaptureWindow | zeph::Automate |
+      zeph::Background | zeph::Layout | zeph::fileRights;
   Language lang;
   uint32_t maximum = supported;
   static void refresh(HWND h) {
@@ -58,6 +60,11 @@ class LocalApproval {
           CheckDlgButton(h, 200 + i, BST_UNCHECKED);
       }
     }
+    bool canEdit =
+        self && zeph::granted(selected & self->maximum, zeph::fileRights);
+    EnableWindow(GetDlgItem(h, 129), canEdit);
+    if (!canEdit)
+      CheckDlgButton(h, 129, BST_UNCHECKED);
     EnableWindow(GetDlgItem(h, IDYES),
                  selected & (zeph::Desktop | zeph::Fusion));
   }
@@ -112,7 +119,7 @@ class LocalApproval {
       self->result = IDYES;
       for (int id = 200; id <= 216; ++id)
         EnableWindow(GetDlgItem(h, id), FALSE);
-      for (int id : {IDYES, 126, 128})
+      for (int id : {IDYES, 126, 128, 129})
         EnableWindow(GetDlgItem(h, id), FALSE);
       SetDlgItemTextW(h, 121,
                       self->lang(L"等待 Mac 确认…", L"等候 Mac 確認…",
@@ -166,6 +173,10 @@ public:
                     lang(L"Mac 选择仅本次连接", L"Mac 選擇僅本次連線",
                          L"Mac requested a one-time session"));
   }
+  bool writeback() const {
+    return dialog && IsDlgButtonChecked(dialog, 129) == BST_CHECKED &&
+           zeph::granted(rights(), zeph::fileRights);
+  }
   uint32_t rights() const {
     uint32_t value = 0;
     for (unsigned i = 0; i < zeph::rightNames.size(); ++i)
@@ -185,7 +196,10 @@ public:
 class SharingPanel {
   Language tr;
   HWND panel{}, pauseButton{};
-  HWND list{}, restore{}, toggle{};
+  HWND list{}, restore{}, toggle{}, endData{}, exchangeFolder{};
+  bool revokeRequested = false;
+  std::wstring dataNotice;
+  std::filesystem::path localFolder;
   bool expanded = true, restoreNow = false, privatePanel = false;
   int rowHeight{}, panelWidth{};
   std::wstring moved;
@@ -202,8 +216,21 @@ class SharingPanel {
     ShowWindow(list, active && expanded ? SW_SHOWNOACTIVATE : SW_HIDE);
     ShowWindow(restore, active ? SW_SHOWNOACTIVATE : SW_HIDE);
     ShowWindow(toggle, active ? SW_SHOWNOACTIVATE : SW_HIDE);
-    SetWindowPos(panel, nullptr, 0, 0, panelWidth,
-                 rowHeight * (active ? (expanded ? 4 : 2) : 1),
+    auto rows = active ? (expanded ? 4 : 2) : 1;
+    if (!dataNotice.empty()) {
+      int left = localFolder.empty() ? 0 : panelWidth * 2 / 5;
+      SetWindowPos(exchangeFolder, nullptr, 0, rows * rowHeight, left,
+                   rowHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+      SetWindowPos(endData, nullptr, left, rows * rowHeight, panelWidth - left,
+                   rowHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+      SetWindowTextW(endData, dataNotice.c_str());
+      ++rows;
+    }
+    ShowWindow(exchangeFolder, !dataNotice.empty() && !localFolder.empty()
+                                   ? SW_SHOWNOACTIVATE
+                                   : SW_HIDE);
+    ShowWindow(endData, !dataNotice.empty() ? SW_SHOWNOACTIVATE : SW_HIDE);
+    SetWindowPos(panel, nullptr, 0, 0, panelWidth, rowHeight * rows,
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     privatePanel =
         active && SetWindowDisplayAffinity(panel, WDA_EXCLUDEFROMCAPTURE);
@@ -276,6 +303,23 @@ class SharingPanel {
         return 0;
       }
     }
+    if (self && msg == WM_COMMAND && HIWORD(w) == BN_CLICKED &&
+        !self->dataNotice.empty()) {
+      if (LOWORD(w) == 5 && HWND(l) == self->endData) {
+        self->revokeRequested = true;
+        return 0;
+      }
+      if (LOWORD(w) == 6 && HWND(l) == self->exchangeFolder &&
+          !self->localFolder.empty()) {
+        const auto flags = GetFileAttributesW(self->localFolder.c_str());
+        if (flags != INVALID_FILE_ATTRIBUTES &&
+            (flags & FILE_ATTRIBUTE_DIRECTORY) &&
+            !(flags & FILE_ATTRIBUTE_REPARSE_POINT))
+          ShellExecuteW(h, L"open", self->localFolder.c_str(), nullptr, nullptr,
+                        SW_SHOWNORMAL);
+        return 0;
+      }
+    }
     if (self && msg == WM_COMMAND && LOWORD(w) == 2 &&
         HIWORD(w) == BN_CLICKED) {
       self->gate.pause(!self->gate.explicitPause(), GetTickCount64());
@@ -297,6 +341,14 @@ public:
     bool old = restoreNow;
     restoreNow = false;
     return old;
+  }
+  bool takeRevoke() { return std::exchange(revokeRequested, false); }
+  void data(const std::filesystem::path &folder, const std::wstring &notice) {
+    if (localFolder == folder && dataNotice == notice)
+      return;
+    localFolder = folder;
+    dataNotice = notice;
+    arrange();
   }
   bool excluded() const { return privatePanel; }
   void status(const std::wstring &value) {
@@ -360,9 +412,16 @@ public:
     list = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFT | SS_NOPREFIX,
                            0, 2 * height, width, 2 * height, panel, nullptr,
                            cls.hInstance, nullptr);
-    if (!list || !toggle || !restore)
+    endData = CreateWindowExW(
+        0, L"BUTTON", L"", WS_CHILD | BS_PUSHBUTTON, 0, height, width, height,
+        panel, reinterpret_cast<HMENU>(5), cls.hInstance, nullptr);
+    exchangeFolder = CreateWindowExW(
+        0, L"BUTTON", tr(L"交换目录", L"交換目錄", L"Exchange"),
+        WS_CHILD | BS_PUSHBUTTON, 0, height, width / 2, height, panel,
+        reinterpret_cast<HMENU>(6), cls.hInstance, nullptr);
+    if (!list || !toggle || !restore || !endData || !exchangeFolder)
       throw std::runtime_error("cannot create layout control");
-    for (auto item : {list, toggle, restore})
+    for (auto item : {list, toggle, restore, endData, exchangeFolder})
       SendMessageW(item, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)),
                    FALSE);
     SendMessageW(button, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)),

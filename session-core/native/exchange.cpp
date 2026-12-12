@@ -1,0 +1,637 @@
+#include "exchange.h"
+#include "packet.h"
+#include "policy.h"
+#include "transfer.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <limits>
+#include <mutex>
+#include <set>
+#include <stdexcept>
+#include <thread>
+
+namespace zeph {
+namespace {
+using namespace std::chrono_literals;
+using namespace wire;
+using Time = std::chrono::steady_clock;
+using File = std::unique_ptr<ZpTransfer, decltype(&zp_file_free)>;
+enum Tag : uint8_t {
+  List = 1,
+  Get,
+  Put,
+  Mkdir,
+  Row,
+  ListDone,
+  Offer,
+  Ack,
+  Block,
+  Flush,
+  Commit,
+  Complete,
+  Error,
+  Cancel
+};
+struct Problem {
+  int code;
+};
+void check(int status) {
+  if (status < 0)
+    throw Problem{status};
+}
+void requireRight(uint32_t rights, uint32_t need) {
+  if (!granted(rights, need))
+    throw Problem{ZP_FILE_DENIED};
+}
+bool valid(const std::string &path) {
+  return path.find('\0') == path.npos && zp_file_valid(path.c_str());
+}
+void pathCheck(const std::string &path) {
+  if (!valid(path))
+    throw Problem{ZP_FILE_UNSAFE};
+}
+constexpr size_t blockSize = DataPort::maxPacket - 128;
+constexpr unsigned window = 20;
+constexpr size_t maxEntries = 16384;
+constexpr size_t maxNames = 4 * 1024 * 1024;
+constexpr uint64_t maxSize = uint64_t{1} << 42;
+struct Listing {
+  std::vector<FileEntry> entries;
+  size_t bytes = 0;
+  bool full = false;
+  static bool visit(void *p, const char *path, bool directory,
+                    uint64_t size) noexcept {
+    auto &list = *static_cast<Listing *>(p);
+    try {
+      list.bytes += std::char_traits<char>::length(path);
+      if (list.entries.size() < maxEntries && list.bytes <= maxNames) {
+        list.entries.push_back({path, directory, size});
+        return true;
+      }
+    } catch (...) {
+    }
+    list.full = true;
+    return false;
+  }
+};
+constexpr bool isList(FileOp op) {
+  return op == FileOp::LocalList || op == FileOp::RemoteList;
+}
+bool digest(const std::string &hash) {
+  return hash.size() == 64 &&
+         hash.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+} // namespace
+struct Exchange::Impl {
+  DataPort &wire;
+  const bool host;
+  const uint32_t rights;
+  const bool writeback;
+  std::unique_ptr<ZpFiles, decltype(&zp_files_free)> root{nullptr,
+                                                          zp_files_free};
+  mutable std::mutex lock;
+  std::condition_variable wake;
+  std::deque<std::pair<uint64_t, FileJob>> pending;
+  std::vector<FileResult> finished;
+  FileProgress report;
+  uint64_t next = 0;
+  std::atomic<bool> stopped{}, paused{}, cancelled{};
+  std::atomic<unsigned> rate{};
+  std::thread thread;
+  // The following state is only accessed by the file worker.
+  uint64_t serial = 0;
+  Time::time_point pace{};
+  FileResult current;
+  bool inTransaction = false;
+  Impl(DataPort &endpoint, bool server, uint32_t bits, const std::string &dir,
+       bool edits)
+      : wire(endpoint), host(server), rights(sanitize(bits)), writeback(edits) {
+    if (!(rights & (FileSend | FileReceive)) || dir.find('\0') != dir.npos)
+      throw std::invalid_argument("file grant");
+    uint32_t scope = ZP_FILE_READ | ZP_FILE_CREATE;
+    if (host)
+      scope = ((rights & FileSend) ? ZP_FILE_READ : 0) |
+              ((rights & FileReceive) ? ZP_FILE_CREATE : 0);
+    if (edits && (scope & ZP_FILE_CREATE))
+      scope |= ZP_FILE_WRITEBACK;
+    root.reset(zp_files_new(dir.c_str(), scope));
+    if (!root || !wire.begin())
+      throw std::invalid_argument("exchange folder unavailable");
+    try {
+      thread = std::thread([this] { run(); });
+    } catch (...) {
+      wire.end();
+      throw;
+    }
+  }
+  ~Impl() {
+    stop();
+    if (thread.joinable())
+      thread.join();
+  }
+  void stop() {
+    if (!stopped.exchange(true)) {
+      wire.end();
+      wake.notify_all();
+      zp_files_revoke(root.get());
+    }
+  }
+  void checkpoint() {
+    if (stopped)
+      throw Problem{ZP_FILE_DENIED};
+    if (paused && !host) {
+      std::unique_lock guard(lock);
+      wake.wait(guard, [&] { return stopped || !paused || cancelled; });
+    }
+    if (stopped)
+      throw Problem{ZP_FILE_DENIED};
+    if (cancelled)
+      throw Problem{ZP_FILE_STOPPED};
+  }
+  void throttle(size_t n) {
+    auto cap = rate.load();
+    if (!cap)
+      return;
+    auto now = Time::now();
+    pace = std::max(pace, now - 100ms) +
+           std::chrono::microseconds(n * 1000000ULL / (1024ULL * cap));
+    while (Time::now() < pace && cap == rate) {
+      checkpoint();
+      std::unique_lock guard(lock);
+      wake.wait_until(guard, pace, [&] {
+        return stopped || paused || cancelled || cap != rate;
+      });
+    }
+  }
+  void publish() {
+    if (host)
+      return;
+    std::lock_guard guard(lock);
+    report = current.progress;
+  }
+  Packet packet(Tag t) const {
+    Packet p(t);
+    p.number(serial);
+    return p;
+  }
+  void send(const Packet &p, bool cleanup = false) {
+    auto due = Time::now() + (cleanup ? 3s : 60s);
+    while (!stopped) {
+      if (!cleanup)
+        checkpoint();
+      auto status = wire.send(p.data);
+      if (status == Delivery::Queued)
+        return;
+      if (status == Delivery::Closed || Time::now() > due)
+        break;
+      std::this_thread::sleep_for(2ms);
+    }
+    throw Problem{ZP_FILE_IO};
+  }
+  std::pair<Tag, Cursor> receive(bool start = false) {
+    for (;;) {
+      checkpoint();
+      auto data = wire.take(30ms);
+      if (data.empty()) {
+        if (!wire.online())
+          throw Problem{ZP_FILE_IO};
+        continue;
+      }
+      Cursor cursor(std::move(data));
+      auto t = static_cast<Tag>(cursor.tag());
+      auto id = cursor.number();
+      if (start) {
+        if (id <= serial)
+          continue; // in-flight blocks from an aborted job
+        expect(host && t >= List && t <= Mkdir);
+        serial = id;
+      } else if (id < serial)
+        continue;
+      else
+        expect(id == serial);
+      if (t == Error) {
+        int code = -int(cursor.tag());
+        cursor.done();
+        expect(code < 0 && code >= ZP_FILE_FULL);
+        inTransaction = false;
+        throw Problem{code};
+      }
+      if (t == Cancel) {
+        cursor.done();
+        expect(host);
+        inTransaction = false;
+        cancelled = true;
+        throw Problem{ZP_FILE_STOPPED};
+      }
+      return {t, std::move(cursor)};
+    }
+  }
+  Cursor read(Tag want) {
+    auto [t, c] = receive();
+    expect(t == want);
+    return std::move(c);
+  }
+  void start(Packet p) {
+    checkpoint();
+    send(p);
+    inTransaction = true;
+  }
+  void fail(int code) {
+    if (inTransaction && !stopped) {
+      if (!host && cancelled)
+        send(packet(Cancel), true);
+      else
+        send(packet(Error).number(uint8_t(-code), 1), true);
+    }
+    inTransaction = false;
+  }
+  std::vector<FileEntry> scan(const std::string &path, bool recursive) {
+    Listing list;
+    auto result = zp_files_list(root.get(), path.c_str(), recursive,
+                                Listing::visit, &list);
+    check(list.full ? ZP_FILE_LIMIT : result);
+    return std::move(list.entries);
+  }
+  void serveList(Cursor &request) {
+    requireRight(rights, FileSend);
+    auto dir = request.text();
+    auto recursive = request.flag();
+    request.done();
+    auto entries = scan(dir, recursive);
+    size_t i = 0;
+    while (i < entries.size()) {
+      Packet p = packet(Row);
+      while (i < entries.size()) {
+        const auto &e = entries[i];
+        if (p.data.size() + e.path.size() + 11 > DataPort::maxPacket)
+          break;
+        p.text(e.path).number(e.directory, 1).number(e.size);
+        ++i;
+      }
+      send(p);
+      read(Ack).done();
+    }
+    send(packet(ListDone));
+  }
+  std::vector<FileEntry> remoteList(const std::string &dir, bool recursive) {
+    requireRight(rights, FileSend);
+    ++serial;
+    start(packet(List).text(dir).number(recursive, 1));
+    Listing list;
+    std::set<std::string> seen;
+    auto prefix = dir.empty() ? dir : dir + "/";
+    for (;;) {
+      auto [t, c] = receive();
+      if (t == ListDone) {
+        c.done();
+        inTransaction = false;
+        return std::move(list.entries);
+      }
+      expect(t == Row && !c.tail().empty());
+      while (!c.tail().empty()) {
+        auto name = c.text();
+        auto folder = c.flag();
+        auto size = c.number();
+        pathCheck(name);
+        expect(name.starts_with(prefix) &&
+               (recursive || name.find('/', prefix.size()) == name.npos));
+        expect(seen.insert(name).second);
+        if (!Listing::visit(&list, name.c_str(), folder, size))
+          throw Problem{ZP_FILE_LIMIT};
+      }
+      send(packet(Ack));
+    }
+  }
+
+  void sender(const std::string &path) {
+    ZpTransfer *opened = nullptr;
+    check(zp_file_send(root.get(), path.c_str(), &opened));
+    File file(opened, zp_file_free);
+    auto size = zp_file_size(opened);
+    if (size > maxSize)
+      throw Problem{ZP_FILE_LIMIT};
+    current.digest = zp_file_sha256(opened);
+    send(packet(Offer).number(size).text(current.digest));
+    auto first = read(Ack);
+    auto offset = first.number();
+    first.done();
+    expect(offset <= size);
+    current.progress.resumed += offset;
+    current.progress.bytes += offset;
+    if (!current.job.directory)
+      current.progress.total = size;
+    publish();
+    std::array<uint8_t, blockSize> block{};
+    uint64_t credited = offset;
+    unsigned unacked = 0;
+    for (;;) {
+      checkpoint();
+      char hash[ZP_FILE_DIGEST]{};
+      auto n = zp_file_read(opened, offset, block.data(), block.size(), hash);
+      check(n);
+      if (!n)
+        break;
+      bool flush = ++unacked == window || offset + n == size;
+      throttle(n);
+      send(packet(flush ? Flush : Block)
+               .number(offset)
+               .text(hash)
+               .bytes(std::span<const uint8_t>(block.data(), size_t(n))));
+      offset += n;
+      if (flush) {
+        auto ack = read(Ack);
+        expect(ack.number() == offset);
+        ack.done();
+        unacked = 0;
+        current.progress.bytes += offset - credited;
+        credited = offset;
+        publish();
+      }
+    }
+    check(zp_file_finish(file.get()));
+    send(packet(Commit));
+    auto reply = read(Complete);
+    current.actual = reply.text();
+    current.backup = reply.text();
+    current.conflict = reply.flag();
+    reply.done();
+    pathCheck(current.actual);
+    if (!current.backup.empty())
+      pathCheck(current.backup);
+  }
+  void receiver(const std::string &path, const std::string &base) {
+    if (!base.empty() && !writeback)
+      throw Problem{ZP_FILE_DENIED};
+    if (!base.empty() && !digest(base))
+      throw Problem{ZP_FILE_INVALID};
+    auto offer = read(Offer);
+    auto size = offer.number();
+    current.digest = offer.text();
+    offer.done();
+    expect(digest(current.digest));
+    if (size > maxSize)
+      throw Problem{ZP_FILE_LIMIT};
+    ZpTransfer *opened = nullptr;
+    check(zp_file_receive(root.get(), path.c_str(), size,
+                          current.digest.c_str(),
+                          base.empty() ? nullptr : base.c_str(), &opened));
+    File file(opened, zp_file_free);
+    auto offset = zp_file_offset(opened);
+    current.progress.resumed += offset;
+    current.progress.bytes += offset;
+    if (!current.job.directory)
+      current.progress.total = size;
+    publish();
+    try {
+      send(packet(Ack).number(offset));
+      unsigned unacked = 0;
+      while (offset < size) {
+        auto [t, c] = receive();
+        expect((t == Block || t == Flush) && c.number() == offset);
+        auto hash = c.text();
+        auto bytes = c.tail();
+        expect(digest(hash) && !bytes.empty() && bytes.size() <= blockSize &&
+               bytes.size() <= size - offset && ++unacked <= window);
+        throttle(bytes.size());
+        checkpoint();
+        check(zp_file_write(opened, offset, bytes.data(), bytes.size(),
+                            hash.c_str()));
+        offset += bytes.size();
+        current.progress.bytes += bytes.size();
+        if (t == Flush) {
+          send(packet(Ack).number(offset));
+          publish();
+          unacked = 0;
+        }
+      }
+      expect(!unacked);
+      read(Commit).done();
+      checkpoint();
+      check(zp_file_finish(opened));
+    } catch (...) {
+      if (cancelled && !stopped)
+        check(zp_file_cancel(opened));
+      throw;
+    }
+    current.actual = zp_file_path(opened);
+    current.backup = zp_file_backup(opened);
+    current.conflict = zp_file_conflict(opened);
+    send(packet(Complete)
+             .text(current.actual)
+             .text(current.backup)
+             .number(current.conflict, 1),
+         true);
+  }
+
+  void serve() {
+    auto [t, request] = receive(true);
+    inTransaction = true;
+    if (t == List)
+      serveList(request);
+    else {
+      auto path = request.text();
+      pathCheck(path);
+      requireRight(rights, t == Get ? FileSend : FileReceive);
+      if (t == Get) {
+        request.done();
+        sender(path);
+      } else if (t == Put) {
+        auto base = request.text();
+        request.done();
+        receiver(path, base);
+      } else {
+        expect(t == Mkdir);
+        request.done();
+        check(zp_files_mkdir(root.get(), path.c_str()));
+        send(packet(Complete));
+      }
+    }
+    inTransaction = false;
+  }
+  void copy(bool download, bool folder, const std::string &source,
+            const std::string &target) {
+    checkpoint();
+    pathCheck(source);
+    pathCheck(target);
+    current.progress.name = source;
+    publish();
+    if (folder && download) {
+      check(zp_files_mkdir(root.get(), target.c_str()));
+      return;
+    }
+    ++serial;
+    if (folder) {
+      start(packet(Mkdir).text(target));
+      read(Complete).done();
+    } else {
+      if (download) {
+        start(packet(Get).text(source));
+        receiver(target, current.job.base);
+      } else {
+        start(packet(Put).text(target).text(current.job.base));
+        sender(source);
+      }
+      current.progress.files++;
+    }
+    inTransaction = false;
+    publish();
+  }
+  void request() {
+    const auto &job = current.job;
+    if (isList(job.op)) {
+      current.entries = job.op == FileOp::RemoteList
+                            ? remoteList(job.source, false)
+                            : scan(job.source, false);
+      return;
+    }
+    bool down = job.op == FileOp::Download;
+    requireRight(rights, down ? FileSend : FileReceive);
+    if (!job.directory) {
+      copy(down, false, job.source, job.target);
+      return;
+    }
+    auto entries = down ? remoteList(job.source, true) : scan(job.source, true);
+    for (const auto &entry : entries) {
+      if (!entry.directory) {
+        if (entry.size > maxSize - current.progress.total)
+          throw Problem{ZP_FILE_LIMIT};
+        current.progress.total += entry.size;
+      }
+    }
+    copy(down, true, job.source, job.target);
+    for (auto &entry : entries)
+      copy(down, entry.directory, entry.path,
+           job.target + entry.path.substr(job.source.size()));
+    current.actual = job.target;
+    current.digest.clear();
+  }
+  bool pop() {
+    std::unique_lock guard(lock);
+    wake.wait(guard, [&] { return stopped || (!paused && !pending.empty()); });
+    if (stopped)
+      return false;
+    current.id = pending.front().first;
+    current.job = std::move(pending.front().second);
+    pending.pop_front();
+    current.progress.id = current.id;
+    current.progress.name = current.job.source;
+    report = current.progress;
+    pace = Time::now();
+    return true;
+  }
+  void run() noexcept {
+    try {
+      auto due = Time::now() + 10s;
+      while (!wire.online() && !stopped && Time::now() < due)
+        std::this_thread::sleep_for(5ms);
+      while (!stopped && wire.online()) {
+        current = {};
+        cancelled = false;
+        if (!host && !pop())
+          break;
+        try {
+          if (host)
+            serve();
+          else
+            request();
+        } catch (const Problem &p) {
+          current.status = p.code;
+          fail(p.code);
+        } catch (const Malformed &) {
+          current.status = ZP_FILE_INVALID;
+          fail(current.status);
+          if (host)
+            break;
+        }
+        if (!host) {
+          std::lock_guard guard(lock);
+          report = {};
+          finished.emplace_back(std::move(current));
+        }
+      }
+    } catch (...) {
+    }
+    stop();
+  }
+};
+Exchange::Exchange(DataPort &wire, bool host, uint32_t rights,
+                   const std::string &root, bool edits)
+    : p(std::make_unique<Impl>(wire, host, rights, root, edits)) {}
+Exchange::~Exchange() = default;
+uint64_t Exchange::submit(FileJob job) {
+  if (p->host || p->stopped)
+    return 0;
+  if (!job.source.empty() && !valid(job.source))
+    return 0;
+  if (!isList(job.op) &&
+      (job.source.empty() || !valid(job.target) ||
+       (!job.base.empty() && (!digest(job.base) || job.directory))))
+    return 0;
+  if (job.op != FileOp::LocalList &&
+      !granted(p->rights, job.op == FileOp::Upload ? FileReceive : FileSend))
+    return 0;
+  std::lock_guard guard(p->lock);
+  if (p->pending.size() + p->finished.size() >= 512 || p->stopped)
+    return 0;
+  if (isList(job.op)) {
+    // Do not keep hundreds of full directory snapshots if the UI is absent.
+    if (std::ranges::any_of(p->finished, [&](const FileResult &r) {
+          return r.job.op == job.op;
+        }))
+      return 0;
+    if (std::ranges::any_of(
+            p->pending, [&](const auto &r) { return r.second.op == job.op; }))
+      return 0;
+  }
+  p->pending.emplace_back(++p->next, std::move(job));
+  p->wake.notify_all();
+  return p->next;
+}
+void Exchange::pause(bool value) {
+  if (p->host)
+    return;
+  std::lock_guard guard(p->lock);
+  p->paused = value;
+  p->wake.notify_all();
+}
+void Exchange::cancel(uint64_t id) {
+  if (p->host || !id)
+    return;
+  std::lock_guard guard(p->lock);
+  if (id == p->report.id)
+    p->cancelled = true;
+  auto found = std::ranges::find_if(
+      p->pending, [id](const auto &e) { return e.first == id; });
+  if (found != p->pending.end()) {
+    FileResult result;
+    result.id = id;
+    result.job = std::move(found->second);
+    result.status = ZP_FILE_STOPPED;
+    p->finished.emplace_back(std::move(result));
+    p->pending.erase(found);
+  }
+  p->wake.notify_all();
+}
+void Exchange::limit(unsigned kib) {
+  p->rate = std::min(1024u * 1024u, kib);
+  p->wake.notify_all();
+}
+FileProgress Exchange::progress() const {
+  std::lock_guard guard(p->lock);
+  auto state = p->report;
+  state.pending = static_cast<unsigned>(p->pending.size());
+  state.paused = p->paused;
+  return state;
+}
+std::vector<FileResult> Exchange::results() {
+  std::lock_guard guard(p->lock);
+  std::vector<FileResult> out;
+  out.swap(p->finished);
+  return out;
+}
+void Exchange::revoke() { p->stop(); }
+bool Exchange::active() const { return !p->stopped; }
+} // namespace zeph

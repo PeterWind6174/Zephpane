@@ -1,0 +1,160 @@
+#pragma once
+// Directory, writeback, cancel and revoke with a genuine Viewer and DTLS
+// connection. For liveFiles the only allowed target is a fresh test folder.
+void ViewerTests::transferCenter() { testTransfer(false); }
+void ViewerTests::liveFiles() { testTransfer(true); }
+void ViewerTests::testTransfer(bool live) {
+  using namespace zeph;
+  auto address = qEnvironmentVariable("ZP_TEST_FILES");
+  if (live && address.isEmpty())
+    QSKIP("Requires a separate approved Windows Exchange fixture");
+  std::unique_ptr<Peer> host;
+  std::unique_ptr<Exchange> exchange;
+  QTemporaryDir files;
+  QString code;
+  Viewer v;
+  v.setPreference("rememberDevices", false);
+  v.setPreference("reduceMotion", true);
+  auto save = [](QString path, QByteArray bytes) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+           file.write(bytes) == bytes.size();
+  };
+  QByteArray sample("Zephpane exchange\n");
+  if (!live) {
+    QVERIFY(files.isValid());
+    auto dir = QDir(files.path()).canonicalPath();
+    QVERIFY(save(dir + "/Sample.txt", sample));
+    QTcpServer unused;
+    QVERIFY(unused.listen(QHostAddress::LocalHost));
+    address = QString("127.0.0.1:%1").arg(unused.serverPort());
+    unused.close();
+    host = std::make_unique<Peer>(true, address.toStdString());
+  }
+  auto &model = v.fileCenter;
+  QVERIFY(!model.start() && !model.reveal());
+  v.connectHost(address);
+  QVERIFY(QTest::qWaitFor(
+      [&] {
+        if (host)
+          for (auto &e : host->poll())
+            if (e.kind == Event::Pair)
+              code = QString::fromStdString(e.text);
+        return v.checkCodes() && (!host || !code.isEmpty());
+      },
+      30000));
+  if (live)
+    qInfo().noquote() << "PAIR" << v.status().section('\n', -1);
+  else
+    QVERIFY(v.status().contains(code));
+  v.confirmPeer();
+  auto grant = uint32_t(standard | fileRights);
+  if (host) {
+    exchange = std::make_unique<Exchange>(
+        host->port(Stream::Files), true, grant,
+        QDir(files.path()).canonicalPath().toStdString(), true);
+    QVERIFY(host->send(
+        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":12303,"writeback":true})"));
+  }
+  QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.peer; }, 108000));
+  QVERIFY2(v.connected(), qPrintable(v.status()));
+  QCOMPARE(v.rights & fileRights, live ? uint32_t(FileSend) : fileRights);
+  QCOMPARE(model.state()["writeback"].toBool(), !live);
+  QVERIFY(model.start());
+  QTRY_VERIFY_WITH_TIMEOUT(!model.state()["loading"].toBool(), 7000);
+  QCOMPARE(model.remote().size(), 1);
+  QCOMPARE(model.remote().first().toMap()["name"].toString(), "Sample.txt");
+  QVERIFY(model.local().isEmpty());
+  auto root = QDir(v.bundles.path()).canonicalPath() + "/Exchange";
+  if (!live) {
+    auto write = root + "/Notes.txt";
+    QVERIFY(save(write, QByteArray("Mac side")));
+    QVERIFY(QDir(root).mkdir("Empty"));
+    QVERIFY(model.browse(false, ""));
+    QTRY_COMPARE(model.local().size(), 2);
+    QCOMPARE(model.copyItems(false, {"../test"}), 0);
+    model.limit(512);
+    model.pause(true);
+    QCOMPARE(model.copyItems(false, {"Notes.txt", "Empty"}), 2);
+    QTest::qWait(135);
+    QCOMPARE(model.state()["pending"].toInt(), 2);
+    QVERIFY(model.history().isEmpty());
+    model.pause(false);
+    QTRY_COMPARE_WITH_TIMEOUT(model.history().size(), 2, 8000);
+    QTRY_COMPARE(model.remote().size(), 3);
+    QVERIFY(!model.writeBack("Notes.txt"));
+  }
+  QCOMPARE(model.copyItems(true, {"Sample.txt"}), 1);
+  QTRY_COMPARE(model.history().size(), live ? 1 : 3);
+  QTRY_COMPARE(model.local().size(), live ? 1 : 3);
+  for (auto &entry : model.history())
+    QCOMPARE(entry.toMap()["status"].toInt(), 0);
+  auto path = root + "/Sample.txt";
+  {
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QCOMPARE(f.readAll(), sample);
+  }
+  DesktopShell shell(v);
+  QQmlApplicationEngine engine;
+  QStringList warnings;
+  connect(&engine, &QQmlEngine::warnings, &engine,
+          [&](const QList<QQmlError> &items) {
+            for (auto &i : items)
+              warnings << i.toString();
+          });
+  engine.setInitialProperties({{"session", QVariant::fromValue(&v)},
+                               {"shell", QVariant::fromValue(&shell)}});
+  engine.load(QUrl("qrc:/ui/Main.qml"));
+  QVERIFY(!engine.rootObjects().isEmpty());
+  auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+  QVERIFY(w);
+  QTRY_VERIFY(w->isExposed());
+  shell.show(4);
+  auto *pane = w->findChild<QQuickItem *>("macFiles");
+  QVERIFY(pane);
+  QTRY_VERIFY(pane->isVisible());
+  auto captures = qEnvironmentVariable("ZP_CAPTURE_WORKSPACE");
+  for (auto lang : {"zh-Hans", "en"}) {
+    v.setPreference("language", lang);
+    w->resize(lang == QByteArray("en") ? 812 : 1036,
+              lang == QByteArray("en") ? 555 : 706);
+    QTest::qWait(60);
+    if (!captures.isEmpty())
+      QVERIFY(w->grabWindow().save(captures + "/files-" + lang + ".png"));
+  }
+  QTest::keyClick(w, Qt::Key_1, Qt::ControlModifier);
+  if (!live) {
+    QVERIFY(save(path, "changed by Mac"));
+    QVERIFY(model.writeBack("Sample.txt"));
+    QTRY_COMPARE_WITH_TIMEOUT(model.history().size(), 4, 8000);
+    auto record = model.history().front().toMap();
+    QCOMPARE(record["status"].toInt(), 0);
+    QVERIFY(!record["backup"].toString().isEmpty());
+    QCOMPARE(record["target"].toString(), "Sample.txt");
+    QTRY_VERIFY(!model.state()["loading"].toBool());
+    QFile original(files.filePath("Sample.txt"));
+    QVERIFY(original.open(QIODevice::ReadOnly));
+    QCOMPARE(original.readAll(), "changed by Mac");
+    original.close();
+    QVERIFY(save(files.filePath("Sample.txt"), "another version"));
+    QVERIFY(model.writeBack("Sample.txt"));
+    QTRY_COMPARE(model.history().size(), 5);
+    QVERIFY(model.history().first().toMap()["conflict"].toBool());
+    QVERIFY(original.open(QIODevice::ReadOnly));
+    QCOMPARE(original.readAll(), "another version");
+    v.applyAccess({{"rights", int(standard)}});
+    QVERIFY(model.remote().isEmpty() && !model.start());
+  } else {
+    QVERIFY(!model.writeBack("Sample.txt"));
+    QCOMPARE(model.copyItems(false, {"Sample.txt"}), 0);
+    qInfo() << "exchange=verified route=" << v.route() << "await revocation";
+    QTRY_VERIFY_WITH_TIMEOUT(v.connected() && !(v.rights & fileRights), 90000);
+    QVERIFY(model.local().isEmpty() && model.remote().isEmpty());
+  }
+  QVERIFY(model.history().isEmpty());
+  QVERIFY(!model.writeBack("Sample.txt"));
+  v.disconnectHost();
+  QVERIFY(!model.start());
+  QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+}
