@@ -1,0 +1,154 @@
+#pragma once
+// Included by the fixture-only QtTest target. No connection, native
+// registrations, desktop capture or user preferences in this test.
+void ViewerTests::workspace() {
+  Viewer v;
+  v.timer.stop();
+  DesktopShell shell(v);
+  QQmlApplicationEngine engine;
+  QStringList warnings;
+  connect(&engine, &QQmlEngine::warnings, &engine,
+          [&](const QList<QQmlError> &items) {
+            for (const auto &item : items)
+              warnings << item.toString();
+          });
+  engine.setInitialProperties({{"session", QVariant::fromValue(&v)},
+                               {"shell", QVariant::fromValue(&shell)}});
+  engine.load(QUrl("qrc:/ui/Main.qml"));
+  QVERIFY(!engine.rootObjects().isEmpty());
+  auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+  QVERIFY(w);
+  QTRY_VERIFY(w->isExposed());
+  v.setPreference("reduceMotion", true);
+  v.setPreference("theme", "light");
+  auto directory = qEnvironmentVariable("ZP_CAPTURE_WORKSPACE");
+  auto capture = [&](QString name) {
+    QTest::qWait(28);
+    const auto image = w->grabWindow();
+    QVERIFY(!image.isNull());
+    if (!directory.isEmpty())
+      QVERIFY(image.save(directory + "/" + name + ".png"));
+  };
+  capture("start");
+  auto *address = w->findChild<QQuickItem *>("pairAddress");
+  QVERIFY(address);
+  address->forceActiveFocus();
+  QTest::keyClick(w, Qt::Key_Tab);
+  QVERIFY(w->activeFocusItem() && w->activeFocusItem() != address);
+  shell.show(10);
+  auto *search = w->findChild<QQuickItem *>("paletteQuery");
+  QVERIFY(search);
+  QTRY_VERIFY(search->hasActiveFocus());
+  QTest::keyClick(w, Qt::Key_A);
+  QTest::keyClick(w, Qt::Key_G);
+  QTest::keyClick(w, Qt::Key_E);
+  capture("search");
+  QTest::keyClick(w, Qt::Key_Return);
+  QTRY_COMPARE(w->property("section").toInt(), 2);
+  v.epoch = 21;
+  v.isFusion = true;
+  v.rights = zeph::standard | zeph::Layout | zeph::Inspect | zeph::Automate |
+             zeph::CaptureWindow | zeph::Background;
+  v.device = "fixture";
+  v.endpoint = "listen@127.0.0.1:48730";
+  v.saveDevice("Lab PC", "Design");
+  QCOMPARE(v.deviceGroup(), "Design");
+  v.displayedScreen = "HP";
+  v.path = "ICE  ·  host ↔ host  ·  UDP";
+  v.note = "融合视图";
+  v.displays = {"HP", "HD"};
+  v.displayInfo["HP"] = {{"display", "HP"},
+                         {"width", 2560},
+                         {"height", 1440},
+                         {"dpi", 96},
+                         {"primary", true}};
+  v.displayInfo["HD"] = {{"display", "HD"},
+                         {"width", 3024},
+                         {"height", 1890},
+                         {"dpi", 144},
+                         {"virtualScreen", true}};
+  v.catalogItem({{"app", "A"}, {"title", "计算器"}, {"launchable", true}});
+  v.catalogItem({{"app", "B"}, {"title", "Editor"}, {"launchable", true}});
+  v.catalogItem({{"app", "C"}, {"title", "Paint"}, {"launchable", true}});
+  for (int i = 1; i <= 7; ++i) {
+    v.sources[i] = {{"app", i == 1 ? "A" : "B"},
+                    {"id", i},
+                    {"epoch", 21},
+                    {"track", i + 100},
+                    {"geometry", 1},
+                    {"title", i == 1   ? "计算器"
+                              : i == 7 ? QString(170, 'a')
+                                       : "Example"},
+                    {"display", "HP"},
+                    {"dpi", 96},
+                    {"width", 1200},
+                    {"height", 780},
+                    {"inspectable", true}};
+  }
+  v.pinApp("A");
+  v.remember("A");
+  v.appPreference("A", "zoom", 1.25);
+  QCOMPARE(v.appPreferences("A")["zoom"].toDouble(), 1.25);
+  QCOMPARE(v.appPreferences("B")["zoom"].toDouble(), 1.);
+  v.appPreference("A", "zoom", QVariant());
+  QCOMPARE(v.appPreferences("A")["zoom"].toDouble(), 1.);
+  const auto catalog = v.entries();
+  QCOMPARE(catalog.size(), 10);
+  const auto first = catalog[0].toMap();
+  QVERIFY(first["pinned"].toBool());
+  QVERIFY(first["open"].toBool());
+  QVERIFY(first["keywords"].toString().toLower().contains("jsq"));
+  QVERIFY(catalog[1].toMap()["uid"] != first["uid"]);
+  v.sources[1]["track"] = 999;
+  v.selectEntry(first);
+  QVERIFY(v.agents.empty());
+  v.sources[1]["track"] = 101;
+  const auto key = v.enableAgent("Fixture", true, false, {1});
+  QVERIFY(!key.isEmpty());
+  QVERIFY(!v.enableAgent("All", false, false, {}).isEmpty());
+  emit v.catalogChanged();
+  emit v.changed();
+  shell.show(1);
+  auto *query = w->findChild<QQuickItem *>("appSearch");
+  auto *list = w->findChild<QQuickItem *>("libraryResults");
+  QVERIFY(query && list);
+  QTRY_VERIFY(query->hasActiveFocus());
+  query->setProperty("text", "jsq");
+  QTRY_COMPARE(list->property("count").toInt(), 2);
+  query->setProperty("text", "Example");
+  QTRY_COMPARE(list->property("count").toInt(), 5);
+  QTest::keyClick(w, Qt::Key_Down);
+  QTest::keyClick(w, Qt::Key_Down);
+  query->setProperty("text", "");
+  QTRY_COMPARE(list->property("count").toInt(), 10);
+  for (auto lang : {"zh-Hans", "zh-Hant", "en"}) {
+    v.setPreference("language", lang);
+    for (int width : {812, 1036}) {
+      w->resize(width, width == 812 ? 555 : 706);
+      v.setPreference("theme", width == 812 ? "dark" : "light");
+      v.setPreference("contrast",
+                      width == 812 && QByteArray(lang) == "zh-Hant");
+      for (int i = 0; i != 4; ++i) {
+        shell.show(i);
+        QCOMPARE(w->property("section").toInt(), i);
+        capture(QString("%1-%2-%3").arg(lang).arg(width).arg(i));
+      }
+    }
+  }
+  v.receive({{"type", "reset"},
+             {"revision", 1},
+             {"epoch", 22},
+             {"mode", "desktop"},
+             {"rights", int(v.rights)}});
+  QCOMPARE(v.clients().size(), 1);
+  QCOMPARE(v.clients().first().toMap()["label"].toString(), "All");
+  v.applyAccess({{"rights", int(zeph::standard)}});
+  QVERIFY(v.clients().isEmpty());
+  v.disconnectHost();
+  const auto device = v.devices().first().toMap();
+  QVERIFY(!device.contains("endpoint"));
+  v.forget(device["key"].toString());
+  QVERIFY(v.devices().isEmpty());
+  QTest::qWait(20);
+  QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+}

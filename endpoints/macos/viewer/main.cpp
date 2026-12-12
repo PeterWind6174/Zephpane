@@ -1,3 +1,4 @@
+#include "DesktopShell.h"
 #include "Viewer.h"
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -14,12 +15,16 @@ int main(int argc, char **argv) {
   QGuiApplication app(argc, argv);
   app.setApplicationName("Zephpane");
   Viewer viewer;
+  DesktopShell shell(viewer);
   QQmlApplicationEngine engine;
-  engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)}});
+  engine.setInitialProperties({{"session", QVariant::fromValue(&viewer)},
+                               {"shell", QVariant::fromValue(&shell)}});
   engine.load(QUrl("qrc:/ui/Main.qml"));
   if (engine.rootObjects().isEmpty())
     return 2;
   if (app.arguments().contains("--smoke"))
     QTimer::singleShot(300, &app, &QCoreApplication::quit);
+  else
+    shell.attach(qobject_cast<QWindow *>(engine.rootObjects().first()));
   return app.exec();
 }

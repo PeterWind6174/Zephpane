@@ -13,21 +13,44 @@
 #include <QXmlStreamWriter>
 #include <QtEndian>
 bool yieldToAgent(int pid);
+QString searchWords(const QString &);
 static QByteArray wire(const QJsonObject &j) {
   return QJsonDocument(j).toJson(QJsonDocument::Compact);
 }
 Viewer::Viewer() {
   setupAutomation();
-  const QVariantMap defaults{{"desktopIme", "windows"}, {"fusionIme", "mac"},
-                             {"scaleMode", "auto"},     {"momentum", true},
-                             {"smooth", true},          {"invertWheel", false},
-                             {"badge", true},           {"language", "zh-Hans"},
-                             {"rawKeys", false},        {"zoom", 1.},
-                             {"reduceMotion", false},   {"toolbar", true},
-                             {"quality", "balanced"},   {"theme", "system"},
-                             {"startFusion", false},    {"keepMenu", true},
-                             {"axEnabled", true},       {"axInput", false},
-                             {"keepLayout", false},     {"restoreDelay", 30}};
+  const QVariantMap defaults{{"desktopIme", "windows"},
+                             {"fusionIme", "mac"},
+                             {"scaleMode", "auto"},
+                             {"momentum", true},
+                             {"smooth", true},
+                             {"invertWheel", false},
+                             {"badge", true},
+                             {"language", "zh-Hans"},
+                             {"rawKeys", false},
+                             {"zoom", 1.},
+                             {"reduceMotion", false},
+                             {"toolbar", true},
+                             {"quality", "balanced"},
+                             {"theme", "system"},
+                             {"startFusion", false},
+                             {"keepMenu", true},
+                             {"axEnabled", true},
+                             {"axInput", false},
+                             {"keepLayout", false},
+                             {"restoreDelay", 30},
+                             {"compact", false},
+                             {"contrast", false},
+                             {"opaque", false},
+                             {"badgeStyle", "arrow"},
+                             {"hotkey", "off"},
+                             {"rememberDevices", true},
+                             {"useSystemAccent", false},
+                             {"quitRemote", false},
+                             {"firstLaunch", true},
+                             {"singleApp", false},
+                             {"listMode", false},
+                             {"accent", "#1465e5"}};
   for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
     prefs[it.key()] = settings.value(it.key(), it.value());
   timer.setInterval(15);
@@ -59,12 +82,17 @@ void Viewer::stopAgent(const QString &key) {
 void Viewer::clear() {
   displayInfo.clear();
   parked.clear();
+  solo.clear();
   pendingActivation = {};
   activationOp = 0;
   while (!agents.empty())
     stopAgent(agents.begin()->first);
   sources.clear();
   apps.clear();
+  icons.clear();
+  keywords.clear();
+  windowKeywords.clear();
+  catalogDirty = true;
   displays.clear();
 }
 void Viewer::disconnectHost() {
@@ -78,6 +106,7 @@ void Viewer::disconnectHost() {
   peer.reset();
   endpoint.clear();
   isFusion = false;
+  hiddenView = false;
   isPreview = suspended = multi = false;
   rights = inputVersion = 0;
   displayedScreen.clear();
@@ -85,6 +114,7 @@ void Viewer::disconnectHost() {
   privateOverlay = false;
   path.clear();
   note = "已断开";
+  emit catalogChanged();
   emit changed();
 }
 QString Viewer::localAddress() const {
@@ -178,9 +208,11 @@ QVariantList Viewer::monitors() const {
 void Viewer::configure(Agent &a) {
   if (a.process.state() != QProcess::Running)
     return;
-  auto j = QJsonObject::fromVariantMap(prefs);
+  auto j = QJsonObject::fromVariantMap(appPreferences(a.app));
   j["type"] = "config";
   j["device"] = device;
+  j["label"] = deviceName();
+  j["isDesktop"] = a.app.isEmpty();
   j["inputVersion"] = qint64(inputVersion);
   j["paused"] = suspended;
   j["canControl"] = bool(rights & zeph::Input);
@@ -211,6 +243,8 @@ void Viewer::setPreference(QString key, QVariant value) {
       pending.key.startsWith("AX:"))
     cancelAutomation("ax-disabled");
   settings.setValue(key, value);
+  if (key == "singleApp" && !value.toBool())
+    focusApp({});
   for (auto &[_, a] : agents)
     configure(*a);
   emit changed();
@@ -230,11 +264,21 @@ void Viewer::applyAccess(const QJsonObject &j) {
   inputVersion = uint32_t(j["inputVersion"].toInteger());
   suspended = j["paused"].toBool();
   if (!(rights & zeph::Inspect)) {
-    broker.revoke();
+    if (!broker.clients().isEmpty())
+      broker.revoke();
     cancelAutomation("revoked");
-  } else if ((suspended || inputVersion != priorVersion) && pending.writing)
-    cancelAutomation("interrupted");
+  } else {
+    for (auto v : broker.clients()) {
+      const auto ticket = v.toMap();
+      if ((ticket["input"].toBool() && !(rights & zeph::Automate)) ||
+          (ticket["capture"].toBool() && !(rights & zeph::CaptureWindow)))
+        broker.revoke(ticket["key"].toString());
+    }
+    if ((suspended || inputVersion != priorVersion) && pending.writing)
+      cancelAutomation("interrupted");
+  }
   isPreview = j["preview"].toBool();
+  hiddenView = j["background"].toBool();
   multi = j["allScreens"].toBool();
   displayedScreen = j["display"].toString();
   movedDisplay = j["layoutDisplay"].toString();
@@ -254,6 +298,19 @@ void Viewer::applyAccess(const QJsonObject &j) {
 void Viewer::selectEntry(QVariantMap entry) {
   int id = entry.value("id").toInt();
   QString app = entry.value("app").toString();
+  if (!isFusion || !apps.contains(app) || app.isEmpty() || hiddenView)
+    return;
+  if (id && sources.value(id)["app"].toString() != app)
+    return;
+  const auto uid = entry.value("uid").toString();
+  if (!uid.isEmpty() &&
+      uid != app + "/" + QString::number(id) + "/" +
+                 QString::number(sources.value(id)["track"].toInteger()))
+    return;
+  if (!id &&
+      (!apps.value(app)["launchable"].toBool() || !(rights & zeph::Launch)))
+    return;
+  remember(app);
   parked.remove(app);
   if (!id) {
     send({{"action", "launch"}, {"app", app}});
@@ -263,7 +320,12 @@ void Viewer::selectEntry(QVariantMap entry) {
   if (!isFusion || app.isEmpty() || row["app"].toString() != app ||
       !row["track"].toInteger())
     return;
-  if (ensureAgent(app)) {
+  const bool absent = !agents.contains(app);
+  if (auto *agent = ensureAgent(app)) {
+    if (absent)
+      for (const auto &item : std::as_const(sources))
+        if (item["app"].toString() == app)
+          write(*agent, wire(item));
     pendingActivation = row;
     activationOp = 0;
     requestActivation();
@@ -311,36 +373,44 @@ void Viewer::confirmActivation(const QJsonObject &ack) {
   write(*it->second,
         wire({{"type", "activate"}, {"id", actual["id"]}, {"op", ack["op"]}}));
   note = "融合视图";
+  if (prefs.value("singleApp").toBool())
+    focusApp(app);
+}
+bool Viewer::filtered(const QString &app) const {
+  if (solo.isEmpty() || app.isEmpty() || solo == app)
+    return false;
+  for (const auto &row : sources)
+    if (row["app"].toString() == app && row["owner"].toInt())
+      return false;
+  return true;
+}
+void Viewer::focusApp(const QString &app) {
+  solo = app;
+  QSet<QString> hide;
+  for (const auto &[name, _] : agents)
+    if (filtered(name))
+      hide.insert(name);
+  for (const auto &name : hide)
+    stopAgent(name);
+  if (isFusion && !hiddenView) {
+    QSet<QString> waking;
+    for (const auto &row : std::as_const(sources)) {
+      auto name = row["app"].toString();
+      if (!name.isEmpty() && !parked.contains(name) && !filtered(name) &&
+          (!agents.contains(name) || waking.contains(name))) {
+        if (auto *a = ensureAgent(name)) {
+          write(*a, wire(row));
+          waking.insert(name);
+        }
+      }
+    }
+  }
+  catalogDirty = true;
 }
 QVariantList Viewer::screens() const {
   QVariantList list;
   for (const auto &d : displays)
     list << d;
-  return list;
-}
-QVariantList Viewer::entries() const {
-  QVariantList list;
-  for (auto j : sources)
-    if (!j["app"].toString().isEmpty())
-      list << QVariantMap{
-          {"id", j["id"].toInt()},
-          {"app", j["app"].toString()},
-          {"title", j["title"].toString()},
-          {"name", apps.value(j["app"].toString())["title"].toString()},
-          {"screen", j["display"].toString()},
-          {"width", j["width"].toInt()},
-          {"height", j["height"].toInt()},
-          {"dpi", j["dpi"].toInt()},
-          {"owner", j["owner"].toInt()},
-          {"migrated", j["migrated"].toBool()},
-          {"inspectable", j["inspectable"].toBool()},
-          {"parked", parked.contains(j["app"].toString())},
-          {"open", true}};
-  for (auto j : apps)
-    if (j["launchable"].toBool() && (rights & zeph::Launch))
-      list << QVariantMap{{"app", j["app"].toString()},
-                          {"title", j["title"].toString()},
-                          {"open", false}};
   return list;
 }
 void Viewer::write(Agent &a, QByteArray data) {
@@ -396,6 +466,8 @@ Viewer::Agent *Viewer::ensureAgent(const QString &key) {
     };
     field("CFBundleIdentifier", "org.zephpane.agent." + digest);
     field("CFBundleExecutable", "ZephpaneAgent");
+    if (!deviceName().isEmpty())
+      title += QStringLiteral(" · ") + deviceName();
     field("CFBundleName", title);
     field("CFBundleDisplayName", title);
     field("CFBundlePackageType", "APPL");
@@ -465,7 +537,20 @@ void Viewer::source(const QJsonObject &j) {
   if (!id || j["epoch"].toInteger() != qint64(epoch))
     return;
   const auto prior = sources.value(id);
+  if (prior["title"] != j["title"])
+    windowKeywords[id] = searchWords(j["title"].toString());
   sources[id] = j;
+  catalogDirty = true;
+  if (hiddenView)
+    return;
+  const auto app = j["app"].toString();
+  if (filtered(app) && pendingActivation.value("app") != app)
+    return;
+  if (!solo.isEmpty() && j["owner"].toInt() && !agents.contains(app)) {
+    focusApp(solo);
+    if (agents.contains(app))
+      return;
+  }
   if (parked.contains(j["app"].toString())) {
     if (!j["owner"].toInt())
       return;
@@ -501,6 +586,13 @@ void Viewer::readAgent(Agent &a) {
     if (j["type"] == "quitLocal") {
       if (!a.app.isEmpty())
         parked.insert(a.app);
+      emit catalogChanged();
+      continue;
+    }
+    if (j["type"] == "workspace") {
+      const auto section = j["section"].toInt();
+      if ((section >= 0 && section <= 4) || section == 10)
+        emit showWorkspace(section);
       continue;
     }
     if (j["type"] == "view" && a.app.isEmpty()) {
@@ -597,7 +689,13 @@ void Viewer::receive(QJsonObject j) {
     return;
   revision = next;
   if (t == "reset") {
+    bool first = !epoch;
     cancelAutomation("view-changed", false);
+    for (auto v : broker.clients()) {
+      const auto ticket = v.toMap();
+      if (ticket["scope"].toInt() > 0)
+        broker.revoke(ticket["key"].toString());
+    }
     clear();
     if (!j["device"].toString().isEmpty())
       device = j["device"].toString();
@@ -605,6 +703,14 @@ void Viewer::receive(QJsonObject j) {
     isFusion = j["mode"] == "fusion";
     note = isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
+    if (first && prefs.value("rememberDevices").toBool())
+      saveDevice({}, {});
+    if (first && prefs.value("startFusion").toBool() && !isFusion &&
+        (rights & zeph::Fusion))
+      QTimer::singleShot(0, this, [this] {
+        if (connected() && !isFusion)
+          switchMode();
+      });
   } else if (t == "agentScopeChanged") {
     cancelAutomation("scope-changed");
     for (auto &[_, agent] : agents)
@@ -616,10 +722,10 @@ void Viewer::receive(QJsonObject j) {
   } else if (t == "apps") {
     for (auto v : j["rows"].toArray()) {
       auto row = v.toObject();
-      apps[row["app"].toString()] = row;
+      catalogItem(row);
     }
   } else if (t == "app")
-    apps[j["app"].toString()] = j;
+    catalogItem(j);
   else if (t == "source")
     source(j);
   else if (t == "display") {
@@ -630,6 +736,7 @@ void Viewer::receive(QJsonObject j) {
     if (auto it = agents.find(""); it != agents.end())
       configure(*it->second);
   } else if (t == "remove") {
+    catalogDirty = true;
     QString key = j["key"].toString();
     if (key.startsWith('a'))
       apps.remove(key.mid(1));
@@ -639,6 +746,7 @@ void Viewer::receive(QJsonObject j) {
     }
     if (key.startsWith('s')) {
       int id = key.mid(1).toInt();
+      windowKeywords.remove(id);
       const auto removed = sources.take(id);
       if (removed.isEmpty())
         return;
@@ -656,6 +764,12 @@ void Viewer::receive(QJsonObject j) {
         if (std::none_of(sources.begin(), sources.end(),
                          [&](auto &s) { return s["app"].toString() == app; }))
           stopAgent(app);
+      }
+      if (!solo.isEmpty()) {
+        if (solo == app && !agents.contains(app))
+          focusApp({});
+        else if (removed["owner"].toInt())
+          focusApp(solo);
       }
     }
   } else if (t == "launchResult") {
@@ -716,6 +830,10 @@ void Viewer::tick() {
   }
   for (auto &f : peer->frames())
     frame(std::move(f));
+  if (catalogDirty) {
+    catalogDirty = false;
+    emit catalogChanged();
+  }
   if (update)
     emit changed();
 }

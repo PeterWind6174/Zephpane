@@ -1,0 +1,253 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+Item {
+    id: apps
+    required property Design d
+    signal page(int section)
+    signal toast(string message)
+    readonly property var s: d.session
+    property string filter: "all"
+    property string selectionKey: ""
+    property string editingKey: ""
+    readonly property bool ready: s.fusion && !s.inBackground
+    readonly property var items: {
+        const matches = s.entries.filter(x => (filter === "all" || (filter === "pin" && x.pinned)
+            || (filter === "recent" && x.recent >= 0) || (filter === "open" && x.open)
+            || (filter === "launch" && !x.open)) && d.match(query.text, x.title + " " + x.name + " " + x.keywords))
+        if (filter === "recent") matches.sort((a,b) => a.recent - b.recent)
+        return matches
+    }
+    readonly property var current: items.find(x => x.uid === selectionKey)
+    readonly property var editing: s.entries.find(x => x.uid === editingKey)
+    readonly property var hd: s.monitors.filter(x => x.virtualScreen)
+    function focusQuery() { query.forceActiveFocus(); query.selectAll() }
+    function step(by: int) {
+        if (!items.length) return
+        const i = items.indexOf(current)
+        const n = i < 0 ? 0 : Math.min(items.length - 1, Math.max(0, i + by))
+        selectionKey = items[n].uid
+        results.positionViewAtIndex(n, ListView.Contain)
+    }
+    function showItem(row) {
+        if (!ready || !row || !items.some(x => x.uid === row.uid)) return
+        selectionKey = row.uid
+        s.selectEntry(row)
+    }
+    function options(row) {
+        selectionKey = row.uid
+        editingKey = row.uid
+        preferences.open()
+    }
+    function parkOrMove(row, screen) {
+        if (!row) return
+        if (!s.moveToDisplay(row.id, screen))
+            toast(d.t("窗口已变化，请重新选择","視窗已變更，請重新選取","Window changed. Select it again."))
+        preferences.close()
+    }
+    onEditingChanged: if (!editing && preferences.opened) preferences.close()
+
+    ColumnLayout {
+        id: column
+        anchors.fill: parent
+        anchors.leftMargin: apps.width < 680 ? 18 : 29
+        anchors.rightMargin: anchors.leftMargin
+        spacing: 12
+        Box {
+            d: apps.d; visible: !apps.ready
+            Layout.alignment: Qt.AlignTop
+            PanelTitle { d: apps.d; glyph: "fusion"; text: d.t("把 Windows 应用带到 Mac","將 Windows 應用程式帶到 Mac","Bring your apps to the Mac") }
+            ZText {
+                d: apps.d; Layout.fillWidth: true; wrap: true; muted: true
+                text: apps.s.inBackground ? d.t("当前只允许后台操作。接管后再显示窗口。","目前僅允許背景操作。接管後再顯示視窗。","Take over to show the windows again.")
+                    : apps.s.connected && !d.allowed(2) ? d.t("请先在 Windows 上允许窗口融合。","請先在 Windows 上允許視窗融合。","Enable Fusion on Windows before using the launcher.")
+                    : d.t("进入融合后可以搜索应用、切换窗口或打开临时桌面。应用会沿用 Windows 上的原图标。","進入融合後可搜尋應用程式、切換視窗或開啟臨時桌面。應用程式沿用 Windows 原圖示。","In Fusion, search apps, switch windows or take a quick look at the desktop. Each app keeps its Windows icon.")
+            }
+            ZButton {
+                d: apps.d
+                primary: true; glyph: "arrow"
+                text: apps.s.inBackground ? d.t("接管","接管","Take over") : d.allowed(2) ? d.modeTitle : d.t("查看设备","檢視裝置","View devices")
+                onClicked: apps.s.inBackground ? apps.s.setBackground(false) : d.allowed(2) ? apps.s.switchMode() : apps.page(0)
+            }
+        }
+        RowLayout {
+            visible: apps.ready
+            spacing: 9
+            ZInput {
+                id: query
+                objectName: "appSearch"
+                d: apps.d; glyph: "search"
+                Layout.fillWidth: true
+                placeholderText: d.t("搜索名称、窗口或拼音","搜尋名稱、視窗或拼音","App, window or Pinyin")
+                onTextChanged: {
+                    apps.selectionKey = ""
+                    results.positionViewAtBeginning()
+                }
+                Keys.onDownPressed: apps.step(1)
+                Keys.onUpPressed: apps.step(-1)
+                Keys.onEscapePressed: clear()
+                onAccepted: apps.showItem(apps.selectionKey ? apps.current : apps.items[0])
+            }
+            ZButton {
+                d: apps.d; glyph: "pc"; visible: d.allowed(1); selected: apps.s.preview; text: d.previewTitle
+                onClicked: apps.s.preview ? apps.s.hidePreview() : apps.s.showDesktop("", true, false)
+            }
+        }
+        RowLayout {
+            visible: apps.ready
+            ZChoice {
+                d: apps.d; current: apps.filter
+                options: [["all",d.t("全部","全部","All")],["pin",d.t("固定","釘選","Pinned")],
+                    ["recent",d.t("最近","最近","Recent")],["open",d.t("窗口","視窗","Windows")],["launch",d.t("已安装","已安裝","Installed")]]
+                onPicked: value => { apps.filter = value; apps.selectionKey = ""; results.positionViewAtBeginning() }
+            }
+            Item { Layout.fillWidth: true }
+            ZText { d: apps.d; text: apps.items.length + ""; muted: true }
+        }
+        Box {
+            d: apps.d; inset: 13
+            visible: apps.ready && d.pref.firstLaunch
+            RowLayout {
+                Glyph { name: "info"; ink: apps.d.accent }
+                ZText {
+                    d: apps.d; wrap: true; px: 12; Layout.fillWidth: true
+                    text: d.t("⌘Q 默认只退出 Mac 代理，⌘W 会关闭 Windows 窗口。拖动标题栏只移动本地窗口，拖边会同步调整远端大小。","⌘Q 預設只結束 Mac 代理，⌘W 會關閉 Windows 視窗。拖曳標題列只移動本機視窗，拖曳邊緣會同步調整遠端大小。","By default ⌘Q closes the Mac proxy and ⌘W closes the Windows window. Moving stays local. Resizing changes the window on both computers.")
+                }
+                ZButton { d: apps.d; glyph: "close"; small: true; quiet: true; hint: d.t("知道了","知道了","Got it"); onClicked: apps.s.setPreference("firstLaunch", false) }
+            }
+        }
+        ZText { d: apps.d; Layout.fillWidth: true; text: d.notice; visible: apps.ready && !!text; color: d.warning; wrap: true; px: 12 }
+        ZText {
+            d: apps.d; visible: apps.ready && !apps.items.length
+            text: d.t("没有匹配的应用或窗口","沒有相符的應用程式或視窗","No matching apps or windows")
+            muted: true; Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 34
+        }
+        ListView {
+            id: results
+            objectName: "libraryResults"
+            Layout.fillHeight: true; Layout.fillWidth: true; Layout.bottomMargin: 16
+            clip: true; spacing: 6
+            model: apps.ready ? apps.items : []
+            currentIndex: -1
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            onCountChanged: if (apps.current) positionViewAtIndex(apps.items.indexOf(apps.current), ListView.Contain)
+            delegate: Rectangle {
+                id: row
+                required property var modelData
+                required property int index
+                readonly property bool highlighted: apps.selectionKey ? apps.selectionKey === modelData.uid : !index && query.activeFocus
+                width: results.width - 12; height: 66; radius: 11
+                color: highlighted ? apps.d.active : apps.d.panel
+                border.color: highlighted ? apps.d.accent : apps.d.line
+                RowLayout {
+                    anchors.fill: parent; anchors.leftMargin: 13; anchors.rightMargin: 10; spacing: 7
+                    AbstractButton {
+                        id: action
+                        Layout.fillWidth: true; Layout.fillHeight: true
+                        focusPolicy: Qt.StrongFocus
+                        Accessible.name: apps.d.openAction(row.modelData) + " " + row.modelData.title
+                        Accessible.description: row.modelData.name
+                        onClicked: apps.showItem(row.modelData)
+                        onVisualFocusChanged: if (visualFocus) { apps.selectionKey = row.modelData.uid; results.positionViewAtIndex(row.index, ListView.Contain) }
+                        Keys.onReturnPressed: click()
+                        Keys.onDownPressed: { apps.selectionKey = row.modelData.uid; apps.step(1); apps.focusQuery() }
+                        Keys.onUpPressed: { apps.selectionKey = row.modelData.uid; apps.step(-1); apps.focusQuery() }
+                        ToolTip.visible: hovered && caption.truncated
+                        ToolTip.text: row.modelData.title
+                        ToolTip.delay: 480
+                        contentItem: RowLayout {
+                            spacing: 13
+                            EntryIcon { d: apps.d; sourceUrl: row.modelData.icon; size: 33 }
+                            ColumnLayout {
+                                Layout.fillWidth: true; spacing: 4
+                                ZText {
+                                    id: caption
+                                    d: apps.d; text: row.modelData.title; strong: true
+                                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                                }
+                                ZText {
+                                    d: apps.d; muted: true; px: 12; Layout.fillWidth: true; Layout.minimumWidth: 0
+                                    text: row.modelData.open ? row.modelData.name
+                                        + (row.modelData.parked ? d.t("  ·  已收起","  ·  已收起","  ·  Hidden") : "")
+                                        + (row.modelData.migrated ? "  ·  HD" : "")
+                                        + "  ·  " + row.modelData.width + " × " + row.modelData.height
+                                        : d.t("已安装","已安裝","Installed")
+                                }
+                            }
+                        }
+                    }
+                    ZButton {
+                        d: apps.d; selected: row.modelData.pinned; quiet: true; glyph: "star"; small: true
+                        hint: selected ? d.t("取消固定","取消釘選","Unpin") : d.t("固定到启动器","釘選到啟動器","Pin to launcher")
+                        onClicked: { apps.selectionKey = row.modelData.uid; apps.s.pinApp(row.modelData.app) }
+                    }
+                    ZButton { d: apps.d; small: true; quiet: true; glyph: "prefs"; hint: d.t("应用与高清设置","應用程式與高畫質設定","App & HD settings"); onClicked: apps.options(row.modelData) }
+                    ZButton { d: apps.d; small: true; text: d.openAction(row.modelData); onClicked: apps.showItem(row.modelData) }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: preferences
+        property var values: ({})
+        property var row: apps.editing
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(apps.width, 500)
+        height: Math.min(apps.height, form.contentHeight + 38)
+        padding: 20
+        modal: true; focus: true
+        onAboutToShow: if (row) values = apps.s.appPreferences(row.app)
+        function update(key: string, value) {
+            if (!row) return
+            apps.s.appPreference(row.app, key, value)
+            if (row) values = apps.s.appPreferences(row.app)
+        }
+        background: Rectangle { radius: 17; color: apps.d.panel; border.color: apps.d.line }
+        contentItem: PageFlow {
+            id: form
+            d: apps.d; inset: 0
+            RowLayout {
+                EntryIcon { d: apps.d; sourceUrl: preferences.row?.icon || "" }
+                ZText { d: apps.d; text: preferences.row?.name || ""; strong: true; px: 16; Layout.fillWidth: true }
+                ZButton { d: apps.d; glyph: "close"; hint: d.t("关闭","關閉","Close"); quiet: true; onClicked: preferences.close() }
+            }
+            RowLayout {
+                visible: !!preferences.row?.open
+                ZButton { d: apps.d; text: d.t("适合屏幕","符合螢幕","Fit"); small: true; onClicked: apps.s.localAction("fit", preferences.row.id) }
+                ZButton { d: apps.d; text: d.t("原始像素","原始像素","Actual pixels"); small: true; onClicked: apps.s.localAction("pixel", preferences.row.id) }
+                ZButton { d: apps.d; text: d.t("重置放大","重設縮放","Reset zoom"); small: true; onClicked: apps.s.localAction("reset", preferences.row.id) }
+            }
+            ZToggle { d: apps.d; Layout.fillWidth: true; text: d.t("优先按原始像素显示","優先依原始像素顯示","Prefer actual pixels"); on: preferences.values.scaleMode === "pixel"; onUpdateValue: v => preferences.update("scaleMode", v ? "pixel" : "auto") }
+            ZToggle { d: apps.d; Layout.fillWidth: true; text: d.t("原样发送按键","原樣傳送按鍵","Raw keys"); on: !!preferences.values.rawKeys; onUpdateValue: v => preferences.update("rawKeys", v) }
+            ZToggle { d: apps.d; Layout.fillWidth: true; text: d.t("显示 Dock 角标","顯示 Dock 角標","Dock badge"); on: !!preferences.values.badge; onUpdateValue: v => preferences.update("badge", v) }
+            ZButton {
+                d: apps.d; small: true; text: d.t("恢复应用默认值","還原應用程式預設值","Use global defaults")
+                onClicked: { for (let key of ["scaleMode","rawKeys","badge","zoom","momentum","invertWheel","smooth","badgeStyle"]) preferences.update(key, null) }
+            }
+            PanelTitle { d: apps.d; visible: !!preferences.row?.open; text: d.t("高清融合","高畫質融合","HD Fusion"); glyph: "pc" }
+            ZText {
+                d: apps.d; visible: !!preferences.row?.open; wrap: true; muted: true; px: 12; Layout.fillWidth: true
+                text: !d.allowed(65536) ? d.t("Windows 需要明确允许调整布局。","Windows 需明確允許調整佈局。","Windows must grant permission to change the layout.")
+                    : preferences.row?.owner ? d.t("请从主窗口移动，关联的对话框会跟随。","請從主視窗移動，關聯對話框會跟隨。","Move the parent window. Its dialogs follow it.")
+                    : !apps.hd.length ? d.t("未找到可用的虚拟屏。","找不到可用的虛擬螢幕。","No suitable virtual display found.")
+                    : d.t("窗口会离开物理屏。Windows 主屏会显示已移动的应用，可随时还原。","視窗將離開實體螢幕。Windows 主螢幕會顯示移動清單，可隨時還原。","This moves the window off the physical display. Windows shows a list on the main screen. You can restore it at any time.")
+            }
+            Repeater {
+                model: apps.hd
+                ZButton {
+                    required property var modelData
+                    d: apps.d; glyph: "expand"; primary: true
+                    visible: d.allowed(65536) && !!preferences.row?.open && !preferences.row?.owner && !preferences.row?.migrated
+                    enabled: !apps.s.paused
+                    text: d.t("移到虚拟屏  ","移至虛擬螢幕  ","Move to virtual display  ") + modelData.width + " × " + modelData.height
+                    onClicked: apps.parkOrMove(preferences.row, modelData.display)
+                }
+            }
+            ZButton { d: apps.d; visible: !!preferences.row?.migrated; glyph: "back"; text: d.t("还原到原显示器","還原至原顯示器","Restore original display"); onClicked: apps.parkOrMove(preferences.row, "") }
+        }
+    }
+}

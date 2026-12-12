@@ -32,6 +32,16 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
   CGColorSpaceRelease(space);
   return img;
 }
+static NSString *word(NSDictionary *preferences, NSString *zh, NSString *tw,
+                      NSString *en) {
+  NSString *language = preferences[@"language"];
+  return [language isEqual:@"en"]        ? en
+         : [language isEqual:@"zh-Hant"] ? tw
+                                         : zh;
+}
+static void workspace(NSInteger section) {
+  emitJSON(@{@"type" : @"workspace", @"section" : @(section)});
+}
 @interface RemoteWindow : NSWindow
 @end
 @implementation RemoteWindow
@@ -65,6 +75,12 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
 @property(nonatomic) CFTimeInterval lastHover;
 @property(nonatomic, strong) NSPopUpButton *screenChoice;
 @property(nonatomic, strong) NSTextField *controlState;
+@property(nonatomic, strong) NSTitlebarAccessoryViewController *tools;
+@property(nonatomic, strong) NSButton *fusionButton, *fitButton, *moreButton;
+@property(nonatomic, strong) NSStackView *buttons;
+@property(nonatomic, strong) NSVisualEffectView *floating;
+@property(nonatomic, strong) NSTimer *dismiss;
+@property(nonatomic) BOOL pinned, bottom, changingSpace;
 @property(nonatomic, strong) NSTrackingArea *tracking;
 @property(nonatomic) NSSize desired, issued;
 @property(nonatomic) NSUInteger edges;
@@ -80,6 +96,8 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
 - (void)resetZoom:(id)sender;
 - (void)requestSize;
 - (void)recoverSize;
+- (void)placeTools;
+- (void)showTools;
 @end
 @implementation Surface
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -295,17 +313,7 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
   self.pixels.frame =
       NSMakeRect(visible.x, visible.y, visible.width, visible.height);
   self.layer.masksToBounds = YES;
-  if (![self isDesktop]) {
-    self.layer.cornerCurve = kCACornerCurveContinuous;
-    CGFloat radius = 11.;
-    if (@available(macOS 26.0, *))
-      radius = 16.;
-    self.layer.cornerRadius =
-        (self.window.styleMask & NSWindowStyleMaskFullScreen)
-            ? 0.
-            : MIN(radius,
-                  MIN(NSWidth(self.bounds), NSHeight(self.bounds)) / 5.);
-  }
+  [self placeTools];
   [CATransaction commit];
   [self.waiting sizeToFit];
   [self.waiting setFrameOrigin:NSMakePoint(12, 12)];
@@ -358,17 +366,39 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
       ![self.config[@"axInput"] isEqual:options[@"axInput"]])
     [self discardNodes];
   self.config = options;
+  auto tr = [&](NSString *zh, NSString *tw, NSString *en) {
+    return word(options, zh, tw, en);
+  };
+  self.waiting.stringValue =
+      !self.meta || [self.meta[@"track"] longLongValue]
+          ? tr(@"等待远端画面", @"等待遠端畫面", @"Waiting for video")
+          : tr(@"采集暂停", @"擷取暫停", @"Capture paused");
   self.controlState.stringValue =
       [options[@"paused"] boolValue]
-          ? @"本机优先"
-          : ([options[@"canControl"] boolValue] ? @"可操作" : @"仅查看");
+          ? tr(@"本机优先", @"本機優先", @"Local control")
+          : ([options[@"canControl"] boolValue]
+                 ? tr(@"可操作", @"可操作", @"Control")
+                 : tr(@"仅查看", @"僅檢視", @"View only"));
+  self.fitButton.title = tr(@"适配", @"符合視窗", @"Fit");
+  self.fusionButton.title = [options[@"preview"] boolValue]
+                                ? tr(@"收起", @"收起", @"Hide")
+                                : tr(@"融合", @"融合", @"Fusion");
+  self.fusionButton.enabled = [options[@"canFusion"] boolValue];
+  self.moreButton.toolTip = tr(@"会话操作", @"連線操作", @"Session actions");
+  self.tools.hidden = self.floating || ![options[@"toolbar"] boolValue];
+  if (![options[@"toolbar"] boolValue])
+    self.floating.hidden = YES;
   [self.screenChoice removeAllItems];
   NSArray *screens = options[@"screens"];
   for (NSUInteger i = 0; i < screens.count; i++)
     [self.screenChoice
-        addItemWithTitle:[NSString stringWithFormat:@"显示器 %lu", i + 1]];
+        addItemWithTitle:[NSString stringWithFormat:@"%@ %lu",
+                                                    tr(@"显示器", @"顯示器",
+                                                       @"Display"),
+                                                    i + 1]];
   if (screens.count > 1)
-    [self.screenChoice addItemWithTitle:@"全部分屏"];
+    [self.screenChoice
+        addItemWithTitle:tr(@"全部分屏", @"所有螢幕", @"All displays")];
   NSUInteger idx = [options[@"allScreens"] boolValue] && screens.count > 1
                        ? screens.count
                        : [screens indexOfObject:options[@"display"] ?: @""];
@@ -462,7 +492,10 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
   self.pixels.contents = nil;
   self.waiting.hidden = NO;
   self.waiting.stringValue =
-      [row[@"track"] longLongValue] ? @"等待远端画面" : @"采集暂停";
+      [row[@"track"] longLongValue]
+          ? word(self.config, @"等待远端画面", @"等待遠端畫面",
+                 @"Waiting for video")
+          : word(self.config, @"采集暂停", @"擷取暫停", @"Capture paused");
   if (!self.inLiveResize && !self.edges && self.desired.width == 0) {
     if (resizing) {
       double w = [row[@"width"] doubleValue], h = [row[@"height"] doubleValue];
@@ -538,8 +571,8 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
   }
 }
 - (void)windowDidResize:(NSNotification *)n {
-  if (self.applying || !self.meta || [self isDesktop] || self.edges ||
-      (self.window.styleMask & NSWindowStyleMaskFullScreen))
+  if (self.applying || self.changingSpace || !self.meta || [self isDesktop] ||
+      self.edges || (self.window.styleMask & NSWindowStyleMaskFullScreen))
     return;
   self.desired = self.bounds.size;
   [self.resizeTimer invalidate];
@@ -551,7 +584,8 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
                                                        }];
 }
 - (void)windowDidEndLiveResize:(NSNotification *)n {
-  if ([self isDesktop])
+  if ([self isDesktop] || self.changingSpace ||
+      self.window.styleMask & NSWindowStyleMaskFullScreen)
     return;
   self.desired = self.bounds.size;
   [self requestSize];
@@ -627,6 +661,14 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
         }];
 }
 - (void)mouseMoved:(NSEvent *)e {
+  if (self.floating && [self.config[@"toolbar"] boolValue]) {
+    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    if (self.bottom ? p.y < 48 : p.y > NSHeight(self.bounds) - 60) {
+      [self showTools];
+      if (NSPointInRect(p, self.floating.frame))
+        return;
+    }
+  }
   if (CACurrentMediaTime() - self.lastHover < .016 || self.pointerHeld ||
       self.localDrag)
     return;
@@ -686,7 +728,10 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
   }
   if ((e.modifierFlags & NSEventModifierFlagOption) &&
       !(e.modifierFlags & NSEventModifierFlagControl)) {
-    [self.window performWindowDragWithEvent:e];
+    if ([self isDesktop])
+      [self.window performWindowDragWithEvent:e];
+    else
+      self.localDrag = YES;
     return;
   }
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
@@ -1044,31 +1089,167 @@ static int virtualKey(NSEvent *e) {
 - (void)toggleFusion:(id)sender {
   emitJSON(@{@"type" : @"view", @"kind" : @"fusion"});
 }
+- (void)toolsAction:(NSMenuItem *)sender {
+  switch (sender.tag) {
+  case 20:
+    self.bottom = !self.bottom;
+    [self placeTools];
+    [self showTools];
+    break;
+  case 21:
+    self.pinned = !self.pinned;
+    [self showTools];
+    break;
+  case 22:
+    [self.window toggleFullScreen:nil];
+    break;
+  case 23:
+    [self windowShouldClose:self.window];
+    break;
+  default:
+    workspace(sender.tag);
+    break;
+  }
+}
+- (void)openTools:(id)sender {
+  NSMenu *menu = [NSMenu new];
+  auto item = [&](NSInteger tag, NSString *zh, NSString *tw, NSString *en) {
+    auto option = [menu addItemWithTitle:word(self.config, zh, tw, en)
+                                  action:@selector(toolsAction:)
+                           keyEquivalent:@""];
+    option.tag = tag;
+    option.target = self;
+    option.state = (tag == 21 && self.pinned) || (tag == 20 && self.bottom)
+                       ? NSControlStateValueOn
+                       : NSControlStateValueOff;
+  };
+  item(0, @"网络与会话…", @"網路與連線…", @"Network & session…");
+  item(3, @"显示与输入…", @"顯示與輸入…", @"Display & input…");
+  item(2, @"Agent 中心…", @"Agent 中心…", @"Agent center…");
+  [menu addItem:NSMenuItem.separatorItem];
+  if (self.floating) {
+    item(20, @"浮栏放到底部", @"浮動列置於底部", @"Show toolbar at bottom");
+    item(21, @"固定浮栏", @"固定浮動列", @"Pin toolbar");
+    item(22, @"退出全屏", @"離開全螢幕", @"Exit full screen");
+  } else
+    item(22, @"进入全屏", @"進入全螢幕", @"Enter full screen");
+  if ([self.config[@"preview"] boolValue])
+    item(23, @"收起临时桌面", @"收起臨時桌面", @"Hide preview");
+  else
+    item(23, @"断开连接", @"中斷連線", @"Disconnect");
+  [menu
+      popUpMenuPositioningItem:nil
+                    atLocation:NSMakePoint(0, NSHeight(self.moreButton.bounds))
+                        inView:self.moreButton];
+}
+- (void)placeTools {
+  if (!self.floating)
+    return;
+  auto width = MIN(442., NSWidth(self.bounds) - 24.);
+  self.floating.frame =
+      NSMakeRect(round((NSWidth(self.bounds) - width) / 2.),
+                 self.bottom ? 12 : NSHeight(self.bounds) - 54., width, 42);
+  self.buttons.frame = NSInsetRect(self.floating.bounds, 7., 4.);
+}
+- (void)showTools {
+  if (!self.floating || ![self.config[@"toolbar"] boolValue])
+    return;
+  self.floating.hidden = NO;
+  [self.dismiss invalidate];
+  if (self.pinned)
+    return;
+  __weak Surface *weak = self;
+  self.dismiss = [NSTimer
+      scheduledTimerWithTimeInterval:2.5
+                             repeats:NO
+                               block:^(NSTimer *t) {
+                                 Surface *s = weak;
+                                 if (!s || !s.floating || s.pinned)
+                                   return;
+                                 NSPoint p = [s
+                                     convertPoint:
+                                         s.window
+                                             .mouseLocationOutsideOfEventStream
+                                         fromView:nil];
+                                 if (NSPointInRect(p, s.floating.frame))
+                                   [s showTools];
+                                 else
+                                   s.floating.hidden = YES;
+                               }];
+}
+- (void)windowWillEnterFullScreen:(NSNotification *)n {
+  self.changingSpace = YES;
+  [self.resizeTimer invalidate];
+}
+- (void)windowDidEnterFullScreen:(NSNotification *)n {
+  self.changingSpace = NO;
+  if (!self.tools)
+    return;
+  self.tools.hidden = YES;
+  self.floating = [[NSVisualEffectView alloc] initWithFrame:NSZeroRect];
+  self.floating.material = NSVisualEffectMaterialHUDWindow;
+  self.floating.state = NSVisualEffectStateActive;
+  self.floating.wantsLayer = YES;
+  self.floating.layer.cornerRadius = 12;
+  self.floating.layer.masksToBounds = YES;
+  self.floating.hidden = YES;
+  [self addSubview:self.floating];
+  [self.buttons removeFromSuperview];
+  [self.floating addSubview:self.buttons];
+  [self placeTools];
+  [self showTools];
+}
+- (void)windowWillExitFullScreen:(NSNotification *)n {
+  self.changingSpace = YES;
+  [self.resizeTimer invalidate];
+}
+- (void)windowDidExitFullScreen:(NSNotification *)n {
+  [self.dismiss invalidate];
+  if (self.tools && self.floating) {
+    [self.buttons removeFromSuperview];
+    [self.floating removeFromSuperview];
+    self.floating = nil;
+    [self.tools.view addSubview:self.buttons];
+    self.buttons.frame = self.tools.view.bounds;
+    self.tools.hidden = ![self.config[@"toolbar"] boolValue];
+  }
+  self.changingSpace = NO;
+}
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)window {
+  self.changingSpace = NO;
+}
+- (void)windowDidFailToExitFullScreen:(NSWindow *)window {
+  self.changingSpace = NO;
+}
 - (void)installDesktopToolbar {
-  NSTitlebarAccessoryViewController *accessory =
-      [NSTitlebarAccessoryViewController new];
-  accessory.layoutAttribute = NSLayoutAttributeRight;
+  self.tools = [NSTitlebarAccessoryViewController new];
+  self.tools.layoutAttribute = NSLayoutAttributeRight;
   self.screenChoice =
-      [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 100, 25)
+      [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 104, 25)
                                  pullsDown:NO];
   self.screenChoice.target = self;
   self.screenChoice.action = @selector(screenSelected:);
-  self.controlState = [NSTextField labelWithString:@"可操作"];
-  NSButton *back = [NSButton buttonWithTitle:@"融合"
+  self.controlState = [NSTextField labelWithString:@""];
+  self.fusionButton = [NSButton buttonWithTitle:@"Fusion"
+                                         target:self
+                                         action:@selector(toggleFusion:)];
+  self.fitButton = [NSButton buttonWithTitle:@"Fit"
                                       target:self
-                                      action:@selector(toggleFusion:)];
-  back.enabled = [self.config[@"canFusion"] boolValue];
-  NSButton *fit = [NSButton buttonWithTitle:@"适配"
-                                     target:self
-                                     action:@selector(resetZoom:)];
-  NSStackView *row = [NSStackView
-      stackViewWithViews:@[ self.controlState, self.screenChoice, fit, back ]];
-  row.spacing = 6;
-  row.edgeInsets = NSEdgeInsetsMake(2, 0, 2, 12);
-  row.frame = NSMakeRect(0, 0, 340, 30);
-  row.autoresizingMask = NSViewWidthSizable;
-  accessory.view = row;
-  [self.window addTitlebarAccessoryViewController:accessory];
+                                      action:@selector(resetZoom:)];
+  self.moreButton = [NSButton buttonWithTitle:@"•••"
+                                       target:self
+                                       action:@selector(openTools:)];
+  self.buttons = [NSStackView stackViewWithViews:@[
+    self.controlState, self.screenChoice, self.fitButton, self.fusionButton,
+    self.moreButton
+  ]];
+  self.buttons.spacing = 6;
+  self.buttons.edgeInsets = NSEdgeInsetsMake(2, 4, 2, 9);
+  self.tools.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 419, 30)];
+  self.buttons.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  self.buttons.frame = self.tools.view.bounds;
+  [self.tools.view addSubview:self.buttons];
+  [self.window addTitlebarAccessoryViewController:self.tools];
   [self configure:self.config];
 }
 @end
@@ -1078,6 +1259,9 @@ static int virtualKey(NSEvent *e) {
 @property(nonatomic, copy) NSDictionary *options;
 @property(nonatomic, strong) NSImage *remoteIcon;
 @property(nonatomic, weak) RemoteWindow *recent;
+@property(nonatomic, strong) NSMutableArray<RemoteWindow *> *closing;
+@property(nonatomic) CFTimeInterval closeUntil;
+- (void)installMenu;
 @property(nonatomic, strong)
     NSMutableDictionary<NSNumber *, RemoteWindow *> *windows;
 @end
@@ -1106,12 +1290,51 @@ static int virtualKey(NSEvent *e) {
 - (void)closeRemote:(id)sender {
   [(Surface *)NSApp.keyWindow.contentView windowShouldClose:NSApp.keyWindow];
 }
+- (RemoteWindow *)modalFor:(RemoteWindow *)w {
+  for (NSUInteger depth = 0; depth < self.windows.count; ++depth) {
+    RemoteWindow *child = (RemoteWindow *)w.childWindows.lastObject;
+    if (!child || ![child isKindOfClass:RemoteWindow.class])
+      break;
+    w = child;
+  }
+  return w;
+}
+- (void)closeNext {
+  RemoteWindow *w = self.closing.firstObject;
+  Surface *s = (Surface *)w.contentView;
+  if (!w || self.windows[s.meta[@"id"]] != w || w.childWindows.count ||
+      !s.ready || [s isDesktop] || [self.options[@"paused"] boolValue] ||
+      ![self.options[@"canControl"] boolValue]) {
+    self.closing = nil;
+    return;
+  }
+  self.closeUntil = CACurrentMediaTime() + 3.;
+  [s action:@"close" extras:@{}];
+}
+- (void)quitWindows:(id)sender {
+  if (self.closing.count && self.closeUntil >= CACurrentMediaTime())
+    return;
+  NSMutableArray *targets = [NSMutableArray array];
+  for (RemoteWindow *w in self.windows.allValues) {
+    if (w.parentWindow) {
+      [w makeKeyAndOrderFront:nil];
+      emitJSON(@{@"type" : @"modalNotice"});
+      return;
+    }
+    if (w == NSApp.keyWindow)
+      [targets insertObject:w atIndex:0];
+    else
+      [targets addObject:w];
+  }
+  self.closing = targets;
+  [self closeNext];
+}
 - (void)minimizeRemote:(id)sender {
   [NSApp.keyWindow miniaturize:nil];
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)a
                     hasVisibleWindows:(BOOL)b {
-  NSWindow *w = NSApp.keyWindow ?: self.recent ?: self.windows.allValues.firstObject;
+  NSWindow *w = [self modalFor:(RemoteWindow *)NSApp.keyWindow ?: self.recent ?: self.windows.allValues.firstObject];
   [w deminiaturize:nil];
   [w makeKeyAndOrderFront:nil];
   [self focus:(RemoteWindow *)w];
@@ -1134,7 +1357,7 @@ static int virtualKey(NSEvent *e) {
   [NSApp terminate:nil];
 }
 - (void)pickWindow:(NSMenuItem *)item {
-  RemoteWindow *window = self.windows[item.representedObject];
+  RemoteWindow *window = [self modalFor:self.windows[item.representedObject]];
   if (window) {
     [window deminiaturize:nil];
     [window makeKeyAndOrderFront:nil];
@@ -1143,6 +1366,12 @@ static int virtualKey(NSEvent *e) {
 }
 - (NSMenu *)applicationDockMenu:(NSApplication *)sender {
   NSMenu *menu = [NSMenu new];
+  NSMenuItem *caption =
+      [menu addItemWithTitle:self.options[@"label"] ?: @"Windows"
+                      action:NULL
+               keyEquivalent:@""];
+  caption.enabled = NO;
+  [menu addItem:NSMenuItem.separatorItem];
   for (NSNumber *k in
        [self.windows.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
     auto w = self.windows[k];
@@ -1155,7 +1384,34 @@ static int virtualKey(NSEvent *e) {
     if (w == NSApp.keyWindow)
       item.state = NSControlStateValueOn;
   }
+  if (![self.options[@"isDesktop"] boolValue] &&
+      [self.options[@"canControl"] boolValue] &&
+      ![self.options[@"paused"] boolValue]) {
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:word(self.options, @"请求退出 Windows 应用",
+                                @"要求結束 Windows 應用程式",
+                                @"Request quit on Windows")
+                    action:@selector(quitWindows:)
+             keyEquivalent:@""]
+        .target = self;
+  }
   return menu;
+}
+- (void)cycle:(id)sender {
+  auto keys =
+      [self.windows.allKeys sortedArrayUsingSelector:@selector(compare:)];
+  if (!keys.count)
+    return;
+  NSNumber *key = ((Surface *)NSApp.keyWindow.contentView).meta[@"id"];
+  auto index = key ? [keys indexOfObject:key] : NSNotFound;
+  auto next = index == NSNotFound ? 0 : (index + 1) % keys.count;
+  auto target = [self modalFor:self.windows[keys[next]]];
+  [target deminiaturize:nil];
+  [target makeKeyAndOrderFront:nil];
+  [self focus:target];
+}
+- (void)showCommands:(id)sender {
+  workspace(10);
 }
 - (void)maximizeRemote:(id)sender {
   [(Surface *)NSApp.keyWindow.contentView action:@"maximize" extras:@{}];
@@ -1234,8 +1490,19 @@ static int virtualKey(NSEvent *e) {
     return;
   }
   if ([t isEqual:@"config"]) {
+    BOOL updateMenu = ![self.options[@"language"] isEqual:j[@"language"]] ||
+                      ![self.options[@"quitRemote"] isEqual:j[@"quitRemote"]] ||
+                      ![self.options[@"isDesktop"] isEqual:j[@"isDesktop"]];
+    if (![self.options[@"inputVersion"] isEqual:j[@"inputVersion"]] ||
+        [j[@"paused"] boolValue])
+      self.closing = nil;
     self.options = j;
-    NSApp.dockTile.badgeLabel = [j[@"badge"] boolValue] ? @"↗" : nil;
+    if (updateMenu)
+      [self installMenu];
+    NSString *badge = [j[@"badgeStyle"] isEqual:@"platform"]   ? @"Win"
+                      : [j[@"badgeStyle"] isEqual:@"zephpane"] ? @"Z"
+                                                               : @"↗";
+    NSApp.dockTile.badgeLabel = [j[@"badge"] boolValue] ? badge : nil;
     for (RemoteWindow *current in self.windows.allValues)
       [(Surface *)current.contentView configure:j];
     return;
@@ -1260,10 +1527,17 @@ static int virtualKey(NSEvent *e) {
     return;
   }
   if ([t isEqual:@"remove"]) {
+    const BOOL next = w && w == self.closing.firstObject &&
+                      self.closeUntil >= CACurrentMediaTime();
     [w orderOut:nil];
     w.delegate = nil;
     [w close];
     [self.windows removeObjectForKey:key];
+    if (next) {
+      [self.closing removeObjectAtIndex:0];
+      [self closeNext];
+    } else
+      self.closing = nil;
     return;
   }
   if ([t isEqual:@"activate"] && w) {
@@ -1306,11 +1580,13 @@ static int virtualKey(NSEvent *e) {
     return;
   BOOL fresh = !w;
   if (fresh) {
+    self.closing = nil;
     BOOL desktop = [j[@"app"] length] == 0;
     NSWindowStyleMask mask =
         NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable;
-    if (desktop)
-      mask |= NSWindowStyleMaskTitled | NSWindowStyleMaskClosable;
+    mask |= NSWindowStyleMaskTitled;
+    mask |= desktop ? NSWindowStyleMaskClosable
+                    : NSWindowStyleMaskFullSizeContentView;
     w = [[RemoteWindow alloc] initWithContentRect:NSMakeRect(80, 80, 450, 280)
                                         styleMask:mask
                                           backing:NSBackingStoreBuffered
@@ -1322,8 +1598,16 @@ static int virtualKey(NSEvent *e) {
     w.hasShadow = YES;
     w.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
     if (!desktop) {
-      w.opaque = NO;
-      w.backgroundColor = NSColor.clearColor;
+      // AppKit clips and shadows the actual window, including in full screen.
+      // The native title area stays transparent so the Windows chrome is live.
+      w.titlebarAppearsTransparent = YES;
+      w.titleVisibility = NSWindowTitleHidden;
+      w.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+      w.movable = NO;
+      w.movableByWindowBackground = NO;
+      for (auto button :
+           {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton})
+        [w standardWindowButton:button].hidden = YES;
     }
     [s configure:self.options ?: @{}];
     if (desktop)
@@ -1364,46 +1648,79 @@ static int virtualKey(NSEvent *e) {
     [child setFrameTopLeftPoint:top];
   }
 }
-- (void)applicationDidFinishLaunching:(NSNotification *)n {
-  self.windows = [NSMutableDictionary dictionary];
+- (void)installMenu {
   NSMenu *bar = [NSMenu new];
   NSMenuItem *item = [NSMenuItem new];
   [bar addItem:item];
   NSMenu *menu = [NSMenu new];
   item.submenu = menu;
-  [menu addItemWithTitle:@"最小化"
+  auto tr = [&](NSString *zh, NSString *tw, NSString *en) {
+    return word(self.options, zh, tw, en);
+  };
+  [menu addItemWithTitle:tr(@"命令面板", @"命令面板", @"Command Palette")
+                  action:@selector(showCommands:)
+           keyEquivalent:@"k"];
+  [menu addItemWithTitle:tr(@"最小化", @"最小化", @"Minimize")
                   action:@selector(minimizeRemote:)
            keyEquivalent:@"m"];
-  [menu addItemWithTitle:@"关闭远端窗口"
-                  action:@selector(closeRemote:)
-           keyEquivalent:@"w"];
-  [menu addItemWithTitle:@"隐藏本地应用"
+  const bool desktop = [self.options[@"isDesktop"] boolValue];
+  [menu
+      addItemWithTitle:desktop ? tr(@"关闭桌面", @"關閉桌面", @"Close Desktop")
+                               : tr(@"关闭远端窗口", @"關閉遠端視窗",
+                                    @"Close Remote Window")
+                action:@selector(closeRemote:)
+         keyEquivalent:@"w"];
+  [menu addItemWithTitle:tr(@"隐藏本地应用", @"隱藏本機應用程式",
+                            @"Hide Local App")
                   action:@selector(hide:)
            keyEquivalent:@"h"];
-  [menu addItemWithTitle:@"退出本地代理"
+  [menu addItem:NSMenuItem.separatorItem];
+  const bool quits = [self.options[@"quitRemote"] boolValue] && !desktop;
+  if (!desktop)
+    [menu addItemWithTitle:tr(@"请求退出 Windows 应用",
+                              @"要求結束 Windows 應用程式",
+                              @"Request Quit on Windows")
+                    action:@selector(quitWindows:)
+             keyEquivalent:quits ? @"q" : @""];
+  [menu addItemWithTitle:desktop ? tr(@"结束桌面查看", @"結束桌面檢視",
+                                      @"End Desktop View")
+                                 : tr(@"退出本地代理", @"結束本機代理",
+                                      @"Quit Local Proxy")
                   action:@selector(quitLocal:)
-           keyEquivalent:@"q"];
+           keyEquivalent:quits ? @"" : @"q"];
   NSMenuItem *viewItem = [NSMenuItem new];
   [bar addItem:viewItem];
-  NSMenu *view = [[NSMenu alloc] initWithTitle:@"窗口"];
+  NSMenu *view = [[NSMenu alloc] initWithTitle:tr(@"窗口", @"視窗", @"Window")];
   viewItem.submenu = view;
-  [view addItemWithTitle:@"适应当前屏幕"
+  [view addItemWithTitle:tr(@"下一个窗口", @"下一個視窗", @"Next Window")
+                  action:@selector(cycle:)
+           keyEquivalent:@"`"];
+  [view addItemWithTitle:tr(@"适应当前屏幕", @"符合目前螢幕", @"Fit to Screen")
                   action:@selector(fitWindow:)
            keyEquivalent:@""];
-  [view addItemWithTitle:@"原始像素"
+  [view addItemWithTitle:tr(@"原始像素", @"原始像素", @"Actual Pixels")
                   action:@selector(actualPixels:)
            keyEquivalent:@""];
-  [view addItemWithTitle:@"重置缩放"
+  [view addItemWithTitle:tr(@"重置缩放", @"重設縮放", @"Reset Zoom")
                   action:@selector(resetZoom:)
            keyEquivalent:@""];
-  [view addItemWithTitle:@"在远端最大化或还原"
-                  action:@selector(maximizeRemote:)
-           keyEquivalent:@""];
-  [view addItemWithTitle:@"进入或退出全屏"
-                  action:@selector(toggleFullScreen:)
-           keyEquivalent:@""];
-  NSApp.windowsMenu = view;
+  if (!desktop)
+    [view addItemWithTitle:tr(@"在远端最大化或还原", @"在遠端最大化或還原",
+                              @"Maximize or Restore on Windows")
+                    action:@selector(maximizeRemote:)
+             keyEquivalent:@""];
+  auto full = [view addItemWithTitle:tr(@"进入或退出全屏", @"進入或離開全螢幕",
+                                        @"Toggle Full Screen")
+                              action:@selector(toggleFullScreen:)
+                       keyEquivalent:@"f"];
+  full.keyEquivalentModifierMask =
+      NSEventModifierFlagCommand | NSEventModifierFlagControl;
   NSApp.mainMenu = bar;
+  NSApp.windowsMenu = view;
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
+  self.windows = [NSMutableDictionary dictionary];
+  [self installMenu];
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     for (;;) {
       @autoreleasepool {

@@ -21,7 +21,10 @@ bool writes(QString action) {
 }
 } // namespace
 void Viewer::setupAutomation() {
-  broker.changed = [this] { emit changed(); };
+  broker.changed = [this] {
+    emit clientsChanged();
+    emit changed();
+  };
   broker.request = [this](QString key, J args, AgentBridge::Done cb) {
     automationCall(key, std::move(args), std::move(cb));
   };
@@ -121,6 +124,7 @@ void Viewer::automationCall(QString client, J args, AgentBridge::Done done) {
              op,     std::move(done),
              {},     QDeadlineTimer(action == "screenshot" ? 20000 : 7500),
              change};
+  emit changed();
 }
 void Viewer::automationReply(const J &j) {
   if (!pending.op || j["op"].toInteger() != qint64(pending.op))

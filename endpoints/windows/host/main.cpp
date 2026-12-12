@@ -111,7 +111,7 @@ class Host {
   SharingPanel panel{gate};
   WindowLayout layout;
   unsigned restoreDelay = 30;
-  bool closing = false;
+  bool closing = false, background = false;
   uint32_t rights{}, lastVersion{};
   uint64_t inputSource{};
   HWND focus{};
@@ -191,6 +191,7 @@ class Host {
     j.Insert(L"paused", JsonValue::CreateBooleanValue(gate.paused()));
     j.Insert(L"manual", JsonValue::CreateBooleanValue(gate.explicitPause()));
     j.Insert(L"preview", JsonValue::CreateBooleanValue(preview));
+    j.Insert(L"background", JsonValue::CreateBooleanValue(background));
     j.Insert(L"allScreens", JsonValue::CreateBooleanValue(allScreens));
     j.Insert(L"layout", JsonValue::CreateBooleanValue(layout.active()));
     j.Insert(L"panelExcluded", JsonValue::CreateBooleanValue(panel.excluded()));
@@ -266,6 +267,9 @@ class Host {
                             keys.empty())) {
         release("layout-change");
         automation.cancel();
+        panel.status(layout.summary());
+        gate.invalidate();
+        updateAccess();
         rows = windows(apps, rules);
       }
     }
@@ -324,7 +328,7 @@ class Host {
       }
     };
     for (auto &[id, a] : apps) {
-      if (!fusion || blocked(a, rules))
+      if (!fusion || background || blocked(a, rules))
         continue;
       auto j = message(L"app");
       str(j, L"app", id);
@@ -362,7 +366,7 @@ class Host {
                    JsonValue::CreateBooleanValue(WindowLayout::eligible(s)));
         delta(L"d" + s.display, j, seen);
       }
-      if (!visible) {
+      if (!visible || background) {
         stopTrack(l);
         continue;
       }
@@ -949,13 +953,21 @@ class Host {
           gate.accepts(number(j, L"inputVersion")) && (rights & zeph::Input);
       if (mayControl && action != L"blur" && automation.writing())
         automation.cancel();
-      if (action == L"restoreAll" && (rights & zeph::Layout)) {
+      if (action == L"background" && zeph::granted(rights, zeph::Background)) {
+        background = j.GetNamedBoolean(L"hide", false);
+        gate.invalidate();
+        reset();
+        refresh();
+        ok = true;
+      } else if (action == L"restoreAll" && (rights & zeph::Layout)) {
         release("restore-all");
         automation.cancel();
         ok = layout.restore();
         panel.status(layout.summary());
         gate.invalidate();
         scan = {};
+      } else if (background) {
+        ok = false;
       } else if (action == L"mode" || action == L"display" ||
                  action == L"preview") {
         bool nextFusion = fusion, nextPreview = preview;

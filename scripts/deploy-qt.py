@@ -29,7 +29,8 @@ for module in json.loads(scan):
             shutil.copy2(directory/file, target/file)
             if file.endswith(".dylib"):
                 plugins.add(target/file)
-for name in ["platforms/libqcocoa.dylib", "styles/libqmacstyle.dylib"]:
+for name in ["platforms/libqcocoa.dylib", "styles/libqmacstyle.dylib",
+             "imageformats/libqsvg.dylib"]:
     source = kit/"plugins"/name
     if source.exists():
         target = contents/"PlugIns"/name

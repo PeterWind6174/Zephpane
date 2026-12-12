@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="base" x1="0" y1="0" x2=".75" y2="1">
+      <stop stop-color="#2088FF"/><stop offset=".62" stop-color="#0751DC"/><stop offset="1" stop-color="#09268F"/>
+    </linearGradient>
+    <linearGradient id="ice" x1=".12" y1="0" x2="1" y2=".62">
+      <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#A1F8FF"/>
+    </linearGradient>
+    <linearGradient id="aqua" x1=".25" y1="1" x2="1" y2=".1">
+      <stop stop-color="#00ABF6"/><stop offset="1" stop-color="#40FFDE"/>
+    </linearGradient>
+  </defs>
+  <rect x="80" y="80" width="864" height="864" rx="196" fill="url(#base)"/>
+  <rect x="84" y="84" width="856" height="856" rx="192" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-opacity=".22"/>
+  <rect x="196" y="223" width="505" height="444" rx="69" fill="url(#ice)"/>
+  <path d="M279 318 H601" fill="none" stroke="#176DEB" stroke-width="30" stroke-linecap="round"/>
+  <rect x="324" y="370" width="505" height="431" rx="70" fill="url(#aqua)" stroke="#124FD8" stroke-width="28"/>
+  <path d="M422 475 H730 L421 700 H730" stroke="#F3FFFF" stroke-width="54" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+</svg>

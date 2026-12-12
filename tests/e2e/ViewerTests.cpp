@@ -1,15 +1,21 @@
+#include "../../endpoints/macos/viewer/DesktopShell.h"
 #include "../../endpoints/macos/viewer/Viewer.h"
 #include "McpTestClient.h"
+#include "policy.h"
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonDocument>
+#include <QQmlApplicationEngine>
+#include <QQuickItem>
+#include <QQuickWindow>
 #include <QTcpServer>
 #include <QtTest>
 class ViewerTests : public QObject {
   Q_OBJECT
 private slots:
   void livePreparation();
+  void workspace();
   void mcpScopeAndRevocation() {
     using J = QJsonObject;
     using A = QJsonArray;
@@ -973,5 +979,6 @@ void ViewerTests::livePreparation() {
   QVERIFY(v.agents.empty());
   QVERIFY(v.sources.isEmpty());
 }
+#include "WorkspaceTests.h"
 QTEST_MAIN(ViewerTests)
 #include "ViewerTests.moc"

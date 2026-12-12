@@ -19,6 +19,11 @@ class Viewer : public QObject {
   Q_PROPERTY(QString status READ status NOTIFY changed)
   Q_PROPERTY(QString route READ route NOTIFY changed)
   Q_PROPERTY(bool connected READ connected NOTIFY changed)
+  Q_PROPERTY(bool busy READ busy NOTIFY changed)
+  Q_PROPERTY(QString deviceName READ deviceName NOTIFY changed)
+  Q_PROPERTY(QString deviceGroup READ deviceGroup NOTIFY changed)
+  Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
+  Q_PROPERTY(bool inBackground READ inBackground NOTIFY changed)
   Q_PROPERTY(bool fusion READ fusion NOTIFY changed)
   Q_PROPERTY(bool preview READ preview NOTIFY changed)
   Q_PROPERTY(bool paused READ paused NOTIFY changed)
@@ -28,8 +33,9 @@ class Viewer : public QObject {
   Q_PROPERTY(QVariantMap preferences READ preferences NOTIFY changed)
   Q_PROPERTY(QVariantList monitors READ monitors NOTIFY changed)
   Q_PROPERTY(QVariantList screens READ screens NOTIFY changed)
-  Q_PROPERTY(QVariantList entries READ entries NOTIFY changed)
-  Q_PROPERTY(QVariantList clients READ clients NOTIFY changed)
+  Q_PROPERTY(QVariantList entries READ entries NOTIFY catalogChanged)
+  Q_PROPERTY(QVariantList clients READ clients NOTIFY clientsChanged)
+  Q_PROPERTY(QString currentAction READ currentAction NOTIFY changed)
   Q_PROPERTY(bool agentsPaused READ agentsPaused NOTIFY changed)
   Q_PROPERTY(QString layoutDisplay READ layoutDisplay NOTIFY changed)
   Q_PROPERTY(bool panelExcluded READ panelExcluded NOTIFY changed)
@@ -41,6 +47,19 @@ public:
   QString status() const { return note; }
   QString route() const { return path; }
   bool connected() const { return epoch != 0; }
+  bool busy() const { return bool(peer); }
+  bool inBackground() const { return hiddenView; }
+  QString deviceName() const;
+  QString deviceGroup() const;
+  QVariantList devices() const;
+  Q_INVOKABLE void saveDevice(QString label, QString group);
+  Q_INVOKABLE void forget(QString key);
+  Q_INVOKABLE void reconnect(QString key);
+  Q_INVOKABLE void pinDevice(QString key);
+  Q_INVOKABLE void pinApp(QString app);
+  Q_INVOKABLE void setBackground(bool enabled);
+  Q_INVOKABLE void appPreference(QString app, QString key, QVariant value);
+  Q_INVOKABLE QVariantMap appPreferences(QString app) const;
   bool fusion() const { return isFusion; }
   bool preview() const { return isPreview; }
   bool paused() const { return suspended; }
@@ -52,6 +71,7 @@ public:
   QVariantList screens() const;
   QVariantList entries() const;
   QVariantList clients() const { return broker.clients(); }
+  QString currentAction() const { return pending.action; }
   QStringList activity() const { return audit; }
   bool agentsPaused() const { return automationPaused; }
   QString layoutDisplay() const { return movedDisplay; }
@@ -73,6 +93,10 @@ public:
   Q_INVOKABLE void selectEntry(QVariantMap entry);
 signals:
   void changed();
+  void catalogChanged();
+  void devicesChanged();
+  void clientsChanged();
+  void showWorkspace(int section);
   void operationFinished(const QJsonObject &ack);
 
 private:
@@ -109,7 +133,7 @@ private:
   QTemporaryDir bundles;
   std::unique_ptr<zeph::Peer> peer;
   QString note = QStringLiteral("等待连接"), path, device, endpoint;
-  bool isFusion = false;
+  bool isFusion = false, hiddenView = false;
   bool isPreview = false, suspended = false, multi = false;
   uint32_t rights{}, inputVersion{};
   QString displayedScreen;
@@ -117,8 +141,22 @@ private:
   bool privateOverlay{};
   QMap<QString, QJsonObject> displayInfo;
   QSet<QString> parked;
+  QString solo;
+  bool filtered(const QString &app) const;
+  void focusApp(const QString &app);
   QVariantMap prefs;
+#ifdef ZP_FIXTURE_BINARY
+  QSettings settings{bundles.filePath("test.ini"), QSettings::IniFormat};
+#else
   QSettings settings{QStringLiteral("org.zephpane"), QStringLiteral("viewer")};
+#endif
+  QString deviceKey() const;
+  QString appKey(QString app) const;
+  void remember(QString app);
+  void catalogItem(QJsonObject app);
+  QMap<QString, QString> icons, keywords;
+  QMap<int, QString> windowKeywords;
+  bool catalogDirty = false;
   void applyAccess(const QJsonObject &j);
   void configure(Agent &a);
   unsigned long long epoch = 0, sequence = 0, revision = 0;

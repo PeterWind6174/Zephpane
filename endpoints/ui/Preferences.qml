@@ -1,0 +1,158 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+
+PageFlow {
+    id: prefs
+    readonly property Design ui: d
+    readonly property var values: ui.pref
+    function update(key: string, value) { ui.session.setPreference(key, value) }
+    component SwitchLine: ZToggle {
+        required property string setting
+        d: prefs.ui; Layout.fillWidth: true
+        on: !!prefs.values[setting]
+        onUpdateValue: value => prefs.update(setting, value)
+    }
+    component ChoiceLine: RowLayout {
+        id: line
+        required property string setting
+        required property string label
+        required property var items
+        Layout.fillWidth: true
+        spacing: 15
+        ZText { d: prefs.ui; text: line.label; Layout.fillWidth: true; wrap: true }
+        ZChoice {
+            d: prefs.ui; current: prefs.values[line.setting]; options: line.items
+            onPicked: value => prefs.update(line.setting, value)
+        }
+    }
+    Box {
+        d: prefs.ui
+        PanelTitle { d: prefs.ui; glyph: "prefs"; text: d.t("外观与语言","外觀與語言","Appearance & language") }
+        ChoiceLine {
+            setting: "language"; label: prefs.ui.t("语言","語言","Language")
+            items: [["zh-Hans","简体中文"],["zh-Hant","繁體中文"],["en","English"]]
+        }
+        ChoiceLine {
+            setting: "theme"; label: prefs.ui.t("主题","佈景主題","Appearance")
+            items: [["system",prefs.ui.t("跟随系统","跟隨系統","System")],["light",prefs.ui.t("浅色","淺色","Light")],["dark",prefs.ui.t("深色","深色","Dark")]]
+        }
+        RowLayout {
+            ZText { d: prefs.ui; text: d.t("强调色","強調色","Accent"); Layout.fillWidth: true }
+            ZButton {
+                d: prefs.ui; selected: prefs.values.useSystemAccent; small: true
+                text: d.t("系统","系統","System"); onClicked: prefs.update("useSystemAccent", true)
+            }
+            Repeater {
+                model: [["#1465e5",prefs.ui.t("蓝","藍","Blue")],["#007d7b",prefs.ui.t("青","青","Teal")],["#4e50ba",prefs.ui.t("靛","靛","Indigo")],["#b44532",prefs.ui.t("珊瑚","珊瑚","Coral")]]
+                ZButton {
+                    id: swatch
+                    required property var modelData
+                    d: prefs.ui; small: true; hint: modelData[1]; quiet: true
+                    selected: !prefs.values.useSystemAccent && prefs.values.accent === modelData[0]
+                    onClicked: { prefs.update("useSystemAccent", false); prefs.update("accent", modelData[0]) }
+                    contentItem: Rectangle {
+                        radius: 14; color: swatch.modelData[0]
+                        Glyph { anchors.centerIn: parent; name: swatch.selected ? "tick" : ""; ink: "white"; size: 16 }
+                    }
+                }
+            }
+        }
+        SwitchLine { setting: "contrast"; text: d.t("增强对比度","增加對比","Increase contrast") }
+        SwitchLine { setting: "reduceMotion"; text: d.t("减少动态效果","減少動態效果","Reduce motion") }
+        SwitchLine { setting: "opaque"; text: d.t("减少透明度","降低透明度","Reduce transparency") }
+    }
+    Box {
+        d: prefs.ui
+        PanelTitle { d: prefs.ui; glyph: "devices"; text: d.t("工作区","工作區","Workspace") }
+        SwitchLine {
+            setting: "keepMenu"; text: d.t("关闭主窗口后留在菜单栏","關閉主視窗後保留在選單列","Keep running in the menu bar when the window closes")
+            caption: d.t("从菜单栏退出会结束连接。","從選單列結束會中斷連線。","Quitting from the menu bar ends the session.")
+        }
+        SwitchLine {
+            setting: "rememberDevices"; text: d.t("保存最近连接的设备","儲存最近連線的裝置","Remember recent devices")
+            caption: d.t("保存名称和网络地址，不会自动批准控制请求。","儲存名稱與網路位址，不會自動批准控制要求。","Saves names and addresses. Each connection still needs approval.")
+        }
+        SwitchLine { setting: "startFusion"; text: d.t("连接后直接进入融合","連線後直接進入融合","Start in Fusion when available") }
+        SwitchLine {
+            setting: "singleApp"; text: d.t("只显示从启动器选中的应用","只顯示從啟動器選取的應用程式","Focus on one app from the launcher")
+            caption: d.t("唤回一个窗口后，收起其他应用。保留需要处理的对话框。","喚回視窗後，隱藏其他應用程式。保留待處理的對話框。","After you show a window, other apps hide unless they have a pending dialog.")
+        }
+        ChoiceLine {
+            setting: "hotkey"; label: prefs.ui.t("全局命令面板","全域命令面板","Global command palette")
+            items: [["off",prefs.ui.t("关闭","關閉","Off")],["ctrlOptSpace","⌃⌥ Space"],["ctrlOptK","⌃⌥ K"],["cmdShiftK","⇧⌘ K"]]
+        }
+        ZText {
+            d: prefs.ui; Layout.fillWidth: true; wrap: true; color: d.warning
+            visible: prefs.values.hotkey !== "off" && !prefs.ui.shell.hotkeyReady
+            text: d.t("该组合已被占用或无法注册，请更换。","此組合已被使用或無法註冊，請更換。","Shortcut unavailable. Choose another combination.")
+        }
+        SwitchLine { setting: "badge"; text: d.t("显示远程 Dock 角标","顯示遠端 Dock 角標","Show a remote badge in the Dock") }
+        ChoiceLine {
+            visible: prefs.values.badge; setting: "badgeStyle"; label: prefs.ui.t("角标","角標","Badge")
+            items: [["arrow","↗"],["platform","Win"],["zephpane","Z"]]
+        }
+        SwitchLine {
+            setting: "quitRemote"; text: d.t("⌘Q 同时请求退出 Windows 应用","⌘Q 同時要求結束 Windows 應用程式","Ask the Windows app to quit on ⌘Q")
+            caption: d.t("默认只退出本地代理。远端退出保留保存提示。","預設只結束本機代理。遠端結束時保留儲存提示。","By default only the Mac proxy quits. Windows keeps its save prompts.")
+        }
+    }
+    Box {
+        d: prefs.ui
+        PanelTitle { d: prefs.ui; glyph: "expand"; text: d.t("显示与高清融合","顯示與高畫質融合","Display & HD Fusion") }
+        ChoiceLine {
+            setting: "scaleMode"; label: prefs.ui.t("初始窗口尺寸","初始視窗尺寸","Initial window size")
+            items: [["auto",prefs.ui.t("自适应","自動調整","Auto fit")],["pixel",prefs.ui.t("原始像素","原始像素","Actual pixels")]]
+        }
+        ChoiceLine {
+            setting: "zoom"; label: prefs.ui.t("默认等比缩放","預設等比例縮放","Default scale")
+            items: [[0.75,"75%"],[1,"100%"],[1.25,"125%"],[1.5,"150%"]]
+        }
+        SwitchLine { setting: "toolbar"; text: d.t("显示传统桌面工具栏","顯示傳統桌面工具列","Show the desktop toolbar") }
+        SwitchLine {
+            setting: "keepLayout"; text: d.t("切换到整屏时保留高清布局","切換至整個桌面時保留高畫質佈局","Preserve HD layout when switching to desktop")
+            caption: d.t("正常断开时仍会还原。虚拟屏由 Windows 管理。","正常中斷時仍會還原。虛擬螢幕由 Windows 管理。","The original layout returns on disconnect. Windows manages the virtual display.")
+        }
+        ChoiceLine {
+            setting: "restoreDelay"; label: prefs.ui.t("意外断开后还原","意外中斷後還原","Restore after connection loss")
+            items: [[0,prefs.ui.t("立即","立即","Now")],[10,"10 s"],[30,"30 s"],[60,"60 s"],[120,"120 s"]]
+        }
+    }
+    Box {
+        d: prefs.ui
+        PanelTitle { d: prefs.ui; glyph: "keyboard"; text: d.t("键鼠与输入法","鍵盤、滑鼠與輸入法","Keyboard, mouse & input") }
+        ChoiceLine {
+            setting: "desktopIme"; label: prefs.ui.t("整屏输入法","桌面輸入法","Desktop input method")
+            items: [["windows","Windows"],["mac","macOS"]]
+        }
+        ZText {
+            d: prefs.ui; Layout.fillWidth: true; muted: true; px: 12; wrap: true
+            text: d.t("融合使用 macOS 输入法，候选词留在本地。直接捏合控制 Windows 应用，按住 ⌥ 捏合只放大本地画面。","融合使用 macOS 輸入法，候選字留在本機。直接捏合控制 Windows 應用程式，按住 ⌥ 捏合只放大本機畫面。","Fusion uses macOS input with local candidates. Pinch to zoom in Windows. Hold ⌥ and pinch to magnify just the Mac view.")
+        }
+        SwitchLine { setting: "rawKeys"; text: d.t("原样发送普通按键","原樣傳送一般按鍵","Send raw keystrokes") }
+        SwitchLine { setting: "momentum"; text: d.t("惯性滚动","慣性捲動","Inertial scrolling") }
+        SwitchLine { setting: "smooth"; text: d.t("平滑滚动","平滑捲動","Smooth scrolling") }
+        SwitchLine { setting: "invertWheel"; text: d.t("反转滚动方向","反轉捲動方向","Reverse scrolling direction") }
+    }
+    Box {
+        d: prefs.ui
+        PanelTitle { d: prefs.ui; text: "Zephpane"; hint: d.shell.build }
+        ZText { d: prefs.ui; muted: true; wrap: true; text: d.t("标志候选 · 当前试用折带","標誌候選 · 目前試用摺帶","Icon studies · Ribbon is in use") }
+        RowLayout {
+            spacing: 26
+            Repeater {
+                model: [["Ribbon",prefs.ui.t("折带","摺帶","Ribbon")],["Pane",prefs.ui.t("窗口","視窗","Pane")],["Flow",prefs.ui.t("流线","流線","Flow")]]
+                ColumnLayout {
+                    required property var modelData
+                    id: mark
+                    spacing: 3
+                    RowLayout {
+                        Image { source: "marks/" + mark.modelData[0] + ".svg"; sourceSize.width: 144; sourceSize.height: 144; Layout.preferredWidth: 72; Layout.preferredHeight: 72 }
+                        Image { source: "marks/" + mark.modelData[0] + ".svg"; sourceSize.width: 44; sourceSize.height: 44; Layout.preferredWidth: 22; Layout.preferredHeight: 22 }
+                    }
+                    ZText { d: prefs.ui; text: mark.modelData[1]; Layout.alignment: Qt.AlignHCenter; muted: true; px: 12 }
+                }
+            }
+        }
+    }
+}

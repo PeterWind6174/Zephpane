@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="base" x1="0" y1="0" x2=".75" y2="1">
+      <stop stop-color="#2088FF"/><stop offset=".62" stop-color="#0751DC"/><stop offset="1" stop-color="#09268F"/>
+    </linearGradient>
+    <linearGradient id="ice" x1=".12" y1="0" x2="1" y2=".62">
+      <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#A1F8FF"/>
+    </linearGradient>
+    <linearGradient id="aqua" x1=".25" y1="1" x2="1" y2=".1">
+      <stop stop-color="#00ABF6"/><stop offset="1" stop-color="#40FFDE"/>
+    </linearGradient>
+  </defs>
+  <rect x="80" y="80" width="864" height="864" rx="196" fill="url(#base)"/>
+  <rect x="84" y="84" width="856" height="856" rx="192" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-opacity=".22"/>
+  <path d="M188 522 Q353 183 756 241 Q826 250 786 314 Q696 453 475 568 Q620 461 713 328 Q520 320 401 489 Q280 643 188 522" fill="url(#ice)"/>
+  <path d="M836 502 Q671 841 268 783 Q198 774 238 710 Q328 571 549 456 Q404 563 311 696 Q504 704 623 535 Q744 381 836 502" fill="url(#aqua)"/>
+</svg>
