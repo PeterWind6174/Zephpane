@@ -86,6 +86,7 @@ pub extern "C" fn zp_accept(s: &mut Session, e: u64, id: u64, g: u64, t: u64, op
 const LIMIT: usize = 256 * 1024;
 pub struct Signal {
     stop: Arc<AtomicBool>,
+    listener: Option<(thread::Thread, mpsc::Receiver<()>)>,
     tx: mpsc::SyncSender<Vec<u8>>,
     rx: mpsc::Receiver<Result<Vec<u8>, String>>,
 }
@@ -122,13 +123,15 @@ fn packet(stream: &mut TcpStream, stop: &AtomicBool) -> Result<Vec<u8>, String> 
 }
 fn exchange(
     host: bool,
-    listen: bool,
+    listening: Option<mpsc::Sender<()>>,
     addr: SocketAddr,
     stop: &AtomicBool,
     rx: mpsc::Receiver<Vec<u8>>,
     tx: &mpsc::SyncSender<Result<Vec<u8>, String>>,
 ) -> Result<(), String> {
-    let mut stream = if listen {
+    // The guard drops after the listener, even on bind failure or cancellation.
+    // Never make the caller wait for a peer's SDP, socket I/O or a dial timeout.
+    let mut stream = if let Some(_guard) = listening {
         let listener = TcpListener::bind(addr).map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         loop {
@@ -138,7 +141,7 @@ fn exchange(
             match listener.accept() {
                 Ok((s, _)) => break s,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(40))
+                    thread::park_timeout(Duration::from_millis(40))
                 }
                 Err(e) => return Err(e.to_string()),
             }
@@ -191,16 +194,34 @@ pub unsafe extern "C" fn zp_signal_new(host: bool, addr: *const c_char) -> *mut 
     let (write, rx) = mpsc::sync_channel(2);
     let stop = Arc::new(AtomicBool::new(false));
     let worker = stop.clone();
-    thread::spawn(move || {
-        if let Err(e) = exchange(host, listen, address, &worker, read, &write) {
+    let (guard, released) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        if let Err(e) = exchange(
+            host,
+            listen.then_some(guard),
+            address,
+            &worker,
+            read,
+            &write,
+        ) {
             let _ = write.try_send(Err(e));
         }
     });
-    Box::into_raw(Box::new(Signal { stop, tx, rx }))
+    let listener = listen.then(|| (handle.thread().clone(), released));
+    Box::into_raw(Box::new(Signal {
+        stop,
+        listener,
+        tx,
+        rx,
+    }))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn zp_signal_free(s: Box<Signal>) {
-    s.stop.store(true, Ordering::Release)
+    s.stop.store(true, Ordering::Release);
+    if let Some((thread, released)) = &s.listener {
+        thread.unpark();
+        let _ = released.recv();
+    }
 }
 /// # Safety
 /// `data` must be readable for `n` bytes during the call.
@@ -231,6 +252,62 @@ pub unsafe extern "C" fn zp_signal_poll(s: &Signal, out: *mut u8, cap: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::CString;
+
+    fn listen(addr: SocketAddr) -> Box<Signal> {
+        let input = CString::new(format!("listen@{addr}")).unwrap();
+        unsafe { Box::from_raw(zp_signal_new(false, input.as_ptr())) }
+    }
+
+    #[test]
+    fn cancellation_releases_port_before_returning() {
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        for delay in [0, 2, 5].into_iter().cycle().take(30) {
+            let s = listen(addr);
+            thread::sleep(Duration::from_millis(delay));
+            zp_signal_free(s);
+            drop(TcpListener::bind(addr).unwrap());
+        }
+    }
+
+    #[test]
+    fn occupied_port_remains_an_error() {
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = listen(other.local_addr().unwrap());
+        assert!(s.rx.recv_timeout(Duration::from_secs(2)).unwrap().is_err());
+        zp_signal_free(s);
+    }
+
+    #[test]
+    fn cancelling_does_not_wait_for_a_silent_peer() {
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let s = listen(addr);
+        let start = Instant::now();
+        let _silent = loop {
+            if let Ok(socket) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) {
+                break socket;
+            }
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(
+            s.listener
+                .as_ref()
+                .unwrap()
+                .1
+                .recv_timeout(Duration::from_secs(2)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        let start = Instant::now();
+        zp_signal_free(s);
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
     #[test]
     fn revoking_one_source_preserves_its_neighbour() {
         let mut s = Session::default();
