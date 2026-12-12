@@ -5,6 +5,7 @@ import QtQuick.Layouts
 
 Item {
     id: dataPage
+    objectName: "dataPage"
     required property Design d
     readonly property var f: d.session.transfers
     readonly property var info: f.state
@@ -35,7 +36,7 @@ Item {
             Layout.fillWidth: true
             ZChoice {
                 d: dataPage.d; current: dataPage.tab
-                options: [[0,d.t("文件","檔案","Files")],[1,d.t("本次记录","本次記錄","History")]]
+                options: [[0,d.t("文件","檔案","Files")],[1,d.t("本次记录","本次記錄","History")],[2,d.t("剪贴板","剪貼簿","Clipboard")]]
                 onPicked: value => dataPage.tab = value
             }
             Item { Layout.fillWidth: true }
@@ -101,6 +102,9 @@ Item {
                 }
             }
         }
+        ClipboardPane { d: dataPage.d; visible: dataPage.tab === 2
+            Layout.fillWidth: true; Layout.fillHeight: true
+            onRequestFiles: dataPage.tab = 0; onToast: message => dataPage.toast(message) }
         Box {
             visible: dataPage.info.open && dataPage.tab < 2; d: dataPage.d; inset: 13; gap: 9
             RowLayout {

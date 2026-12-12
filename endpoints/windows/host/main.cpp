@@ -9,6 +9,7 @@
 #include "sharing.h"
 #include "trust-store.h"
 #include "uia/uia.h"
+#include "win-clipboard.h"
 #include "workspace.h"
 #include <appmodel.h>
 #include <chrono>
@@ -119,6 +120,17 @@ class Host {
   zeph::ControlGate gate;
   SharingPanel panel{gate};
   std::unique_ptr<zeph::Exchange> files;
+  std::unique_ptr<zeph::ClipboardDevice> board;
+  std::unique_ptr<zeph::ClipboardSync> clipboard;
+  unsigned clipMode = 0;
+  void clearClipboardLink() {
+    if (clipboard)
+      clipboard->revoke();
+    clipboard.reset();
+    board.reset();
+    rights &= ~zeph::clipboardRights;
+    clipMode = 0;
+  }
   std::filesystem::path exchangeFolder;
   bool allowWriteback = false;
   void dataPanel() {
@@ -126,6 +138,9 @@ class Host {
     if (rights & zeph::dataRights)
       notice =
           options.tr(L"停止数据共享", L"停止資料共享", L"Stop data sharing");
+    if (clipMode)
+      notice = options.tr(L"剪贴板 · 停止共享", L"剪貼簿 · 停止共享",
+                          L"Clipboard · Stop data");
     panel.data(exchangeFolder, notice);
   }
   void beginData() {
@@ -144,9 +159,19 @@ class Host {
         std::cout << "exchange=folder-unavailable\n";
       }
     }
+    if (rights & zeph::clipboardRights) {
+      try {
+        board = windowsClipboard(panel.clipboardOwner(), exchangeFolder);
+        clipboard = std::make_unique<zeph::ClipboardSync>(
+            peer.port(zeph::Stream::Clipboard), true, rights);
+      } catch (...) {
+        clearClipboardLink();
+      }
+    }
     dataPanel();
   }
   void endData() {
+    clearClipboardLink();
     if (files)
       files->revoke();
     files.reset();
@@ -161,6 +186,8 @@ class Host {
       gate.invalidate();
       std::cout << "data=revoked\n";
     } else if (files && !files->active()) {
+      if (rights & zeph::ClipFile)
+        clearClipboardLink();
       files.reset();
       exchangeFolder.clear();
       rights &= ~(zeph::fileRights | zeph::ClipFile);
@@ -168,6 +195,16 @@ class Host {
       dataPanel();
       gate.invalidate();
       std::cout << "exchange=stopped\n";
+    }
+    if (clipboard) {
+      if (!clipboard->poll(*board)) {
+        clearClipboardLink();
+        dataPanel();
+        gate.invalidate();
+      } else if (clipMode != clipboard->status().mode) {
+        clipMode = clipboard->status().mode;
+        dataPanel();
+      }
     }
   }
   WindowLayout layout;

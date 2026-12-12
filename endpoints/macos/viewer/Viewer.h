@@ -1,5 +1,6 @@
 #pragma once
 #include "AgentBridge.h"
+#include "DataControls.h"
 #include "FrameMemory.h"
 #include "TransferCenter.h"
 #include "peer.h"
@@ -19,6 +20,7 @@
 class Viewer : public QObject {
   friend class ViewerTests;
   Q_OBJECT
+  Q_PROPERTY(QObject *sharing READ sharing CONSTANT)
   Q_PROPERTY(QObject *transfers READ transfers CONSTANT)
   Q_PROPERTY(QString localAddress READ localAddress CONSTANT)
   Q_PROPERTY(QStringList nearby READ nearby NOTIFY changed)
@@ -58,6 +60,7 @@ class Viewer : public QObject {
 public:
   Viewer();
   ~Viewer();
+  QObject *sharing() { return &dataControls; }
   QObject *transfers() { return &fileCenter; }
   QString localAddress() const;
   QStringList nearby() const { return addresses; }
@@ -181,6 +184,7 @@ private:
   QTemporaryDir bundles;
   std::unique_ptr<zeph::Peer> peer;
   TransferCenter fileCenter;
+  DataControls dataControls{fileCenter};
   QString note = QStringLiteral("等待连接"), path, device, endpoint;
   bool isFusion = false, hiddenView = false;
   bool isPreview = false, suspended = false, multi = false;

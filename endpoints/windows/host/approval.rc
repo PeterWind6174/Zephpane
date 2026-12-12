@@ -18,7 +18,7 @@ BEGIN
     AUTOCHECKBOX "键盘和鼠标", 202, 219, 74, 97, 15
     AUTOCHECKBOX "启动应用", 203, 22, 96, 85, 15
     AUTOCHECKBOX "高清融合（允许移动窗口）", 216, 118, 96, 210, 15
-    GROUPBOX "额外权限 · 默认关闭", 123, 10, 127, 335, 99
+    GROUPBOX "额外权限 · 文件仅限 Exchange 目录", 123, 10, 127, 335, 99
     AUTOCHECKBOX "Agent 查询", 204, 22, 142, 90, 15
     AUTOCHECKBOX "窗口截图", 205, 118, 142, 90, 15
     AUTOCHECKBOX "Agent 操作", 206, 219, 142, 99, 15
@@ -30,7 +30,7 @@ BEGIN
     AUTOCHECKBOX "指定端口转发", 214, 219, 182, 111, 15
     AUTOCHECKBOX "后台 Agent", 207, 22, 204, 95, 15
     AUTOCHECKBOX "允许写回", 129, 118, 204, 90, 15
-    LTEXT "仅限 Exchange 目录", 124, 219, 205, 115, 15
+    AUTOCHECKBOX "剪贴板文件", 211, 219, 204, 115, 15
     AUTOCHECKBOX "信任此 Mac 30 天，仅保存上方前四项的选择", 126, 14, 230, 329, 16
     LTEXT "本机操作优先。可在主屏右上角暂停或结束。", 125, 14, 248, 328, 17
     PUSHBUTTON "允许(&Y)", IDYES, 164, 269, 82, 24

@@ -60,6 +60,7 @@ Viewer::Viewer() {
   timer.start();
 }
 Viewer::~Viewer() {
+  dataControls.close();
   fileCenter.close();
   if (connected() && (rights & zeph::Layout))
     send({{"action", "goodbye"}});
@@ -107,6 +108,7 @@ void Viewer::clear() {
   displays.clear();
 }
 void Viewer::disconnectHost() {
+  dataControls.close();
   fileCenter.close();
   if (connected() && (rights & zeph::Layout))
     send({{"action", "goodbye"}});
@@ -302,6 +304,7 @@ void Viewer::applyAccess(const QJsonObject &j) {
                 "/Library/Application Support/Zephpane/Exchange";
 #endif
   fileCenter.bind(peer.get(), rights, j["writeback"].toBool(), folder);
+  dataControls.bind(peer.get(), rights, folder);
   suspended = j["paused"].toBool();
   if (!(rights & zeph::Inspect)) {
     if (!broker.clients().isEmpty())

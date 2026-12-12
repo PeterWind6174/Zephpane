@@ -18,6 +18,12 @@ private slots:
   void livePreparation();
   void workspace();
   void transferCenter();
+  void clipboardFormats() {
+    QVERIFY(isolatedClipboardCheck());
+    Viewer v;
+    QVERIFY(!v.dataControls.synchronize(3, zeph::ClipText, true));
+    QVERIFY(!v.dataControls.pasteFiles());
+  }
   void liveFiles();
   void lanPairing();
   void discovery();

@@ -7,6 +7,7 @@
 #include <QSet>
 #include <QUrl>
 #include <algorithm>
+#include <utility>
 using namespace zeph;
 namespace {
 QString str(const std::string &v) { return QString::fromStdString(v); }
@@ -49,6 +50,7 @@ void TransferCenter::close() {
   canEdit = false;
   cap = lastError = 0;
   originals.clear();
+  pastePending.clear();
   panes[0] = {};
   panes[1] = {};
   recent.clear();
@@ -129,6 +131,24 @@ int TransferCenter::copyItems(bool fromHost, QStringList selection) {
   lastError = submitted == selection.size() ? 0 : ZP_FILE_BUSY;
   update();
   return submitted;
+}
+bool TransferCenter::paste(bool fromHost, const QStringList &paths) {
+  if (!exchange || paths.isEmpty() || paths.size() > 256 ||
+      !pastePending.isEmpty() || panes[0].request || panes[1].request ||
+      allowed != fileRights)
+    return false;
+  auto parent = [](const QString &p) {
+    return p.left(std::max<qsizetype>(0, p.lastIndexOf('/')));
+  };
+  auto dir = parent(paths.first());
+  for (auto &p : paths)
+    if (parent(p) != dir)
+      return false;
+  if (!browse(fromHost, dir))
+    return false;
+  pastePending = paths;
+  pasteFromHost = fromHost;
+  return true;
 }
 bool TransferCenter::writeBack(QString path) {
   if (!exchange || !canEdit || !originals.contains(path))
@@ -227,7 +247,13 @@ void TransferCenter::process() {
     if (r.status)
       lastError = r.status;
     if (r.job.op == FileOp::LocalList || r.job.op == FileOp::RemoteList) {
-      collect(r.job.op == FileOp::RemoteList, r);
+      bool remote = r.job.op == FileOp::RemoteList;
+      collect(remote, r);
+      if (remote == pasteFromHost && !pastePending.isEmpty()) {
+        auto paths = std::exchange(pastePending, QStringList());
+        if (!r.status)
+          copyItems(remote, paths);
+      }
       continue;
     }
     auto down = r.job.op == FileOp::Download;

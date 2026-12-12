@@ -268,6 +268,13 @@ void ViewerTests::workspace() {
         shell.show(i);
         QCOMPARE(w->property("section").toInt(), i);
         capture(QString("%1-%2-%3").arg(lang).arg(width).arg(i));
+        if (i == 4) {
+          auto *page = w->findChild<QQuickItem *>("dataPage");
+          QVERIFY(page);
+          page->setProperty("tab", 2);
+          capture(QString("%1-%2-clipboard").arg(lang).arg(width));
+          page->setProperty("tab", 0);
+        }
       }
     }
   }

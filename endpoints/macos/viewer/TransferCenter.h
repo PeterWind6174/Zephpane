@@ -24,6 +24,7 @@ public:
   Q_INVOKABLE bool reveal();
   Q_INVOKABLE bool browse(bool remote, QString target);
   Q_INVOKABLE int copyItems(bool fromHost, QStringList paths);
+  bool paste(bool fromHost, const QStringList &paths);
   Q_INVOKABLE bool writeBack(QString path);
   Q_INVOKABLE void pause(bool value);
   Q_INVOKABLE void cancel();
@@ -52,6 +53,8 @@ private:
   QString folder;
   QVariantMap info;
   QVariantList recent;
+  QStringList pastePending;
+  bool pasteFromHost = false;
   void update();
   void process();
   void collect(int side, zeph::FileResult &r);

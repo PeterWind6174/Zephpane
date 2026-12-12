@@ -1,4 +1,5 @@
 #pragma once
+#include "clipboard.h"
 #include "policy.h"
 #include "workspace.h"
 #include <bcrypt.h>
@@ -40,7 +41,8 @@ class LocalApproval {
   ULONGLONG deadline{};
   static constexpr uint32_t supported =
       zeph::standard | zeph::Inspect | zeph::CaptureWindow | zeph::Automate |
-      zeph::Background | zeph::Layout | zeph::fileRights;
+      zeph::Background | zeph::Layout | zeph::fileRights |
+      zeph::clipboardRights;
   Language lang;
   uint32_t maximum = supported;
   static void refresh(HWND h) {
@@ -350,6 +352,7 @@ public:
     dataNotice = notice;
     arrange();
   }
+  HWND clipboardOwner() const { return panel; }
   bool excluded() const { return privatePanel; }
   void status(const std::wstring &value) {
     if (value == moved)

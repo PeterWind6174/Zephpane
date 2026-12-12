@@ -6,6 +6,7 @@
 #include <iostream>
 #include <thread>
 using namespace std::chrono_literals;
+int clipboardFixture(std::string, const std::string &);
 int exchangeFixture(std::string, const std::string &, bool);
 int main(int argc, char **argv) {
   const std::string address = argc > 1 ? argv[1] : "127.0.0.1:48731";
@@ -15,6 +16,8 @@ int main(int argc, char **argv) {
                     std::string(argv[3]) == "--files-large"))
     return exchangeFixture(address, role,
                            std::string(argv[3]) == "--files-large");
+  if (argc == 4 && std::string(argv[3]) == "--clipboard")
+    return clipboardFixture(address, role);
   std::unique_ptr<zeph::Peer> host, viewer;
   zeph::DeviceKey localHostKey, localViewerKey;
   if (role != "viewer")

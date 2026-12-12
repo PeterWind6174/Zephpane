@@ -844,8 +844,9 @@ void setApprovalLanguage(HWND h, const Language &tr) {
          L"Both codes must match your Mac."));
   set(h, 122, tr(L"", L"本次共享", L"This session"));
   set(h, 123,
-      tr(L"", L"額外權限 · 預設關閉", L"Additional grants · Off by default"));
-  set(h, 124, tr(L"", L"僅限 Exchange 目錄", L"Exchange folder only"));
+      tr(L"", L"額外權限 · 檔案僅限 Exchange",
+         L"Additional grants · Files in Exchange only"));
+  set(h, 211, tr(L"", L"剪貼簿檔案", L"Clipboard files"));
   set(h, 129, tr(L"", L"允許寫回", L"Allow writeback"));
   set(h, 125,
       tr(L"", L"本機操作優先。於主螢幕右上角暫停或結束。",
