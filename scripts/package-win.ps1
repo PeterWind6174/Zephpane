@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 Push-Location "$PSScriptRoot\.."
 try {
     $id = (Get-Content "$BuildDir/build-id.txt" -Raw).Trim()
+    if (!(Test-Path LICENSES/Cargo-dependencies.txt -PathType Leaf)) { throw 'Missing Cargo dependency notices' }
     $out = "$ReleaseRoot\$id"
     if ((Test-Path "$out/device-id.txt") -or (Test-Path "$out/host-last.log")) {
         throw 'Package into a clean release root, separate from live host state'

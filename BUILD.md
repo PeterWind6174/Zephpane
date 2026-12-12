@@ -15,6 +15,7 @@ export PATH="$CARGO_HOME/bin:$PATH"
 curl -fLsS https://sh.rustup.rs -o build/tools/rustup-init.sh
 sh build/tools/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain 1.100.0
 python3 scripts/prepare-webrtc.py mac-arm64 build/tools/webrtc
+cargo fetch --locked
 scripts/build-mac.sh
 scripts/package-mac.sh
 ```
@@ -29,11 +30,15 @@ Mac 构建脚本运行 Cargo 测试、CMake 和 CTest。两个测试代理会短
 
 ```powershell
 .\scripts\prepare-win.ps1
+$env:CARGO_HOME="$env:USERPROFILE\ZephpanePhase1\tools\cargo-cache"
+& "$env:USERPROFILE\ZephpanePhase1\tools\offline\rust\bin\cargo.exe" fetch --locked
 .\scripts\build-win.cmd
 .\scripts\package-win.ps1
 ```
 
-已准备好的测试机可直接从第二条开始。用新目录复测可在构建前设置 `$env:ZP_BUILD_DIR='build/accept-win'`，再运行 `.\scripts\package-win.ps1 -BuildDir build/accept-win`。开箱运行目录在 `%USERPROFILE%\ZephpanePhase1\releases\<构建号>`，旁边有 ZIP。
+已准备好依赖的测试机可直接从 `build-win.cmd` 开始。用新目录复测可在构建前设置 `$env:ZP_BUILD_DIR='build/accept-win'`，再运行 `.\scripts\package-win.ps1 -BuildDir build/accept-win`。开箱运行目录在 `%USERPROFILE%\ZephpanePhase1\releases\<构建号>`，旁边有 ZIP。
+
+构建脚本在两端都执行离线锁定构建。测试机无法访问依赖源时，在联网的工作副本执行 `cargo vendor --locked --versioned-dirs vendor`，将其标准输出中的源替换配置保存到**独立测试副本**的 `.cargo/config.toml`，把 vendor 目录一起复制到该副本根目录。无需修改用户级 Cargo 配置。更新根目录锁文件时从相同的 vendor 目录执行 `python3 scripts/cargo-notices.py vendor` 并复核，带 `--check` 可验证已提交的清单。
 
 ## 双机传输、授权与停止
 

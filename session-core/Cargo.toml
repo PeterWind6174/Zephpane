@@ -5,3 +5,11 @@ edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
 [lib]
 crate-type = ["staticlib", "rlib"]
+[dependencies]
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"] }
+getrandom = "=0.3.4"
+sha2 = "=0.10.9"
+zeroize = "=1.8.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"

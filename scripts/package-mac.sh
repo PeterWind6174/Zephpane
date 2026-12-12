@@ -10,6 +10,7 @@ stage=$(mktemp -d "$PWD/build/package.XXXXXX")
 app="$stage/Zephpane.app"
 ditto "$build_dir/Zephpane.app" "$app"
 notices="$app/Contents/Resources/Notices"
+test -s LICENSES/Cargo-dependencies.txt
 mkdir -p "$notices"
 cp LICENSE LICENSES/*.txt "$notices"
 cp build/tools/webrtc/mac-arm64-release/LICENSE.md "$notices/WebRTC.md"
