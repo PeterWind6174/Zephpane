@@ -43,7 +43,7 @@ class LocalApproval {
   static constexpr uint32_t supported =
       zeph::standard | zeph::Inspect | zeph::CaptureWindow | zeph::Automate |
       zeph::Background | zeph::Layout | zeph::fileRights |
-      zeph::clipboardRights | zeph::Forward;
+      zeph::clipboardRights | zeph::Forward | zeph::Audio;
   static zeph::Targets readPorts(HWND h) {
     wchar_t ports[97]{};
     if (GetWindowTextLengthW(GetDlgItem(h, 130)) > 96 ||

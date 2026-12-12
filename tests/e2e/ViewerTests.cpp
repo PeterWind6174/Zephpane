@@ -18,6 +18,12 @@ private slots:
   void livePreparation();
   void workspace();
   void transferCenter();
+  void silentOutput() {
+    if (qEnvironmentVariableIsSet("ZP_TEST_AUDIO_DEVICE"))
+      QVERIFY(silentQueueCheck());
+    else
+      QSKIP("Requires a live Mac output device");
+  }
   void clipboardFormats() {
     QVERIFY(isolatedClipboardCheck());
     Viewer v;

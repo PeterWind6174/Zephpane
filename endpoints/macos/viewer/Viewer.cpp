@@ -18,6 +18,7 @@ static QByteArray wire(const QJsonObject &j) {
   return QJsonDocument(j).toJson(QJsonDocument::Compact);
 }
 Viewer::Viewer() {
+  soundCenter.command = [this](QJsonObject request) { return send(request); };
   setupAutomation();
   const QVariantMap defaults{{"desktopIme", "windows"},
                              {"fusionIme", "mac"},
@@ -60,6 +61,7 @@ Viewer::Viewer() {
   timer.start();
 }
 Viewer::~Viewer() {
+  soundCenter.close();
   dataControls.close();
   fileCenter.close();
   if (connected() && (rights & zeph::Layout))
@@ -108,6 +110,7 @@ void Viewer::clear() {
   displays.clear();
 }
 void Viewer::disconnectHost() {
+  soundCenter.close();
   dataControls.close();
   fileCenter.close();
   if (connected() && (rights & zeph::Layout))
@@ -323,6 +326,9 @@ void Viewer::applyAccess(const QJsonObject &j) {
   }
   isPreview = j["preview"].toBool();
   hiddenView = j["background"].toBool();
+  soundCenter.bind(peer.get(), rights, epoch, isFusion,
+                   hiddenView || j["manual"].toBool());
+  soundCenter.catalog(sources, apps);
   multi = j["allScreens"].toBool();
   displayedScreen = j["display"].toString();
   movedDisplay = j["layoutDisplay"].toString();
@@ -776,6 +782,8 @@ void Viewer::receive(QJsonObject j) {
         if (connected() && !isFusion)
           switchMode();
       });
+  } else if (t == "sound") {
+    soundCenter.event(j);
   } else if (t == "agentScopeChanged") {
     cancelAutomation("scope-changed");
     for (auto &[_, agent] : agents)
@@ -930,6 +938,7 @@ void Viewer::tick() {
   if (catalogDirty) {
     scheduling = true;
     catalogDirty = false;
+    soundCenter.catalog(sources, apps);
     emit catalogChanged();
   }
   if (scheduling)

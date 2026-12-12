@@ -2,6 +2,7 @@
 #include "AgentBridge.h"
 #include "DataControls.h"
 #include "FrameMemory.h"
+#include "SoundCenter.h"
 #include "TransferCenter.h"
 #include "peer.h"
 #include "service.h"
@@ -38,6 +39,7 @@ class Viewer : public QObject {
   Q_PROPERTY(QString deviceGroup READ deviceGroup NOTIFY changed)
   Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
   Q_PROPERTY(bool inBackground READ inBackground NOTIFY changed)
+  Q_PROPERTY(QObject *sound READ sound CONSTANT)
   Q_PROPERTY(bool fusion READ fusion NOTIFY changed)
   Q_PROPERTY(bool preview READ preview NOTIFY changed)
   Q_PROPERTY(bool paused READ paused NOTIFY changed)
@@ -60,6 +62,7 @@ class Viewer : public QObject {
 public:
   Viewer();
   ~Viewer();
+  QObject *sound() { return &soundCenter; }
   QObject *sharing() { return &dataControls; }
   QObject *transfers() { return &fileCenter; }
   QString localAddress() const;
@@ -185,6 +188,7 @@ private:
   std::unique_ptr<zeph::Peer> peer;
   TransferCenter fileCenter;
   DataControls dataControls{fileCenter};
+  SoundCenter soundCenter;
   QString note = QStringLiteral("等待连接"), path, device, endpoint;
   bool isFusion = false, hiddenView = false;
   bool isPreview = false, suspended = false, multi = false;

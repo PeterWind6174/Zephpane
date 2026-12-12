@@ -10,6 +10,7 @@
 #include "trust-store.h"
 #include "uia/uia.h"
 #include "win-clipboard.h"
+#include "win-sound.h"
 #include "workspace.h"
 #include <appmodel.h>
 #include <chrono>
@@ -123,6 +124,114 @@ class Host {
   std::unique_ptr<zeph::ClipboardDevice> board;
   std::unique_ptr<zeph::ClipboardSync> clipboard;
   std::unique_ptr<zeph::PortSharing> tcp;
+  struct SharingAudio {
+    uint64_t source{};
+    DWORD pid{};
+    std::unique_ptr<WindowsSound> stream;
+    bool live{};
+  };
+  std::unique_ptr<zeph::SoundBus> sound;
+  std::map<uint64_t, SharingAudio> voices;
+  void soundState(uint64_t token, const wchar_t *state) {
+    auto j = message(L"sound");
+    num(j, L"token", token);
+    str(j, L"state", state);
+    send(j);
+  }
+  bool audible(uint64_t id, bool system) const {
+    auto i = live.find(id);
+    bool visible = false;
+    if (i != live.end()) {
+      auto &s = i->second.source;
+      DWORD pid = 0;
+      visible = i->second.track && s.window && !s.owner && !s.menu && s.pid &&
+                !destroyed.contains(s.window) &&
+                GetWindowThreadProcessId(s.window, &pid) && pid == s.pid &&
+                IsWindowVisible(s.window) && !IsIconic(s.window) &&
+                apps.contains(s.app) && !options.hide.contains(s.app) &&
+                !blocked(apps.at(s.app), rules) &&
+                options.allowsView(apps.at(s.app));
+    }
+    return !gate.explicitPause() && !background &&
+           zeph::audioAllowed(rights, fusion, system, id, visible);
+  }
+  void stopAudio(uint64_t token) {
+    if (sound)
+      sound->remove(token);
+    if (voices.erase(token))
+      dataPanel();
+  }
+  void resetAudio() {
+    if (sound)
+      for (auto &[token, _] : voices)
+        sound->remove(token);
+    if (!voices.empty()) {
+      voices.clear();
+      dataPanel();
+    }
+  }
+  void requestSound(const J &j, uint64_t op) {
+    auto id = number(j, L"id");
+    bool system = j.GetNamedBoolean(L"system", false);
+    if (!sound || !audible(id, system)) {
+      soundState(op, L"denied");
+      return;
+    }
+    DWORD pid = id ? live.at(id).source.pid : 0;
+    for (auto &[token, item] : voices)
+      if (item.pid == pid) {
+        soundState(op, L"duplicate");
+        return;
+      }
+    if (!sound->add(op, j.GetNamedBoolean(L"low", false))) {
+      soundState(op, L"limit");
+      return;
+    }
+    try {
+      auto source = std::make_unique<WindowsSound>(
+          pid ? std::optional<DWORD>(pid) : std::nullopt);
+      voices.emplace(op, SharingAudio{id, pid, std::move(source)});
+    } catch (...) {
+      sound->remove(op);
+      soundState(op, L"unavailable");
+      return;
+    }
+    dataPanel();
+  }
+  void tickSound() {
+    if (!sound || voices.empty())
+      return;
+    for (auto it = voices.begin(); it != voices.end();) {
+      auto token = it->first;
+      auto &item = it->second;
+      ++it;
+      if (!audible(item.source, item.pid == 0) ||
+          (item.pid && live.at(item.source).source.pid != item.pid)) {
+        stopAudio(token);
+        soundState(token, L"denied");
+        continue;
+      }
+      std::vector<zeph::Stereo> samples;
+      auto state = item.stream->take(samples);
+      if (state == WindowsSound::Status::Starting)
+        continue;
+      if (state != WindowsSound::Status::Running) {
+        stopAudio(token);
+        soundState(token, L"unavailable");
+        continue;
+      }
+      if (!item.live) {
+        item.live = true;
+        soundState(token, L"live");
+      }
+      for (auto &s : samples)
+        if (!sound->push(token, s)) {
+          stopAudio(token);
+          soundState(token, L"unavailable");
+          break;
+        }
+    }
+  }
   unsigned clipMode = 0;
   void clearClipboardLink() {
     if (clipboard)
@@ -142,9 +251,23 @@ class Host {
     if (clipMode)
       notice = options.tr(L"剪贴板 · 停止共享", L"剪貼簿 · 停止共享",
                           L"Clipboard · Stop data");
+    if (!voices.empty())
+      notice = fusion
+                   ? options.tr(L"应用声音 · 停止共享", L"程式音訊 · 停止共享",
+                                L"App audio · Stop data")
+                   : options.tr(L"系统声音 · 停止共享", L"系統音訊 · 停止共享",
+                                L"System audio · Stop data");
     panel.data(exchangeFolder, notice);
   }
   void beginData(zeph::Targets targets) {
+    if (rights & zeph::Audio) {
+      try {
+        sound = std::make_unique<zeph::SoundBus>(peer.port(zeph::Stream::Audio),
+                                                 true, rights);
+      } catch (...) {
+        rights &= ~zeph::Audio;
+      }
+    }
     if (rights & zeph::Forward) {
       try {
         tcp = std::make_unique<zeph::PortSharing>(
@@ -180,6 +303,8 @@ class Host {
     dataPanel();
   }
   void endData() {
+    voices.clear();
+    sound.reset();
     if (tcp)
       tcp->revoke();
     tcp.reset();
@@ -292,6 +417,7 @@ class Host {
     l.presented = false;
   }
   void reset() {
+    resetAudio();
     automation.cancel();
     release("reset");
     for (auto &[id, l] : live)
@@ -531,6 +657,8 @@ class Host {
         j.Insert(L"movable",
                  JsonValue::CreateBooleanValue(WindowLayout::ordinary(s)));
       }
+      if (s.window && (rights & zeph::Audio))
+        j.Insert(L"audible", JsonValue::CreateBooleanValue(audible(id, false)));
       if (s.window && (rights & zeph::Inspect))
         j.Insert(L"inspectable",
                  JsonValue::CreateBooleanValue(agentTarget(id).has_value()));
@@ -1031,6 +1159,14 @@ class Host {
         automation.cancel();
         return;
       }
+      if (action == L"soundStop") {
+        stopAudio(number(j, L"token"));
+        return;
+      }
+      if (action == L"sound") {
+        requestSound(j, op);
+        return;
+      }
       if (action == L"agent") {
         agentRequest(j, op);
         return;
@@ -1353,6 +1489,8 @@ public:
           refresh();
         }
       }
+      if (approved)
+        tickSound();
       if (approved && automation.sourceId()) {
         auto target = agentTarget(automation.sourceId());
         automation.poll(target ? &*target : nullptr,

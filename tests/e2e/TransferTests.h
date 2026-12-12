@@ -48,7 +48,7 @@ void ViewerTests::testTransfer(bool live) {
   else
     QVERIFY(v.status().contains(code));
   v.confirmPeer();
-  auto grant = uint32_t(standard | fileRights | Forward);
+  auto grant = uint32_t(standard | fileRights | Forward | Audio);
   std::unique_ptr<PortSharing> testPorts;
   QTimer tcpPoll;
   QTcpServer localSlot, destination;
@@ -79,7 +79,7 @@ void ViewerTests::testTransfer(bool live) {
         host->port(Stream::Files), true, grant,
         QDir(files.path()).canonicalPath().toStdString(), true);
     QVERIFY(host->send(
-        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":28687,"writeback":true})"));
+        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":61455,"writeback":true})"));
   }
   QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.peer; }, 108000));
   QVERIFY2(v.connected(), qPrintable(v.status()));
@@ -185,6 +185,54 @@ void ViewerTests::testTransfer(bool live) {
     QTest::qWait(70);
     if (!captures.isEmpty())
       QVERIFY(w->grabWindow().save(captures + "/tcp-en.png"));
+    auto &speaker = v.soundCenter;
+    QVERIFY(speaker.granted());
+    QVERIFY(!speaker.listen(9, true));
+    QVERIFY(speaker.listen(0, false));
+    auto token = v.sequence;
+    auto channel = [&] { return speaker.channels().value(0).toMap(); };
+    speaker.event({{"state", "live"}, {"token", qint64(token - 1)}});
+    QCOMPARE(channel()["state"].toString(), "starting");
+    speaker.event({{"state", "live"}, {"token", qint64(token)}});
+    SoundBus sound(host->port(Stream::Audio), true, grant);
+    QVERIFY(sound.add(token));
+    speaker.volume(0, 39);
+    QCOMPARE(channel()["level"].toInt(), 39);
+    QVERIFY(sound.push(token, {}));
+    QTRY_COMPARE(channel()["frames"].toInt(), 1);
+    QVERIFY(page->setProperty("tab", 4));
+    QTest::qWait(70);
+    if (!captures.isEmpty())
+      QVERIFY(w->grabWindow().save(captures + "/sound-en.png"));
+    speaker.stop(0);
+    QVERIFY(sound.push(token, {}));
+    QVERIFY(!channel()["active"].toBool());
+    speaker.bind(v.peer.get(), grant, 2, true, false);
+    QMap<int, QJsonObject> windows{
+        {11,
+         {{"id", 11},
+          {"app", "A"},
+          {"track", 22},
+          {"audible", true},
+          {"title", "Test"}}},
+        {12, {{"id", 12}, {"app", "A"}, {"track", 23}, {"audible", false}}}};
+    QMap<QString, QJsonObject> apps{{"A", {{"title", "Sample"}}}};
+    speaker.catalog(windows, apps);
+    QCOMPARE(speaker.channels().size(), 1);
+    QCOMPARE(channel()["source"].toInt(), 11);
+    QVERIFY(!speaker.listen(0, true) && !speaker.listen(12, true) &&
+            speaker.listen(11, true));
+    auto current = v.sequence;
+    speaker.event({{"state", "live"}, {"token", qint64(current)}});
+    QVERIFY(sound.add(current, true));
+    QVERIFY(sound.push(token, {}));
+    QVERIFY(sound.push(current, {}));
+    QTRY_COMPARE(channel()["frames"].toInt(), 1);
+    QCOMPARE(channel()["state"].toString(), "live");
+    speaker.catalog({}, apps);
+    QVERIFY(speaker.channels().isEmpty());
+    speaker.bind(v.peer.get(), grant, 2, true, true);
+    QVERIFY(!speaker.granted());
   }
   QTest::keyClick(w, Qt::Key_1, Qt::ControlModifier);
   if (!live) {
