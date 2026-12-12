@@ -1,7 +1,10 @@
 #pragma once
 #include "clipboard.h"
 #include "peer.h"
+#include "tcp.h"
+#include <QElapsedTimer>
 #include <QObject>
+#include <QSettings>
 #include <QTimer>
 #include <QVariantMap>
 
@@ -12,16 +15,23 @@ bool isolatedClipboardCheck();
 #endif
 class DataControls final : public QObject {
   Q_OBJECT
+  Q_PROPERTY(QVariantMap tunnel READ tunnel NOTIFY portsChanged)
   Q_PROPERTY(QVariantMap clip READ clip NOTIFY clipboardChanged)
 public:
   explicit DataControls(TransferCenter &files);
-  void bind(zeph::Peer *peer, uint32_t rights, QString root);
+  void bind(zeph::Peer *peer, uint32_t rights, QString root,
+            QSettings *store = nullptr, QString key = {});
   void close();
+  void forget(const QString &key);
+  QVariantMap tunnel() const { return portView; }
+  Q_INVOKABLE bool addPort(QString name, int local, int target);
+  Q_INVOKABLE bool changePort(int local, QString action);
   QVariantMap clip() const { return clipView; }
   Q_INVOKABLE bool synchronize(int mode, int formats, bool rich);
   Q_INVOKABLE bool pasteFiles();
 signals:
   void clipboardChanged();
+  void portsChanged();
 
 private:
   TransferCenter &files;
@@ -29,8 +39,25 @@ private:
   uint32_t scope{};
   QString root;
   QTimer timer;
-  std::unique_ptr<zeph::ClipboardDevice> device;
+  std::unique_ptr<zeph::ClipboardDevice> clipboardDevice;
   std::unique_ptr<zeph::ClipboardSync> clipboard;
+  struct Rule {
+    QString name;
+    quint16 target{};
+    bool automatic{};
+    zeph::TcpStatus status = zeph::TcpStatus::Idle;
+  };
+  QMap<int, Rule> rules;
+  QElapsedTimer portTimer;
+  QSettings *preferences{};
+  QString device;
+  std::unique_ptr<zeph::PortSharing> tcp;
+  QVariantMap portView;
+  bool checked{};
+  void refreshPorts();
+  void storePorts();
+  void readPorts();
+  void pollPorts();
   QVariantMap clipView;
   void refreshClipboard();
   void update();

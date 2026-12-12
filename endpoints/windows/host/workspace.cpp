@@ -866,6 +866,8 @@ void setApprovalLanguage(HWND h, const Language &tr) {
   set(h, 210, tr(L"", L"圖片", L"Images"));
   set(h, 212, tr(L"", L"傳送檔案", L"Send files"));
   set(h, 213, tr(L"", L"接收檔案", L"Receive files"));
+  set(h, 131,
+      tr(L"", L"本機連接埠（逗號分隔）", L"Local ports (e.g. 3000,4000)"));
   set(h, 214, tr(L"", L"指定連接埠轉送", L"TCP forwarding"));
   set(h, 215, tr(L"", L"共享系統聲音", L"System audio"));
   set(h, 216,

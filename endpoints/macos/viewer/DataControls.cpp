@@ -7,20 +7,42 @@ DataControls::DataControls(TransferCenter &files) : files(files) {
   timer.setInterval(15);
   connect(&timer, &QTimer::timeout, this, &DataControls::update);
   refreshClipboard();
+  refreshPorts();
 }
-void DataControls::bind(Peer *peer, uint32_t rights, QString folder) {
+void DataControls::bind(Peer *peer, uint32_t rights, QString folder,
+                        QSettings *store, QString key) {
   uint32_t grant = peer ? sanitize(rights) & dataRights : 0;
-  if (grant == scope && peer == connection && root == folder)
-    return;
-  if (connection != peer || root != folder)
+  if (connection != peer || root != folder || preferences != store ||
+      device != key)
     close();
+  else if (grant == scope)
+    return;
+  if (!connection && peer) {
+    preferences = store;
+    device = key;
+    readPorts();
+  }
+  if ((grant & Forward) != (scope & Forward)) {
+    tcp.reset();
+    checked = false;
+    for (auto &r : rules)
+      r.status = TcpStatus::Idle;
+    if (grant & Forward) {
+      try {
+        tcp = std::make_unique<PortSharing>(peer->port(Stream::Tunnel), false,
+                                            grant);
+      } catch (...) {
+      }
+    }
+  }
   if ((grant & clipboardRights) != (scope & clipboardRights)) {
     clipboard.reset();
-    device.reset();
+    clipboardDevice.reset();
   }
   connection = peer;
   scope = grant;
   root = folder;
+  refreshPorts();
   if (scope)
     timer.start();
   else
@@ -29,11 +51,17 @@ void DataControls::bind(Peer *peer, uint32_t rights, QString folder) {
 }
 void DataControls::close() {
   timer.stop();
+  tcp.reset();
+  checked = false;
+  preferences = nullptr;
+  device.clear();
+  rules.clear();
   clipboard.reset();
-  device.reset();
+  clipboardDevice.reset();
   connection = nullptr;
   scope = 0;
   root.clear();
+  refreshPorts();
   refreshClipboard();
 }
 bool DataControls::synchronize(int mode, int formats, bool rich) {
@@ -45,7 +73,7 @@ bool DataControls::synchronize(int mode, int formats, bool rich) {
     if (!clipboard) {
       if (!mode)
         return true;
-      device = macClipboard(root);
+      clipboardDevice = macClipboard(root);
       clipboard = std::make_unique<ClipboardSync>(
           connection->port(Stream::Clipboard), false, scope);
     }
@@ -55,7 +83,7 @@ bool DataControls::synchronize(int mode, int formats, bool rich) {
     return true;
   } catch (...) {
     clipboard.reset();
-    device.reset();
+    clipboardDevice.reset();
     refreshClipboard();
     return false;
   }
@@ -90,14 +118,144 @@ bool DataControls::pasteFiles() {
   return true;
 }
 void DataControls::update() {
+  if (tcp)
+    pollPorts();
   if (clipboard) {
     auto old = clipboard->status();
-    if (!clipboard->poll(*device)) {
+    if (!clipboard->poll(*clipboardDevice)) {
       clipboard.reset();
-      device.reset();
+      clipboardDevice.reset();
     }
     if (!clipboard || old != clipboard->status() ||
         clipView.value("files").toInt() != int(clipboard->files().size()))
       refreshClipboard();
+  }
+}
+
+void DataControls::readPorts() {
+  if (!preferences || device.isEmpty())
+    return;
+  for (auto &v : preferences->value("tcp/" + device).toList()) {
+    auto item = v.toMap();
+    auto local = item.value("local").toInt(),
+         target = item.value("target").toInt();
+    auto name = item.value("name").toString().simplified();
+    if (name.isEmpty() || name.size() > 48 || local <= 0 || local > 65535 ||
+        target <= 0 || target > 65535 || rules.contains(local) ||
+        rules.size() >= 16)
+      continue;
+    rules[local] = {name, quint16(target), item.value("automatic").toBool()};
+  }
+}
+void DataControls::storePorts() {
+  if (preferences && !device.isEmpty()) {
+    QVariantList entries;
+    for (auto [local, r] : rules.asKeyValueRange())
+      entries.append(QVariantMap{{"name", r.name},
+                                 {"local", local},
+                                 {"target", int(r.target)},
+                                 {"automatic", r.automatic}});
+    preferences->setValue("tcp/" + device, entries);
+  }
+  refreshPorts();
+}
+void DataControls::forget(const QString &key) {
+  if (key != device)
+    return;
+  for (int local : rules.keys())
+    if (tcp)
+      tcp->remove(local);
+  rules.clear();
+  preferences = nullptr;
+  refreshPorts();
+}
+bool DataControls::addPort(QString name, int local, int target) {
+  name = name.simplified();
+  if (!tcp || !tcp->ready() || name.isEmpty() || name.size() > 48 ||
+      local <= 0 || local > 65535 || target <= 0 || target > 65535 ||
+      !tcp->targets().contains(uint16_t(target)) || rules.size() >= 16 ||
+      rules.contains(local))
+    return false;
+  rules[local] = {name, uint16_t(target), false};
+  storePorts();
+  return true;
+}
+bool DataControls::changePort(int local, QString action) {
+  if (!rules.contains(local))
+    return false;
+  auto &r = rules[local];
+  if (action == "start") {
+    if (!tcp || !tcp->ready() || tcp->stats(local).local)
+      return false;
+    r.status = tcp->start(local, uint16_t(local), r.target);
+    refreshPorts();
+  } else if (action == "stop" || action == "remove") {
+    if (tcp && tcp->stats(local).local)
+      tcp->remove(local);
+    if (action == "remove")
+      rules.remove(local);
+    else
+      r.status = TcpStatus::Idle;
+    storePorts();
+  } else if (action == "automatic" || action == "manual") {
+    if (!preferences || device.isEmpty())
+      return false;
+    if (action == "automatic" && (!tcp || !tcp->targets().contains(r.target)))
+      return false;
+    r.automatic = action == "automatic";
+    storePorts();
+  } else
+    return false;
+  return true;
+}
+void DataControls::pollPorts() {
+  if (!tcp->poll()) {
+    tcp.reset();
+    for (auto &r : rules)
+      r.status = TcpStatus::Network;
+    refreshPorts();
+    return;
+  }
+  if (!checked && tcp->ready()) {
+    checked = true;
+    // Loaded for the confirmed host key and trust domain only. A fresh,
+    // matching port grant is mandatory even with an auto-start rule.
+    for (auto [local, r] : rules.asKeyValueRange())
+      if (r.automatic)
+        r.status = tcp->start(local, uint16_t(local), r.target);
+    refreshPorts();
+  } else if (!portTimer.isValid() || portTimer.elapsed() >= 300)
+    refreshPorts();
+}
+void DataControls::refreshPorts() {
+  portTimer.start();
+  QVariantList list;
+  QStringList targets;
+  auto granted = tcp ? tcp->targets() : Targets{};
+  for (auto n : granted)
+    targets.append(QString::number(n));
+  for (auto [local, r] : rules.asKeyValueRange()) {
+    auto s = tcp ? tcp->stats(local) : ForwardStats{};
+    list.append(QVariantMap{{"name", r.name},
+                            {"local", local},
+                            {"target", int(r.target)},
+                            {"automatic", r.automatic},
+                            {"allowed", granted.contains(r.target)},
+                            {"on", s.local != 0},
+                            {"status", int(s.local ? s.status : r.status)},
+                            {"active", int(s.active)},
+                            {"sent", qint64(s.sent)},
+                            {"received", qint64(s.received)},
+                            {"total", qint64(s.connections)}});
+  }
+  QVariantMap next{{"granted", bool(scope & Forward)},
+                   {"ready", tcp && tcp->ready()},
+                   {"failed", bool((scope & Forward) && !tcp)},
+                   {"remember", preferences && !device.isEmpty()},
+                   {"targets", targets.join(", ")},
+                   {"rules", list}};
+  if (next != portView) {
+    portView = next;
+    emit portsChanged();
   }
 }

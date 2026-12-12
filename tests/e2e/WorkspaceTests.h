@@ -273,6 +273,8 @@ void ViewerTests::workspace() {
           QVERIFY(page);
           page->setProperty("tab", 2);
           capture(QString("%1-%2-clipboard").arg(lang).arg(width));
+          page->setProperty("tab", 3);
+          capture(QString("%1-%2-tcp").arg(lang).arg(width));
           page->setProperty("tab", 0);
         }
       }

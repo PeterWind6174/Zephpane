@@ -110,6 +110,8 @@ void Viewer::forget(QString key) {
   settings.remove("recent/" + key);
   settings.remove("fusion/" + key);
   settings.remove("apps/" + key);
+  dataControls.forget(key);
+  settings.remove("tcp/" + key);
   emit devicesChanged();
   emit catalogChanged();
   emit changed();

@@ -36,7 +36,7 @@ Item {
             Layout.fillWidth: true
             ZChoice {
                 d: dataPage.d; current: dataPage.tab
-                options: [[0,d.t("文件","檔案","Files")],[1,d.t("本次记录","本次記錄","History")],[2,d.t("剪贴板","剪貼簿","Clipboard")]]
+                options: [[0,d.t("文件","檔案","Files")],[1,d.t("本次记录","本次記錄","History")],[2,d.t("剪贴板","剪貼簿","Clipboard")],[3,"TCP"]]
                 onPicked: value => dataPage.tab = value
             }
             Item { Layout.fillWidth: true }
@@ -102,6 +102,9 @@ Item {
                 }
             }
         }
+        TunnelPane { d: dataPage.d; visible: dataPage.tab === 3
+            Layout.fillWidth: true; Layout.fillHeight: true
+            onToast: message => dataPage.toast(message) }
         ClipboardPane { d: dataPage.d; visible: dataPage.tab === 2
             Layout.fillWidth: true; Layout.fillHeight: true
             onRequestFiles: dataPage.tab = 0; onToast: message => dataPage.toast(message) }

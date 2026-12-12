@@ -33,6 +33,8 @@ BEGIN
     AUTOCHECKBOX "剪贴板文件", 211, 219, 204, 115, 15
     AUTOCHECKBOX "信任此 Mac 30 天，仅保存上方前四项的选择", 126, 14, 230, 329, 16
     LTEXT "本机操作优先。可在主屏右上角暂停或结束。", 125, 14, 248, 328, 17
+    LTEXT "本机端口（逗号分隔）", 131, 14, 248, 136, 17
+    EDITTEXT 130, 154, 246, 186, 20, ES_AUTOHSCROLL | WS_TABSTOP
     PUSHBUTTON "允许(&Y)", IDYES, 164, 269, 82, 24
     DEFPUSHBUTTON "拒绝(&N)", IDNO, 256, 269, 82, 24
 END

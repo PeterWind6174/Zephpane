@@ -48,18 +48,74 @@ void ViewerTests::testTransfer(bool live) {
   else
     QVERIFY(v.status().contains(code));
   v.confirmPeer();
-  auto grant = uint32_t(standard | fileRights);
+  auto grant = uint32_t(standard | fileRights | Forward);
+  std::unique_ptr<PortSharing> testPorts;
+  QTimer tcpPoll;
+  QTcpServer localSlot, destination;
+  auto &data = v.dataControls;
+  auto rules = [&] { return data.tunnel()["rules"].toList(); };
+  auto firstRule = [&] { return rules().value(0).toMap(); };
+  auto testLocal = 0;
+  QVERIFY(!data.addPort("ungranted", 12345, 12345));
   if (host) {
+    QVERIFY(localSlot.listen(QHostAddress::LocalHost));
+    QVERIFY(destination.listen(QHostAddress::LocalHost));
+    testLocal = localSlot.serverPort();
+    auto port = destination.serverPort();
+    testPorts = std::make_unique<PortSharing>(host->port(Stream::Tunnel), true,
+                                              grant, Targets{port});
+    connect(&tcpPoll, &QTimer::timeout, [&] { testPorts->poll(); });
+    tcpPoll.start(6);
+    v.settings.setValue("tcp/" + v.deviceKey(),
+                        QVariantList{QVariantMap{{"name", "QA service"},
+                                                 {"local", testLocal},
+                                                 {"target", int(port)},
+                                                 {"automatic", true}},
+                                     QVariantMap{{"name", "Denied"},
+                                                 {"local", int(port)},
+                                                 {"target", testLocal},
+                                                 {"automatic", true}}});
     exchange = std::make_unique<Exchange>(
         host->port(Stream::Files), true, grant,
         QDir(files.path()).canonicalPath().toStdString(), true);
     QVERIFY(host->send(
-        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":12303,"writeback":true})"));
+        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":28687,"writeback":true})"));
   }
   QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.peer; }, 108000));
   QVERIFY2(v.connected(), qPrintable(v.status()));
   QCOMPARE(v.rights & fileRights, live ? uint32_t(FileSend) : fileRights);
   QCOMPARE(model.state()["writeback"].toBool(), !live);
+  if (!live) {
+    QTRY_VERIFY_WITH_TIMEOUT(data.tunnel()["ready"].toBool(), 5000);
+    QCOMPARE(rules().size(), 2);
+    for (auto &item : rules()) {
+      const auto r = item.toMap();
+      QCOMPARE(
+          r["status"].toInt(),
+          int(r["allowed"].toBool() ? TcpStatus::Busy : TcpStatus::Denied));
+      QVERIFY(!r["on"].toBool());
+    }
+    QVERIFY(data.changePort(destination.serverPort(), "remove"));
+    QVERIFY(!data.addPort("invalid", 3456, testLocal));
+    QVERIFY(!data.addPort("duplicate", testLocal, destination.serverPort()));
+    localSlot.close();
+    QVERIFY(data.changePort(testLocal, "start"));
+    QVERIFY(firstRule()["on"].toBool());
+    QVERIFY(data.changePort(testLocal, "manual"));
+    QVERIFY(!firstRule()["automatic"].toBool());
+    QVERIFY(data.changePort(testLocal, "stop"));
+    QVERIFY(!firstRule()["on"].toBool());
+    QVERIFY(data.changePort(testLocal, "remove"));
+    QVERIFY(data.addPort("Dev server", testLocal, destination.serverPort()));
+    QVERIFY(data.changePort(testLocal, "start"));
+    QVERIFY(firstRule()["on"].toBool());
+    QVERIFY(data.changePort(testLocal, "automatic"));
+    QVERIFY(v.settings.value("tcp/" + v.deviceKey())
+                .toList()
+                .first()
+                .toMap()["automatic"]
+                .toBool());
+  }
   QVERIFY(model.start());
   QTRY_VERIFY_WITH_TIMEOUT(!model.state()["loading"].toBool(), 7000);
   QCOMPARE(model.remote().size(), 1);
@@ -123,6 +179,13 @@ void ViewerTests::testTransfer(bool live) {
     if (!captures.isEmpty())
       QVERIFY(w->grabWindow().save(captures + "/files-" + lang + ".png"));
   }
+  if (!live) {
+    auto *page = w->findChild<QQuickItem *>("dataPage");
+    QVERIFY(page && page->setProperty("tab", 3));
+    QTest::qWait(70);
+    if (!captures.isEmpty())
+      QVERIFY(w->grabWindow().save(captures + "/tcp-en.png"));
+  }
   QTest::keyClick(w, Qt::Key_1, Qt::ControlModifier);
   if (!live) {
     QVERIFY(save(path, "changed by Mac"));
@@ -144,6 +207,12 @@ void ViewerTests::testTransfer(bool live) {
     QVERIFY(original.open(QIODevice::ReadOnly));
     QCOMPARE(original.readAll(), "another version");
     v.applyAccess({{"rights", int(standard)}});
+    QVERIFY(!firstRule()["on"].toBool());
+    QVERIFY(!data.changePort(testLocal, "start"));
+    QVERIFY(localSlot.listen(QHostAddress::LocalHost, quint16(testLocal)));
+    v.forget(v.deviceKey());
+    QVERIFY(!v.settings.contains("tcp/" + v.deviceKey()));
+    QVERIFY(rules().isEmpty());
     QVERIFY(model.remote().isEmpty() && !model.start());
   } else {
     QVERIFY(!model.writeBack("Sample.txt"));

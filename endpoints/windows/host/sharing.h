@@ -1,6 +1,7 @@
 #pragma once
 #include "clipboard.h"
 #include "policy.h"
+#include "tcp.h"
 #include "workspace.h"
 #include <bcrypt.h>
 #include <iostream>
@@ -42,7 +43,14 @@ class LocalApproval {
   static constexpr uint32_t supported =
       zeph::standard | zeph::Inspect | zeph::CaptureWindow | zeph::Automate |
       zeph::Background | zeph::Layout | zeph::fileRights |
-      zeph::clipboardRights;
+      zeph::clipboardRights | zeph::Forward;
+  static zeph::Targets readPorts(HWND h) {
+    wchar_t ports[97]{};
+    if (GetWindowTextLengthW(GetDlgItem(h, 130)) > 96 ||
+        !GetDlgItemTextW(h, 130, ports, 97))
+      return {};
+    return zeph::allowedPorts(ports);
+  }
   Language lang;
   uint32_t maximum = supported;
   static void refresh(HWND h) {
@@ -67,12 +75,18 @@ class LocalApproval {
     EnableWindow(GetDlgItem(h, 129), canEdit);
     if (!canEdit)
       CheckDlgButton(h, 129, BST_UNCHECKED);
+    const bool tcp = self && (selected & self->maximum & zeph::Forward);
+    ShowWindow(GetDlgItem(h, 125), tcp ? SW_HIDE : SW_SHOWNA);
+    for (int id : {130, 131})
+      ShowWindow(GetDlgItem(h, id), tcp ? SW_SHOWNA : SW_HIDE);
     EnableWindow(GetDlgItem(h, IDYES),
-                 selected & (zeph::Desktop | zeph::Fusion));
+                 (selected & (zeph::Desktop | zeph::Fusion)) &&
+                     (!tcp || !readPorts(h).empty()));
   }
   static INT_PTR CALLBACK dispatch(HWND h, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_INITDIALOG) {
       SetWindowLongPtrW(h, DWLP_USER, l);
+      SendDlgItemMessageW(h, 130, EM_SETLIMITTEXT, 96, 0);
       for (int i = 0; i < 4; ++i)
         CheckDlgButton(h, 200 + i, BST_CHECKED);
       refresh(h);
@@ -90,6 +104,10 @@ class LocalApproval {
         return TRUE;
       }
       return FALSE;
+    }
+    if (msg == WM_COMMAND && LOWORD(w) == 130 && HIWORD(w) == EN_CHANGE) {
+      refresh(h);
+      return TRUE;
     }
     if (msg == WM_COMMAND && LOWORD(w) == 128 && HIWORD(w) == CBN_SELCHANGE) {
       auto n = SendDlgItemMessageW(h, 128, CB_GETCURSEL, 0, 0);
@@ -118,10 +136,13 @@ class LocalApproval {
     }
     if (msg == WM_COMMAND && LOWORD(w) == IDYES && HIWORD(w) == BN_CLICKED &&
         reinterpret_cast<HWND>(l) == GetDlgItem(h, IDYES)) {
+      if (!IsWindowEnabled(GetDlgItem(h, IDYES)) ||
+          ((self->rights() & zeph::Forward) && readPorts(h).empty()))
+        return TRUE;
       self->result = IDYES;
       for (int id = 200; id <= 216; ++id)
         EnableWindow(GetDlgItem(h, id), FALSE);
-      for (int id : {IDYES, 126, 128, 129})
+      for (int id : {IDYES, 126, 128, 129, 130})
         EnableWindow(GetDlgItem(h, id), FALSE);
       SetDlgItemTextW(h, 121,
                       self->lang(L"等待 Mac 确认…", L"等候 Mac 確認…",
@@ -174,6 +195,10 @@ public:
     SetDlgItemTextW(dialog, 126,
                     lang(L"Mac 选择仅本次连接", L"Mac 選擇僅本次連線",
                          L"Mac requested a one-time session"));
+  }
+  zeph::Targets targets() const {
+    return dialog && (rights() & zeph::Forward) ? readPorts(dialog)
+                                                : zeph::Targets{};
   }
   bool writeback() const {
     return dialog && IsDlgButtonChecked(dialog, 129) == BST_CHECKED &&

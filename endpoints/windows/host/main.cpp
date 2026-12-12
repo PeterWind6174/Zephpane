@@ -122,6 +122,7 @@ class Host {
   std::unique_ptr<zeph::Exchange> files;
   std::unique_ptr<zeph::ClipboardDevice> board;
   std::unique_ptr<zeph::ClipboardSync> clipboard;
+  std::unique_ptr<zeph::PortSharing> tcp;
   unsigned clipMode = 0;
   void clearClipboardLink() {
     if (clipboard)
@@ -143,7 +144,15 @@ class Host {
                           L"Clipboard · Stop data");
     panel.data(exchangeFolder, notice);
   }
-  void beginData() {
+  void beginData(zeph::Targets targets) {
+    if (rights & zeph::Forward) {
+      try {
+        tcp = std::make_unique<zeph::PortSharing>(
+            peer.port(zeph::Stream::Tunnel), true, rights, std::move(targets));
+      } catch (...) {
+        rights &= ~zeph::Forward;
+      }
+    }
     if (rights & zeph::fileRights) {
       try {
         auto dir =
@@ -171,6 +180,9 @@ class Host {
     dataPanel();
   }
   void endData() {
+    if (tcp)
+      tcp->revoke();
+    tcp.reset();
     clearClipboardLink();
     if (files)
       files->revoke();
@@ -195,6 +207,12 @@ class Host {
       dataPanel();
       gate.invalidate();
       std::cout << "exchange=stopped\n";
+    }
+    if (tcp && !tcp->poll()) {
+      tcp.reset();
+      rights &= ~zeph::Forward;
+      dataPanel();
+      gate.invalidate();
     }
     if (clipboard) {
       if (!clipboard->poll(*board)) {
@@ -1322,9 +1340,10 @@ public:
           }
           fusion = !(rights & zeph::Desktop);
           allowWriteback = !fastEntry && approval.writeback();
+          auto targets = fastEntry ? zeph::Targets{} : approval.targets();
           approval.close();
           panel.show();
-          beginData();
+          beginData(std::move(targets));
           approved = true;
           lastVersion = gate.version();
           std::cout << "grants=" << rights << "\n";
