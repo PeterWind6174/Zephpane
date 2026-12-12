@@ -198,6 +198,7 @@ static CGImageRef bitmap(NSData *data, int w, int h) {
   [self requestSize];
 }
 - (void)windowDidResignKey:(NSNotification *)n {
+  self.pendingFocus = NO;
   [self action:@"blur" extras:@{}];
   [self.held removeAllObjects];
   self.marked = nil;
@@ -419,12 +420,16 @@ static int virtualKey(NSEvent *e) {
 }
 @end
 @interface Agent : NSObject <NSApplicationDelegate>
+@property(nonatomic) BOOL confirmingActivation;
+@property(nonatomic) long long activationOp;
 @property(nonatomic, strong)
     NSMutableDictionary<NSNumber *, RemoteWindow *> *windows;
 @end
 @implementation Agent
 - (void)focus:(RemoteWindow *)w {
   Surface *s = (Surface *)w.contentView;
+  if (!s || [s isDesktop])
+    return;
   s.activationAt = CACurrentMediaTime();
   if (s.ready)
     [s action:@"activate" extras:@{}];
@@ -432,7 +437,14 @@ static int virtualKey(NSEvent *e) {
     s.pendingFocus = YES;
 }
 - (void)applicationDidBecomeActive:(NSNotification *)n {
+  if (self.confirmingActivation) {
+    self.confirmingActivation = NO;
+    return;
+  }
   [self focus:(RemoteWindow *)NSApp.keyWindow];
+}
+- (void)applicationDidResignActive:(NSNotification *)n {
+  self.confirmingActivation = NO;
 }
 - (void)closeRemote:(id)sender {
   [(Surface *)NSApp.keyWindow.contentView action:@"close" extras:@{}];
@@ -503,11 +515,26 @@ static int virtualKey(NSEvent *e) {
     [self.windows removeObjectForKey:key];
     return;
   }
-  if ([t isEqual:@"activate"]) {
+  if ([t isEqual:@"activate"] && w) {
+    Surface *s = (Surface *)w.contentView;
+    s.pendingFocus = NO;
+    s.activationAt = CACurrentMediaTime();
+    self.confirmingActivation = !NSApp.active;
+    self.activationOp = [j[@"op"] longLongValue];
     [NSApp activate];
     [w deminiaturize:nil];
     [w makeKeyAndOrderFront:nil];
-    [self focus:(RemoteWindow *)w];
+    long long op = self.activationOp;
+    dispatch_after(
+        dispatch_time(DISPATCH_TIME_NOW, 160 * NSEC_PER_MSEC),
+        dispatch_get_main_queue(), ^{
+          if (self.activationOp == op && self.windows[key] == w) {
+            self.confirmingActivation = NO;
+            fprintf(stderr,
+                    "confirmed_activation op=%lld id=%lld key=%d active=%d\n",
+                    op, [key longLongValue], w.keyWindow, NSApp.active);
+          }
+        });
     return;
   }
   if ([t isEqual:@"local"]) {

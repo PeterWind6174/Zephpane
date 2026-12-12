@@ -11,6 +11,7 @@
 #include <QNetworkInterface>
 #include <QXmlStreamWriter>
 #include <QtEndian>
+bool yieldToAgent(int pid);
 static QByteArray wire(const QJsonObject &j) {
   return QJsonDocument(j).toJson(QJsonDocument::Compact);
 }
@@ -34,6 +35,8 @@ void Viewer::stopAgent(const QString &key) {
   agents.erase(it);
 }
 void Viewer::clear() {
+  pendingActivation = {};
+  activationOp = 0;
   while (!agents.empty())
     stopAgent(agents.begin()->first);
   sources.clear();
@@ -44,6 +47,7 @@ void Viewer::disconnectHost() {
   epoch = 0;
   clear();
   peer.reset();
+  endpoint.clear();
   isFusion = false;
   path.clear();
   note = "已断开";
@@ -61,12 +65,17 @@ QString Viewer::localAddress() const {
   return {};
 }
 void Viewer::connectHost(QString a) {
-  disconnectHost();
-  device = a.trimmed();
+  a = a.trimmed();
+  if (peer && (epoch || endpoint == a))
+    return;
+  if (peer)
+    disconnectHost();
+  device = a;
   sequence = 0;
   revision = 0;
   try {
     peer = std::make_unique<zeph::Peer>(false, device.toStdString());
+    endpoint = a;
     note =
         a.startsWith("listen@") ? "等待 Windows 主机连接" : "正在连接 Windows";
   } catch (const std::exception &e) {
@@ -74,15 +83,17 @@ void Viewer::connectHost(QString a) {
   }
   emit changed();
 }
-void Viewer::send(QJsonObject j) {
+quint64 Viewer::send(QJsonObject j) {
   if (!peer || !epoch)
-    return;
+    return 0;
   j["op"] = qint64(++sequence);
   j["epoch"] = qint64(epoch);
   if (!peer->send(wire(j).toStdString())) {
     note = "操作发送失败";
     emit changed();
+    return 0;
   }
+  return sequence;
 }
 void Viewer::switchMode() {
   send({{"action", "mode"}, {"mode", isFusion ? "desktop" : "fusion"}});
@@ -97,12 +108,58 @@ void Viewer::selectEntry(QVariantMap entry) {
     send({{"action", "launch"}, {"app", app}});
     return;
   }
-  if (!sources.contains(id))
+  auto row = sources.value(id);
+  if (!isFusion || app.isEmpty() || row["app"].toString() != app ||
+      !row["track"].toInteger())
     return;
-  if (auto a = ensureAgent(app)) {
-    write(*a, wire(sources[id]));
-    write(*a, wire({{"type", "activate"}, {"id", id}}));
+  if (ensureAgent(app)) {
+    pendingActivation = row;
+    activationOp = 0;
+    requestActivation();
   }
+}
+void Viewer::requestActivation() {
+  if (pendingActivation.isEmpty() || activationOp)
+    return;
+  const auto &row = pendingActivation;
+  auto it = agents.find(row["app"].toString());
+  if (it == agents.end() ||
+      !it->second->displayed.contains(row["track"].toInteger()))
+    return;
+  activationOp = send({{"action", "activate"},
+                       {"id", row["id"]},
+                       {"geometry", row["geometry"]},
+                       {"track", row["track"]}});
+  if (!activationOp)
+    pendingActivation = {};
+}
+void Viewer::confirmActivation(const QJsonObject &ack) {
+  if (!activationOp || ack["op"].toInteger() != qint64(activationOp))
+    return;
+  const auto request = pendingActivation;
+  pendingActivation = {};
+  activationOp = 0;
+  const auto id = request["id"];
+  const auto row = sources.value(id.toInt());
+  const auto actual = sources.value(ack["target"].toInt());
+  const auto app = request["app"].toString();
+  auto it = agents.find(app);
+  if (!ack["ok"].toBool() || ack["id"] != id || row.isEmpty() ||
+      row["track"] != request["track"] ||
+      row["geometry"] != request["geometry"] || row["app"] != request["app"] ||
+      actual.isEmpty() || actual["app"] != request["app"] ||
+      (actual["id"] != id && actual["owner"] != id) ||
+      actual["track"] != ack["targetTrack"] ||
+      actual["geometry"] != ack["targetGeometry"] || it == agents.end() ||
+      it->second->process.state() != QProcess::Running) {
+    note = "窗口激活未确认，请重新选择";
+    return;
+  }
+  const bool yielded = yieldToAgent(int(it->second->process.processId()));
+  qInfo() << "activation-yield" << ack["op"].toInteger() << yielded;
+  write(*it->second,
+        wire({{"type", "activate"}, {"id", actual["id"]}, {"op", ack["op"]}}));
+  note = "融合视图";
 }
 QVariantList Viewer::screens() const {
   QVariantList list;
@@ -132,6 +189,7 @@ void Viewer::write(Agent &a, QByteArray data) {
 }
 Viewer::Agent *Viewer::ensureAgent(const QString &key) {
   auto it = agents.find(key);
+  const bool restarting = it != agents.end();
   if (it != agents.end()) {
     if (it->second->process.state() != QProcess::NotRunning)
       return it->second.get();
@@ -198,6 +256,16 @@ Viewer::Agent *Viewer::ensureAgent(const QString &key) {
   connect(&process, &QProcess::readyReadStandardOutput, this,
           [this, a] { readAgent(*a); });
   connect(&process, &QProcess::finished, this, [this, key] {
+    if (pendingActivation.value("app").toString() == key) {
+      pendingActivation = {};
+      activationOp = 0;
+    }
+    for (const auto &row : std::as_const(sources))
+      if (row["app"].toString() == key)
+        send({{"action", "blur"},
+              {"id", row["id"]},
+              {"track", row["track"]},
+              {"geometry", row["geometry"]}});
     note = "本地窗口代理已退出，可从列表重新打开";
     emit changed();
   });
@@ -210,16 +278,28 @@ Viewer::Agent *Viewer::ensureAgent(const QString &key) {
   agents.emplace(key, std::move(agent));
   write(*a, wire({{"type", "identity"},
                   {"icon", apps.value(key)["icon"].toString()}}));
+  if (restarting)
+    for (const auto &row : std::as_const(sources))
+      if (row["app"].toString() == key)
+        write(*a, wire(row));
   return a;
 }
 void Viewer::source(const QJsonObject &j) {
   int id = j["id"].toInt();
   if (!id || j["epoch"].toInteger() != qint64(epoch))
     return;
+  const auto prior = sources.value(id);
   sources[id] = j;
   auto a = ensureAgent(j["app"].toString());
   if (!a)
     return;
+  if (prior["track"] != j["track"] || prior["geometry"] != j["geometry"]) {
+    a->displayed.remove(prior["track"].toInteger());
+    if (pendingActivation.value("id") == j["id"]) {
+      pendingActivation = {};
+      activationOp = 0;
+    }
+  }
   a->frames.remove(id);
   write(*a, wire(j));
 }
@@ -227,8 +307,11 @@ void Viewer::readAgent(Agent &a) {
   while (a.process.canReadLine()) {
     auto j = QJsonDocument::fromJson(a.process.readLine()).object();
     if (j.contains("frameRead")) {
-      if (j["shown"].toBool())
+      if (j["shown"].toBool()) {
         a.shownTrack = j["frameRead"].toInt();
+        a.displayed.insert(a.shownTrack);
+        requestActivation();
+      }
       a.windowCount = j["windows"].toInt();
       a.busy = false;
       pump(a);
@@ -239,6 +322,10 @@ void Viewer::readAgent(Agent &a) {
         row["track"] != j["track"] || row["geometry"] != j["geometry"] ||
         row["epoch"] != j["epoch"])
       continue;
+    if (j["action"] == "down" || j["action"] == "activate") {
+      pendingActivation = {};
+      activationOp = 0;
+    }
     send(j);
   }
 }
@@ -305,10 +392,18 @@ void Viewer::receive(QJsonObject j) {
       displays.removeAll(key.mid(1));
     if (key.startsWith('s')) {
       int id = key.mid(1).toInt();
-      QString app = sources.take(id)["app"].toString();
+      const auto removed = sources.take(id);
+      if (removed.isEmpty())
+        return;
+      if (pendingActivation.value("id").toInt() == id) {
+        pendingActivation = {};
+        activationOp = 0;
+      }
+      QString app = removed["app"].toString();
       auto it = agents.find(app);
       if (it != agents.end()) {
         it->second->frames.remove(id);
+        it->second->displayed.remove(removed["track"].toInteger());
         write(*it->second, wire({{"type", "remove"}, {"id", id}}));
         if (std::none_of(sources.begin(), sources.end(),
                          [&](auto &s) { return s["app"].toString() == app; }))
@@ -327,9 +422,14 @@ void Viewer::receive(QJsonObject j) {
       write(*it->second, wire(j));
   } else if (t == "ack") {
     qInfo() << "op" << j["op"].toInteger() << j["action"].toString()
-            << j["ok"].toBool();
-    if (!j["ok"].toBool())
+            << j["ok"].toBool() << "source" << j["id"].toInt() << "target"
+            << j["target"].toInt();
+    if (j["action"] == "activate" &&
+        activationOp == quint64(j["op"].toInteger()))
+      confirmActivation(j);
+    else if (!j["ok"].toBool())
       note = "操作已暂停，请重新选择窗口或等待新画面";
+    emit operationFinished(j);
   }
 }
 void Viewer::tick() {

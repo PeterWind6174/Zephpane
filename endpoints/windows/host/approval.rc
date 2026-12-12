@@ -1,0 +1,16 @@
+#pragma code_page(65001)
+#include <windows.h>
+
+101 DIALOGEX 0, 0, 330, 131
+STYLE DS_CENTER | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_TOPMOST
+CAPTION "Zephpane — 连接请求"
+FONT 10, "Microsoft YaHei UI"
+BEGIN
+    LTEXT "允许这台 Mac 查看桌面并控制 Windows 应用吗？", -1, 14, 12, 302, 14
+    LTEXT "请核对 Mac 上的两组代码。两组都相同才能允许。", -1, 14, 31, 302, 14
+    CTEXT "", 102, 8, 49, 314, 20, SS_SUNKEN | SS_CENTERIMAGE
+    LTEXT "共享时可点主屏右上角结束共享，或在主机控制台按 Q。", -1, 14, 76, 302, 14
+    PUSHBUTTON "允许(&Y)", IDYES, 146, 98, 80, 23
+    DEFPUSHBUTTON "拒绝(&N)", IDNO, 236, 98, 80, 23
+END

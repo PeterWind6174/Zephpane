@@ -29,8 +29,9 @@ ApplicationWindow {
             }
             Button {
                 id: start
+                enabled: !root.session.connected
                 text: pairing.currentIndex === 0 ? "等待连接" : "连接"
-                onClicked: root.session.connectHost((pairing.currentIndex === 0 ? "listen@" : "") + address.text)
+                onClicked: root.session.connectHost((pairing.currentIndex === 0 ? "listen@" : "") + address.text.trim())
             }
             Button {
                 text: "断开"

@@ -1,0 +1,128 @@
+"""Check livePreparation's independent logs without reading any image.
+
+Keep input files in a private directory. Output only synthetic markers,
+operation numbers, and relative timings. Never copy pairing data or titles.
+"""
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def check(mac, host, probe, case):
+    require("0 failed, 0 skipped" in mac and "FAIL!" not in mac, "QtTest incomplete")
+    require("PASS   : ViewerTests::livePreparation()" in mac, "missing live test")
+    require("consent=pending" in host, "missing consent request")
+    route = re.search(r'ICE "(\S+) (\S+) -> ([^"]+)"', mac)
+    require(route and f"ICE {route[1]} {route[3]} -> {route[2]}" in host,
+            "mismatched ICE pair")
+    result = {"case": case, "route": route[1]}
+    if case in ("expired", "denied", "abandoned"):
+        require(f"consent={case}" in host, "wrong consent disposition")
+        require(not re.search(r"consent=approved|\bsource=|\bop=", host), "activity without consent")
+        if case == "expired":
+            t = re.search(r"consent-ended-ms (\d+)", mac)
+            require(t and 88000 < int(t[1]) < 100000, "wrong expiration")
+            result["observed_ms"] = int(t[1])
+        return result
+    require(host.count("consent=approved") == 1, "consent not unique")
+    replies = re.findall(r'\bop (\d+) "(\w+)" (true|false) source (\d+) target (\d+)', mac)
+    handled = re.findall(r"op=(\d+) source=(\d+) geom=\d+ action=(\w+) ok=(\d) target=(\d+)", host)
+    require(len(replies) == len(handled) > 0, "unmatched operation count")
+    previous = 0
+    activated = {}
+    for ack, event in zip(replies, handled):
+        op, src, action, ok, target = event
+        require(int(op) > previous, "duplicate operation")
+        previous = int(op)
+        if action == "activate" and ok == "1":
+            activated[op] = target
+        else:
+            target = "0"
+        require(ack == (op, action, str(ok == "1").lower(), src, target), f"mismatch op {op}")
+    result["operations"] = len(replies)
+    local = re.findall(r"confirmed_activation op=(\d+) id=(\d+) key=(\d)", mac)
+    for op, window, _ in local:
+        require(activated.get(op) == window, f"wrong proxy op {op}")
+    result["host_activations"] = len(activated)
+    result["mac_key_observed"] = sum(key == "1" for _, _, key in local)
+    if case == "edge":
+        verified = re.findall(r'verified-edge (\d+) "ZP-([a-f0-9]+)-([AB]-\d+)"', mac)
+        require([v[2] for v in verified] == ["A-0", "B-1", "A-02", "B-13", "A-024", "B-135"],
+                "unexpected Edge marker")
+        require(len(set(x[1] for x in verified)) == 1 and
+                len(set(x[0] for x in verified)) == 2 and
+                [x[0] for x in verified] == list(activated.values()), "Edge source mismatch")
+        require(sum(e[2:4] == ("close", "1") for e in handled) == 2, "missing close")
+        return result
+    markers = re.findall(r"window=(\w) marker=(\w+) foreground=(\d) shift=(\d)", probe)
+    require(len(markers) == probe.count("marker=") > 0, "missing or malformed probe data")
+    require(all(f == "1" and s == "0" and m != "BAD" for _, m, f, s in markers),
+            "inactive recipient, stale operation, or stuck Shift")
+    require("destroyed=A" in probe, "probe did not exit")
+    if case in ("button", "q", "drop"):
+        require(markers[0][:2] == ("A", "A2"), "wrong recipient")
+        if case == "drop":
+            require("host-loss-observed-ms" in mac, "no loss observation")
+        else:
+            require(("stop=local-button" if case == "button" else "stop=console-q") in host,
+                    "wrong stop reason")
+            require(re.search(r"shift-state=1.*shift-state=0", probe, re.S), "stuck Shift")
+        return result
+    require(case == "all", "unknown case")
+    expected = ("A0 A1 A5 B0 B1 B5 RET A2 REC B2 A3 F B3 P C1 D M R X END").split()
+    require([m for _, m, _, _ in markers] == expected, "lost, duplicate or wrong marker")
+    for window, marker, _, _ in markers:
+        recipient = "B" if marker.startswith("B") or marker == "X" else (
+            "C" if marker in ("C1", "D") else "A")
+        require(window == recipient, "wrong window " + marker)
+    require(mac.count('marker "BAD"') == 8 and
+            sum(x[2:4] == ("text", "0") for x in handled) == 8, "missing negative tests")
+    require(mac.count("matched true") == 7, "missing visible marker")
+    require(re.findall(r"shift-state=(\d)", probe) == list("01010"), "wrong Shift sequence")
+    require(re.findall(r"down=(\w)", probe) == list("AAABBBA"), "wrong click recipient")
+    delay = list(map(int, re.findall(r"click-to-send-ms (\d+)", mac)))
+    require(len(delay) == 7 and all(d <= t < d + 500 for t, d in
+            zip(delay, [0, 1000, 5000, 0, 1000, 5000, 0])), "invalid click timings")
+    original = re.search(r"opened=A (rect=\S+ dpi=\d+)", probe)
+    require(original and "moved=A" in probe and "restored=A " + original[1] in probe,
+            "position or DPI not restored")
+    screens = re.findall(r"^source=(\d+) track=\d+ geometry=\d+ rect=\S+ dpi=(\d+)",
+                         host, re.M)[:3]
+    require(len(screens) == 3 and screens[0] == screens[2] and
+            screens[0][0] != screens[1][0], "unexpected display sequence")
+    for index, win in enumerate("AB"):
+        dpi = re.search("opened=" + win + r" rect=\S+ dpi=(\d+)", probe)
+        require(dpi and screens[index][1] == dpi[1], "wrong screen DPI")
+    result["click_to_send_ms"] = delay
+    result["accepted_markers"] = len(expected)
+    result["rejected_markers"] = 8
+    return result
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("case", choices="all edge button q drop expired denied abandoned".split())
+    p.add_argument("mac", type=Path)
+    p.add_argument("host", type=Path)
+    p.add_argument("probe", nargs="?", type=Path)
+    args = p.parse_args()
+    try:
+        texts = [path.read_text(encoding="utf-8-sig", errors="replace") if path else ""
+                 for path in (args.mac, args.host, args.probe)]
+        print(json.dumps(check(*texts, args.case), sort_keys=True))
+    except (ValueError, OSError) as error:
+        print(f"FAIL: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

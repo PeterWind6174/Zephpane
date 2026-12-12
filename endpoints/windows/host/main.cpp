@@ -2,6 +2,7 @@
 #include "catalog.h"
 #include "peer.h"
 #include "session.h"
+#include "sharing.h"
 #include <chrono>
 #include <cmath>
 #include <conio.h>
@@ -90,7 +91,10 @@ class Host {
   bool approved = false, fusion = false, dirty = true;
   std::wstring display, device;
   std::filesystem::path ruleFile;
+  SharingPanel panel;
+  uint64_t inputSource{};
   HWND focus{};
+  DWORD focusPid{};
   HWND localGesture{};
   std::set<WORD> keys;
   bool left = false, right = false;
@@ -108,7 +112,25 @@ class Host {
     if (!peer.send(to_string(j.Stringify())))
       throw std::runtime_error("control delivery failed");
   }
-  void release() {
+  bool focused() const {
+    DWORD pid{};
+    return focus && !destroyed.contains(focus) &&
+           GetWindowThreadProcessId(focus, &pid) && focusPid == pid &&
+           GetForegroundWindow() == focus && IsWindowEnabled(focus) &&
+           IsWindowVisible(focus) && !IsIconic(focus);
+  }
+  void arm(uint64_t id, HWND h) {
+    inputSource = id;
+    focus = h;
+    focusPid = 0;
+    if (h)
+      GetWindowThreadProcessId(h, &focusPid);
+  }
+  void release(const char *reason) {
+    if (inputSource || !keys.empty() || left || right)
+      std::cout << "release=" << reason << " source=" << inputSource
+                << " keys=" << keys.size() << " buttons=" << (left + right)
+                << "\n";
     for (auto key : keys)
       keyEvent(key, false);
     keys.clear();
@@ -117,12 +139,14 @@ class Host {
     if (right)
       button(false, true);
     left = right = false;
-    focus = nullptr;
+    arm(0, nullptr);
     localGesture = nullptr;
   }
   void stopTrack(Live &l) {
-    if (l.source.window && l.source.window == focus)
-      release();
+    // A desktop click owns the monitor's stream. Its target HWND also
+    // appears in the unpublished window directory on every refresh.
+    if (inputSource == l.id)
+      release("source-stopped");
     if (l.track) {
       peer.remove(l.track);
       zp_remove(state.get(), l.id);
@@ -132,7 +156,7 @@ class Host {
     l.presented = false;
   }
   void reset() {
-    release();
+    release("reset");
     for (auto &[id, l] : live)
       stopTrack(l);
     epoch = zp_reset(state.get(), approved);
@@ -201,6 +225,8 @@ class Host {
       }
       l.source = std::move(s);
     }
+    if (focus && destroyed.contains(focus))
+      release("target-destroyed");
     destroyed.clear();
     for (auto it = live.begin(); it != live.end();) {
       if (!alive.contains(it->first)) {
@@ -330,26 +356,99 @@ class Host {
     }
     scan = Clock::now() + 200ms;
   }
+  static bool current(const Source &s) {
+    DWORD pid{};
+    RECT now{};
+    return s.window && !destroyed.contains(s.window) &&
+           GetWindowThreadProcessId(s.window, &pid) && pid == s.pid &&
+           IsWindowVisible(s.window) && !IsIconic(s.window) &&
+           SUCCEEDED(DwmGetWindowAttribute(
+               s.window, DWMWA_EXTENDED_FRAME_BOUNDS, &now, sizeof(now))) &&
+           EqualRect(&now, &s.rect);
+  }
+  static bool foreground(HWND h) {
+    if (!h || !IsWindowEnabled(h)) {
+      std::cout << "activation=disabled\n";
+      return false;
+    }
+    const HWND previous = GetForegroundWindow();
+    if (previous != h) {
+      // Cross-thread activation can still be pending on the target queue.
+      // Wait for that queue, never synthesize a key to force activation.
+      const auto start = Clock::now();
+      const bool accepted = SetForegroundWindow(h);
+      DWORD_PTR result{};
+      if (!SendMessageTimeoutW(h, WM_NULL, 0, 0,
+                               SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 180,
+                               &result)) {
+        std::cout << "activation=unresponsive\n";
+        return false;
+      }
+      while (Clock::now() < start + 180ms) {
+        const HWND now = GetForegroundWindow();
+        if (now == h || (now && now != previous))
+          break;
+        std::this_thread::sleep_for(3ms);
+      }
+      std::cout << "activation=requested accepted=" << accepted
+                << " confirmed=" << (GetForegroundWindow() == h) << " ms="
+                << std::chrono::duration_cast<std::chrono::milliseconds>(
+                       Clock::now() - start)
+                       .count()
+                << "\n";
+    }
+    return GetForegroundWindow() == h;
+  }
+  bool activate(Live &requested) {
+    release("activate");
+    auto *target = &requested;
+    if (!current(requested.source)) {
+      std::cout << "activation=stale\n";
+      return false;
+    }
+    // A disabled owner can only redirect to its own published modal.
+    if (!IsWindowEnabled(target->source.window)) {
+      HWND popup = GetLastActivePopup(target->source.window);
+      if (!popup || popup == target->source.window)
+        return false;
+      auto it = std::find_if(live.begin(), live.end(), [&](auto &kv) {
+        auto &child = kv.second;
+        return child.presented && child.source.window == popup &&
+               child.source.owner == target->source.window &&
+               child.source.app == requested.source.app &&
+               current(child.source);
+      });
+      if (it == live.end() || !IsWindowEnabled(popup))
+        return false;
+      target = &it->second;
+    }
+    auto &s = target->source;
+    HWND h = s.menu ? s.owner : s.window;
+    if (!foreground(h))
+      return false;
+    if (!current(s) || !interactiveDesktop()) {
+      std::cout << "activation=changed\n";
+      return false;
+    }
+    arm(target->id, h);
+    if (focused())
+      return true;
+    release("activation-lost");
+    return false;
+  }
   bool operate(Live &l, const J &j, std::wstring action) {
     auto &s = l.source;
     const HWND h = s.window;
+    if (action == L"blur") {
+      if (inputSource == l.id)
+        release("blur");
+      return true;
+    }
+    if (action == L"activate")
+      return h && activate(l);
     if (h) {
-      DWORD pid = 0;
-      GetWindowThreadProcessId(h, &pid);
-      RECT now{};
-      if (!IsWindowVisible(h) || IsIconic(h) || pid != s.pid ||
-          destroyed.contains(h) ||
-          FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &now,
-                                       sizeof(now))) ||
-          !EqualRect(&now, &s.rect))
+      if (!current(s))
         return false;
-      if (action == L"activate") {
-        release();
-        HWND target = s.menu ? s.owner : h;
-        SetForegroundWindow(target);
-        focus = GetForegroundWindow() == target ? target : nullptr;
-        return focus != nullptr;
-      }
       if (action == L"close") {
         if (l.closePending || !IsWindowEnabled(h))
           return false;
@@ -375,15 +474,12 @@ class Host {
         localGesture = nullptr;
       return true;
     }
-    if (action == L"blur") {
-      release();
-      return true;
-    }
     if (action == L"down" || action == L"up" || action == L"move" ||
         action == L"wheel") {
       double x = j.GetNamedNumber(L"x", -1), y = j.GetNamedNumber(L"y", -1);
       // A held drag can leave a window to detach a browser tab.
-      bool dragging = left && h && focus == h && GetForegroundWindow() == h;
+      bool dragging =
+          left && h && inputSource == l.id && focus == h && focused();
       if (!std::isfinite(x) || !std::isfinite(y) || x < -1 || x > 2 || y < -1 ||
           y > 2)
         return false;
@@ -391,13 +487,19 @@ class Host {
         return false;
       POINT point{s.rect.left + LONG(x * (s.rect.right - s.rect.left)),
                   s.rect.top + LONG(y * (s.rect.bottom - s.rect.top))};
-      if (h && !s.menu && action == L"down" && GetForegroundWindow() != h)
-        SetForegroundWindow(h);
-      HWND hit = GetAncestor(WindowFromPoint(point), GA_ROOT);
-      if (!dragging && h && hit != h) {
-        release();
+      if (action == L"down" && h && !s.menu &&
+          (!foreground(h) || !current(s))) {
+        release("foreground-denied");
         return false;
       }
+      HWND hit = GetAncestor(WindowFromPoint(point), GA_ROOT);
+      if (!hit || panel.owns(hit) || (!dragging && h && hit != h)) {
+        release("hit-changed");
+        return false;
+      }
+      HWND target = s.menu ? s.owner : (h ? h : hit);
+      if (action == L"down" && (inputSource != l.id || focus != target))
+        release("pointer-target");
       if (h && action == L"down" && !j.GetNamedBoolean(L"right", false)) {
         DWORD_PTR hitCode = 0;
         if (!SendMessageTimeoutW(h, WM_NCHITTEST, 0,
@@ -429,16 +531,37 @@ class Host {
       }
       bool secondary = j.GetNamedBoolean(L"right", false);
       bool down = action == L"down";
-      if (!button(down, secondary))
+      if (!down && (inputSource != l.id || !(secondary ? right : left)))
         return false;
+      const HWND previous = GetForegroundWindow();
+      if (down) {
+        if (GetAncestor(WindowFromPoint(point), GA_ROOT) != hit)
+          return false;
+        arm(l.id, target);
+      }
+      if (!button(down, secondary)) {
+        release("button-failed");
+        return false;
+      }
       (secondary ? right : left) = down;
-      if (down)
-        focus = s.menu ? s.owner : (h ? h : hit);
+      if (down && !h && previous != target) {
+        // SendInput returns after queueing, not after WM_MOUSEACTIVATE.
+        // A key can already be in this very same batch of control packets.
+        // Never redirect it to a different foreground window.
+        const auto until = Clock::now() + 100ms;
+        while (Clock::now() < until && IsWindow(target)) {
+          const HWND now = GetForegroundWindow();
+          if (now == target || (now && now != previous))
+            break;
+          std::this_thread::sleep_for(2ms);
+        }
+      }
       return true;
     }
-    if (!focus || GetForegroundWindow() != focus ||
-        (h && focus != (s.menu ? s.owner : h))) {
-      release();
+    if (inputSource != l.id || (h && focus != (s.menu ? s.owner : h)))
+      return false;
+    if (!focused()) {
+      release("foreground-lost");
       return false;
     }
     if (h && IsWindowEnabled(h))
@@ -450,6 +573,8 @@ class Host {
       if (vk < 1 || vk > 254)
         return false;
       bool down = j.GetNamedBoolean(L"down", false);
+      if (!down && !keys.contains(WORD(vk)))
+        return false;
       if (!keyEvent(WORD(vk), down))
         return false;
       if (down)
@@ -497,16 +622,30 @@ class Host {
             zp_accept(state.get(), e, id, number(j, L"geometry"),
                       number(j, L"track"), op))
           ok = operate(it->second, j, action);
+        if (!ok && action == L"activate")
+          release("activation-rejected");
+        if (!ok && id == inputSource &&
+            (action == L"up" || action == L"blur" ||
+             (action == L"key" && !j.GetNamedBoolean(L"down", false))))
+          release("invalid-release");
       }
     }
     auto ack = message(L"ack");
     num(ack, L"op", op);
+    num(ack, L"id", number(j, L"id"));
+    if (action == L"activate" && ok) {
+      const auto &actual = live.at(inputSource);
+      num(ack, L"target", actual.id);
+      num(ack, L"targetTrack", actual.track);
+      num(ack, L"targetGeometry", actual.geometry);
+    }
     str(ack, L"action", action);
     ack.Insert(L"ok", JsonValue::CreateBooleanValue(ok));
     send(ack);
     std::cout << "op=" << op << " source=" << number(j, L"id")
               << " geom=" << number(j, L"geometry")
-              << " action=" << to_string(action) << " ok=" << ok << "\n";
+              << " action=" << to_string(action) << " ok=" << ok
+              << " target=" << inputSource << " epoch=" << epoch << "\n";
   }
 
 public:
@@ -529,7 +668,7 @@ public:
     }
     device = to_hstring(id);
   }
-  ~Host() { release(); }
+  ~Host() { release("session-ended"); }
   int run() {
     auto hook = SetWinEventHook(
         EVENT_OBJECT_DESTROY, EVENT_OBJECT_DESTROY, nullptr, lifecycle, 0, 0,
@@ -540,49 +679,72 @@ public:
       HWINEVENTHOOK h;
       ~Hook() { UnhookWinEvent(h); }
     } guard{hook};
+    LocalApproval approval;
     for (;;) {
       MSG msg;
       while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        if (approval.dispatchKey(msg))
+          continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
       }
-      if (_kbhit() && tolower(_getch()) == 'q')
+      if (panel.requested()) {
+        std::cout << "stop=local-button\n";
         return 0;
-      if (approved && !interactiveDesktop()) {
-        release();
+      }
+      if (_kbhit() && tolower(_getch()) == 'q') {
+        std::cout << "stop=console-q\n";
+        return 0;
+      }
+      if ((approved || approval.pending()) && !interactiveDesktop()) {
+        release("locked");
         std::cout << "desktop locked; consent ended\n";
         return 0;
       }
-      if (approved && focus && GetForegroundWindow() != focus)
-        release();
+      if (approved && focus && !focused())
+        release(destroyed.contains(focus) ? "target-destroyed"
+                                          : "foreground-lost");
       if (approved && (Clock::now() >= scan || !destroyed.empty()))
         refresh();
       for (auto &e : peer.poll()) {
         if (e.kind == zeph::Event::Fault) {
+          if (approval.pending())
+            std::cout << "consent=abandoned\n";
+          if (e.text == "peer closed") {
+            std::cout << "stop=peer-closed\n";
+            return 0;
+          }
           std::cerr << e.text << "\n";
           return 1;
         }
         if (e.kind == zeph::Event::Route)
           std::cout << "ICE " << e.text << "\n";
         if (e.kind == zeph::Event::Pair) {
-          auto prompt = L"Compare BOTH codes on the Mac:\n" +
-                        std::wstring(to_hstring(e.text)) +
-                        L"\n\nAllow this Mac to view your desktop and control "
-                        L"apps?\nPress Q in the host console to end sharing.";
-          if (MessageBoxW(nullptr, prompt.c_str(), L"Zephpane — local approval",
-                          MB_YESNO | MB_DEFBUTTON2 | MB_TOPMOST) != IDYES)
-            return 0;
           if (!interactiveDesktop())
             return 1;
-          approved = true;
-          apps = applications();
-          reset();
-          refresh();
+          approval.show(to_hstring(e.text).c_str());
+          std::cout << "consent=pending\n";
         }
         if (e.kind == zeph::Event::Control && approved) {
           if (readRules() != rules)
             refresh();
           control(J::Parse(to_hstring(e.text)));
+        }
+      }
+      if (approval.pending()) {
+        if (approval.expired() || approval.decision() == IDNO) {
+          std::cout << (approval.expired() ? "consent=expired\n"
+                                           : "consent=denied\n");
+          return 0;
+        }
+        if (approval.decision() == IDYES) {
+          approval.close();
+          panel.show();
+          approved = true;
+          std::cout << "consent=approved\n";
+          apps = applications();
+          reset();
+          refresh();
         }
       }
       if (approved)
@@ -629,7 +791,7 @@ int wmain(int argc, wchar_t **argv) {
         std::wcout << s.display << L" " << s.rect.left << L"," << s.rect.top
                    << L" " << s.rect.right - s.rect.left << L"x"
                    << s.rect.bottom - s.rect.top << L" primary=" << s.primary
-                   << L"\n";
+                   << L" dpi=" << s.dpi << L"\n";
       return 0;
     }
     if (argc == 2 && !wcscmp(argv[1], L"--probe")) {

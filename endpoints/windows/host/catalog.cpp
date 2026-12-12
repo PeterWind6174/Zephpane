@@ -103,6 +103,17 @@ std::vector<Source> displays() {
         if (GetMonitorInfoW(m, &info)) {
           Source s;
           s.monitor = m;
+          // DEVICE_SCALE_FACTOR is quantized (150% can be reported as
+          // 140%). Ask a per-monitor-aware window on this screen instead.
+          const auto r = info.rcMonitor;
+          if (HWND probe = CreateWindowExW(
+                  WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP,
+                  r.left + 1, r.top + 1, 1, 1, nullptr, nullptr,
+                  GetModuleHandleW(nullptr), nullptr)) {
+            if (auto dpi = GetDpiForWindow(probe))
+              s.dpi = dpi;
+            DestroyWindow(probe);
+          }
           s.rect = info.rcMonitor;
           s.display = info.szDevice;
           s.title = info.szDevice;

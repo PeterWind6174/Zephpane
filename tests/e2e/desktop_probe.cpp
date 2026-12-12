@@ -1,0 +1,171 @@
+// Interactive Windows companion. Only the three windows created here are
+// moved, focused, painted or destroyed. No clipboard or global input hook.
+#include <array>
+#include <iostream>
+#include <string>
+#include <windows.h>
+
+static std::array<HWND, 3> windows{};
+static std::array<std::string, 3> pending;
+static std::wstring title, stopFile;
+static RECT primary{}, secondary{}, original{};
+static bool dual = false;
+static constexpr wchar_t cls[] = L"ZephpaneDesktopProbe";
+static BOOL CALLBACK monitor(HMONITOR m, HDC, LPRECT, LPARAM) {
+  MONITORINFO info{sizeof(info)};
+  if (!GetMonitorInfoW(m, &info))
+    return TRUE;
+  if (info.dwFlags & MONITORINFOF_PRIMARY)
+    primary = info.rcMonitor;
+  else if (!dual) {
+    secondary = info.rcMonitor;
+    dual = true;
+  }
+  return TRUE;
+}
+static void position(int i, const char *event) {
+  RECT r{};
+  auto h = windows[i];
+  GetWindowRect(h, &r);
+  std::cout << event << "=" << char('A' + i) << " rect=" << r.left << ","
+            << r.top << "," << r.right << "," << r.bottom
+            << " dpi=" << GetDpiForWindow(h) << "\n";
+}
+static HWND create(int i, RECT area, HWND parent = nullptr) {
+  int x = (area.left + area.right) / 2 - 280;
+  int y = (area.top + area.bottom) / 2 - 170;
+  HWND h = CreateWindowExW(0, cls, (i == 2 ? title + L" modal" : title).c_str(),
+                           WS_OVERLAPPEDWINDOW, x, y, 560, 340, parent, nullptr,
+                           GetModuleHandleW(nullptr), nullptr);
+  if (!h)
+    return nullptr;
+  windows[i] = h;
+  SetWindowLongPtrW(h, GWLP_USERDATA, i + 1);
+  ShowWindow(h, SW_SHOW);
+  SetTimer(h, 1, 240, nullptr);
+  UpdateWindow(h);
+  position(i, "opened");
+  return h;
+}
+static void command(int i, std::string s) {
+  // Log only the fixed marker vocabulary, never arbitrary pasted text.
+  static const std::string allowed =
+      " A0 A1 A5 B0 B1 B5 RET A2 B2 A3 B3 F P C1 D M R X K BAD REC END ";
+  if (s.empty() || s.size() > 3 || s.find(' ') != std::string::npos ||
+      allowed.find(" " + s + " ") == std::string::npos)
+    return;
+  std::cout << "window=" << char('A' + i) << " marker=" << s
+            << " foreground=" << (GetForegroundWindow() == windows[i])
+            << " shift=" << !!(GetAsyncKeyState(VK_SHIFT) & 0x8000)
+            << " tick=" << GetTickCount64() << "\n";
+  if (i == 0 && s == "F" && windows[1])
+    SetForegroundWindow(windows[1]);
+  if (i == 0 && s == "P" && !windows[2]) {
+    EnableWindow(windows[0], FALSE);
+    if (!create(2, primary, windows[0]))
+      EnableWindow(windows[0], TRUE);
+  }
+  if ((i == 2 && s == "D") || (i == 1 && s == "X"))
+    PostMessageW(windows[i], WM_CLOSE, 0, 0);
+  if (i == 0 && dual && (s == "M" || s == "R")) {
+    const auto &r = s == "M" ? secondary : original;
+    int offset = s == "M" ? 80 : 0;
+    SetWindowPos(windows[0], nullptr, r.left + offset, r.top + offset,
+                 original.right - original.left, original.bottom - original.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    position(0, s == "M" ? "moved" : "restored");
+  }
+}
+static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
+  int i = int(GetWindowLongPtrW(h, GWLP_USERDATA)) - 1;
+  if (i < 0 || i > 2)
+    return DefWindowProcW(h, msg, w, l);
+  if (msg == WM_TIMER) {
+    RECT indicator{12, 50, 72, 110};
+    InvalidateRect(h, &indicator, FALSE);
+    return 0;
+  }
+  if (msg == WM_PAINT) {
+    PAINTSTRUCT p;
+    auto dc = BeginPaint(h, &p);
+    RECT r;
+    GetClientRect(h, &r);
+    auto brush = CreateSolidBrush(i == 0   ? RGB(22, 210, 52)
+                                  : i == 1 ? RGB(35, 55, 220)
+                                           : RGB(245, 185, 35));
+    FillRect(dc, &r, brush);
+    DeleteObject(brush);
+    RECT indicator{12, 50, 72, 110};
+    FillRect(dc, &indicator,
+             HBRUSH(GetStockObject(GetTickCount64() / 240 % 2 ? BLACK_BRUSH
+                                                              : WHITE_BRUSH)));
+    std::wstring label = L"Zephpane QA  ";
+    label += wchar_t('A' + i);
+    TextOutW(dc, 12, 18, label.c_str(), int(label.size()));
+    EndPaint(h, &p);
+    return 0;
+  }
+  if (msg == WM_CHAR) {
+    auto &s = pending[i];
+    if (w == ';') {
+      command(i, s);
+      s.clear();
+    } else if (s.size() < 4)
+      s += w < 128 ? char(w) : '?';
+    return 0;
+  }
+  if (msg == WM_LBUTTONDOWN || msg == WM_SETFOCUS)
+    std::cout << (msg == WM_SETFOCUS ? "focus=" : "down=") << char('A' + i)
+              << " tick=" << GetTickCount64() << "\n";
+  if (msg == WM_DESTROY) {
+    windows[i] = nullptr;
+    std::cout << "destroyed=" << char('A' + i) << "\n";
+    if (i == 2 && windows[0])
+      EnableWindow(windows[0], TRUE);
+    if (!windows[0] && !windows[1])
+      PostQuitMessage(0);
+  }
+  return DefWindowProcW(h, msg, w, l);
+}
+int wmain(int argc, wchar_t **argv) {
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  if (argc != 2 || wcslen(argv[1]) < 6 || wcslen(argv[1]) > 24 ||
+      wcsspn(argv[1], L"0123456789abcdef") != wcslen(argv[1]))
+    return 2;
+  title = std::wstring(L"Zephpane QA ") + argv[1];
+  stopFile = std::wstring(L"stop-") + argv[1] + L".txt";
+  std::cout << std::unitbuf;
+  EnumDisplayMonitors(nullptr, nullptr, monitor, 0);
+  WNDCLASSW wc{};
+  wc.lpfnWndProc = handle;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.lpszClassName = cls;
+  if (!RegisterClassW(&wc) || IsRectEmpty(&primary))
+    return 3;
+  if (dual && !create(1, secondary))
+    return 4;
+  if (!create(0, primary))
+    return 5;
+  GetWindowRect(windows[0], &original);
+  int priorShift = -1;
+  auto deadline = GetTickCount64() + 900000;
+  while (GetTickCount64() < deadline &&
+         GetFileAttributesW(stopFile.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+      if (msg.message == WM_QUIT)
+        return 0;
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+    int shift = !!(GetAsyncKeyState(VK_SHIFT) & 0x8000);
+    if (priorShift != shift)
+      std::cout << "shift-state=" << (priorShift = shift) << "\n";
+    MsgWaitForMultipleObjects(0, nullptr, FALSE, 30, QS_ALLINPUT);
+  }
+  for (auto h : windows)
+    if (h)
+      DestroyWindow(h);
+  return 0;
+}

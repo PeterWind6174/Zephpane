@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Zephpane 双窗归属测试</title>
+<style>
+  body { font: 22px system-ui; margin: 3rem; color: #13283b; }
+  input { display: block; font: 40px monospace; max-width: 90%; margin-top: 1rem; }
+</style>
+<h1>Zephpane 窗口归属测试</h1>
+<label>只输入本轮数字标记<input autofocus maxlength="3" autocomplete="off" readonly></label>
+<script>
+  const tag = location.hash.slice(1);
+  if (/^[a-f0-9]{6,24}-[AB]$/.test(tag)) {
+    const field = document.querySelector("input");
+    const label = "ZP-" + tag + "-";
+    document.title = label;
+    document.querySelector("h1").textContent += " " + tag;
+    field.readOnly = false;
+    field.focus();
+    field.addEventListener("input", () => {
+      document.title = label + (/^[0-5]{0,3}$/.test(field.value) ? field.value : "invalid");
+    });
+  }
+</script>
+</html>
