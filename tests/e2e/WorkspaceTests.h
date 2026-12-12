@@ -85,6 +85,45 @@ void ViewerTests::workspace() {
                     {"height", 780},
                     {"inspectable", true}};
   }
+  v.sources[1]["movable"] = true;
+  v.sources[2]["movable"] = true;
+  v.sources[2]["owner"] = 1;
+  v.isFusion = false;
+  emit v.changed();
+  v.switchMode();
+  QCOMPARE(v.choiceEpoch, 21u);
+  capture("choose-fusion");
+  QVERIFY(!v.chooseFusion("HP"));
+  auto *standard = w->findChild<QQuickItem *>("standardFusion");
+  QVERIFY(standard);
+  QVERIFY(QMetaObject::invokeMethod(standard, "click"));
+  QTRY_COMPARE(v.fusionTarget(), "standard");
+  QVERIFY(!v.chooseFusion("HD"));
+  v.planFusion(false);
+  QVERIFY(v.chooseFusion("HD"));
+  QTest::keyClick(w, Qt::Key_Escape);
+  v.isFusion = true;
+  QCOMPARE(v.fusionTarget(), "HD");
+  QCOMPARE(v.nextMovable("HP"), 0);
+  QCOMPARE(v.nextMovable("HD"), 1);
+  v.appPreference("A", "skipHD", true);
+  QCOMPARE(v.nextMovable("HD"), 0);
+  v.appPreference("A", "skipHD", false);
+  v.considered.insert(1);
+  QCOMPARE(v.nextMovable("HD"), 0);
+  v.considered.clear();
+  v.suspended = true;
+  QCOMPARE(v.nextMovable("HD"), 0);
+  v.suspended = false;
+  v.isPreview = true;
+  QCOMPARE(v.nextMovable("HD"), 0);
+  v.isPreview = false;
+  v.localRestore = true;
+  QCOMPARE(v.nextMovable("HD"), 0);
+  v.localRestore = false;
+  v.device = "elsewhere";
+  QVERIFY(v.fusionTarget().isEmpty());
+  v.device = "fixture";
   v.catalogItem(
       {{"app", "A"},
        {"title", "../../ A:计算器"},

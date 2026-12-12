@@ -133,6 +133,7 @@ ApplicationWindow {
             }
         }
     }
+    FusionChoice { d: design }
     ShortcutShelf { id: shelf; d: design }
     CommandPalette { id: commands; d: design; pages: root.pages; onGo: value => root.navigate(value) }
     Rectangle {

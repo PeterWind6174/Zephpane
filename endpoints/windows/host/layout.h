@@ -13,6 +13,7 @@ class WindowLayout {
 public:
   static std::wstring adapter(const Source &display);
   static bool eligible(const Source &display);
+  static bool ordinary(const Source &window);
   static int guard(const wchar_t *file, DWORD parent, const wchar_t *ready);
   static bool recover(const std::filesystem::path &file);
   explicit WindowLayout(const std::filesystem::path &directory);

@@ -114,6 +114,7 @@ class Host {
   SharingPanel panel{gate};
   WindowLayout layout;
   unsigned restoreDelay = 30;
+  bool localRestore = false;
   bool closing = false, background = false;
   uint32_t rights{}, lastVersion{};
   uint64_t inputSource{};
@@ -198,6 +199,7 @@ class Host {
     j.Insert(L"allScreens", JsonValue::CreateBooleanValue(allScreens));
     j.Insert(L"layout", JsonValue::CreateBooleanValue(layout.active()));
     j.Insert(L"panelExcluded", JsonValue::CreateBooleanValue(panel.excluded()));
+    j.Insert(L"localRestore", JsonValue::CreateBooleanValue(localRestore));
     str(j, L"layoutDisplay", layout.display());
     str(j, L"display", display);
   }
@@ -264,10 +266,10 @@ class Host {
       for (auto &[id, a] : apps)
         if (blocked(a, rules) || !options.allowsView(a))
           excluded.insert(id);
-      if (layout.follow(rows, screens, excluded,
-                        fusion && zeph::granted(rights, zeph::Layout) &&
-                            !gate.paused() && buttons.empty() &&
-                            keys.empty())) {
+      if (layout.follow(
+              rows, screens, excluded,
+              fusion && !localRestore && zeph::granted(rights, zeph::Layout) &&
+                  !gate.paused() && buttons.empty() && keys.empty())) {
         release("layout-change");
         automation.cancel();
         panel.status(layout.summary());
@@ -407,9 +409,12 @@ class Host {
         if (s.owner && o.source.window == s.owner)
           owner = oid;
       num(j, L"owner", owner);
-      if (s.window && (rights & zeph::Layout))
+      if (s.window && (rights & zeph::Layout)) {
         j.Insert(L"migrated",
                  JsonValue::CreateBooleanValue(layout.contains(s.window)));
+        j.Insert(L"movable",
+                 JsonValue::CreateBooleanValue(WindowLayout::ordinary(s)));
+      }
       if (s.window && (rights & zeph::Inspect))
         j.Insert(L"inspectable",
                  JsonValue::CreateBooleanValue(agentTarget(id).has_value()));
@@ -553,6 +558,9 @@ class Host {
           return false;
         auto target = std::wstring(j.GetNamedString(L"display", L""));
         bool undo = j.GetNamedBoolean(L"restore", false);
+        if (!undo && (localRestore || (j.GetNamedBoolean(L"auto", false) &&
+                                       !WindowLayout::ordinary(s))))
+          return false;
         auto choices = displays();
         auto screen =
             std::find_if(choices.begin(), choices.end(), [&](auto &d) {
@@ -1086,6 +1094,7 @@ public:
         return 0;
       }
       if (panel.takeRestore()) {
+        localRestore = true;
         release("local-restore");
         automation.cancel();
         layout.restore();

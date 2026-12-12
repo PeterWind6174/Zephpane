@@ -19,38 +19,24 @@ static QByteArray wire(const QJsonObject &j) {
 }
 Viewer::Viewer() {
   setupAutomation();
-  const QVariantMap defaults{{"desktopIme", "windows"},
-                             {"fusionIme", "mac"},
-                             {"scaleMode", "auto"},
-                             {"momentum", true},
-                             {"smooth", true},
-                             {"invertWheel", false},
-                             {"badge", true},
-                             {"language", "zh-Hans"},
-                             {"rawKeys", false},
-                             {"zoom", 1.},
-                             {"reduceMotion", false},
-                             {"toolbar", true},
-                             {"quality", "balanced"},
-                             {"theme", "system"},
-                             {"startFusion", false},
-                             {"keepMenu", true},
-                             {"axEnabled", true},
-                             {"axInput", false},
-                             {"keepLayout", false},
-                             {"restoreDelay", 30},
-                             {"compact", false},
-                             {"contrast", false},
-                             {"opaque", false},
-                             {"badgeStyle", "arrow"},
-                             {"hotkey", "off"},
-                             {"rememberDevices", true},
-                             {"useSystemAccent", false},
-                             {"quitRemote", false},
-                             {"firstLaunch", true},
-                             {"singleApp", false},
-                             {"listMode", false},
-                             {"accent", "#1465e5"}};
+  const QVariantMap defaults{
+      {"desktopIme", "windows"}, {"fusionIme", "mac"},
+      {"scaleMode", "auto"},     {"momentum", true},
+      {"smooth", true},          {"invertWheel", false},
+      {"badge", true},           {"language", "zh-Hans"},
+      {"rawKeys", false},        {"zoom", 1.},
+      {"reduceMotion", false},   {"toolbar", true},
+      {"quality", "balanced"},   {"theme", "system"},
+      {"startFusion", false},    {"keepMenu", true},
+      {"axEnabled", true},       {"axInput", false},
+      {"keepLayout", false},     {"skipHD", false},
+      {"restoreDelay", 30},      {"compact", false},
+      {"contrast", false},       {"opaque", false},
+      {"badgeStyle", "arrow"},   {"hotkey", "off"},
+      {"rememberDevices", true}, {"useSystemAccent", false},
+      {"quitRemote", false},     {"firstLaunch", true},
+      {"singleApp", false},      {"listMode", false},
+      {"accent", "#1465e5"}};
   for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
     prefs[it.key()] = settings.value(it.key(), it.value());
   timer.setInterval(15);
@@ -80,6 +66,11 @@ void Viewer::stopAgent(const QString &key) {
   agents.erase(it);
 }
 void Viewer::clear() {
+  considered.clear();
+  plannedDisplay.clear();
+  layoutOp = choiceEpoch = 0;
+  scheduling = false;
+  layoutDue = QDeadlineTimer(700);
   displayInfo.clear();
   parked.clear();
   solo.clear();
@@ -115,6 +106,7 @@ void Viewer::disconnectHost() {
   displayedScreen.clear();
   movedDisplay.clear();
   privateOverlay = false;
+  stopLayout = localRestore = false;
   path.clear();
   note = "已断开";
   emit catalogChanged();
@@ -164,12 +156,36 @@ quint64 Viewer::send(QJsonObject j) {
   return sequence;
 }
 void Viewer::switchMode() {
+  if (!isFusion && connected() && (rights & zeph::Fusion) &&
+      fusionTarget().isEmpty() &&
+      receivers(SIGNAL(fusionChoiceNeeded(bool))) > 0) {
+    planFusion(true);
+    return;
+  }
+  if (!isFusion)
+    stopLayout = false;
   send({{"action", "mode"},
         {"mode", isFusion ? "desktop" : "fusion"},
         {"keepLayout", prefs.value("keepLayout").toBool()}});
 }
 quint64 Viewer::moveToDisplay(int id, QString screen) {
+  auto op = layoutAction(id, screen, false);
+  if (op) {
+    auto app = sources.value(id)["app"].toString();
+    if (screen.isEmpty())
+      settings.setValue(appKey(app) + "/skipHD", true);
+    else
+      settings.remove(appKey(app) + "/skipHD");
+    for (auto it = sources.cbegin(); it != sources.cend(); ++it)
+      if (it.value()["app"].toString() == app)
+        considered.insert(it.key());
+  }
+  return op;
+}
+quint64 Viewer::layoutAction(int id, QString screen, bool automatic) {
   const auto row = sources.value(id);
+  if (localRestore && !screen.isEmpty())
+    return 0;
   if (!isFusion || suspended || !zeph::granted(rights, zeph::Layout) ||
       row["app"].toString().isEmpty() || !row["track"].toInteger() ||
       (screen.isEmpty()
@@ -178,6 +194,7 @@ quint64 Viewer::moveToDisplay(int id, QString screen) {
               row["owner"].toInt())))
     return 0;
   return send({{"action", "layout"},
+               {"auto", automatic},
                {"id", id},
                {"track", row["track"]},
                {"geometry", row["geometry"]},
@@ -186,6 +203,7 @@ quint64 Viewer::moveToDisplay(int id, QString screen) {
                {"delay", qBound(0, prefs.value("restoreDelay").toInt(), 120)}});
 }
 quint64 Viewer::restoreLayout() {
+  stopLayout = true;
   return (rights & zeph::Layout) ? send({{"action", "restoreAll"}}) : 0;
 }
 void Viewer::selectDisplay(QString d) { showDesktop(d, false, false); }
@@ -286,6 +304,12 @@ void Viewer::applyAccess(const QJsonObject &j) {
   displayedScreen = j["display"].toString();
   movedDisplay = j["layoutDisplay"].toString();
   privateOverlay = j["panelExcluded"].toBool();
+  localRestore = j["localRestore"].toBool();
+  if (localRestore)
+    stopLayout = true;
+  if (wasSuspended && !suspended)
+    layoutDue = QDeadlineTimer(900);
+  scheduling = true;
   if (suspended || priorVersion != inputVersion) {
     launchOp = 0;
     activationOp = 0;
@@ -713,6 +737,8 @@ void Viewer::receive(QJsonObject j) {
       device = j["device"].toString();
     epoch = j["epoch"].toInteger();
     isFusion = j["mode"] == "fusion";
+    if (isFusion)
+      plannedDisplay = fusionTarget();
     note = isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
     if (first && prefs.value("rememberDevices").toBool())
@@ -745,6 +771,7 @@ void Viewer::receive(QJsonObject j) {
     if (!displays.contains(d))
       displays << d;
     displayInfo[d] = j;
+    scheduling = true;
     if (auto it = agents.find(""); it != agents.end())
       configure(*it->second);
   } else if (t == "remove") {
@@ -799,6 +826,11 @@ void Viewer::receive(QJsonObject j) {
     if (it != agents.end())
       write(*it->second, wire(j));
   } else if (t == "ack") {
+    if (layoutOp && layoutOp == quint64(j["op"].toInteger())) {
+      layoutOp = 0;
+      layoutDue = QDeadlineTimer(350);
+      scheduling = true;
+    }
     if (!j["ok"].toBool() && launchOp == quint64(j["op"].toInteger()))
       launchOp = 0;
     if (j["action"] == "resize") {
@@ -849,9 +881,12 @@ void Viewer::tick() {
   for (auto &f : peer->frames())
     frame(std::move(f));
   if (catalogDirty) {
+    scheduling = true;
     catalogDirty = false;
     emit catalogChanged();
   }
+  if (scheduling)
+    autoLayout();
   if (update)
     emit changed();
 }

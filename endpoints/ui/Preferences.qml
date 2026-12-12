@@ -108,6 +108,12 @@ PageFlow {
             setting: "zoom"; label: prefs.ui.t("默认等比缩放","預設等比例縮放","Default scale")
             items: [[0.75,"75%"],[1,"100%"],[1.25,"125%"],[1.5,"150%"]]
         }
+        ZButton {
+            visible: prefs.ui.session.connected && d.allowed(2)
+            d: prefs.ui; glyph: "fusion"; text: d.t("选择这台设备的融合方式","選擇此裝置的融合方式","Fusion mode for this device")
+            detail: !d.session.fusionTarget ? "" : d.session.fusionTarget === "standard" ? d.t("标准","標準","Standard") : "HD"
+            onClicked: d.session.planFusion(false)
+        }
         SwitchLine { setting: "toolbar"; text: d.t("显示传统桌面工具栏","顯示傳統桌面工具列","Show the desktop toolbar") }
         SwitchLine {
             setting: "keepLayout"; text: d.t("切换到整屏时保留高清布局","切換至整個桌面時保留高畫質佈局","Preserve HD layout when switching to desktop")

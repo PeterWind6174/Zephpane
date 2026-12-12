@@ -688,7 +688,25 @@ void ViewerTests::livePreparation() {
              v.layoutDisplay() == secondary;
     };
     v.prefs["restoreDelay"] = which == "layout-drop" ? 4 : 30;
-    QVERIFY(accepted(v.moveToDisplay(a, secondary)));
+    if (which == "layout") {
+      // Drive a single policy tick against the dedicated fixture only. Never
+      // leave automatic migration enabled on a machine with other live apps.
+      for (auto it = v.sources.cbegin(); it != v.sources.cend(); ++it)
+        if (it.key() != a && it.value()["app"] != original["app"])
+          v.settings.setValue(
+              v.appKey(it.value()["app"].toString()) + "/skipHD", true);
+      QCOMPARE(v.nextMovable(secondary), a);
+      v.plannedDisplay = secondary;
+      v.layoutDue = QDeadlineTimer(0);
+      v.autoLayout();
+      v.plannedDisplay.clear();
+      auto operation = v.layoutOp;
+      QVERIFY(operation);
+      QVERIFY(accepted(operation));
+      qInfo() << "auto-layout-fixture" << a;
+    } else {
+      QVERIFY(accepted(v.moveToDisplay(a, secondary)));
+    }
     QTRY_VERIFY_WITH_TIMEOUT(migrated(), 17000);
     auto after = v.sources.value(a);
     QVERIFY(!v.sources.value(b)["migrated"].toBool());

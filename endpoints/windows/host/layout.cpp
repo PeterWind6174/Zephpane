@@ -239,6 +239,17 @@ std::wstring WindowLayout::adapter(const Source &screen) {
   }
   return {};
 }
+bool WindowLayout::ordinary(const Source &s) {
+  HWND h = s.window;
+  return h && !s.owner && !s.menu && s.pid != GetCurrentProcessId() &&
+         IsWindowVisible(h) && !IsIconic(h) && GetAncestor(h, GA_ROOT) == h &&
+         !GetWindow(h, GW_OWNER) &&
+         GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(h)) ==
+             DPI_AWARENESS_PER_MONITOR_AWARE &&
+         !(GetWindowLongPtrW(h, GWL_EXSTYLE) &
+           (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) &&
+         (GetWindowLongPtrW(h, GWL_STYLE) & WS_THICKFRAME);
+}
 bool WindowLayout::eligible(const Source &s) {
   if (!s.monitor || s.primary || s.window)
     return false;

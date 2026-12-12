@@ -92,6 +92,7 @@ void Viewer::forget(QString key) {
     return;
   settings.remove("devices/" + key);
   settings.remove("recent/" + key);
+  settings.remove("fusion/" + key);
   settings.remove("apps/" + key);
   emit devicesChanged();
   emit catalogChanged();
@@ -140,9 +141,9 @@ void Viewer::remember(QString app) {
 void Viewer::appPreference(QString app, QString key, QVariant value) {
   if (app.isEmpty() || !apps.contains(app) || !prefs.contains(key))
     return;
-  static const QSet<QString> perApp = {"scaleMode",   "zoom",       "rawKeys",
-                                       "badge",       "badgeStyle", "fusionIme",
-                                       "invertWheel", "smooth",     "momentum"};
+  static const QSet<QString> perApp = {
+      "scaleMode", "zoom",        "rawKeys", "badge",    "badgeStyle",
+      "fusionIme", "invertWheel", "smooth",  "momentum", "skipHD"};
   if (!perApp.contains(key))
     return;
   auto path = appKey(app) + "/" + key;
@@ -155,6 +156,19 @@ void Viewer::appPreference(QString app, QString key, QVariant value) {
       return;
     settings.setValue(path, value);
   }
+  if (key == "skipHD") {
+    for (auto it = sources.cbegin(); it != sources.cend(); ++it) {
+      if (it.value()["app"].toString() != app)
+        continue;
+      if (value.toBool() && it.value()["migrated"].toBool()) {
+        moveToDisplay(it.key(), {});
+        break;
+      }
+      if (!value.toBool())
+        considered.remove(it.key());
+    }
+    scheduling = true;
+  }
   if (auto it = agents.find(app); it != agents.end())
     configure(*it->second);
   emit catalogChanged();
@@ -165,7 +179,7 @@ QVariantMap Viewer::appPreferences(QString app) const {
     return result;
   const auto prefix = appKey(app) + "/";
   for (auto key : {"scaleMode", "zoom", "rawKeys", "badge", "badgeStyle",
-                   "fusionIme", "smooth", "momentum", "invertWheel"})
+                   "fusionIme", "smooth", "momentum", "invertWheel", "skipHD"})
     result[key] = settings.value(prefix + key, prefs.value(key));
   return result;
 }

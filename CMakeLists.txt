@@ -107,7 +107,7 @@ if(APPLE)
   target_compile_options(ZephpaneAgent PRIVATE -fobjc-arc)
   target_link_libraries(ZephpaneAgent PRIVATE "-framework AppKit" "-framework QuartzCore")
   set(viewer_sources endpoints/macos/viewer/Viewer.cpp endpoints/macos/viewer/Viewer.h
-      endpoints/macos/viewer/Library.cpp endpoints/macos/viewer/Shortcuts.cpp
+      endpoints/macos/viewer/Library.cpp endpoints/macos/viewer/Shortcuts.cpp endpoints/macos/viewer/Fusion.cpp
       endpoints/macos/viewer/Activation.mm endpoints/macos/viewer/AgentBridge.cpp
       endpoints/macos/viewer/AutomationClient.cpp)
   qt_add_executable(Zephpane MACOSX_BUNDLE endpoints/macos/viewer/main.cpp ${viewer_sources})

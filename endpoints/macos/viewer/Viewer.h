@@ -39,6 +39,8 @@ class Viewer : public QObject {
   Q_PROPERTY(bool agentsPaused READ agentsPaused NOTIFY changed)
   Q_PROPERTY(QString layoutDisplay READ layoutDisplay NOTIFY changed)
   Q_PROPERTY(bool panelExcluded READ panelExcluded NOTIFY changed)
+  Q_PROPERTY(QString fusionTarget READ fusionTarget NOTIFY changed)
+  Q_PROPERTY(bool layoutLocked READ layoutLocked NOTIFY changed)
   Q_PROPERTY(QStringList activity READ activity NOTIFY changed)
   Q_PROPERTY(QVariantList shortcuts READ shortcuts NOTIFY shortcutsChanged)
 public:
@@ -91,6 +93,10 @@ public:
   Q_INVOKABLE void connectHost(QString address);
   Q_INVOKABLE void disconnectHost();
   Q_INVOKABLE void switchMode();
+  Q_INVOKABLE void planFusion(bool enter);
+  Q_INVOKABLE bool chooseFusion(QString screen);
+  QString fusionTarget() const;
+  bool layoutLocked() const { return localRestore; }
   Q_INVOKABLE void selectDisplay(QString display);
   Q_INVOKABLE void showDesktop(QString display, bool temporary, bool all);
   Q_INVOKABLE void hidePreview();
@@ -104,6 +110,7 @@ signals:
   void clientsChanged();
   void shortcutsChanged();
   void shortcutRequested(QString key);
+  void fusionChoiceNeeded(bool enter);
   void showWorkspace(int section);
   void operationFinished(const QJsonObject &ack);
 
@@ -168,6 +175,14 @@ private:
   QMap<int, QString> windowKeywords;
   bool catalogDirty = false;
   void applyAccess(const QJsonObject &j);
+  quint64 layoutAction(int id, QString screen, bool automatic);
+  void autoLayout();
+  int nextMovable(const QString &screen) const;
+  QSet<int> considered;
+  QDeadlineTimer layoutDue;
+  quint64 layoutOp{}, choiceEpoch{};
+  bool localRestore{}, stopLayout{}, enterAfterChoice{}, scheduling{};
+  QString plannedDisplay;
   void configure(Agent &a);
   unsigned long long epoch = 0, sequence = 0, revision = 0;
   QMap<int, QJsonObject> sources;

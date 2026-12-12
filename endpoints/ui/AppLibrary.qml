@@ -222,11 +222,15 @@ Item {
                 ZButton { d: apps.d; text: d.t("重置放大","重設縮放","Reset zoom"); small: true; onClicked: apps.s.localAction("reset", preferences.row.id) }
             }
             ZToggle { d: apps.d; Layout.fillWidth: true; text: d.t("优先按原始像素显示","優先依原始像素顯示","Prefer actual pixels"); on: preferences.values.scaleMode === "pixel"; onUpdateValue: v => preferences.update("scaleMode", v ? "pixel" : "auto") }
+            ZToggle {
+                d: apps.d; Layout.fillWidth: true; text: d.t("高清融合时留在原屏","高畫質融合時留在原螢幕","Keep on original display in HD Fusion")
+                on: !!preferences.values.skipHD; onUpdateValue: v => preferences.update("skipHD", v)
+            }
             ZToggle { d: apps.d; Layout.fillWidth: true; text: d.t("原样发送按键","原樣傳送按鍵","Raw keys"); on: !!preferences.values.rawKeys; onUpdateValue: v => preferences.update("rawKeys", v) }
             ZToggle { d: apps.d; Layout.fillWidth: true; text: d.t("显示 Dock 角标","顯示 Dock 角標","Dock badge"); on: !!preferences.values.badge; onUpdateValue: v => preferences.update("badge", v) }
             ZButton {
                 d: apps.d; small: true; text: d.t("恢复应用默认值","還原應用程式預設值","Use global defaults")
-                onClicked: { for (let key of ["scaleMode","rawKeys","badge","zoom","momentum","invertWheel","smooth","badgeStyle"]) preferences.update(key, null) }
+                onClicked: { for (let key of ["scaleMode","rawKeys","badge","zoom","momentum","invertWheel","smooth","badgeStyle","skipHD"]) preferences.update(key, null) }
             }
             ZButton {
                 d: apps.d; glyph: "pin"; small: true
@@ -252,7 +256,7 @@ Item {
                 ZButton {
                     required property var modelData
                     d: apps.d; glyph: "expand"; primary: true
-                    visible: d.allowed(65536) && !!preferences.row?.open && !preferences.row?.owner && !preferences.row?.migrated
+                    visible: !apps.s.layoutLocked && d.allowed(65536) && !!preferences.row?.open && !preferences.row?.owner && !preferences.row?.migrated
                     enabled: !apps.s.paused
                     text: d.t("移到虚拟屏  ","移至虛擬螢幕  ","Move to virtual display  ") + modelData.width + " × " + modelData.height
                     onClicked: apps.parkOrMove(preferences.row, modelData.display)
