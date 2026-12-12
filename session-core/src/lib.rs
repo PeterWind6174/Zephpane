@@ -1,6 +1,7 @@
 //! Authority for one interactive session. Each source carries a never-reused
 //! track number. Every directory change is applied on the endpoint event loop.
 mod identity;
+mod service;
 mod transfer;
 
 use std::collections::HashMap;

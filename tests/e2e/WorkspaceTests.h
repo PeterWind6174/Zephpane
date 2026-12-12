@@ -32,6 +32,23 @@ void ViewerTests::workspace() {
   capture("start");
   auto *address = w->findChild<QQuickItem *>("pairAddress");
   QVERIFY(address);
+  auto dashboard = w->findChild<QQuickItem *>("dashboard");
+  QVERIFY(dashboard);
+  auto origin = w->findChild<QQuickItem *>("serverUrl");
+  QVERIFY(origin);
+  dashboard->setProperty("accountMode", true);
+  QTRY_VERIFY(origin->isVisible() && !address->isVisible());
+  capture("server-start");
+  v.accountDomain = "test-only";
+  v.accountStatus(
+      R"({"state":"online","device":"me","key":"example","devices":[{"device":"other","name":"Lab PC","state":"active","online":true,"public_key":"fixture"}]})");
+  QVERIFY(v.account()["devices"].toList().size() == 1);
+  v.accountInfo.clear();
+  v.accountDomain.clear();
+  v.note.clear();
+  emit v.changed();
+  dashboard->setProperty("accountMode", false);
+  QTRY_VERIFY(address->isVisible() && !origin->isVisible());
   address->forceActiveFocus();
   QTest::keyClick(w, Qt::Key_Tab);
   QVERIFY(w->activeFocusItem() && w->activeFocusItem() != address);

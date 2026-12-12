@@ -6,11 +6,13 @@
 #include <QThread>
 #include <QUuid>
 #ifndef ZP_VIEWER_BINARY
-bool localDeviceKey(zeph::DeviceKey &, bool);
+bool localDeviceKey(zeph::DeviceKey &, bool, const std::string & = {});
 #endif
 
 void Viewer::connectHost(QString address) { loadConnection(address, {}); }
 void Viewer::loadConnection(QString a, QString expected) {
+  if (selfHosted())
+    return;
   a = a.trimmed();
   if (busy() && (epoch || endpoint == a))
     return;
@@ -148,6 +150,10 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
   if (!pairAlias.isEmpty())
     return remembered == (persistentKey && reset["remembered"].toBool());
   pairAlias = alias;
+  if (selfHosted()) {
+    device = "service:" + accountDomain + ":" + peerKey;
+    return !reset["remembered"].toBool() && !quick;
+  }
   remembered = persistentKey && reset["remembered"].toBool();
   if (!quick)
     trustSince = remembered ? zeph::utcSeconds() : 0;
@@ -265,4 +271,165 @@ void Viewer::findHosts(bool start) {
     emit changed();
   });
   emit changed();
+}
+
+void Viewer::signIn(QString origin, QString pin, QString login,
+                    QString password, QString mode, QString node,
+                    bool extended) {
+  if (busy())
+    return;
+  origin = origin.trimmed();
+  pin = pin.trimmed();
+  login = login.trimmed().toLower();
+  node = node.trimmed();
+  auto raw = QByteArray::fromBase64(
+      pin.toLatin1(),
+      QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors);
+  if (origin.isEmpty() || pin.size() != 43 || raw.size() != 32 ||
+      login.isEmpty() || password.isEmpty() ||
+      (mode == "relay" && node.isEmpty())) {
+    note = "检查服务地址、公钥、账号和节点";
+    emit changed();
+    return;
+  }
+  findHosts(false);
+  sequence = revision = 0;
+  accountDomain = QCryptographicHash::hash((pin + ":" + login).toUtf8(),
+                                           QCryptographicHash::Sha256)
+                      .toHex();
+  const auto profile = accountDomain.toStdString();
+  const auto address = "security/accounts/" + accountDomain;
+  auto ticket = ++keyRequest;
+  loadingKey = true;
+  note = "正在打开本机钥匙串";
+  const uint32_t max = extended ? zeph::knownRights : zeph::standard;
+  auto data = std::make_shared<QByteArray>(
+      QJsonDocument(QJsonObject{{"origin", origin},
+                                {"pin", pin},
+                                {"login", login},
+                                {"password", password},
+                                {"mode", mode},
+                                {"node", mode == "direct" ? QString() : node},
+                                {"rights", qint64(max)}})
+          .toJson(QJsonDocument::Compact));
+  password.fill(QChar(0));
+  struct SignIn {
+    std::unique_ptr<zeph::DeviceKey> key;
+    bool ok{};
+  };
+  auto result = std::make_shared<SignIn>();
+  bool newKey = !settings.value(address).toBool();
+  auto job = QThread::create([profile, result, newKey] {
+    try {
+      result->key = std::make_unique<zeph::DeviceKey>();
+#ifdef ZP_VIEWER_BINARY
+      Q_UNUSED(newKey);
+      (void)profile;
+      result->ok = true;
+#else
+      result->ok = localDeviceKey(*result->key, newKey, profile);
+#endif
+    } catch (...) {
+    }
+  });
+  connect(job, &QThread::finished, this, [this, address, ticket, data, result] {
+    if (ticket != keyRequest) {
+      data->fill(0);
+      return;
+    }
+    loadingKey = false;
+    if (!result->ok) {
+      data->fill(0);
+      accountError("keychain");
+      return;
+    }
+    settings.setValue(address, true);
+    try {
+      keyHint = QString::fromStdString(result->key->publicId().substr(0, 16));
+      auto json = data->toStdString();
+      service = std::make_unique<zeph::ServiceClient>(
+          false, std::move(result->key), json);
+      std::fill(json.begin(), json.end(), 0);
+      note = "正在验证自建服务";
+    } catch (...) {
+      accountError("profile");
+    }
+    data->fill(0);
+    emit changed();
+  });
+  connect(job, &QThread::finished, job, &QObject::deleteLater);
+  job->start();
+  emit changed();
+}
+void Viewer::accountError(const std::string &reason) {
+  disconnectHost();
+  if (reason == "keychain")
+    note = "无法读取配对密钥。请检查钥匙串或关闭持久身份。";
+  else if (reason == "pin" || reason == "address" || reason == "invalid-proof")
+    note = "自建服务地址或签名校验失败";
+  else if (reason == "unauthorized" || reason == "denied")
+    note = "登录或设备授权失败";
+  else if (reason == "network")
+    note = "无法连接自建服务";
+  else if (reason == "ended" || reason == "account-closed")
+    note = "账号会话已结束或授权失效";
+  else if (reason == "limited" || reason == "route")
+    note = "服务节点不可用或达到限额";
+  else if (reason == "clock")
+    note = "请校准两端和服务的时钟";
+  else
+    note = "自建连接失败，请检查配置和权限";
+  emit changed();
+}
+void Viewer::accountCommand(QVariantMap args) {
+  if (!service || peer)
+    return;
+  auto op = args.value("op").toString();
+  if (op != "connect" && op != "approve" && op != "revoke")
+    return;
+  if (!service->command(QJsonDocument(QJsonObject::fromVariantMap(args))
+                            .toJson(QJsonDocument::Compact)
+                            .toStdString()))
+    accountError("profile");
+}
+void Viewer::accountStatus(const std::string &json) {
+  auto status =
+      QJsonDocument::fromJson(QByteArray::fromStdString(json)).object();
+  auto state = status["state"].toString();
+  if (state == "action-error") {
+    note = "请求被拒绝。请核对设备状态和权限";
+  } else if (state == "offline") {
+    accountInfo["offline"] = true;
+    note = "授权服务离线";
+  } else {
+    accountInfo = status.toVariantMap();
+    if (!peer) {
+      if (state == "pending")
+        note = "请在另一台受信任设备核对本机公钥";
+      if (state == "online")
+        note = "已登录，请选择在线设备";
+      if (state == "request")
+        note = "正在等待主机接受";
+    }
+  }
+  emit changed();
+}
+void Viewer::accountTick() {
+  auto msg = service->poll();
+  if (!msg.empty())
+    accountStatus(msg);
+  if (!service)
+    return;
+  if (!service->error().empty()) {
+    auto error = service->error();
+    accountError(error);
+  } else if (service->ready()) {
+    try {
+      peer = service->attach();
+      note = "正在连接 Windows";
+      emit changed();
+    } catch (...) {
+      accountError("profile");
+    }
+  }
 }

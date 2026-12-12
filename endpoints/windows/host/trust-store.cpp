@@ -6,9 +6,15 @@
 #include <windows.h>
 
 namespace fs = std::filesystem;
-std::unique_ptr<zeph::DeviceKey> loadHostKey(const fs::path &state) {
+std::unique_ptr<zeph::DeviceKey> loadHostKey(const fs::path &state,
+                                             const std::wstring &profile) {
   auto device = std::make_unique<zeph::DeviceKey>();
-  auto file = state / L"lan-device.dat";
+  if (!profile.empty() &&
+      (profile.size() != 64 ||
+       profile.find_first_not_of(L"0123456789ABCDEF") != std::wstring::npos))
+    throw std::runtime_error("invalid device profile");
+  auto file = state / (profile.empty() ? std::wstring(L"lan-device.dat")
+                                       : L"service-" + profile + L".dat");
   auto secret = readPrivate(file);
   if (secret.empty()) {
     if (fs::exists(file) ||

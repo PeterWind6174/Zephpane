@@ -114,6 +114,9 @@ void Viewer::disconnectHost() {
   epoch = 0;
   clear();
   peer.reset();
+  service.reset();
+  accountDomain.clear();
+  accountInfo.clear();
   ++keyRequest;
   peerKey.clear();
   pairAlias.clear();
@@ -287,7 +290,8 @@ void Viewer::localAction(QString kind, int id) {
 void Viewer::applyAccess(const QJsonObject &j) {
   bool wasSuspended = suspended;
   const auto priorVersion = inputVersion;
-  rights = zeph::sanitize(uint32_t(j["rights"].toInt(int(zeph::standard))));
+  rights = zeph::sanitize(uint32_t(j["rights"].toInt(int(zeph::standard))) &
+                          (service ? service->ceiling() : zeph::knownRights));
   inputVersion = uint32_t(j["inputVersion"].toInteger());
   suspended = j["paused"].toBool();
   if (!(rights & zeph::Inspect)) {
@@ -864,6 +868,8 @@ void Viewer::receive(QJsonObject j) {
   }
 }
 void Viewer::tick() {
+  if (service && !peer)
+    accountTick();
   automationTick();
   if (!peer)
     return;
@@ -874,7 +880,7 @@ void Viewer::tick() {
     return;
   }
   bool update = false;
-  for (auto &e : peer->poll()) {
+  for (auto &e : service ? service->pump(*peer) : peer->poll()) {
     if (!peer)
       return;
     update = true;
@@ -888,6 +894,8 @@ void Viewer::tick() {
     if (e.kind == zeph::Event::Pair &&
         !acceptKey(QString::fromStdString(e.text)))
       return;
+    if (e.kind == zeph::Event::ServiceStatus)
+      accountStatus(e.text);
     if (e.kind == zeph::Event::Route) {
       path = QString::fromStdString(e.text);
       qInfo() << "ICE" << path;

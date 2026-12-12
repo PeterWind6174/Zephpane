@@ -32,7 +32,8 @@ QString iconData(const QString &bgra) {
 }
 } // namespace
 QString Viewer::deviceKey() const {
-  return digest("lan:" + (peerKey.isEmpty() ? device : peerKey));
+  return digest((selfHosted() ? "service:" + accountDomain + ":" : "lan:") +
+                (peerKey.isEmpty() ? device : peerKey));
 }
 QString Viewer::appKey(QString app) const {
   return "apps/" + deviceKey() + "/" + digest(app);
@@ -40,6 +41,8 @@ QString Viewer::appKey(QString app) const {
 QString Viewer::deviceName() const {
   if (!connected())
     return {};
+  if (selfHosted())
+    return QString("Windows · %1").arg(deviceKey().left(4).toUpper());
   return settings.value("devices/" + deviceKey())
       .toMap()
       .value("name", "Windows")
@@ -75,7 +78,7 @@ QVariantList Viewer::devices() const {
   return out;
 }
 void Viewer::saveDevice(QString label, QString group) {
-  if (!connected() || endpoint.isEmpty() || device.isEmpty())
+  if (selfHosted() || !connected() || endpoint.isEmpty() || device.isEmpty())
     return;
   const auto key = deviceKey(), record = "devices/" + key;
   auto item = settings.value(record).toMap();

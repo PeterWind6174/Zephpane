@@ -12,7 +12,7 @@ struct Frame {
   std::vector<uint8_t> bgra;
 };
 struct Event {
-  enum Kind { Pair, Open, Control, Route, Signal, Fault } kind;
+  enum Kind { Pair, Open, Control, Route, Signal, ServiceStatus, Fault } kind;
   std::string text;
 };
 // Only the fingerprint is available outside the native WebRTC implementation.

@@ -3,6 +3,7 @@
 #include "catalog.h"
 #include "layout.h"
 #include "peer.h"
+#include "service.h"
 #include "session.h"
 #include "sharing.h"
 #include "trust-store.h"
@@ -95,7 +96,9 @@ static bool textInput(const std::wstring &text) {
   return sendRemoteInput(UINT(batch.size()), batch.data()) == batch.size();
 }
 class Host {
-  zeph::Peer peer;
+  std::shared_ptr<zeph::ServiceClient> account;
+  std::unique_ptr<zeph::Peer> connection;
+  zeph::Peer &peer;
   std::unique_ptr<Session, decltype(&zp_session_free)> state{zp_session(),
                                                              zp_session_free};
   std::map<std::wstring, App> apps;
@@ -1044,8 +1047,12 @@ class Host {
 public:
   Host(const std::string &address, const std::filesystem::path &rules,
        Workspace *workspace = nullptr)
-      : peer(true, address, *loadHostKey(rules.parent_path())), ruleFile(rules),
-        workspace(workspace),
+      : account(workspace ? workspace->account : nullptr),
+        connection(account
+                       ? account->attach()
+                       : std::make_unique<zeph::Peer>(
+                             true, address, *loadHostKey(rules.parent_path()))),
+        peer(*connection), ruleFile(rules), workspace(workspace),
         options(workspace ? workspace->prefs
                           : HostOptions::load(rules.parent_path())),
         gate(options.delay), panel(gate, options.tr),
@@ -1091,7 +1098,7 @@ public:
                              .allows(peer.remoteKey(), zeph::utcSeconds())
                        : 0u;
     };
-    if (workspace)
+    if (workspace && !account)
       workspace->waitForPair();
     for (;;) {
       MSG msg;
@@ -1139,7 +1146,7 @@ public:
       updateAccess();
       if (approved && (Clock::now() >= scan || !destroyed.empty()))
         refresh();
-      for (auto &e : peer.poll()) {
+      for (auto &e : account ? account->pump(peer) : peer.poll()) {
         if (e.kind == zeph::Event::Fault) {
           if (approved && layout.active() && !closing) {
             release("transport-loss");
@@ -1165,7 +1172,8 @@ public:
           if (workspace)
             workspace->paired();
           approval.show(to_hstring(e.text).c_str(), options.tr,
-                        workspace != nullptr);
+                        workspace != nullptr && !account,
+                        account ? account->ceiling() : zeph::knownRights);
           std::cout << "consent=pending\n";
         }
         if (e.kind == zeph::Event::Control && !approved) {
@@ -1176,8 +1184,8 @@ public:
               number(confirm, L"version") != 2)
             return 1;
           confirmed = true;
-          rememberMac =
-              workspace && confirm.GetNamedBoolean(L"remember", false);
+          rememberMac = workspace && !account &&
+                        confirm.GetNamedBoolean(L"remember", false);
           if (!rememberMac)
             approval.oneTime();
           else if (confirm.GetNamedBoolean(L"quick", false))
@@ -1353,6 +1361,7 @@ int wmain(int argc, wchar_t **argv) {
           home.failed = true;
         }
         home.paired();
+        home.account.reset();
       }
       return 0;
     }

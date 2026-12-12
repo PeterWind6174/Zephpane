@@ -2,6 +2,7 @@
 #include "AgentBridge.h"
 #include "FrameMemory.h"
 #include "peer.h"
+#include "service.h"
 #include <QDeadlineTimer>
 #include <QJsonObject>
 #include <QNetworkInterface>
@@ -21,6 +22,8 @@ class Viewer : public QObject {
   Q_PROPERTY(QStringList nearby READ nearby NOTIFY changed)
   Q_PROPERTY(bool finding READ finding NOTIFY changed)
   Q_PROPERTY(QString status READ status NOTIFY changed)
+  Q_PROPERTY(bool selfHosted READ selfHosted NOTIFY changed)
+  Q_PROPERTY(QVariantMap account READ account NOTIFY changed)
   Q_PROPERTY(QString route READ route NOTIFY changed)
   Q_PROPERTY(bool connected READ connected NOTIFY changed)
   Q_PROPERTY(bool busy READ busy NOTIFY changed)
@@ -64,7 +67,13 @@ public:
   QString status() const { return note; }
   QString route() const { return path; }
   bool connected() const { return epoch != 0; }
-  bool busy() const { return bool(peer) || loadingKey; }
+  bool busy() const { return bool(peer) || loadingKey || service; }
+  bool selfHosted() const { return !accountDomain.isEmpty(); }
+  QVariantMap account() const { return accountInfo; }
+  Q_INVOKABLE void signIn(QString origin, QString pin, QString login,
+                          QString password, QString mode, QString node,
+                          bool extended);
+  Q_INVOKABLE void accountCommand(QVariantMap args);
   bool checkCodes() const {
     return peer && !peerKey.isEmpty() && !confirmedPair;
   }
@@ -205,6 +214,12 @@ private:
   QString keyHint, peerKey, expectedKey, comparison, pairAlias;
   qint64 trustSince{};
   QUdpSocket *discovery{};
+  std::unique_ptr<zeph::ServiceClient> service;
+  QString accountDomain;
+  QVariantMap accountInfo;
+  void accountTick();
+  void accountStatus(const std::string &json);
+  void accountError(const std::string &reason);
   QStringList addresses;
   QDeadlineTimer pairTimeout;
 #ifdef ZP_VIEWER_BINARY

@@ -499,6 +499,9 @@ constexpr std::array<unsigned, 5> delays{1, 3, 5, 10, 30};
 void homeText(HWND h, Workspace &model) {
   const auto tr = model.prefs.tr;
   const bool listening = checked(h, 312);
+  set(h, 345,
+      model.prefs.tr(L"自建服务与协助…", L"自建服務與協助…",
+                     L"Server & assistance…"));
   set(h, 309,
       tr(L"共享已登录的桌面", L"共享已登入的桌面",
          L"Share this Windows desktop"));
@@ -621,6 +624,13 @@ INT_PTR CALLBACK home(HWND h, UINT msg, WPARAM w, LPARAM param) noexcept {
       return TRUE;
     }
     const auto tr = model->prefs.tr;
+    if (id == 345) {
+      if (connectAccount(h, *model)) {
+        model->address = L"selfhost";
+        EndDialog(h, IDOK);
+      }
+      return TRUE;
+    }
     if (id == 332) {
       if (TrustedDialog(*model).show(h) < 0)
         set(h, 319,
@@ -797,6 +807,7 @@ Workspace::~Workspace() { paired(); }
 bool Workspace::show() {
   paired();
   cancel = false;
+  account.reset();
   address.clear();
   auto response =
       DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(105), nullptr,

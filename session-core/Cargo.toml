@@ -6,6 +6,11 @@ license = "PolyForm-Noncommercial-1.0.0"
 [lib]
 crate-type = ["staticlib", "rlib"]
 [dependencies]
+base64 = "=0.22.1"
+ring = "=0.17.14"
+serde_json = "=1.0.157"
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json"] }
+tokio = { version = "=1.54.2", features = ["rt", "time", "net"] }
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"] }
 getrandom = "=0.3.4"
 sha2 = "=0.10.9"

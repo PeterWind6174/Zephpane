@@ -40,14 +40,18 @@ class LocalApproval {
                                         zeph::CaptureWindow | zeph::Automate |
                                         zeph::Background | zeph::Layout;
   Language lang;
+  uint32_t maximum = supported;
   static void refresh(HWND h) {
+    auto self =
+        reinterpret_cast<LocalApproval *>(GetWindowLongPtrW(h, DWLP_USER));
     unsigned selected = 0;
     for (unsigned i = 0; i < zeph::rightNames.size(); ++i)
       if (IsDlgButtonChecked(h, 200 + i) == BST_CHECKED)
         selected |= 1u << i;
     for (unsigned i = 0; i < zeph::rightNames.size(); ++i) {
       const auto bit = 1u << i;
-      const bool available = zeph::granted((selected | bit) & supported, bit);
+      const bool available =
+          self && zeph::granted((selected | bit) & self->maximum, bit);
       if (auto item = GetDlgItem(h, 200 + i)) {
         EnableWindow(item, available);
         if (!available)
@@ -119,7 +123,9 @@ class LocalApproval {
   }
 
 public:
-  void show(const wchar_t *codes, Language tr = {}, bool offerTrust = false) {
+  void show(const wchar_t *codes, Language tr = {}, bool offerTrust = false,
+            uint32_t ceiling = zeph::knownRights) {
+    maximum = zeph::sanitize(ceiling & supported);
     lang = tr;
     if (dialog || result)
       throw std::runtime_error("unexpected second pairing");
@@ -165,7 +171,7 @@ public:
     for (unsigned i = 0; i < zeph::rightNames.size(); ++i)
       if (IsDlgButtonChecked(dialog, 200 + i) == BST_CHECKED)
         value |= 1u << i;
-    return zeph::sanitize(value & supported);
+    return zeph::sanitize(value & maximum);
   }
   void close() {
     if (dialog)

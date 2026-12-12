@@ -2,7 +2,11 @@
 #include "catalog.h"
 #include "uia/frame.h"
 #include <filesystem>
+#include <memory>
 #include <optional>
+namespace zeph {
+class ServiceClient;
+}
 #include <string>
 #include <string_view>
 
@@ -53,6 +57,7 @@ struct Workspace {
   std::wstring address;
   bool failed = false;
   HWND waiting{};
+  std::shared_ptr<zeph::ServiceClient> account;
   bool cancel = false;
   explicit Workspace(const std::filesystem::path &directory);
   ~Workspace();
@@ -62,3 +67,4 @@ struct Workspace {
   bool dispatch(MSG &msg);
 };
 void setApprovalLanguage(HWND h, const Language &tr);
+bool connectAccount(HWND owner, Workspace &workspace);

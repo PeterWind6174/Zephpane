@@ -1,0 +1,1025 @@
+//! Self-hosted v1 account client. It owns the short device grant and the
+//! signaling key. A local socket, UI, Agent or relay cannot widen this grant.
+//! Server messages are untrusted until the issuer and peer proofs agree.
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use reqwest::{Client, Url, redirect::Policy};
+use ring::{aead, agreement, hkdf, rand::SystemRandom};
+use serde_json::{Value as J, json};
+use sha2::{Digest, Sha256};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicI64, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use zeroize::{Zeroize, Zeroizing};
+
+type R<T> = Result<T, &'static str>;
+const INVALID: &str = "invalid-proof";
+const CLIENT_PREFIX: &[u8] = b"ZP-DEVICE-V1\0";
+const SERVER_PREFIX: &[u8] = b"ZP-SERVER-V1\0";
+const SCOPES: [&str; 17] = [
+    "desktop",
+    "fusion",
+    "input",
+    "launch",
+    "agent.query",
+    "agent.capture",
+    "agent.input",
+    "agent.background",
+    "agent.connect",
+    "clipboard.text",
+    "clipboard.image",
+    "clipboard.file",
+    "file.send",
+    "file.receive",
+    "tcp",
+    "audio",
+    "layout",
+];
+const STANDARD: u32 = 15;
+const AGENTS: u32 = 0x1f0;
+const MAX_SDP: usize = 16384 - 28;
+
+fn guard(condition: bool) -> R<()> {
+    condition.then_some(()).ok_or(INVALID)
+}
+fn string(j: &J) -> R<&str> {
+    j.as_str().ok_or(INVALID)
+}
+fn integer(j: &J) -> R<i64> {
+    j.as_i64().ok_or(INVALID)
+}
+fn array(j: &J) -> R<&[J]> {
+    j.as_array().map(Vec::as_slice).ok_or(INVALID)
+}
+fn b64(v: impl AsRef<[u8]>) -> String {
+    B64.encode(v)
+}
+fn decode(v: &J) -> R<Vec<u8>> {
+    B64.decode(string(v)?).map_err(|_| INVALID)
+}
+fn exact<const N: usize>(v: &J) -> R<[u8; N]> {
+    decode(v)?.try_into().map_err(|_| INVALID)
+}
+fn hash(data: impl AsRef<[u8]>) -> String {
+    b64(Sha256::digest(data))
+}
+fn random<const N: usize>() -> R<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| "entropy")?;
+    Ok(bytes)
+}
+fn scopes(mask: u32) -> Vec<&'static str> {
+    SCOPES
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (mask & (1 << i) != 0).then_some(*s))
+        .collect()
+}
+fn rights(value: &J) -> R<u32> {
+    let mut result = 0;
+    for entry in array(value)? {
+        let str = string(entry)?;
+        let i = SCOPES.iter().position(|&s| s == str).ok_or(INVALID)?;
+        guard(result & (1 << i) == 0)?;
+        result |= 1 << i;
+    }
+    guard(result != 0)?;
+    Ok(result)
+}
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+fn verify(proof: &J, public: &J, domain: &[u8]) -> R<J> {
+    let payload = decode(&proof["payload"])?;
+    let key = VerifyingKey::from_bytes(&exact(public)?).map_err(|_| INVALID)?;
+    let sig = Signature::from_bytes(&exact(&proof["signature"])?);
+    key.verify_strict(&[domain, &payload].concat(), &sig)
+        .map_err(|_| INVALID)?;
+    let data: J = serde_json::from_slice(&payload).map_err(|_| INVALID)?;
+    guard(data["v"] == 1)?;
+    Ok(data)
+}
+fn grant(proof: &J, info: &J, kind: &str, at: i64) -> R<J> {
+    let data = verify(proof, &info["public_key"], SERVER_PREFIX)?;
+    let start = integer(&data["issued"])?;
+    let end = integer(&data["expires"])?;
+    guard(
+        data["kind"] == kind
+            && data["instance"] == info["instance"]
+            && start > 0
+            && start <= at + 5
+            && end > at
+            && end > start
+            && end - start <= 300,
+    )?;
+    if kind == "device" {
+        for id in ["device", "user", "grant"] {
+            exact::<18>(&data[id])?;
+        }
+        exact::<32>(&data["public_key"])?;
+    }
+    Ok(data)
+}
+fn peer_command(proof: &J, device: &J, info: &J) -> R<J> {
+    let data = verify(proof, &device["public_key"], CLIENT_PREFIX)?;
+    guard(
+        data["instance"] == info["instance"]
+            && data["boot"] == info["boot"]
+            && data["device"] == device["device"],
+    )?;
+    Ok(data["command"].clone())
+}
+
+struct Http {
+    client: Client,
+    origin: String,
+}
+impl Http {
+    fn new(origin: &str) -> R<Self> {
+        let url = Url::parse(origin).map_err(|_| "address")?;
+        if !(url.origin().ascii_serialization() == origin
+            && url.username().is_empty()
+            && url.password().is_none()
+            && (url.scheme() == "https"
+                || (url.scheme() == "http"
+                    && matches!(url.host_str(), Some("127.0.0.1" | "[::1]")))))
+        {
+            return Err("address");
+        }
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(6))
+            .connect_timeout(Duration::from_secs(4))
+            .build()
+            .map_err(|_| "network")?;
+        Ok(Http {
+            client,
+            origin: origin.to_owned(),
+        })
+    }
+    async fn call(&self, path: &str, body: Option<J>, token: Option<&str>) -> R<J> {
+        let url = format!("{}{}", self.origin, path);
+        let mut req = if let Some(value) = body {
+            self.client.post(url).json(&value)
+        } else {
+            self.client.get(url)
+        };
+        if let Some(t) = token {
+            req = req.bearer_auth(t);
+        }
+        let mut reply = req.send().await.map_err(|_| "network")?;
+        if !reply.status().is_success() {
+            return Err(match reply.status().as_u16() {
+                401 => "unauthorized",
+                403 => "denied",
+                409 => "busy",
+                404 => "gone",
+                429 => "limited",
+                _ => "request",
+            });
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = reply.chunk().await.map_err(|_| "network")? {
+            if bytes.len() + chunk.len() > 1024 * 1024 {
+                return Err("response-size");
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| "response")
+    }
+}
+
+struct Signals {
+    send: aead::LessSafeKey,
+    receive: aead::LessSafeKey,
+    sid: J,
+    seen: bool,
+    sent: bool,
+}
+impl Signals {
+    fn new(
+        pair: agreement::EphemeralPrivateKey,
+        other: &J,
+        sid: &J,
+        instance: &J,
+        local: &J,
+        peer: &J,
+    ) -> R<Self> {
+        let key = agreement::UnparsedPublicKey::new(&agreement::X25519, exact::<32>(other)?);
+        let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, &exact::<18>(sid)?);
+        let secret =
+            agreement::agree_ephemeral(pair, &key, |raw| salt.extract(raw)).map_err(|_| INVALID)?;
+        let derive = |sender: &J| -> R<aead::LessSafeKey> {
+            let info = format!("ZP-SIGNAL-V1\0{}\0{}", string(instance)?, string(sender)?);
+            let mut material = Zeroizing::new([0u8; 32]);
+            secret
+                .expand(&[info.as_bytes()], &aead::AES_256_GCM)
+                .map_err(|_| INVALID)?
+                .fill(&mut *material)
+                .map_err(|_| INVALID)?;
+            Ok(aead::LessSafeKey::new(
+                aead::UnboundKey::new(&aead::AES_256_GCM, &*material).map_err(|_| INVALID)?,
+            ))
+        };
+        guard(peer != local)?;
+        Ok(Self {
+            send: derive(local)?,
+            receive: derive(peer)?,
+            sid: sid.clone(),
+            seen: false,
+            sent: false,
+        })
+    }
+    fn seal(&mut self, kind: &str, sdp: &[u8]) -> R<J> {
+        guard(!self.sent && (1..=MAX_SDP).contains(&sdp.len()))?;
+        let mut bytes = sdp.to_vec();
+        let iv = random::<12>()?;
+        let aad = json!([self.sid, kind, 1]).to_string();
+        self.send
+            .seal_in_place_append_tag(
+                aead::Nonce::assume_unique_for_key(iv),
+                aead::Aad::from(aad.as_bytes()),
+                &mut bytes,
+            )
+            .map_err(|_| INVALID)?;
+        self.sent = true;
+        Ok(
+            json!({"op":"signal","session":self.sid,"kind":kind,"sequence":1,"data":b64([iv.as_slice(),&bytes].concat())}),
+        )
+    }
+    fn open(&mut self, kind: &str, cmd: &J) -> R<Vec<u8>> {
+        guard(
+            !self.seen
+                && cmd["op"] == "signal"
+                && cmd["session"] == self.sid
+                && cmd["kind"] == kind
+                && cmd["sequence"] == 1,
+        )?;
+        let bytes = decode(&cmd["data"])?;
+        guard((29..=16384).contains(&bytes.len()))?;
+        let (nonce, packet) = bytes.split_at(12);
+        let mut packet = packet.to_vec();
+        let aad = json!([self.sid, kind, 1]).to_string();
+        let clear = self
+            .receive
+            .open_in_place(
+                aead::Nonce::try_assume_unique_for_key(nonce).map_err(|_| INVALID)?,
+                aead::Aad::from(aad.as_bytes()),
+                &mut packet,
+            )
+            .map_err(|_| INVALID)?;
+        self.seen = true;
+        Ok(clear.to_vec())
+    }
+}
+
+struct Channels {
+    out: mpsc::SyncSender<Vec<u8>>,
+    input: mpsc::Receiver<Vec<u8>>,
+    stop: Arc<AtomicBool>,
+    valid: Arc<AtomicI64>,
+}
+impl Channels {
+    fn event(&self, kind: u8, body: &[u8]) -> R<()> {
+        guard(!body.is_empty() && body.len() < 128 * 1024 && !body.contains(&0))?;
+        self.out
+            .try_send([&[kind][..], body].concat())
+            .map_err(|_| "backpressure")
+    }
+    fn state(&self, status: J) -> R<()> {
+        self.event(b'J', status.to_string().as_bytes())
+    }
+}
+struct Exchange {
+    id: J,
+    public: String,
+    private: Option<agreement::EphemeralPrivateKey>,
+    request: J,
+    peer: J,
+    rights: u32,
+    signals: Option<Signals>,
+}
+impl Exchange {
+    fn new() -> R<Self> {
+        let private =
+            agreement::EphemeralPrivateKey::generate(&agreement::X25519, &SystemRandom::new())
+                .map_err(|_| "entropy")?;
+        let public = b64(private.compute_public_key().map_err(|_| "entropy")?);
+        Ok(Self {
+            id: J::Null,
+            public,
+            private: Some(private),
+            request: J::Null,
+            peer: J::Null,
+            rights: 0,
+            signals: None,
+        })
+    }
+}
+// Keep only public metadata and local secrets here. Session plaintext never goes
+// to the GUI queue. It is consumed directly by the WebRTC adapter.
+struct ClientState {
+    io: Channels,
+    http: Http,
+    info: J,
+    host: bool,
+    identity: SigningKey,
+    fingerprint: String,
+    device: J,
+    session: Option<Exchange>,
+    incoming: J,
+    node: String,
+    mode: String,
+    allowed: u32,
+    public_status: J,
+    started: Instant,
+    base: i64,
+    previous: J,
+}
+impl ClientState {
+    fn clock(&self) -> R<i64> {
+        let at = now();
+        guard((self.base + self.started.elapsed().as_secs() as i64).abs_diff(at) < 5)?;
+        Ok(at)
+    }
+    fn sign(&self, command: J) -> R<J> {
+        let mut envelope = json!({"v":1,"instance":self.info["instance"],"boot":self.info["boot"],
+       "nonce":b64(random::<18>()?),"at":self.clock()?,"command":command});
+        if !self.device.is_null() {
+            envelope["device"] = self.device["device"].clone();
+            envelope["grant"] = self.device["grant"].clone();
+        }
+        let bytes = envelope.to_string().into_bytes();
+        let sig = self.identity.sign(&[CLIENT_PREFIX, &bytes].concat());
+        Ok(json!({"payload":b64(bytes),"signature":b64(sig.to_bytes())}))
+    }
+    async fn call(&self, cmd: J) -> R<J> {
+        self.http
+            .call("/v1/device", Some(self.sign(cmd)?), None)
+            .await
+    }
+    fn set_device(&mut self, reply: &J, user: &J) -> R<()> {
+        let proof = grant(&reply["authorization"], &self.info, "device", self.clock()?)?;
+        guard(
+            proof["public_key"] == b64(self.identity.verifying_key().as_bytes())
+                && proof["user"] == *user
+                && proof["device"] == reply["device"]
+                && proof["grant"] == reply["grant"]
+                && proof["expires"] == reply["expires"]
+                && (self.device.is_null() || self.device["device"] == proof["device"]),
+        )?;
+        self.device = proof;
+        Ok(())
+    }
+    async fn login(&mut self, mut args: J) -> R<()> {
+        let pin = exact::<32>(&args["pin"]).map_err(|_| "pin")?;
+        self.info = self.http.call("/v1/info", None, None).await?;
+        if self.info["v"] != 1
+            || self.info["origin"] != self.http.origin
+            || self.info["public_key"] != args["pin"]
+            || self.info["instance"] != hash(pin)
+        {
+            return Err("pin");
+        }
+        if integer(&self.info["server_time"])?.abs_diff(now()) > 5 {
+            return Err("clock");
+        }
+        let mut response = self
+            .http
+            .call(
+                "/v1/login",
+                Some(json!({"login":args["login"],"password":args["password"]})),
+                None,
+            )
+            .await;
+        if let J::String(s) = &mut args["password"] {
+            s.zeroize();
+        }
+        let mut login = response.as_mut().map_err(|e| *e)?.take();
+        let token = match login["token"].take() {
+            J::String(t) => Zeroizing::new(t),
+            _ => return Err(INVALID),
+        };
+        exact::<18>(&login["user"])?;
+        let public = b64(self.identity.verifying_key().as_bytes());
+        let name = if self.host { "Windows" } else { "Mac" };
+        let mut pending = J::Null;
+        while !self.io.stop.load(Ordering::Acquire) {
+            let signed=self.sign(json!({"op":"enroll","public_key":public,"account":hash(token.as_bytes()),"name":name}))?;
+            let reg = self
+                .http
+                .call("/v1/enroll", Some(signed), Some(&token))
+                .await?;
+            exact::<18>(&reg["device"])?;
+            guard(pending.is_null() || pending == reg["device"])?;
+            if reg["state"] == "active" {
+                self.set_device(&reg, &login["user"])?;
+                let _ = self
+                    .http
+                    .call("/v1/logout", Some(json!({})), Some(&token))
+                    .await;
+                return Ok(());
+            }
+            guard(reg["state"] == "pending")?;
+            if pending.is_null() {
+                pending = reg["device"].clone();
+                self.io
+                    .state(json!({"state":"pending","device":pending,"key":public}))?;
+            }
+            for _ in 0..20 {
+                if self.io.stop.load(Ordering::Acquire) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        let _ = self
+            .http
+            .call("/v1/logout", Some(json!({})), Some(&token))
+            .await;
+        Err("closed")
+    }
+    async fn connect(&mut self, cmd: &J) -> R<()> {
+        guard(!self.host && self.session.is_none())?;
+        let mut x = Exchange::new()?;
+        let code = cmd["code"].as_str().unwrap_or_default();
+        let mask = if code.is_empty() {
+            self.allowed
+        } else {
+            self.allowed & !AGENTS
+        };
+        exact::<18>(&cmd["host"])?;
+        let mut request = json!({"op":"connect","host":cmd["host"],"key_exchange":x.public,
+        "fingerprint":self.fingerprint,"scopes":scopes(mask)});
+        if !code.is_empty() {
+            request["code"] = json!(code);
+        }
+        let reply = self.call(request.clone()).await?;
+        exact::<18>(&reply["session"])?;
+        x.id = reply["session"].clone();
+        x.request = request;
+        x.rights = mask;
+        self.session = Some(x);
+        Ok(())
+    }
+    async fn accept(&mut self, cmd: &J) -> R<()> {
+        guard(
+            self.host
+                && self.session.is_none()
+                && !self.incoming.is_null()
+                && cmd["session"] == self.incoming["id"],
+        )?;
+        let mut x = Exchange::new()?;
+        x.id = self.incoming["id"].clone();
+        x.request = self.incoming["request"].clone();
+        x.peer = self.incoming["public_key"].clone();
+        x.rights = rights(&self.incoming["scopes"])? & self.allowed;
+        guard(x.rights & 3 != 0)?;
+        self.call(json!({"op":"accept","session":x.id,"key_exchange":x.public,"fingerprint":self.fingerprint,"scopes":scopes(x.rights)})).await?;
+        self.session = Some(x);
+        Ok(())
+    }
+    async fn local(&mut self, mut data: Vec<u8>) -> R<()> {
+        if data[0] == b'S' {
+            let kind = if self.host { "offer" } else { "answer" };
+            let packet = self
+                .session
+                .as_mut()
+                .and_then(|s| s.signals.as_mut())
+                .ok_or(INVALID)?
+                .seal(kind, &data[1..])?;
+            data.zeroize();
+            self.call(packet).await?;
+            return Ok(());
+        }
+        let cmd: J = serde_json::from_slice(&data[1..]).map_err(|_| "command")?;
+        match string(&cmd["op"])? {
+            "connect" => self.connect(&cmd).await,
+            "accept" => self.accept(&cmd).await,
+            "approve" | "revoke" => {
+                let id = &cmd["device"];
+                exact::<18>(id)?;
+                guard(
+                    *id != self.device["device"]
+                        && array(&self.previous["devices"])?
+                            .iter()
+                            .any(|d| d["device"] == *id && d["public_key"] == cmd["key"]),
+                )?;
+                self.call(json!({"op":cmd["op"],"device":id})).await?;
+                Ok(())
+            }
+            "assist" if self.host && self.session.is_none() => {
+                let reply = self
+                    .call(json!({"op":"assist","scopes":scopes(self.allowed & !AGENTS)}))
+                    .await?;
+                self.public_status = json!({"code":reply["code"],"until":reply["expires"]});
+                Ok(())
+            }
+            "cancel_assist" if self.host => {
+                self.call(json!({"op":"cancel_assist"})).await?;
+                self.public_status = J::Null;
+                Ok(())
+            }
+            "reject"
+                if self.host
+                    && !self.incoming.is_null()
+                    && cmd["session"] == self.incoming["id"] =>
+            {
+                self.call(json!({"op":"end","session":cmd["session"]}))
+                    .await?;
+                self.incoming = J::Null;
+                Ok(())
+            }
+            _ => Err("command"),
+        }
+    }
+
+    async fn session(&mut self, s: &J) -> R<()> {
+        let at = self.clock()?;
+        let other = grant(&s["peer"], &self.info, "device", at)?;
+        let (host, viewer) = if self.host {
+            (&self.device, &other)
+        } else {
+            (&other, &self.device)
+        };
+        let sid = &s["id"];
+        let temporary = s["temporary"].as_bool().ok_or(INVALID)?;
+        exact::<18>(sid)?;
+        guard(
+            s["host"] == host["device"]
+                && s["viewer"] == viewer["device"]
+                && s["host"] != s["viewer"]
+                && (temporary || host["user"] == viewer["user"]),
+        )?;
+        let request = peer_command(&s["request"], viewer, &self.info)?;
+        let mask = rights(&s["scopes"])?;
+        guard(
+            request["op"] == "connect"
+                && request["host"] == host["device"]
+                && !request["code"].is_null() == temporary
+                && (!temporary || mask & AGENTS == 0)
+                && mask & !rights(&request["scopes"])? == 0,
+        )?;
+        exact::<32>(&request["key_exchange"])?;
+        exact::<32>(&request["fingerprint"])?;
+        if s["answer"].is_null() {
+            guard(s["authorization"].is_null() && array(&s["signals"])?.is_empty())?;
+            if self.host {
+                self.incoming = json!({"id":sid,"temporary":temporary,"device":other["device"],
+          "public_key":other["public_key"],"scopes":s["scopes"],"request":request});
+            } else {
+                let x = self.session.as_ref().ok_or(INVALID)?;
+                guard(x.id == *sid && x.request == request && x.signals.is_none())?;
+            }
+            return Ok(());
+        }
+        let answer = peer_command(&s["answer"], host, &self.info)?;
+        let ticket = grant(&s["authorization"], &self.info, "session", at)?;
+        guard(
+            ticket["session"] == *sid
+                && ticket["host"] == s["host"]
+                && ticket["viewer"] == s["viewer"]
+                && ticket["temporary"] == temporary
+                && ticket["host_grant"] == host["grant"]
+                && ticket["viewer_grant"] == viewer["grant"]
+                && integer(&ticket["expires"])?
+                    <= integer(&host["expires"])?.min(integer(&viewer["expires"])?)
+                && ticket["request_hash"] == hash(string(&s["request"]["payload"])?)
+                && ticket["answer_hash"] == hash(string(&s["answer"]["payload"])?)
+                && ticket["host_fingerprint"] == answer["fingerprint"]
+                && ticket["viewer_fingerprint"] == request["fingerprint"]
+                && answer["op"] == "accept"
+                && answer["session"] == *sid
+                && rights(&ticket["scopes"])? == mask
+                && mask & !rights(&answer["scopes"])? == 0,
+        )?;
+        let (local, peer) = if self.host {
+            (&answer, &request)
+        } else {
+            (&request, &answer)
+        };
+        let x = self.session.as_mut().ok_or(INVALID)?;
+        guard(
+            x.id == *sid
+                && x.request == request
+                && (x.peer.is_null() || x.peer == other["public_key"])
+                && local["key_exchange"] == x.public
+                && local["fingerprint"] == self.fingerprint
+                && mask & !x.rights == 0
+                && mask & 3 != 0,
+        )?;
+        if let Some(private) = x.private.take() {
+            x.signals = Some(Signals::new(
+                private,
+                &peer["key_exchange"],
+                sid,
+                &self.info["instance"],
+                &self.device["device"],
+                &other["device"],
+            )?);
+            x.peer = other["public_key"].clone();
+            x.rights = mask;
+            self.incoming = J::Null;
+            self.public_status = J::Null;
+            let mut record = Vec::with_capacity(512);
+            let realm = Sha256::digest(format!(
+                "ZP-SELFHOST-V1\0{}\0{}",
+                string(&self.info["instance"])?,
+                string(sid)?
+            ));
+            // Only fixed-length byte strings and length-checked ASCII fields are
+            // exposed through this private in-process interface (never a UI message).
+            for bytes in [
+                realm.as_slice(),
+                &exact::<32>(&other["public_key"])?,
+                &exact::<32>(&peer["fingerprint"])?,
+            ] {
+                for b in bytes {
+                    record.extend_from_slice(format!("{b:02X}").as_bytes());
+                }
+            }
+            record.extend_from_slice(
+                format!("\n{mask}\n{}\n{}\n", u8::from(temporary), self.mode).as_bytes(),
+            );
+            if !self.node.is_empty() {
+                let resp = self
+                    .call(json!({"op":"relay","session":sid,"node":self.node}))
+                    .await?;
+                guard(
+                    integer(&resp["expires"])? > self.clock()?
+                        && (1..=12).contains(&array(&resp["urls"])?.len()),
+                )?;
+                for part in [&resp["username"], &resp["credential"]]
+                    .into_iter()
+                    .chain(array(&resp["urls"])?)
+                {
+                    let field = string(part)?;
+                    guard(
+                        (1..=512).contains(&field.len())
+                            && field.bytes().all(|c| c.is_ascii_graphic()),
+                    )?;
+                    record.extend_from_slice(field.as_bytes());
+                    record.push(b'\n');
+                }
+            }
+            self.io
+                .valid
+                .store(integer(&ticket["expires"])?, Ordering::Release);
+            self.io.event(b'R', &record)?;
+            record.zeroize();
+        } else {
+            guard(mask == x.rights)?;
+            self.io
+                .valid
+                .store(integer(&ticket["expires"])?, Ordering::Release);
+        }
+        for proof in array(&s["signals"])? {
+            let cmd = peer_command(proof, &other, &self.info)?;
+            let kind = if self.host { "answer" } else { "offer" };
+            let plain = self
+                .session
+                .as_mut()
+                .and_then(|x| x.signals.as_mut())
+                .ok_or(INVALID)?
+                .open(kind, &cmd)?;
+            self.io.event(b'S', &plain)?;
+            self.call(json!({"op":"ack","session":sid,"sequence":1}))
+                .await?;
+        }
+        Ok(())
+    }
+    async fn poll(&mut self) -> R<()> {
+        let at = self.clock()?;
+        if integer(&self.device["expires"])? <= at + 60 {
+            let result = self.call(json!({"op":"renew"})).await?;
+            self.set_device(&result, &self.device["user"].clone())?;
+        }
+        let state = self.call(json!({"op":"poll"})).await?;
+        guard(integer(&state["server_time"])?.abs_diff(self.clock()?) <= 5)?;
+        let s = &state["session"];
+        if !s.is_null() {
+            // Prefer a reservation already made by the other peer. The server
+            // excludes full nodes from its public list even for the last lease.
+            if !s["authorization"].is_null()
+                && self.mode == "auto"
+                && self.node.is_empty()
+                && let Some(id) = s["node"].as_str().or_else(|| state["nodes"][0].as_str())
+            {
+                guard(!id.is_empty() && valid_node(id))?;
+                self.node = id.to_owned();
+            }
+            self.session(s).await?;
+        } else if self.session.is_some() {
+            return Err("ended");
+        } else {
+            self.incoming = J::Null;
+        }
+        let devices = array(&state["devices"])?;
+        guard(devices.len() <= 128)?;
+        for device in devices {
+            exact::<18>(&device["device"])?;
+            exact::<32>(&device["public_key"])?;
+        }
+        if self.public_status["until"]
+            .as_i64()
+            .is_some_and(|t| t <= at)
+        {
+            self.public_status = J::Null;
+        }
+        let mut incoming = self.incoming.clone();
+        if let Some(obj) = incoming.as_object_mut() {
+            obj.remove("request");
+        }
+        let phase = if !s["authorization"].is_null() {
+            "bound"
+        } else if !s.is_null() {
+            "request"
+        } else {
+            "online"
+        };
+        let status = json!({"state":phase,"device":self.device["device"],"key":self.device["public_key"],
+      "incoming":incoming,"devices":devices,"nodes":state["nodes"],"assist":self.public_status});
+        if self.previous != status {
+            self.io.state(status.clone())?;
+            self.previous = status;
+        }
+        Ok(())
+    }
+    async fn run(&mut self, args: J) -> R<()> {
+        self.login(args).await?;
+        let mut next = Instant::now();
+        let mut interrupted = false;
+        while !self.io.stop.load(Ordering::Acquire) {
+            if Instant::now() >= next {
+                let r = self.poll().await;
+                match r {
+                    Err("network") if self.io.valid.load(Ordering::Acquire) > self.clock()? => {
+                        if !interrupted {
+                            self.io.state(json!({"state":"offline"}))?;
+                            interrupted = true;
+                        }
+                        next = Instant::now() + Duration::from_secs(2);
+                    }
+                    Err(err) => return Err(err),
+                    Ok(()) => {
+                        if interrupted {
+                            self.io.state(self.previous.clone())?;
+                            interrupted = false;
+                        }
+                        let opening = self
+                            .session
+                            .as_ref()
+                            .is_some_and(|x| x.signals.as_ref().is_none_or(|s| !s.seen));
+                        next = Instant::now()
+                            + Duration::from_millis(if opening {
+                                300
+                            } else if self.session.is_none() {
+                                1300
+                            } else {
+                                2400
+                            });
+                    }
+                }
+            }
+            match self.io.input.recv_timeout(Duration::from_millis(40)) {
+                Ok(data) => {
+                    let action = data[0] == b'J';
+                    match self.local(data).await {
+                        Err(code @ ("busy" | "denied" | "command" | "gone" | "limited"))
+                            if action =>
+                        {
+                            self.io
+                                .state(json!({"state":"action-error","reason":code}))?;
+                        }
+                        result => result?,
+                    }
+                    next = Instant::now();
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct Service {
+    pub(crate) valid: Arc<AtomicI64>,
+    stop: Arc<AtomicBool>,
+    input: mpsc::SyncSender<Vec<u8>>,
+    output: mpsc::Receiver<Vec<u8>>,
+}
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.valid.store(0, Ordering::Release);
+    }
+}
+fn valid_node(node: &str) -> bool {
+    node.len() <= 32
+        && node
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+}
+fn start(io: Channels, host: bool, secret: SigningKey, fp: [u8; 32], args: J) -> R<()> {
+    let node = args["node"].as_str().unwrap_or_default().to_owned();
+    let mode = args["mode"].as_str().unwrap_or("direct").to_owned();
+    if !valid_node(&node)
+        || !(matches!(mode.as_str(), "direct" | "auto" | "relay"))
+        || ((mode == "relay") && node.is_empty())
+        || ((mode == "direct") && !node.is_empty())
+    {
+        return Err("route");
+    }
+    let allowed = match args.get("rights") {
+        Some(mask) => u32::try_from(integer(mask)?).map_err(|_| "scope")?,
+        None => STANDARD,
+    };
+    guard(allowed & 3 != 0 && allowed < (1 << SCOPES.len()))?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "network")?;
+    rt.block_on(async {
+        let mut actor = ClientState {
+            io,
+            http: Http::new(string(&args["origin"])?)?,
+            info: J::Null,
+            host,
+            identity: secret,
+            fingerprint: b64(fp),
+            device: J::Null,
+            session: None,
+            incoming: J::Null,
+            mode,
+            node,
+            allowed,
+            public_status: J::Null,
+            started: Instant::now(),
+            base: now(),
+            previous: J::Null,
+        };
+        let result = actor.run(args).await;
+        actor.io.valid.store(0, Ordering::Release);
+        if let Err(e) = result {
+            let _ = actor.io.event(b'E', e.as_bytes());
+        }
+        if !actor.device.is_null() {
+            let _ = actor.call(json!({"op":"logoff"})).await;
+        }
+        Ok(())
+    })
+}
+/// # Safety
+/// Caller passes two initialized 32 byte arrays and a non-null JSON buffer
+/// readable for length bytes. Nothing is borrowed after this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zp_service_new(
+    host: bool,
+    seed: &[u8; 32],
+    fp: &[u8; 32],
+    json: *const u8,
+    length: usize,
+) -> *mut Service {
+    if json.is_null() || !(2..=8192).contains(&length) || seed == &[0; 32] || fp == &[0; 32] {
+        return std::ptr::null_mut();
+    }
+    let Ok(args) = serde_json::from_slice(unsafe { std::slice::from_raw_parts(json, length) })
+    else {
+        return std::ptr::null_mut();
+    };
+    let fp = *fp;
+    let key = SigningKey::from_bytes(seed);
+    let (out, output) = mpsc::sync_channel(24);
+    let (tx, input) = mpsc::sync_channel(16);
+    let stop = Arc::new(AtomicBool::new(false));
+    let valid = Arc::new(AtomicI64::new(0));
+    let io = Channels {
+        out: out.clone(),
+        input,
+        stop: stop.clone(),
+        valid: valid.clone(),
+    };
+    if thread::Builder::new()
+        .name("account".into())
+        .spawn(move || {
+            if let Err(e) = start(io, host, key, fp, args) {
+                let _ = out.try_send([b"E", e.as_bytes()].concat());
+            }
+        })
+        .is_err()
+    {
+        return std::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(Service {
+        valid,
+        stop,
+        input: tx,
+        output,
+    }))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_service_free(_broker: Box<Service>) {}
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_service_valid(broker: &Service) -> bool {
+    broker.valid.load(Ordering::Acquire) > now() && !broker.stop.load(Ordering::Acquire)
+}
+/// # Safety
+/// Caller serializes all operations and supplies an initialized buffer of length bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zp_service_command(
+    broker: &Service,
+    sdp: bool,
+    ptr: *const u8,
+    length: usize,
+) -> bool {
+    if ptr.is_null() || !(1..=MAX_SDP).contains(&length) || (sdp && !zp_service_valid(broker)) {
+        return false;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, length) };
+    if bytes.contains(&0) {
+        return false;
+    }
+    let prefix = if sdp { b"S" } else { b"J" };
+    broker
+        .input
+        .try_send([prefix.as_slice(), bytes].concat())
+        .is_ok()
+}
+/// # Safety
+/// Caller owns a writable buffer of capacity bytes, and calls from a single thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zp_service_poll(broker: &Service, ptr: *mut u8, capacity: usize) -> i32 {
+    match broker.output.try_recv() {
+        Err(mpsc::TryRecvError::Empty) => 0,
+        Err(mpsc::TryRecvError::Disconnected) => -1,
+        Ok(mut data) => {
+            if ptr.is_null() || data.len() > capacity {
+                return -1;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
+            }
+            let len = data.len() as i32;
+            data.zeroize();
+            len
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn origin_and_key_separation() {
+        for url in [
+            "http://192.168.1.4",
+            "https://host/path",
+            "https://user@host",
+            "http://localhost",
+            "https://target?key",
+            "https://a:b@test",
+            "http://127.0.0.1:1/",
+            "file:///etc",
+        ] {
+            assert!(Http::new(url).is_err());
+        }
+        assert!(Http::new("https://example.invalid").is_ok());
+        assert!(Http::new("http://127.0.0.1:43122").is_ok());
+        assert!(rights(&json!(["input", "input"])).is_err());
+        assert_eq!(rights(&json!(scopes(0x1ffff))).unwrap(), 0x1ffff);
+        assert!(rights(&json!(["desktop", "bad"])).is_err());
+    }
+    #[test]
+    fn encrypted_offer_is_directional_one_shot() {
+        let a = Exchange::new().unwrap();
+        let b = Exchange::new().unwrap();
+        let sid = json!(b64([32u8; 18]));
+        let server = json!("demo");
+        let x = json!("a");
+        let y = json!("b");
+        let mut sender =
+            Signals::new(a.private.unwrap(), &json!(b.public), &sid, &server, &x, &y).unwrap();
+        let mut receiver =
+            Signals::new(b.private.unwrap(), &json!(a.public), &sid, &server, &y, &x).unwrap();
+        let msg = sender.seal("offer", b"sample").unwrap();
+        assert!(sender.seal("offer", b"repeat").is_err());
+        assert!(sender.open("offer", &msg).is_err());
+        assert!(receiver.open("answer", &msg).is_err());
+        let mut fake = msg.clone();
+        fake["data"] = json!(b64([0u8; 32]));
+        assert!(receiver.open("offer", &fake).is_err());
+        assert_eq!(receiver.open("offer", &msg).unwrap(), b"sample");
+        assert!(receiver.open("offer", &msg).is_err());
+    }
+}

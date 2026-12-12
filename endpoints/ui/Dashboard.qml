@@ -4,9 +4,12 @@ import QtQuick.Layouts
 
 PageFlow {
     id: home
+    objectName: "dashboard"
     readonly property Design ui: d
     readonly property var s: ui.session
     property bool listen: true
+    property bool accountMode: false
+    readonly property bool useService: s.selfHosted || (accountMode && !s.busy)
     property bool editing: false
     property string removeKey: ""
     property string groupFilter: ""
@@ -22,7 +25,7 @@ PageFlow {
         ui.shell.copyText(address.text)
         toast(ui.t("已复制地址","已複製位址","Address copied"))
     }
-    function focusAddress() { address.forceActiveFocus(); address.selectAll() }
+    function focusAddress() { if (!s.busy) { accountMode = false; address.forceActiveFocus(); address.selectAll() } }
     Connections {
         target: home.s
         function onChanged() {
@@ -51,7 +54,7 @@ PageFlow {
                 Glyph { name: home.s.connected ? "link" : "devices"; ink: home.ui.accent; size: 16 }
                 ZText {
                     d: home.ui; strong: true; px: 12; color: d.accent
-                    text: home.s.connected ? d.state() : d.t("附近设备  /  局域网","附近裝置  /  區域網路","NEARBY  /  LOCAL NETWORK")
+                    text: home.s.connected ? d.state() : home.useService ? d.t("自建服务  /  账号","自建服務  /  帳號","SELF-HOSTED  /  ACCOUNT") : d.t("附近设备  /  局域网","附近裝置  /  區域網路","NEARBY  /  LOCAL NETWORK")
                 }
             }
             ZText {
@@ -65,6 +68,7 @@ PageFlow {
                     (home.s.inBackground ? d.t("画面已收起。获得授权的 Agent 仍可工作。","畫面已收起。已授權的 Agent 仍能工作。","Video is off. Authorized agents can still work.")
                     : (d.allowed(4) ? d.t("共享当前桌面，本机键鼠优先","共享目前桌面，本機鍵盤和滑鼠優先","Shared session · Local input takes priority")
                                    : d.t("仅查看 · Windows 未授权输入","僅檢視 · Windows 未授權輸入","View only · Input is disabled")))
+                    : home.useService ? d.t("选择信任的服务，连接自己的 Windows，或用一次性协助码临时访问。","選擇信任的服務，連接自己的 Windows，或以單次協助碼暫時存取。","Choose your own server to connect to your devices or offer one-time assistance.")
                     : d.t("两台设备接入同一网络。查看整个桌面，或让两个系统的应用并排工作。","兩部裝置連上同一網路。檢視整個桌面，或讓兩個系統的應用程式並排工作。","Join the same network. Use the full desktop or work with individual windows side by side.")
             }
             RowLayout {
@@ -93,9 +97,14 @@ PageFlow {
             ZChoice {
                 d: home.ui
                 enabled: !home.s.busy
-                current: home.listen
-                options: [[true, d.t("由 Windows 发起","由 Windows 發起","From Windows")], [false, d.t("由 Mac 发起","由 Mac 發起","From Mac")]]
+                current: home.useService ? "service" : home.listen
+                options: [[true, d.t("由 Windows 发起","由 Windows 發起","From Windows")], [false, d.t("由 Mac 发起","由 Mac 發起","From Mac")], ["service", d.t("自建服务","自建服務","Server")]]
                 onPicked: value => {
+                    home.accountMode = value === "service"
+                    if (home.accountMode) {
+                        home.s.findHosts(false)
+                        return
+                    }
                     if (home.listen !== value) {
                         home.s.findHosts(false)
                         home.listen = value
@@ -105,7 +114,9 @@ PageFlow {
                 }
             }
         }
+        AccountPane { d: home.ui; visible: home.useService }
         RowLayout {
+            visible: !home.useService
             spacing: 8
             ZInput {
                 id: address
@@ -134,7 +145,7 @@ PageFlow {
         }
         ZText {
             d: home.ui; muted: true; px: 12; wrap: true; Layout.fillWidth: true
-            visible: !home.s.busy
+            visible: !home.s.busy && !home.useService
             text: home.listen
                 ? d.t("点「等待连接」，在 Windows 端输入上方地址。核对两组代码后在两端确认。","點「等候連線」，在 Windows 端輸入上方位址。核對兩組代碼後在兩端確認。","Select Listen, then enter this address on Windows. Check both codes and approve on both devices.")
                 : home.s.finding ? d.t("正在查找附近的 Windows，最多 12 秒。选中地址后仍需核对身份。","正在尋找附近的 Windows，最多 12 秒。選取位址後仍需核對身分。","Looking for nearby PCs for 12 seconds. Always verify both codes.")
@@ -158,7 +169,7 @@ PageFlow {
             visible: !!text; wrap: true; Layout.fillWidth: true; text: d.notice
         }
         ZToggle {
-            d: home.ui; Layout.fillWidth: true; visible: !home.s.busy
+            d: home.ui; Layout.fillWidth: true; visible: !home.s.busy && !home.useService
             text: d.t("使用钥匙串保存本机配对密钥","使用鑰匙圈儲存本機配對金鑰","Use Keychain for a persistent Mac identity")
             caption: d.t("默认仅本次。常用设备需在 Windows 同时选择信任，30 天内可快速连接。","預設僅限本次。Windows 同時選擇信任後，30 天內可快速連線。","Off by default. Trust this Mac on Windows as well to reconnect for 30 days.")
             on: !!d.pref.lanKey
@@ -181,7 +192,7 @@ PageFlow {
             Layout.fillWidth: true
             ZText {
                 d: home.ui; Layout.fillWidth: true; muted: true; wrap: true; px: 12
-                text: d.pref.lanKey ? "Mac  ·  " + home.s.localKey : d.t("仅本次授权","僅本次授權","One-time approval")
+                text: (home.useService || d.pref.lanKey) ? "Mac  ·  " + home.s.localKey : d.t("仅本次授权","僅本次授權","One-time approval")
             }
             ZButton { d: home.ui; danger: true; text: d.t("不一致","不一致","Mismatch"); onClicked: home.s.disconnectHost() }
             ZButton { d: home.ui; primary: true; glyph: "tick"; text: d.t("两组代码一致","兩組代碼一致","Both codes match")
@@ -196,6 +207,7 @@ PageFlow {
             PanelTitle { d: home.ui; text: d.t("会话详情","工作階段詳細資訊","Session details"); glyph: "link" }
             ZButton {
                 d: home.ui; glyph: "pin"; small: true
+                visible: !home.s.selfHosted
                 text: d.t("设备名称与分组","裝置名稱和群組","Name & group")
                 onClicked: {
                     home.editing = !home.editing
