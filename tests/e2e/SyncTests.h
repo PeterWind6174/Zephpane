@@ -144,11 +144,13 @@ static void checkSync(TransferCenter &model, Viewer &v, QQuickWindow *w,
   QVERIFY(QFileInfo(b + "/docs/empty").isDir());
   QCOMPARE(bytes(a + "/src/code.txt"), "windows code");
   QVERIFY(!QFileInfo::exists(a + "/shared (copy 1).dat"));
-  QString backup;
+  QString backup, remoteTicket;
   for (const auto &event : model.history()) {
     const auto r = event.toMap();
-    if (r["target"] == "Project/Readme.md")
+    if (r["target"] == "Project/Readme.md") {
       backup = r["backup"].toString();
+      remoteTicket = r["restore"].toString();
+    }
   }
   QVERIFY(backup.startsWith("Project/"));
   QCOMPARE(bytes(remote + "/" + backup), "windows");
@@ -165,6 +167,54 @@ static void checkSync(TransferCenter &model, Viewer &v, QQuickWindow *w,
   auto localBackup = model.history().front().toMap().value("backup").toString();
   QVERIFY(localBackup.startsWith("Work/"));
   QCOMPARE(bytes(root + "/" + localBackup), "mac");
+  // Restore through history. Older entries cannot be forged or replayed.
+  const auto localTicket =
+      model.history().front().toMap()["restore"].toString();
+  QVERIFY(!localTicket.isEmpty() && !remoteTicket.isEmpty());
+  QVERIFY(!model.restore("unregistered ticket"));
+  QVERIFY(page->setProperty("tab", 1));
+  QTest::qWait(100);
+  if (!captures.isEmpty())
+    QVERIFY(w->grabWindow().save(captures + "/history-en.png"));
+  std::function<QQuickItem *(QQuickItem *)> restoreButton =
+      [&](QQuickItem *view) -> QQuickItem * {
+    if (view->isVisible() && view->objectName() == "restoreBackup" &&
+        view->isEnabled())
+      return view;
+    for (auto child : view->childItems())
+      if (auto *found = restoreButton(child))
+        return found;
+    return nullptr;
+  };
+  auto *button = restoreButton(page);
+  QVERIFY(button && QMetaObject::invokeMethod(button, "click"));
+  QTest::qWait(85);
+  if (!captures.isEmpty())
+    QVERIFY(w->grabWindow().save(captures + "/restore-en.png"));
+  QVERIFY(press("commitRestore"));
+  QTRY_VERIFY(model.history().front().toMap()["restored"].toBool());
+  QTRY_VERIFY(!model.state()["loading"].toBool());
+  QCOMPARE(bytes(a + "/Readme.md"), "mac");
+  QVERIFY(!model.restore(localTicket));
+  auto undone = model.history().front().toMap();
+  QCOMPARE(bytes(root + "/" + undone["backup"].toString()), "remote changed");
+  auto redo = undone["restore"].toString();
+  QVERIFY(!redo.isEmpty() && model.restore(redo));
+  QTRY_COMPARE(bytes(a + "/Readme.md"), "remote changed");
+  QTRY_VERIFY(!model.state()["loading"].toBool() &&
+              model.history().front().toMap()["sha"] != undone["sha"]);
+  QVERIFY(model.restore(remoteTicket));
+  QTRY_VERIFY(model.history().front().toMap()["conflict"].toBool());
+  QTRY_VERIFY(!model.state()["loading"].toBool());
+  QCOMPARE(bytes(b + "/Readme.md"), "remote changed");
+  QCOMPARE(bytes(remote + "/" +
+                 model.history().front().toMap()["target"].toString()),
+           "windows");
+  auto staleUndo = model.history()[1].toMap()["restore"].toString();
+  QVERIFY(!staleUndo.isEmpty());
+  model.clearHistory();
+  QVERIFY(!model.restore(staleUndo));
+  QVERIFY(page->setProperty("tab", 5));
 
   // A change to the reviewed source aborts before staging any new bytes.
   QVERIFY(save(a + "/first.txt", "preview"));

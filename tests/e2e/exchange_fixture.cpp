@@ -120,7 +120,7 @@ struct Fixture {
     auto pingAt = start, pausedAt = start, connected = start;
     bool waiting = false;
     int step = 0;
-    std::string original;
+    std::string original, backup, beforeEdit, edited;
     unsigned frames = 0;
     std::vector<uint8_t> pixels(192 * 108 * 4);
     auto publish = start;
@@ -186,9 +186,9 @@ struct Fixture {
       if (allowed && !local) {
         require(!b.empty() && (!asHost || a == b), "pair mismatch");
         connected = now;
-        local =
-            std::make_unique<Exchange>(viewer->port(Stream::Files), false,
-                                       FileSend | FileReceive, utf8(mac.root));
+        local = std::make_unique<Exchange>(viewer->port(Stream::Files), false,
+                                           FileSend | FileReceive,
+                                           utf8(mac.root), true);
         require(!local->submit({FileOp::Download, "../sample.bin", "test"}) &&
                     !local->submit(
                         {FileOp::Upload, "sheet/zero", std::string("x\0y", 3)}),
@@ -285,6 +285,15 @@ struct Fixture {
             break;
           case 6:
             require(!r.status && !r.backup.empty() && !r.conflict, "backup");
+            backup = r.backup;
+            beforeEdit = original;
+            edited = r.digest;
+            require(
+                !local->submit({FileOp::RestoreRemote, "other.txt", "kept.txt",
+                                false, edited, original}) &&
+                    !local->submit({FileOp::RestoreLocal, backup,
+                                    "sheet/kept.txt", false, edited, original}),
+                "restore path binding");
             submit({FileOp::Upload, "edit.txt", "kept.txt", false, original});
             break;
           case 7:
@@ -377,8 +386,33 @@ struct Fixture {
                                                                "stale.bin";
                                                       }),
                     "stale upload published");
+            submit({FileOp::RestoreRemote, backup, "kept.txt", false, edited,
+                    edited});
+            break;
+          case 19:
+            require(r.status == ZP_FILE_CHANGED, "backup digest mismatch");
+            submit({FileOp::RestoreRemote, backup, "kept.txt", false, edited,
+                    beforeEdit});
+            break;
+          case 20:
+            require(!r.status && !r.conflict && !r.backup.empty() &&
+                        r.digest == beforeEdit,
+                    "remote restore");
+            submit({FileOp::Download, "kept.txt", "restored.txt"});
+            break;
+          case 21:
+            require(!r.status &&
+                        readFile(mac.root / "restored.txt") == "original",
+                    "verify restored");
+            submit({FileOp::RestoreRemote, backup, "kept.txt", false, edited,
+                    beforeEdit});
+            break;
+          case 22:
+            require(!r.status && r.conflict && r.actual != "kept.txt",
+                    "stale restore must not overwrite");
             std::cout << "sync-preview=verified edited-after-preview=blocked "
-                         "folder-pair=verified\n";
+                         "folder-pair=verified restore=verified "
+                         "stale-restore=preserved\n";
             closing = true;
             break;
           default:

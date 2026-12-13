@@ -17,7 +17,9 @@ enum class FileOp {
   Upload,
   Compare,
   LocalFolder,
-  RemoteFolder
+  RemoteFolder,
+  RestoreLocal,
+  RestoreRemote
 };
 struct FileJob {
   FileOp op{};

@@ -80,7 +80,7 @@ void ViewerTests::testTransfer(bool live) {
         host->port(Stream::Files), true, grant,
         QDir(files.path()).canonicalPath().toStdString(), true);
     QVERIFY(host->send(
-        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":61455,"writeback":true,"fileVersion":2})"));
+        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":61455,"writeback":true,"fileVersion":3})"));
   }
   QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.peer; }, 108000));
   QVERIFY2(v.connected(), qPrintable(v.status()));

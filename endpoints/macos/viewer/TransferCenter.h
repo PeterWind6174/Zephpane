@@ -16,7 +16,7 @@ class TransferCenter final : public QObject {
 public:
   TransferCenter();
   void bind(zeph::Peer *peer, uint32_t rights, bool writeback, QString root,
-            bool manifests = false);
+            int version = 0);
   void close();
   QVariantMap state() const { return info; }
   QVariantList local() const { return panes[0].entries; }
@@ -34,6 +34,7 @@ public:
   Q_INVOKABLE int copyItems(bool fromHost, QStringList paths);
   bool paste(bool fromHost, const QStringList &paths);
   Q_INVOKABLE bool writeBack(QString path);
+  Q_INVOKABLE bool restore(QString ticket);
   Q_INVOKABLE void pause(bool value);
   Q_INVOKABLE void cancel();
   Q_INVOKABLE void limit(int kib);
@@ -55,7 +56,8 @@ private:
   QHash<QString, Original> originals;
   zeph::Peer *connection = nullptr;
   uint32_t allowed{};
-  bool canEdit{}, canCompare{};
+  bool canEdit{}, canCompare{}, canRestore{};
+  QHash<QString, zeph::FileJob> backups;
   FolderDiff diff;
   QVariantMap review;
   uint64_t syncId{};

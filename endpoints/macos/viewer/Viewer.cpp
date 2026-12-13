@@ -331,7 +331,7 @@ void Viewer::applyAccess(const QJsonObject &j) {
                 "/Library/Application Support/Zephpane/Exchange";
 #endif
   fileCenter.bind(peer.get(), rights, j["writeback"].toBool(), folder,
-                  j["fileVersion"].toInt() >= 2);
+                  j["fileVersion"].toInt());
   dataControls.bind(peer.get(), rights, folder, &settings,
                     peerKey.isEmpty() ? QString{} : deviceKey());
   suspended = j["paused"].toBool();

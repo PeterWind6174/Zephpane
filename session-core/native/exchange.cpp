@@ -1,4 +1,5 @@
 #include "exchange.h"
+#include "filecopy.h"
 #include "packet.h"
 #include "policy.h"
 #include "transfer.h"
@@ -34,7 +35,9 @@ enum Tag : uint8_t {
   Complete,
   Error,
   Cancel,
-  Manifest
+  Manifest,
+  Restore,
+  Restoring
 };
 struct Problem {
   int code;
@@ -208,7 +211,8 @@ struct Exchange::Impl {
       if (start) {
         if (id <= serial)
           continue; // in-flight blocks from an aborted job
-        expect(host && ((t >= List && t <= Mkdir) || t == Manifest));
+        expect(host &&
+               ((t >= List && t <= Mkdir) || t == Manifest || t == Restore));
         serial = id;
       } else if (id < serial)
         continue;
@@ -460,12 +464,84 @@ struct Exchange::Impl {
          true);
   }
 
+  void restoreHere() {
+    requireRight(rights, fileRights);
+    if (!writeback)
+      throw Problem{ZP_FILE_DENIED};
+    if (!validRestore(current.job))
+      throw Problem{ZP_FILE_INVALID};
+    uint64_t notified = 0;
+    check(copyVersion(
+        root.get(), root.get(), current,
+        [&](const FileProgress &p, bool ready) {
+          checkpoint();
+          if (host && (ready || p.bytes - notified >= 2 * 1024 * 1024)) {
+            send(packet(Restoring).number(p.total).number(p.bytes).number(ready,
+                                                                          1));
+            read(Ack).done();
+            notified = p.bytes;
+          } else if (!host)
+            publish();
+          return true;
+        }));
+  }
+  void restoreRemote() {
+    requireRight(rights, fileRights);
+    auto &j = current.job;
+    if (!writeback)
+      throw Problem{ZP_FILE_DENIED};
+    if (!validRestore(j))
+      throw Problem{ZP_FILE_INVALID};
+    ++serial;
+    start(packet(Restore).text(j.source).text(j.target).text(j.base).text(
+        j.expected));
+    auto &p = current.progress;
+    for (;;) {
+      auto c = read(Restoring);
+      auto size = c.number(), bytes = c.number();
+      auto ready = c.flag();
+      c.done();
+      expect(size <= maxSize && bytes <= size &&
+             (!p.total || size == p.total) &&
+             (ready ? bytes == size : bytes > p.bytes));
+      p.total = size;
+      p.bytes = bytes;
+      publish();
+      checkpoint();
+      send(packet(Ack));
+      if (ready)
+        break;
+    }
+    auto c = read(Complete);
+    current.actual = c.text();
+    current.backup = c.text();
+    current.conflict = c.flag();
+    c.done();
+    pathCheck(current.actual);
+    if (!current.backup.empty())
+      pathCheck(current.backup);
+    expect(current.conflict || current.actual == j.target);
+    current.digest = j.expected;
+    current.progress.files = 1;
+    inTransaction = false;
+  }
   void serve() {
     auto [t, request] = receive(true);
     inTransaction = true;
     if (t == List || t == Manifest)
       serveList(request, t == Manifest);
-    else {
+    else if (t == Restore) {
+      current.job = {FileOp::RestoreRemote, request.text(),
+                     request.text(),        false,
+                     request.text(),        request.text()};
+      request.done();
+      restoreHere();
+      send(packet(Complete)
+               .text(current.actual)
+               .text(current.backup)
+               .number(current.conflict, 1),
+           true);
+    } else {
       auto path = request.text();
       pathCheck(path);
       requireRight(rights, t == Get ? FileSend : FileReceive);
@@ -515,6 +591,10 @@ struct Exchange::Impl {
   }
   void request() {
     const auto &job = current.job;
+    if (job.op == FileOp::RestoreRemote)
+      return restoreRemote();
+    if (job.op == FileOp::RestoreLocal)
+      return restoreHere();
     if (job.op == FileOp::Compare) {
       requireRight(rights, FileSend);
       current.entries = scan(job.source, true);
@@ -612,6 +692,9 @@ Exchange::Exchange(DataPort &wire, bool host, uint32_t rights,
 Exchange::~Exchange() = default;
 uint64_t Exchange::submit(FileJob job) {
   if (p->host || p->stopped)
+    return 0;
+  if ((job.op == FileOp::RestoreLocal || job.op == FileOp::RestoreRemote) &&
+      (!p->writeback || !granted(p->rights, fileRights) || !validRestore(job)))
     return 0;
   if (!job.source.empty() && !valid(job.source))
     return 0;

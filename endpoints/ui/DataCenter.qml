@@ -30,6 +30,42 @@ Item {
         default: return n ? d.t("无法完成传输","無法完成傳輸","Transfer failed") + " (" + n + ")" : ""
         }
     }
+    Popup {
+        id: restore
+        property var record: ({})
+        function review(row: var): void { record = row; open() }
+        onClosed: record = ({})
+        parent: Overlay.overlay; anchors.centerIn: Overlay.overlay; modal: true; width: 462; padding: 21
+        background: Rectangle { color: dataPage.d.panel; border.color: dataPage.d.line; radius: 14 }
+        contentItem: ColumnLayout {
+            spacing: 13
+            ZText { d: dataPage.d; px: 16; strong: true
+                text: d.t("恢复备份？","回復備份？","Restore backup?") }
+            ZText { d: dataPage.d; Layout.fillWidth: true; wrap: true; maximumLineCount: 3
+                text: (restore.record.down ? "Mac   /   " : "Windows   /   ") + (restore.record.target ?? "") }
+            ZText { d: dataPage.d; Layout.fillWidth: true; muted: true; wrap: true; maximumLineCount: 3; text: restore.record.backup ?? "" }
+            ZText { d: dataPage.d; Layout.fillWidth: true; wrap: true
+                text: d.t("先备份当前版本，再恢复。若目标已改动，恢复到新副本。","先備份目前版本再回復。若目標已變更，回復至新副本。","Back up the current version first. If the destination changed, restore to a separate copy.") }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                ZButton { d: dataPage.d; text: d.t("取消","取消","Cancel"); onClicked: restore.close() }
+                ZButton { d: dataPage.d; primary: true; text: d.t("恢复备份","回復備份","Restore backup")
+                    objectName: "commitRestore"
+                    enabled: dataPage.info.open && !!restore.record.restore && dataPage.info.writeback
+                    onClicked: {
+                        if (!dataPage.f.restore(restore.record.restore)) dataPage.toast(dataPage.reason(-5))
+                        restore.close()
+                    }
+                }
+            }
+        }
+    }
+    Connections {
+        target: dataPage.f
+        function onListsChanged() {
+            if (restore.visible && !dataPage.f.history.some(item => item.restore === restore.record.restore)) restore.close()
+        }
+    }
     ColumnLayout {
         anchors.fill: parent; anchors.margins: 22; anchors.topMargin: 2; spacing: 13
         RowLayout {
@@ -96,8 +132,14 @@ Item {
                     id: details
                     x: 14; y: 13; width: parent.width - 28; spacing: 5
                     RowLayout {
-                        ZText { d: dataPage.d; Layout.fillWidth: true; strong: true; text: (record.modelData.down ? "Windows → Mac   " : "Mac → Windows   ") + record.modelData.name }
+                        ZText { d: dataPage.d; Layout.fillWidth: true; strong: true; text: (record.modelData.restored ? (record.modelData.down ? "Mac   " : "Windows   ") + d.t("恢复  ","回復  ","Restore  ")
+                              : (record.modelData.down ? "Windows → Mac   " : "Mac → Windows   ")) + record.modelData.name }
                         ZText { d: dataPage.d; muted: true; text: dataPage.bytes(record.modelData.bytes) }
+                        ZButton { d: dataPage.d; visible: !!record.modelData.restore; small: true
+                            text: d.t("恢复…","回復…","Restore…")
+                            objectName: "restoreBackup"
+                            enabled: !dataPage.info.active && !dataPage.info.loading && !dataPage.info.syncing && !dataPage.info.pending && !dataPage.info.paused
+                            onClicked: restore.review(record.modelData) }
                     }
                     ZText { d: dataPage.d; Layout.fillWidth: true; wrap: true
                         color: record.modelData.status ? d.danger : record.modelData.conflict ? d.warning : d.success

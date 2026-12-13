@@ -1,4 +1,5 @@
 #include "TransferCenter.h"
+#include "filecopy.h"
 #include "policy.h"
 #include "transfer.h"
 #include <QDesktopServices>
@@ -6,6 +7,7 @@
 #include <QFileInfo>
 #include <QSet>
 #include <QUrl>
+#include <QUuid>
 #include <algorithm>
 #include <utility>
 using namespace zeph;
@@ -22,7 +24,7 @@ TransferCenter::TransferCenter() {
   update();
 }
 void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
-                          bool manifests) {
+                          int version) {
   auto grant = sanitize(bits) & fileRights;
   if (!grant || !peer) {
     if (connection)
@@ -30,9 +32,10 @@ void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
     return;
   }
   edit = edit && grant == fileRights;
-  const bool compare = manifests && (grant & FileSend);
+  const bool compare = version >= 2 && (grant & FileSend);
+  const bool restores = version >= 3 && edit;
   if (connection == peer && grant == allowed && canEdit == edit &&
-      canCompare == compare && folder == root)
+      canCompare == compare && canRestore == restores && folder == root)
     return;
   close();
   connection = peer;
@@ -40,6 +43,7 @@ void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
   allowed = grant;
   canEdit = edit;
   canCompare = compare;
+  canRestore = restores;
   update();
 }
 void TransferCenter::close() {
@@ -50,7 +54,8 @@ void TransferCenter::close() {
   folder.clear();
   connection = nullptr;
   allowed = 0;
-  canEdit = canCompare = false;
+  canEdit = canCompare = canRestore = false;
+  backups.clear();
   clearReview();
   cap = lastError = 0;
   originals.clear();
@@ -189,7 +194,32 @@ void TransferCenter::limit(int kib) {
     exchange->limit(cap);
   update();
 }
+bool TransferCenter::restore(QString ticket) {
+  if (!exchange || !canRestore || !canEdit || syncId ||
+      !backups.contains(ticket))
+    return false;
+  auto p = exchange->progress();
+  if (p.id || p.pending || p.paused || panes[0].request || panes[1].request)
+    return false;
+  auto job = backups.value(ticket);
+  if (!exchange->submit(job))
+    return false;
+  dismissSync();
+  backups.remove(ticket);
+  for (auto &event : recent) {
+    auto r = event.toMap();
+    if (r.value("restore") == ticket) {
+      r.remove("restore");
+      event = r;
+      break;
+    }
+  }
+  emit listsChanged();
+  update();
+  return true;
+}
 void TransferCenter::clearHistory() {
+  backups.clear();
   recent.clear();
   emit listsChanged();
 }
@@ -281,13 +311,25 @@ void TransferCenter::process() {
     }
     if (r.job.op == FileOp::Compare)
       continue;
-    auto down = r.job.op == FileOp::Download || r.job.op == FileOp::LocalFolder;
+    bool restoring =
+        r.job.op == FileOp::RestoreLocal || r.job.op == FileOp::RestoreRemote;
+    auto down = r.job.op == FileOp::Download ||
+                r.job.op == FileOp::LocalFolder ||
+                r.job.op == FileOp::RestoreLocal;
     if (!r.status) {
       if (!syncJob) {
         lastError = 0;
         refresh[!down] = true;
       }
-      if (!r.job.directory && canEdit) {
+      if (restoring && !r.conflict) {
+        if (down)
+          originals.remove(str(r.actual));
+        else
+          originals.removeIf([&](QHash<QString, Original>::iterator i) {
+            return i.value().remote == r.actual;
+          });
+        refresh[0] = true;
+      } else if (!restoring && !r.job.directory && canEdit) {
         if (down)
           originals[str(r.actual)] = {r.job.source, r.digest};
         else if (!r.job.base.empty()) {
@@ -299,7 +341,23 @@ void TransferCenter::process() {
         }
       }
     }
+    QString ticket;
+    if (canRestore && !r.status && !r.conflict && !r.backup.empty() &&
+        r.job.target == r.actual) {
+      FileJob undo{down ? FileOp::RestoreLocal : FileOp::RestoreRemote,
+                   r.backup,
+                   r.actual,
+                   false,
+                   r.digest,
+                   r.job.base};
+      if (validRestore(undo)) {
+        ticket = QUuid::createUuid().toString(QUuid::Id128);
+        backups.insert(ticket, std::move(undo));
+      }
+    }
     recent.prepend(QVariantMap{{"name", str(r.job.source)},
+                               {"restore", ticket},
+                               {"restored", restoring},
                                {"target", str(r.actual)},
                                {"down", down},
                                {"bytes", qint64(r.progress.bytes)},
@@ -308,8 +366,10 @@ void TransferCenter::process() {
                                {"conflict", r.conflict},
                                {"backup", str(r.backup)},
                                {"sha", str(r.digest)}});
-    if (recent.size() > 64)
+    if (recent.size() > 64) {
+      backups.remove(recent.last().toMap()["restore"].toString());
       recent.removeLast();
+    }
   }
   for (int i = 0; i < 2; ++i)
     if (refresh[i])
