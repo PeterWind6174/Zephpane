@@ -425,6 +425,7 @@ void Viewer::applyAccess(const QJsonObject &j) {
       j["fileVersion"].toInt() >= 4 && j["openDocuments"].toBool();
   dataControls.bind(peer.get(), rights, folder, &settings,
                     peerKey.isEmpty() ? QString{} : deviceKey());
+  const bool alreadyHeld = hostPaused, wasManual = manualPause;
   hostPaused = j["paused"].toBool();
   suspended = hostPaused || viewerPulse.waiting();
   manualPause = hostPaused && j["manual"].toBool();
@@ -447,6 +448,18 @@ void Viewer::applyAccess(const QJsonObject &j) {
   supportsFileView = j["supportsTransferView"].toBool();
   fileView = supportsFileView && j["transferView"].toBool();
   hiddenView = fileView || j["background"].toBool();
+  // Count only observed transitions, not every access message or a
+  // change of reason while a link hold is already in effect. Keep input
+  // origins, coordinates and key data off the wire and out of diagnostics.
+  if (!hiddenView && (rights & zeph::Input) && hostPaused) {
+    if (manualPause && !wasManual) {
+      ++manualControlHolds;
+      emit videoChanged();
+    } else if (!alreadyHeld && !manualPause && !linkPause) {
+      ++localControlHolds;
+      emit videoChanged();
+    }
+  }
   soundCenter.bind(peer.get(), rights, epoch, isFusion,
                    hiddenView || j["manual"].toBool());
   soundCenter.catalog(sources, apps);
@@ -503,7 +516,10 @@ void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
     activationOp = 0;
     pendingActivation = {};
   }
-  if (wasSuspended && !suspended)
+  if (hiddenView || !(rights & zeph::Input)) {
+    if (note == "已交还操作，请重新点击目标")
+      note = isFusion ? "融合视图" : "传统桌面";
+  } else if (wasSuspended && !suspended)
     note = "已交还操作，请重新点击目标";
   for (auto &[_, a] : agents)
     configure(*a);

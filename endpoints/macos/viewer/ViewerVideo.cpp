@@ -81,6 +81,7 @@ void Viewer::clearVideo(bool all) {
   if (detail)
     detail->clear();
   if (all) {
+    localControlHolds = manualControlHolds = 0;
     detail.reset();
     series.clear();
     routeHistory.clear();
@@ -409,6 +410,10 @@ void Viewer::mediaEvent(const QJsonObject &j) {
 }
 QVariantMap Viewer::video() const {
   auto view = videoView;
+  if (!view.isEmpty()) {
+    view["localControlHolds"] = localControlHolds;
+    view["manualControlHolds"] = manualControlHolds;
+  }
   if (!view.isEmpty() && !routeHistory.isEmpty())
     view["routeHistory"] = routeHistory;
   if (!view.isEmpty() && viewerPulse.enabled()) {

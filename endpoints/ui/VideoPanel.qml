@@ -132,6 +132,19 @@ Box {
                 "You can keep using TCP. For lag on a local network, check Zephpane in System Settings → Privacy & Security → Local Network on your Mac and check whether both networks support UDP.")
         }
         ZText {
+            objectName: "hostControlHolds"
+            d: panel.d; Layout.fillWidth: true; wrap: true; px: 12; muted: true
+            readonly property int localHolds: panel.stats.localControlHolds ?? 0
+            readonly property int manualHolds: panel.stats.manualControlHolds ?? 0
+            visible: localHolds > 0 || manualHolds > 0
+            text: d.t("本次连接    Windows 本机优先 %1 次  ·  手动暂停 %2 次",
+                "本次連線    Windows 本機優先 %1 次  ·  手動暫停 %2 次",
+                "This session    Local control  %1  ·  Manual pauses  %2").arg(localHolds).arg(manualHolds)
+                + (localHolds > 0 ? d.t("。如果 Windows 前没有人在操作，请检查其他远程工具是否也在转发鼠标或键盘。",
+                    "。如果 Windows 前沒有人在操作，請檢查其他遠端工具是否也在轉送滑鼠或鍵盤。",
+                    ". If nobody is using the PC, check whether another remote app is forwarding pointer or keyboard input.") : "")
+        }
+        ZText {
             objectName: "controlTimeouts"
             d: panel.d; Layout.fillWidth: true; wrap: true; px: 12
             visible: panel.stats.controlTimeouts > 0

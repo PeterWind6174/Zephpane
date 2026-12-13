@@ -205,9 +205,10 @@ private slots:
     QVERIFY(!v.busy());
     click("nav3");
     auto *video = item("videoPanel"), *timeouts = item("controlTimeouts");
+    auto *holds = item("hostControlHolds");
     auto *summary = item("controlSummary");
     auto *history = item("routeChanges"), *tcp = item("directTcpHelp");
-    QVERIFY(video && timeouts && summary && history && tcp);
+    QVERIFY(video && timeouts && summary && history && tcp && holds);
     video->setProperty("expanded", true);
     // ICE changes before the first media report must survive a mode switch.
     v.selectedRoute("host/udp 10.0.1.1:123 -> 10.0.1.2:456");
@@ -225,6 +226,7 @@ private slots:
     v.checkPulse(1, 1, 0, 1500);
     Q_EMIT v.videoChanged();
     QVERIFY(!timeouts->isVisible());
+    QVERIFY(!holds->isVisible());
     QTRY_VERIFY(tcp->isVisible() && history->isVisible());
     QCOMPARE(v.video()["routeHistory"].toList().size(), 2);
     const auto report = v.diagnostics();
@@ -244,6 +246,19 @@ private slots:
     v.checkPulse(3001, 2, 1, 1500);
     v.checkPulse(3301, 3, 2, 1500);
     QCOMPARE(v.video()["controlMs"].toInt(), -1);
+    QVERIFY(!holds->isVisible());
+    auto setPause = [&](bool paused, bool manual) {
+      v.applyAccess({{"rights", int(zeph::standard)},
+                     {"inputVersion", int(v.inputVersion + 1)},
+                     {"paused", paused},
+                     {"manual", manual}});
+    };
+    setPause(true, true);
+    QTRY_VERIFY(holds->isVisible());
+    QVERIFY(!holds->property("text").toString().contains("鼠标"));
+    setPause(false, false);
+    setPause(true, false);
+    setPause(false, false);
     v.videoView["controlMs"] = 24;
     Q_EMIT v.videoChanged();
     for (auto *line : {summary, route}) {
@@ -275,6 +290,11 @@ private slots:
       QTRY_VERIFY(timeouts->property("text").toString().contains("3000 ms"));
       QTRY_VERIFY(timeouts->property("text").toString().contains("1700 ms"));
       QVERIFY(!timeouts->property("text").toString().contains("undefined"));
+      const auto activity = holds->property("text").toString();
+      QVERIFY(activity.contains(QString(language) == "en"        ? "pointer"
+                                : QString(language) == "zh-Hant" ? "滑鼠"
+                                                                 : "鼠标"));
+      QVERIFY(activity.contains("1") && !activity.contains("undefined"));
     }
     v.accountDomain = "test";
     Q_EMIT v.changed();
@@ -296,8 +316,8 @@ private slots:
     }
     v.disconnectHost();
     QVERIFY(v.routeHistory.isEmpty() && !v.routeClock.isValid());
-    QTRY_VERIFY(!timeouts->isVisible() && !history->isVisible() &&
-                !tcp->isVisible());
+    QTRY_VERIFY(!timeouts->isVisible() && !holds->isVisible() &&
+                !history->isVisible() && !tcp->isVisible());
     QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
   }
   void transferCenter();
@@ -910,7 +930,49 @@ private slots:
     launchAccess(zeph::standard & ~zeph::Launch, 1, false);
     launchAccess(zeph::standard, 2, true);
     access(6, true, true);
+    v.videoView = {{"fps", 30}};
+    // A view-only session must never tell the viewer to click to regain
+    // input, even if the user's access changed while control was paused.
+    auto viewOnly = [&](bool paused) {
+      v.receive({{"type", "access"},
+                 {"epoch", 7},
+                 {"revision", ++revision},
+                 {"inputVersion", revision},
+                 {"rights", int(zeph::Desktop | zeph::Fusion)},
+                 {"paused", paused}});
+    };
+    viewOnly(false);
+    QVERIFY(!v.status().contains("重新点击"));
+    viewOnly(true);
+    viewOnly(false);
+    QVERIFY(!v.status().contains("重新点击"));
+    QCOMPARE(v.video()["localControlHolds"].toInt(), 1);
+    QCOMPARE(v.video()["manualControlHolds"].toInt(), 2);
+    access(50, false, false);
+    access(51, true, false, true);
+    access(52, true, false);
+    access(53, false, false);
+    QCOMPARE(v.video()["localControlHolds"].toInt(), 1);
+    access(54, true, false);
+    access(54, true, false);
+    access(55, false, false);
+    QCOMPARE(v.status(), "已交还操作，请重新点击目标");
+    v.clearVideo(false);
+    QVERIFY(v.video().isEmpty());
+    v.videoView = {{"fps", 30}};
+    const auto info =
+        QJsonDocument::fromJson(v.diagnostics().toUtf8()).object();
+    QCOMPARE(info["localControlHolds"].toInt(), 2);
+    QCOMPARE(info["manualControlHolds"].toInt(), 2);
+    viewOnly(false);
+    QVERIFY(!v.status().contains("重新点击"));
+    access(57, true, true);
     v.disconnectHost();
+    v.videoView = {{"fps", 30}};
+    QVERIFY(v.video().contains("localControlHolds"));
+    QVERIFY(v.video().contains("manualControlHolds"));
+    QCOMPARE(v.video()["localControlHolds"].toInt(), 0);
+    QCOMPARE(v.video()["manualControlHolds"].toInt(), 0);
     QCOMPARE(v.status(), "已断开");
     QVERIFY(!v.paused() && !v.manuallyPaused() && !v.ignoreInputThrough);
   }
