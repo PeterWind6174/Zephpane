@@ -204,7 +204,7 @@ private:
     int previous = 0, shownTrack = 0, windowCount = 0;
     qint64 outstanding = 0;
     QSet<qint64> decoded;
-    bool busy = false;
+    bool busy = false, fairTurn = false;
 #ifdef ZP_FIXTURE_BINARY
     int probe = -1;
 #endif
@@ -361,7 +361,8 @@ private:
   void source(const QJsonObject &j);
   bool validPointer(const QJsonObject &j) const;
   void pointerUpdate(const QJsonObject &j);
-  void frame(zeph::Frame f);
+  void frame(zeph::Frame f, bool defer = false);
+  void receiveFrames(std::vector<zeph::Frame> frames);
   void pump(Agent &);
   void readAgent(Agent &);
   static void write(Agent &, QByteArray data);

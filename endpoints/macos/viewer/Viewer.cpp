@@ -929,7 +929,26 @@ void Viewer::pump(Agent &a) {
   auto it = a.frames.upperBound(a.previous);
   if (it == a.frames.end())
     it = a.frames.begin();
-  a.previous = it.key();
+  // One shared buffer per app. Allow a pending activation or key window
+  // one extra turn, then resume the rotation where we left it. A moving
+  // foreground must never starve a continuously ready background window.
+  const auto ordinary = it;
+  if (!a.fairTurn && a.frames.size() > 1) {
+    const auto requested =
+        activationOp ? 0 : pendingActivation.value("track").toInteger();
+    const auto rank = [&](const zeph::Frame &f) {
+      return qint64(f.track) == requested
+                 ? 2
+                 : int(interest.value(f.track, 2) == 3);
+    };
+    for (auto candidate = a.frames.begin(); candidate != a.frames.end();
+         ++candidate)
+      if (rank(*candidate) > rank(*it))
+        it = candidate;
+  }
+  a.fairTurn = it != ordinary;
+  if (!a.fairTurn)
+    a.previous = it.key();
   auto &f = it.value();
   auto data = a.shared.data();
   QByteArray packet(data ? "M" : "F");
@@ -955,7 +974,26 @@ void Viewer::pump(Agent &a) {
   a.frames.erase(it);
   a.busy = true;
 }
-void Viewer::frame(zeph::Frame f) {
+void Viewer::receiveFrames(std::vector<zeph::Frame> frames) {
+  // Consider the entire decode batch before picking a winner. The track
+  // iteration order says nothing about which window the user is using.
+  const bool batch = frames.size() > 1;
+  for (auto &f : frames) {
+    if (retiredForWake.contains(f.track))
+      continue;
+#ifdef ZP_FIXTURE_BINARY
+    if (simulateNoDecoder)
+      continue;
+#endif
+    receivedVideo(f.track, f.backlogMs);
+    if (!held.contains(f.track))
+      frame(std::move(f), batch);
+  }
+  if (batch)
+    for (auto &[_, a] : agents)
+      pump(*a);
+}
+void Viewer::frame(zeph::Frame f, bool defer) {
   if (!f.track || f.track > UINT32_MAX || f.width < 1 || f.height < 1 ||
       uint64_t(f.width) * f.height * 4 != f.bgra.size() ||
       f.bgra.size() > zeph::FrameMemory::capacity)
@@ -972,7 +1010,8 @@ void Viewer::frame(zeph::Frame f) {
               << bool(it->second->shared.data());
     }
     it->second->frames[j["id"].toInt()] = std::move(f);
-    pump(*it->second);
+    if (!defer)
+      pump(*it->second);
     return;
   }
 }
@@ -1305,17 +1344,7 @@ void Viewer::tick() {
   }
   if (!peer)
     return;
-  for (auto &f : peer->frames()) {
-    if (retiredForWake.contains(f.track))
-      continue;
-#ifdef ZP_FIXTURE_BINARY
-    if (simulateNoDecoder)
-      continue;
-#endif
-    receivedVideo(f.track, f.backlogMs);
-    if (!held.contains(f.track))
-      frame(std::move(f));
-  }
+  receiveFrames(peer->frames());
   mediaTick();
   if (catalogDirty) {
     scheduling = true;

@@ -313,6 +313,113 @@ private slots:
     QVERIFY(v.agents.empty());
     QVERIFY(v.sources.isEmpty());
   }
+  void frameTurns() {
+    Viewer v;
+    v.timer.stop();
+    const QString key = "frame-turns";
+    auto &a =
+        *v.agents.emplace(key, std::make_unique<Viewer::Agent>()).first->second;
+    a.app = key;
+    // Drain synthetic packets, no AppKit process or display. Each completion
+    // below is one simulated acknowledgement of the shared frame slot.
+    a.process.setStandardOutputFile(QProcess::nullDevice());
+    a.process.start("/bin/cat");
+    QVERIFY(a.process.waitForStarted());
+    for (int i = 1; i <= 9; ++i) {
+      v.sources[i] = {{"id", i}, {"app", key}, {"track", i + 100}};
+      v.interest[i + 100] = i == 9 ? 3 : 2;
+    }
+    auto batch = [&]() {
+      std::vector<zeph::Frame> frames;
+      for (uint64_t i = 1; i <= 9; ++i)
+        frames.push_back({i + 100, 1, 1, {12, 22, 32, 255}});
+      v.receiveFrames(std::move(frames));
+    };
+    auto next = [&]() {
+      a.busy = false;
+      v.pump(a);
+    };
+    batch();
+    QList<int> initial;
+    while (a.busy && initial.size() < 10) {
+      initial.append(int(a.outstanding) - 100);
+      next();
+    }
+    QCOMPARE(initial.size(), 9);
+    QCOMPARE(QSet<int>(initial.begin(), initial.end()).size(), 9);
+    std::array<int, 10> last{}, worst{}, count{};
+    for (int turn = 1; turn <= 1800; ++turn) {
+      a.busy = true;
+      batch();
+      QCOMPARE(a.frames.size(), 9);
+      next();
+      QVERIFY(a.busy);
+      int id = int(a.outstanding) - 100;
+      QVERIFY(id >= 1 && id <= 9);
+      worst[id] = std::max(worst[id], turn - last[id]);
+      ++count[id];
+      last[id] = turn;
+    }
+    int background = *std::max_element(worst.begin() + 1, worst.begin() + 9);
+    qInfo() << "frame-turns initial" << initial << "selected" << count[9]
+            << "max-gap" << worst[9] << "background-gap" << background;
+    auto drain = [&] {
+      while (a.busy)
+        next();
+    };
+    drain();
+    v.pendingActivation = v.sources[4];
+    batch();
+    QCOMPARE(a.outstanding, 104);
+    drain();
+    v.pendingActivation = {};
+    // A key-window hint cannot revive a retired or held video stream.
+    v.held[109] = 1;
+    v.retiredForWake.insert(108);
+    v.interest[108] = 3;
+    v.interest[107] = 3;
+    batch();
+    QCOMPARE(a.outstanding, 107);
+    QCOMPARE(a.frames.size(), 6);
+    for (int i = 1; i <= 6; ++i)
+      QVERIFY(a.frames.contains(i));
+    drain();
+    v.held.clear();
+    v.retiredForWake.clear();
+    v.interest.clear();
+    // Change the key window on every turn. Keep each backlogged source
+    // within two rotations, including frames replaced during an in-flight read.
+    last.fill(0);
+    for (int turn = 1; turn <= 900; ++turn) {
+      v.interest.clear();
+      v.interest[101 + (turn * 5) % 9] = 3;
+      a.busy = true;
+      batch();
+      v.frame({101, 1, 1, {44, 33, 22, 255}});
+      QCOMPARE(a.frames.size(), 9);
+      QCOMPARE(a.frames[1].bgra[0], 44);
+      next();
+      const auto id = a.outstanding - 100;
+      QVERIFY(id >= 1 && id <= 9);
+      last[id] = turn;
+      QVERIFY(turn - *std::min_element(last.begin() + 1, last.end()) < 18);
+    }
+    drain();
+    v.receiveFrames({{103, 1, 1, {12, 22, 32, 255}}});
+    QVERIFY(a.busy && a.frames.isEmpty());
+    QCOMPARE(a.outstanding, 103);
+    drain();
+    v.receiveFrames({{130, 1, 1, {12, 22, 32, 255}}, {108, 2, 1, {0}}});
+    QVERIFY(!a.busy && a.frames.isEmpty());
+    a.process.closeWriteChannel();
+    QVERIFY(a.process.waitForFinished(5000));
+    QCOMPARE(a.process.exitCode(), 0);
+    QCOMPARE(initial.front(), 9);
+    QVERIFY(count[9] >= 900);
+    QVERIFY(worst[9] <= 2 && background <= 18);
+    for (int id = 1; id <= 8; ++id)
+      QVERIFY(count[id] >= 99);
+  }
   void delaySampling() {
     Viewer v;
     v.timer.stop();
