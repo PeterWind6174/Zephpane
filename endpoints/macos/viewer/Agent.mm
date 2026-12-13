@@ -1169,8 +1169,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   if (!frame.inside(p.x, p.y) && !self.pointerHeld)
     return;
-  CGFloat x = (p.x - frame.x) / frame.width;
-  CGFloat y = 1. - (p.y - frame.y) / frame.height;
+  const auto [x, y] = frame.input(p.x, p.y, rw, rh);
   const bool drag = [name isEqual:@"move"] && self.pointerHeld;
   const NSInteger button =
       right ? 1 : (click || up || drag ? e.buttonNumber : 0);
@@ -1288,10 +1287,12 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   auto f = [self viewport];
   if (!f.inside(p.x, p.y))
     return;
+  const auto [x, y] = f.input(p.x, p.y, [self.meta[@"width"] doubleValue],
+                              [self.meta[@"height"] doubleValue]);
   [self action:@"zoom"
         extras:@{
-          @"x" : @((p.x - f.x) / f.width),
-          @"y" : @(1. - (p.y - f.y) / f.height),
+          @"x" : @(x),
+          @"y" : @(y),
           @"delta" : @(self.pinch > 0 ? 120 : -120)
         }];
   self.pinch = 0.;

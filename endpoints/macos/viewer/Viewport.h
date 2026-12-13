@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 namespace zeph {
 // A mapping revision invalidates input even if the frame is reusable.
@@ -33,6 +34,21 @@ struct Viewport {
   bool inside(double px, double py) const {
     return width > 0 && height > 0 && x <= px && px < x + width && y <= py &&
            py < y + height;
+  }
+  std::pair<double, double> input(double px, double py, double w,
+                                  double h) const {
+    if (!(width > 0 && height > 0 && w >= 1 && h >= 1))
+      return {-1., -1.};
+    if (!inside(px, py))
+      return {(px - x) / width, 1. - (py - y) / height};
+    // Match the host's truncation to a physical pixel. Sending an exact
+    // boundary can drift one pixel on the Y flip or JSON round trip. The
+    // bottom AppKit edge is inside and belongs to the last Windows row.
+    auto center = [](double offset, double span, double pixels) {
+      const double pixel = std::floor((offset * pixels) / span + 1e-8);
+      return (std::clamp(pixel, 0., pixels - 1.) + .5) / pixels;
+    };
+    return {center(px - x, width, w), center(height - (py - y), height, h)};
   }
 };
 // Coordinates here are local points. Pixel buffers are always preserved at

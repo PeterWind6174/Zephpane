@@ -2,8 +2,62 @@
 #include "../../endpoints/macos/viewer/Viewport.h"
 #include <cmath>
 #include <iostream>
+static bool inputMapping() {
+  unsigned edges = 0, interior = 0, shifted = 0, rejected = 0;
+  for (const auto &[w, h] : {std::pair{1365, 767},
+                             {1920, 1080},
+                             {3840, 2160},
+                             {3024, 1890},
+                             {1919, 1079}}) {
+    for (double scale : {1., .5, .67, 1.25, 2.}) {
+      const zeph::Viewport v{.25, -.5, w * scale, h * scale};
+      auto sample = [&](double x, double y, int column, int row) {
+        auto [u, t] = v.input(v.x + x * scale, v.y + (h - y) * scale, w, h);
+        if (!(u >= 0 && u < 1 && t >= 0 && t < 1))
+          ++rejected;
+        else if (int(u * w) != column || int(t * h) != row ||
+                 int(double(float(u)) * w) != column ||
+                 int(double(float(t)) * h) != row)
+          ++shifted;
+      };
+      // Windows consumes normalized coordinates by truncating to an
+      // integer physical pixel. Check exact boundaries and fractional points.
+      for (int i = 0; i < w; ++i) {
+        sample(i, 1, i, 1);
+        ++edges;
+        sample(i + .5, 3.5, i, 3);
+        ++interior;
+      }
+      for (int i = 1; i <= h; ++i) {
+        sample(1, i, 1, std::min(i, h - 1));
+        ++edges;
+        sample(.5, i - .25, 0, i - 1);
+        ++interior;
+      }
+      // Outside points used during a drag must stay outside the window.
+      auto [x, y] = v.input(v.x - 1, v.y - 1, w, h);
+      if (!(x < 0 && y > 1))
+        return false;
+      const auto [right, top] =
+          v.input(v.x + v.width + 1, v.y + v.height + 1, w, h);
+      if (!(right > 1 && top < 0))
+        return false;
+      // Rounding at exact boundaries must not pull a real fractional
+      // point (e.g. just before a close box) into an adjacent control.
+      const auto [before, after] =
+          v.input(v.x + 3.99999 * scale, v.y + (h - 4.00001) * scale, w, h);
+      if (int(before * w) != 3 || int(after * h) != 4)
+        return false;
+    }
+  }
+  std::cout << "boundary=" << edges << " fractional=" << interior
+            << " shifted=" << shifted << " invalid=" << rejected << "\n";
+  return !shifted && !rejected;
+}
 int main() {
   using namespace zeph;
+  if (!inputMapping())
+    return 17;
   for (auto kind : {Caption::Move, Caption::Fit, Caption::Minimize}) {
     CaptionGesture caption;
     const double travel = kind == Caption::Move ? 3. : 2.;
