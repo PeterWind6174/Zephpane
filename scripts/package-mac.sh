@@ -4,7 +4,14 @@ cd "$(dirname "$0")/.."
 build_dir=${1:-build/mac}
 kit=${QT_KIT:-"$HOME/Qt/6.11.1/macos"}
 id=$(cat "$build_dir/build-id.txt")
+printf '%s\n' "$id" | grep -Eq '^phase1-[0-9a-f]{12}$'
 out="dist/$id/mac"
+for file in "$out/Zephpane.app" "$out/Zephpane-mac-arm64.zip"; do
+    if [ -e "$file" ] || [ -L "$file" ]; then
+        echo "Refusing to merge with an existing package: $file" >&2
+        exit 1
+    fi
+done
 mkdir -p "$out"
 stage=$(mktemp -d "$PWD/build/package.XXXXXX")
 app="$stage/Zephpane.app"
@@ -27,6 +34,8 @@ python3 scripts/deploy-qt.py "$app" "$kit"
 codesign --verify --deep --strict --verbose=2 "$app"
 "$app/Contents/MacOS/Zephpane" --smoke
 "$app/Contents/MacOS/Zephpane" --version
-ditto "$app" "$out/Zephpane.app"
-ditto -c -k --keepParent "$app" "$out/Zephpane-mac-arm64.zip"
+ditto -c -k --keepParent "$app" "$stage/Zephpane-mac-arm64.zip"
+mv "$app" "$out/Zephpane.app"
+mv "$stage/Zephpane-mac-arm64.zip" "$out/"
+rmdir "$stage"
 shasum -a 256 "$out/Zephpane-mac-arm64.zip"

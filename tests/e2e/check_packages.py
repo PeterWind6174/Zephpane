@@ -1,0 +1,128 @@
+"""Check the two endpoint archives before producing an isolated trial manifest."""
+import argparse
+import hashlib
+from pathlib import Path
+import plistlib
+import re
+import stat
+import subprocess
+import tempfile
+import unicodedata
+import zipfile
+
+
+def require(check, message):
+    if not check:
+        raise ValueError(message)
+
+
+def inspect(zip_path, build, mac):
+    with zipfile.ZipFile(zip_path) as bundle:
+        items = bundle.infolist()
+        require(1 <= len(items) <= 3000, "entry count")
+        require(sum(item.file_size for item in items) < 1024 ** 3, "unpacked size")
+        seen, links = set(), set()
+        for item in items:
+            name = item.filename.rstrip("/")
+            parts = name.split("/")
+            require(item.filename == item.orig_filename and not item.flag_bits & 1, "entry")
+            require(all(p and p not in (".", "..") and not p.endswith((" ", ".")) for p in parts)
+                    and not any(c in name for c in "\\:") and name.isprintable(), "invalid path")
+            normalized = unicodedata.normalize("NFC", name).casefold()
+            require(normalized not in seen, "duplicate entry")
+            seen.add(normalized)
+            if mac:
+                require(parts[0] == "Zephpane.app", "unexpected bundle")
+            kind = stat.S_IFMT(item.external_attr >> 16)
+            if kind == stat.S_IFLNK:
+                require(mac and "/Contents/Frameworks/" in name, "unexpected link")
+                target = bundle.read(item).decode("utf-8")
+                require(all(s and s not in (".", "..") for s in target.split("/"))
+                        and not any(c in target for c in "\\:"), "external link")
+                links.add(normalized + "/")
+            else:
+                require(kind in (0, stat.S_IFREG, stat.S_IFDIR), "special file")
+            require(not any(part.casefold() in
+                    {"device-id.txt", "host-last.log", ".env", "exchange", "setup.key",
+                     "agent-allow.txt", "service.sqlite", ".git"} for part in parts),
+                    "local user data in archive")
+        require(not any(path.startswith(link) for path in seen for link in links),
+                "entry below a symbolic link")
+        require(bundle.testzip() is None, "archive CRC")
+        notices = {"Apache-2.0.txt", "PolyForm-Noncommercial-1.0.0.txt",
+                   "Cargo-dependencies.txt", "LICENSE", "THIRD_PARTY.md",
+                   "WebRTC.md", "Rust-library.html"}
+        if mac:
+            prefix = "Zephpane.app/Contents/"
+            manifest = plistlib.loads(bundle.read(prefix + "Info.plist"))
+            require(manifest["CFBundleIdentifier"] == "org.zephpane.viewer", "Mac identity")
+            for exe in ("Zephpane", "ZephpaneAgent", "ZephpaneShortcut"):
+                entry = bundle.getinfo(prefix + "MacOS/" + exe)
+                require((entry.external_attr >> 16) & 0o111, "non-executable helper")
+            for n in notices | {"Qt-LICENSE.txt", "Qt-Copyright.txt"}:
+                require(bundle.getinfo(prefix + "Resources/Notices/" + n).file_size, "notice")
+            binary = prefix + "MacOS/Zephpane"
+        else:
+            allow = {"ZephpaneHost.exe", "blacklist.txt", "Start-Host.cmd",
+                     "fixtures/A/Sample.txt", "fixtures/B/Sample.txt",
+                     "fixtures/layout.html", "fixtures/performance.html"}
+            require(set(bundle.namelist()) == allow | {"Notices/" + n for n in notices},
+                    "Windows entries or notices differ from expected set")
+            require(bundle.read("blacklist.txt").decode("utf-8-sig").strip() ==
+                    "# One application ID or executable name per line.", "user rules")
+            binary = "ZephpaneHost.exe"
+        require(build.encode("ascii") in bundle.read(binary), "build ID does not match executable")
+        print(zip_path.name, "files", len(items), "links", len(links), "CRC and version verified")
+
+
+def run(*args, expect=True):
+    p = subprocess.run(args, text=True, capture_output=True)
+    require((p.returncode == 0) == expect, f"unexpected exit {p.returncode}: {p.stderr[:300]}")
+    return p.stdout
+
+
+def check(directory, checker, seal, key):
+    root = Path(directory).resolve()
+    build = root.name
+    require(re.fullmatch(r"phase1-[a-f0-9]{12}", build), "release folder")
+    mac = root / "mac/Zephpane-mac-arm64.zip"
+    win = root / f"windows/Zephpane-{build}-win-x64.zip"
+    inspect(mac, build, True)
+    inspect(win, build, False)
+    if seal:
+        result = run(checker, "trial-seal", root, build)
+        print(result.strip(), flush=True)
+        key = result.strip().split("=")[-1]
+    require(re.fullmatch(r"[0-9a-f]{64}", key), "missing pinned trial key")
+    run(checker, "verify-all", root, build, key)
+    run(checker, "verify-all", root, build, "0" * 64, expect=False)
+    run(checker, "verify-all", root, "phase1-ffffffffffff", key, expect=False)
+    with tempfile.TemporaryDirectory(prefix="test-stage-", dir=root.parent) as name:
+        parent = Path(name)
+        run(checker, "stage", root, build, key, parent)
+        version = parent / build
+        require((version / "READY").read_text().splitlines()[0] == build, "no ready marker")
+        original = version / "payload/Zephpane.app/Contents/MacOS/Zephpane"
+        require(run(original, "--version").startswith("Zephpane " + build + " "), "wrong package")
+        digest = hashlib.sha256(original.read_bytes()).digest()
+        run(checker, "stage", root, build, key, parent, expect=False)
+        require(hashlib.sha256(original.read_bytes()).digest() == digest, "previous binary changed")
+        bad = parent / "tampered"
+        (bad / "mac").mkdir(parents=True)
+        for metadata in ("trial.sha256", "trial.sig"):
+            (bad / metadata).write_bytes((root / metadata).read_bytes())
+        (bad / "mac" / mac.name).write_bytes(mac.read_bytes() + b"changed")
+        run(checker, "stage", bad, build, key, bad, expect=False)
+        require(not (bad / build).exists(), "damaged payload reached disk")
+    print("verify-all=ok wrong-key=blocked wrong-build=blocked overwrite=blocked tamper=blocked")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("checker", type=Path)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--trial-seal", action="store_true")
+    action.add_argument("--public-key")
+    args = parser.parse_args()
+    check(args.directory, args.checker.resolve(), args.trial_seal, args.public_key)
