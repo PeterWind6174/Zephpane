@@ -3,6 +3,25 @@
 #include <iostream>
 
 namespace {
+bool captureOrder() {
+  for (int size = 0; size <= 32; ++size) {
+    std::deque<int> tracks;
+    for (int i = 0; i < size; i++)
+      tracks.push_back(10 + 5 * i);
+    for (int first = 0; first <= size; ++first) {
+      auto expected = tracks;
+      if (first != size)
+        std::rotate(expected.begin(), expected.begin() + first,
+                    expected.begin() + first + 1);
+      std::deque<int> actual;
+      zeph::captureFirst(tracks.begin(), tracks.end(), tracks.begin() + first,
+                         [&](int &slot) { actual.push_back(slot); });
+      if (actual != expected)
+        return false;
+    }
+  }
+  return true;
+}
 bool cadence() {
   using namespace zeph;
   using namespace std::chrono;
@@ -111,6 +130,8 @@ int main() {
   using namespace std::chrono_literals;
   if (!cadence())
     return 12;
+  if (!captureOrder())
+    return 13;
   FrameBacklog age;
   uint32_t rtp = UINT32_MAX - 17;
   int64_t now = 10;

@@ -1863,23 +1863,38 @@ class Host {
     send(j);
   }
   void feedVideo() {
-    const bool crowded =
-        std::count_if(live.begin(), live.end(), [](const auto &it) {
-          return it.second.track && it.second.interest;
-        }) > 4;
-    for (auto &[id, l] : live) {
+    // A large background copy must not sit in front of the user's
+    // current input target when both frames are due in the same poll.
+    const auto foreground = GetForegroundWindow();
+    auto preferred = live.end();
+    unsigned visible = 0;
+    for (auto it = live.begin(); it != live.end(); ++it) {
+      const auto &l = it->second;
+      if (!l.track || !l.interest)
+        continue;
+      ++visible;
+      if (!l.capture ||
+          (preferred != live.end() && preferred->first == inputSource))
+        continue;
+      if (it->first == inputSource ||
+          (l.source.window && l.source.window == foreground) ||
+          (preferred == live.end() && l.interest == 3))
+        preferred = it;
+    }
+    const bool crowded = visible > 4;
+    auto submit = [&](auto &entry) {
+      auto &[id, l] = entry;
       auto now = Clock::now();
       if (!l.capture || !l.cadence.due(now) || !l.interest)
-        continue;
-      const bool front = !l.source.window ||
-                         GetForegroundWindow() == l.source.window ||
+        return;
+      const bool front = !l.source.window || foreground == l.source.window ||
                          inputSource == id;
       // Window discovery may start a dozen high-resolution keyframes at
       // once. Pace only new background sources, never a focused window.
       const bool paced = crowded && !front && l.interest < 3;
       if (paced && !l.presented && now < nextBackgroundStart) {
         l.lastFrame = now;
-        continue;
+        return;
       }
       const bool starting = now - l.started < 1700ms;
       unsigned fps = now < l.responsiveUntil && front
@@ -1946,7 +1961,8 @@ class Host {
         l.retry = Clock::now() + 1s;
         scan = {};
       }
-    }
+    };
+    zeph::captureFirst(live.begin(), live.end(), preferred, submit);
     reportMedia();
   }
 

@@ -55,6 +55,7 @@ def check(viewer, host, mode):
                               hold_ms=delay if item["held"] == "1" else None)
         return result
     count, period = {"stall": (4, 2.4), "duplex": (3, 6), "matrix": (4, 20),
+                     "matrix-fifo": (4, 20),
                      "soak": (360, 120)}[mode]
     endings = {}
     for side, rows in sides.items():
@@ -76,8 +77,26 @@ def check(viewer, host, mode):
     require(int(local["decoded"]) > 0 and int(local["fresh"]) > 0, "no confirmed changes")
     for field in ("discarded", "fresh"):
         require(local[field] == endings["host"][field], f"mismatched {field} count")
-    if mode == "matrix":
+    if mode in ("matrix", "matrix-fifo"):
         require(int(local["discarded"]) == 0, "unexpected injected delay")
+        phases = records(sides["host"], "phase")
+        if mode == "matrix-fifo" or any("order" in row for row in phases):
+            order = "fifo" if mode == "matrix-fifo" else "focus"
+            require(all(row.get("order") == order for row in phases),
+                    "wrong capture order")
+            together = 0
+            for row in phases:
+                count = int(row.get("queued_n", 0))
+                require(count == int(row.get("submitted_n", 0)) and
+                        0 <= count <= int(row["count"]), "invalid capture samples")
+                if count:
+                    require(int(row["windows"]) > 1, "unexpected contention")
+                    for field in ("p50", "p95", "peak"):
+                        require(0 <= float(row["queued_" + field]) <=
+                                float(row["submitted_" + field]), "capture timing")
+                    together += count
+            require(together > 0, "no simultaneous deadlines")
+            result.update(order=order, simultaneous=together)
     else:
         require(int(local["discarded"]) >= 2 and int(local["after_recovery"]) > 0,
                 "recovery not demonstrated")
@@ -92,7 +111,7 @@ def check(viewer, host, mode):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["stall", "duplex", "soak", "matrix",
+    parser.add_argument("mode", choices=["stall", "duplex", "soak", "matrix", "matrix-fifo",
                                          "lose-host", "lose-viewer"])
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", type=Path)

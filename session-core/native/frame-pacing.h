@@ -33,6 +33,19 @@ public:
 
 using FrameClock = std::chrono::steady_clock;
 
+// Keep repeatable background order (including staggered first frames).
+// The callback still checks the capture deadline and visibility, and must
+// not remove entries while iterating.
+template <typename Iterator, typename Publish>
+void captureFirst(Iterator begin, Iterator end, Iterator preferred,
+                  Publish publish) {
+  if (preferred != end)
+    publish(*preferred);
+  for (auto it = begin; it != end; ++it)
+    if (it != preferred)
+      publish(*it);
+}
+
 // Anchor consecutive captures to their deadlines, not to the time a busy
 // polling loop happened to wake up. Credit at most half a period (and 8 ms)
 // for timer jitter. A late frame after an idle period starts a new cadence.

@@ -29,6 +29,7 @@ struct Profile {
   bool simulate;
   bool bothDirections{};
   ExitSide abrupt{ExitSide::Neither};
+  bool fifo{};
 };
 int64_t utcMilliseconds() {
   // Only for correlating diagnostics with other processes. All timeouts
@@ -103,7 +104,7 @@ struct Endpoint {
   zeph::ViewerPulse viewerPulse;
   std::array<Time, 64> sent{};
   std::vector<Window> windows;
-  Sample echo, change, gap;
+  Sample echo, change, gap, queued, submitted;
   std::map<uint16_t, Time> commands;
   std::deque<std::string> delayed;
   Time start{}, since{}, thaw{};
@@ -157,6 +158,11 @@ struct Endpoint {
     echo.log("echo");
     change.log("decoded");
     gap.log("gap");
+    if (host) {
+      std::cout << " order=" << (config.fifo ? "fifo" : "focus");
+      queued.log("queued");
+      submitted.log("submitted");
+    }
     std::cout << std::endl;
     check(minimum >= 2, "starved track");
   }
@@ -345,24 +351,35 @@ struct Endpoint {
     link(now);
     const size_t front =
         (phase + size_t(ms(now - since) / 1800)) % windows.size();
-    for (size_t slot = 0; slot < windows.size(); ++slot) {
-      auto &win = windows[slot];
-      if (!win.active && slot == front)
-        win.cadence = {};
-      win.active = slot == front;
-      if (!win.cadence.due(now))
-        continue;
-      if (!win.configured)
-        win.configured =
-            peer.configureVideo(win.track, config.focusRate, 2000, false);
-      auto w = config.width, h = config.height;
-      peer.push(win.track, w, h, win.draw(w, h, slot == front ? tag : 0),
-                w * 4);
-      monitor(lastFrame, now, "publish", 600);
-      ++win.count;
-      auto rate = slot == front ? config.focusRate : config.otherRate;
-      win.cadence.captured(now, rate);
-    }
+    auto selected = windows.begin() + front;
+    if (!selected->active)
+      selected->cadence = {};
+    const bool together =
+        selected->cadence.due(now) &&
+        std::any_of(windows.begin(), windows.end(), [&](const auto &win) {
+          return &win != &*selected && win.cadence.due(now);
+        });
+    zeph::captureFirst(
+        windows.begin(), windows.end(), config.fifo ? windows.end() : selected,
+        [&](Window &win) {
+          win.active = &win == &*selected;
+          if (!win.cadence.due(now))
+            return;
+          if (together && win.active)
+            queued.add(now, Clock::now());
+          if (!win.configured)
+            win.configured =
+                peer.configureVideo(win.track, config.focusRate, 2000, false);
+          auto w = config.width, h = config.height;
+          peer.push(win.track, w, h, win.draw(w, h, win.active ? tag : 0),
+                    w * 4);
+          if (together && win.active)
+            submitted.add(now, Clock::now());
+          monitor(lastFrame, now, "publish", 600);
+          ++win.count;
+          auto rate = win.active ? config.focusRate : config.otherRate;
+          win.cadence.captured(now, rate);
+        });
   }
   uint64_t decoded{}, afterRecovery{};
   bool exiting() const {
@@ -496,9 +513,10 @@ int main(int argc, char **argv) try {
   if (!both) {
     if (argc != 4)
       return 2;
-    if (mode == "--matrix")
+    if (mode == "--matrix" || mode == "--matrix-fifo") {
       p = {20s, 4, 960, 540, 30, 12, false};
-    else if (mode == "--soak")
+      p.fifo = mode == "--matrix-fifo";
+    } else if (mode == "--soak")
       p = {120s, 360, 320, 180, 8, 2, true};
     else if (mode == "--lose-host" || mode == "--lose-viewer")
       p = {60s,
