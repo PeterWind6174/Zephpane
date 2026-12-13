@@ -15,6 +15,7 @@ import tempfile
 import time
 
 from check_service import Desk, cli, instance, require
+from check_service_idle import suspended
 from windows_service import SSH, loopback_forward
 
 
@@ -46,7 +47,7 @@ def workspace(exe, qt_bin, config):
                 host.wait(6)
 
 
-def read_status(host, ready, timeout=50):
+def read_status(host, ready, timeout=50, marker=None):
     # Only accept test protocol lines. Never echo a password, key or code.
     limit = time.monotonic() + timeout
     passed = False
@@ -58,6 +59,8 @@ def read_status(host, ready, timeout=50):
         if not raw:
             break
         row = raw.strip()
+        if marker and row == marker and not failed:
+            return
         # No identifiers or account data are included in the expiry timeline.
         if re.fullmatch(rb"fixture-state \d+ (form|signing|online|offline) "
                         rb"(ok|failed|login|denied|clock|network|pin) [01] [01]", row):
@@ -74,7 +77,7 @@ def read_status(host, ready, timeout=50):
             passed = True
         if row.startswith(b"********* Finished testing"):
             break
-    require(not ready and not failed and passed and host.wait(8) == 0,
+    require(not marker and not ready and not failed and passed and host.wait(8) == 0,
             f"offscreen workspace did not complete (line {line}, exit {host.poll()})")
 
 
@@ -82,7 +85,7 @@ def run(server, viewer, host, qt_bin, scenario):
     with tempfile.TemporaryDirectory(prefix="zp-workspace-") as temp:
         directory = Path(temp) / "instance"
         cli(server, directory, "init")
-        with instance(server, directory) as request:
+        with instance(server, directory, with_process=True) as (request, child):
             info = request("/v1/info")
             base = {"origin": info["origin"], "pin": info["public_key"]}
             login = {"login": "alpha", "password": secrets.token_urlsafe(32)}
@@ -97,6 +100,11 @@ def run(server, viewer, host, qt_bin, scenario):
             with workspace(host, qt_bin, {**base, **login, "scenario": scenario}) as win:
                 if scenario == "expire":
                     read_status(win, False, timeout=370)
+                elif scenario == "interrupt":
+                    read_status(win, False, marker=b"fixture-suspend")
+                    with suspended(child):
+                        read_status(win, False, timeout=18, marker=b"fixture-offline")
+                    read_status(win, False)
                 else:
                     args = {**base, **helper, "rights": 31, "mode": "direct", "node": ""}
                     connect(win, viewer, args, scenario, temporary)
@@ -130,8 +138,8 @@ def main():
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", help="SSH-home-relative path to win_workspace_test.exe")
     parser.add_argument("qt_bin", help="SSH-home-relative path to Qt/bin")
-    parser.add_argument("--scenario", choices=["accept", "deny", "assist", "assist-deny", "expire"],
-                        action="append", help="repeatable, default tests all except five-minute expiry")
+    parser.add_argument("--scenario", choices=["accept", "deny", "assist", "assist-deny", "expire", "interrupt"],
+                        action="append", help="repeatable, timeouts and interruption are opt-in")
     args = parser.parse_args()
     for scenario in args.scenario or ["deny", "accept", "assist", "assist-deny"]:
         run(args.server.resolve(strict=True), args.viewer.resolve(strict=True),

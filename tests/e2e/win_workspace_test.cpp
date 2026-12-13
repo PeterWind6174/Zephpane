@@ -305,7 +305,8 @@ private Q_SLOTS:
     const bool temporary = scenario == "assist" || scenario == "assist-deny";
     const bool deny = scenario == "deny" || scenario == "assist-deny";
     const bool expiry = scenario == "expire";
-    QVERIFY(temporary || deny || expiry || scenario == "accept");
+    const bool interrupt = scenario == "interrupt";
+    QVERIFY(temporary || deny || expiry || interrupt || scenario == "accept");
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
     Workspace home(folder.path().toStdWString());
@@ -323,7 +324,7 @@ private Q_SLOTS:
     QElapsedTimer timeline;
     timeline.start();
     QQmlApplicationEngine engine;
-    if (expiry) {
+    if (expiry || interrupt) {
       connect(server, &QuickAccount::changed, &engine, [&] {
         auto state = server->status();
         std::cout << "fixture-state " << timeline.elapsed() << ' '
@@ -363,6 +364,31 @@ private Q_SLOTS:
     };
     QTRY_COMPARE_WITH_TIMEOUT(field("state"), QString("online"), 20000);
     QVERIFY(!home.account && !starts);
+    if (interrupt) {
+      form.click("manageCode");
+      QTRY_VERIFY_WITH_TIMEOUT(!field("code").isEmpty(), 10000);
+      const auto code = field("code");
+      const auto ticket = server->ticket();
+      const auto device = field("device");
+      std::cout << "fixture-suspend" << std::endl;
+      QTRY_COMPARE_WITH_TIMEOUT(field("state"), QString("offline"), 15000);
+      QVERIFY(field("code").isEmpty() && field("device").isEmpty());
+      QVERIFY(!form.item("manageCode")->isVisible() &&
+              !form.item("helpCode")->isVisible());
+      QVERIFY(!server->decide("cancel_assist", ticket));
+      QVERIFY(!home.account && !starts && !server->waiting());
+      std::cout << "fixture-offline" << std::endl;
+      QTRY_COMPARE_WITH_TIMEOUT(field("state"), QString("online"), 15000);
+      QVERIFY(field("code") == code && field("device") == device);
+      QVERIFY(!server->decide("cancel_assist", ticket));
+      form.click("manageCode");
+      QTRY_VERIFY_WITH_TIMEOUT(field("code").isEmpty(), 10000);
+      form.click("leaveServer");
+      QTRY_VERIFY(!server->active() && !server->client && !starts);
+      QVERIFY(!home.account && server->status().isEmpty() &&
+              warnings.isEmpty());
+      return;
+    }
     if (expiry) {
       QElapsedTimer clock;
       clock.start();

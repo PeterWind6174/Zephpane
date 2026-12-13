@@ -29,7 +29,7 @@ def cli(binary, directory, *args):
 
 
 @contextlib.contextmanager
-def instance(binary, directory):
+def instance(binary, directory, *, with_process=False):
     proc = subprocess.Popen(
         [binary, "serve"],
         env={**os.environ, "ZP_STATE": str(directory), "ZP_LISTEN": "127.0.0.1:0"},
@@ -57,7 +57,7 @@ def instance(binary, directory):
 
         require(req("/healthz")["ok"], "unhealthy")
         print(f"Loopback {port} healthy")
-        yield req
+        yield (req, proc) if with_process else req
     finally:
         proc.terminate()
         try:

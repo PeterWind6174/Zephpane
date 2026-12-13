@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -46,6 +46,7 @@ const SCOPES: [&str; 17] = [
 const STANDARD: u32 = 15;
 const AGENTS: u32 = 0x1f0;
 const MAX_SDP: usize = 16384 - 28;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 
 fn guard(condition: bool) -> R<()> {
     condition.then_some(()).ok_or(INVALID)
@@ -160,7 +161,7 @@ impl Http {
         let client = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
-            .timeout(Duration::from_secs(6))
+            .timeout(REQUEST_TIMEOUT)
             .connect_timeout(Duration::from_secs(4))
             .build()
             .map_err(|_| "network")?;
@@ -285,9 +286,13 @@ impl Signals {
     }
 }
 
+// An approval belongs to the online state the user actually saw. Keep the
+// generation inside the two local queues, never in a wire or GUI payload.
+type Message = (u64, Vec<u8>);
 struct Channels {
-    out: mpsc::SyncSender<Vec<u8>>,
-    input: mpsc::Receiver<Vec<u8>>,
+    generation: u64,
+    out: mpsc::SyncSender<Message>,
+    input: mpsc::Receiver<Message>,
     stop: Arc<AtomicBool>,
     valid: Arc<Lease>,
 }
@@ -295,7 +300,7 @@ impl Channels {
     fn event(&self, kind: u8, body: &[u8]) -> R<()> {
         guard(!body.is_empty() && body.len() < 128 * 1024 && !body.contains(&0))?;
         self.out
-            .try_send([&[kind][..], body].concat())
+            .try_send((self.generation, [&[kind][..], body].concat()))
             .map_err(|_| "backpressure")
     }
     fn state(&self, status: J) -> R<()> {
@@ -690,14 +695,46 @@ impl ClientState {
         }
         Ok(())
     }
+    async fn read_status(&mut self) -> R<J> {
+        // Only an already online, idle device may retry this read-only
+        // query. Never repeat a login, renewal, decision or signaling write.
+        let idle = self.session.is_none() && !self.previous.is_null();
+        let mut retries = 0;
+        loop {
+            match self.call(json!({"op":"poll"})).await {
+                Err("network") if idle && retries < 2 => {
+                    if retries == 0 {
+                        self.io.state(json!({"state":"offline"}))?;
+                        self.io.generation = self.io.generation.checked_add(1).ok_or("closed")?;
+                        self.previous = J::Null;
+                        self.incoming = J::Null;
+                    }
+                    for _ in 0..20 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        if self.io.stop.load(Ordering::Acquire) {
+                            return Err("closed");
+                        }
+                    }
+                    if integer(&self.device["expires"])?
+                        <= self.clock()? + REQUEST_TIMEOUT.as_secs() as i64
+                    {
+                        return Err("ended");
+                    }
+                    retries += 1;
+                }
+                result => return result,
+            }
+        }
+    }
     async fn poll(&mut self) -> R<()> {
         let at = self.clock()?;
         if integer(&self.device["expires"])? <= at + 60 {
             let result = self.call(json!({"op":"renew"})).await?;
             self.set_device(&result, &self.device["user"].clone())?;
         }
-        let state = self.call(json!({"op":"poll"})).await?;
-        guard(integer(&state["server_time"])?.abs_diff(self.clock()?) <= 5)?;
+        let state = self.read_status().await?;
+        let at = self.clock()?;
+        guard(integer(&state["server_time"])?.abs_diff(at) <= 5)?;
         let s = &state["session"];
         if !s.is_null() {
             // Prefer a reservation already made by the other peer. The server
@@ -789,7 +826,11 @@ impl ClientState {
                 }
             }
             match self.io.input.recv_timeout(Duration::from_millis(40)) {
-                Ok(data) => {
+                Ok((generation, mut data)) => {
+                    if generation != self.io.generation {
+                        data.zeroize();
+                        continue;
+                    }
                     let action = data[0] == b'J';
                     match self.local(data).await {
                         Err(code @ ("busy" | "denied" | "command" | "gone" | "limited"))
@@ -813,8 +854,9 @@ impl ClientState {
 pub struct Service {
     valid: Arc<Lease>,
     stop: Arc<AtomicBool>,
-    input: mpsc::SyncSender<Vec<u8>>,
-    output: mpsc::Receiver<Vec<u8>>,
+    displayed: AtomicU64,
+    input: mpsc::SyncSender<Message>,
+    output: mpsc::Receiver<Message>,
 }
 impl Drop for Service {
     fn drop(&mut self) {
@@ -900,6 +942,7 @@ pub unsafe extern "C" fn zp_service_new(
     let stop = Arc::new(AtomicBool::new(false));
     let valid = Arc::new(Lease::new());
     let io = Channels {
+        generation: 0,
         out: out.clone(),
         input,
         stop: stop.clone(),
@@ -909,7 +952,7 @@ pub unsafe extern "C" fn zp_service_new(
         .name("account".into())
         .spawn(move || {
             if let Err(e) = start(io, host, key, fp, args) {
-                let _ = out.try_send([b"E", e.as_bytes()].concat());
+                let _ = out.try_send((0, [b"E", e.as_bytes()].concat()));
             }
         })
         .is_err()
@@ -919,6 +962,7 @@ pub unsafe extern "C" fn zp_service_new(
     Box::into_raw(Box::new(Service {
         valid,
         stop,
+        displayed: AtomicU64::new(0),
         input: tx,
         output,
     }))
@@ -948,7 +992,10 @@ pub unsafe extern "C" fn zp_service_command(
     let prefix = if sdp { b"S" } else { b"J" };
     broker
         .input
-        .try_send([prefix.as_slice(), bytes].concat())
+        .try_send((
+            broker.displayed.load(Ordering::Acquire),
+            [prefix.as_slice(), bytes].concat(),
+        ))
         .is_ok()
 }
 /// # Safety
@@ -958,7 +1005,7 @@ pub unsafe extern "C" fn zp_service_poll(broker: &Service, ptr: *mut u8, capacit
     match broker.output.try_recv() {
         Err(mpsc::TryRecvError::Empty) => 0,
         Err(mpsc::TryRecvError::Disconnected) => -1,
-        Ok(mut data) => {
+        Ok((generation, mut data)) => {
             if ptr.is_null() || data.len() > capacity {
                 return -1;
             }
@@ -966,6 +1013,9 @@ pub unsafe extern "C" fn zp_service_poll(broker: &Service, ptr: *mut u8, capacit
                 std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
             }
             let len = data.len() as i32;
+            if data[0] == b'J' {
+                broker.displayed.store(generation, Ordering::Release);
+            }
             data.zeroize();
             len
         }
@@ -975,6 +1025,34 @@ pub unsafe extern "C" fn zp_service_poll(broker: &Service, ptr: *mut u8, capacit
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_actions_follow_observed_status_only() {
+        let (out, output) = mpsc::sync_channel(3);
+        let (input, received) = mpsc::sync_channel(3);
+        let broker = Service {
+            valid: Arc::new(Lease::new()),
+            stop: Arc::new(AtomicBool::new(false)),
+            displayed: AtomicU64::new(0),
+            input,
+            output,
+        };
+        let pending = br#"{"op":"cancel_assist"}"#;
+        let send = || {
+            assert!(unsafe { zp_service_command(&broker, false, pending.as_ptr(), pending.len()) });
+            received.try_recv().unwrap().0
+        };
+        let mut bytes = [0; 64];
+        out.try_send((0, br#"J{"state":"offline"}"#.to_vec()))
+            .unwrap();
+        out.try_send((1, br#"J{"state":"online"}"#.to_vec()))
+            .unwrap();
+        assert_eq!(send(), 0);
+        assert!(unsafe { zp_service_poll(&broker, bytes.as_mut_ptr(), bytes.len()) } > 0);
+        assert_eq!(send(), 0);
+        assert!(unsafe { zp_service_poll(&broker, bytes.as_mut_ptr(), bytes.len()) } > 0);
+        assert_eq!(send(), 1);
+        assert!(!zp_service_valid(&broker));
+    }
     #[test]
     fn origin_and_key_separation() {
         for url in [
