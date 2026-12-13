@@ -1,0 +1,110 @@
+#include "policy.h"
+#include "selection-input.h"
+#include <iostream>
+
+using namespace std::chrono_literals;
+using Time = std::chrono::steady_clock::time_point;
+using Queue = zeph::SelectionInput<int>;
+using Step = Queue::Step;
+
+int main() {
+  Queue q;
+  const Time up{1s};
+  if (q.waiting() || q.candidate(up))
+    return 1;
+  q.released(up);
+  q.forget();
+  if (q.candidate(up))
+    return 2;
+  q.released(up);
+  if (q.candidate(up + 48ms) || q.candidate(up))
+    return 3;
+  q.released(up);
+  if (!q.candidate(up + 4ms) || q.candidate(up + 5ms))
+    return 4;
+  // A physical key-pair and a pulse arrive while the old selection still
+  // has mouse capture. Preserve exactly one of each, in order.
+  q.start(up + 4ms, 70);
+  q.append(71);
+  q.append(72);
+  if (!q.waiting() || q.front() != 70 ||
+      q.sample(up + 4ms, true, 55, true) != Step::Wait ||
+      q.sample(up + 35ms, true, 55, true) != Step::Wait ||
+      q.sample(up + 37ms, true, 55, false) != Step::Wait ||
+      q.sample(up + 41ms, true, 55, false) != Step::Wait ||
+      q.sample(up + 42ms, true, 55, false) != Step::Dispatch ||
+      q.gapMs() != 4 || q.heldMs(up + 42ms) != 38 ||
+      q.take() != std::deque<int>{70, 71, 72} || q.waiting() ||
+      !q.take().empty())
+    return 5;
+  // Model native delivery between arbitrary poll boundaries.
+  for (int gap = 0; gap < 48; ++gap) {
+    q.released(up);
+    const auto first = up + std::chrono::milliseconds(gap);
+    if (!q.candidate(first))
+      return 6;
+    q.start(first, 901);
+    int dispatches = 0;
+    for (int i = gap; i < 90 && q.waiting(); i += 3) {
+      const auto t = up + std::chrono::milliseconds(i);
+      auto step = q.sample(t, true, 11, false);
+      if (step == Step::Cancel)
+        return 7;
+      if (step == Step::Dispatch) {
+        if (i < 36 || i > 55 || q.take().size() != 1)
+          return 8;
+        ++dispatches;
+      }
+    }
+    if (dispatches != 1)
+      return 9;
+  }
+  // A different child of the same root is still a different target.
+  q.released(up);
+  q.start(up, 1);
+  if (q.sample(up, true, 12, false) != Step::Wait ||
+      q.sample(up + 37ms, true, 13, false) != Step::Cancel)
+    return 10;
+  q.take();
+  q.released(up);
+  q.start(up, 2);
+  if (q.sample(up + 79ms, true, 0, false) != Step::Wait ||
+      q.sample(up + 80ms, true, 12, false) != Step::Cancel)
+    return 11;
+  q.take();
+  q.released(up);
+  q.start(up, 3);
+  if (q.room(4097) || !q.room(4096))
+    return 12;
+  for (int i = 1; i < 48; ++i)
+    q.append(i + 3);
+  if (q.room(1))
+    return 13;
+  zeph::ControlGate gate;
+  const auto original = gate.version();
+  gate.activity(2000, true);
+  if (q.sample(up + 38ms, gate.accepts(original), 12, false) != Step::Cancel ||
+      q.take().size() != 48)
+    return 14;
+  gate.tick(6000);
+  if (q.waiting() || gate.accepts(original))
+    return 15;
+  for (unsigned key = 1; key <= 254; ++key) {
+    for (bool down : {true, false}) {
+      for (bool plain : {true, false}) {
+        q.released(up);
+        if (q.letter(up + 5ms, key, down, plain) !=
+                (down && plain && key >= 'A' && key <= 'Z') ||
+            q.letter(up + 6ms, 'A', true, true))
+          return 16;
+      }
+    }
+  }
+  q.released(up);
+  q.start(up, 4);
+  if (q.sample(up, true, 33, true) != Step::Wait ||
+      q.sample(up + 10ms, true, 34, false) != Step::Cancel)
+    return 17;
+  std::cout << "selection timing, focus changes, timeout, local input and "
+               "ordered keys OK\n";
+}

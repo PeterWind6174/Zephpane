@@ -424,6 +424,24 @@ class SharingPanel {
 public:
   explicit SharingPanel(zeph::ControlGate &g, Language language = {})
       : tr(language), gate(g) {}
+  // A receive batch or a slow foreground activation can outlast a local
+  // hardware event. Sample origin tags before injecting the next action.
+  bool pollActivity() {
+    if (!panel || !receiveActivity)
+      return true;
+    MSG event{};
+    for (int i = 0; i < 64; ++i) {
+      if (!PeekMessageW(&event, panel, WM_INPUT, WM_INPUT, PM_REMOVE))
+        return true;
+      if (event.message == WM_QUIT) {
+        PostQuitMessage(int(event.wParam));
+        stopped = true;
+        return false;
+      }
+      DispatchMessageW(&event);
+    }
+    return !PeekMessageW(&event, panel, WM_INPUT, WM_INPUT, PM_NOREMOVE);
+  }
   const char *activitySource() const { return lastOrigin; }
   bool takeRestore() {
     bool old = restoreNow;

@@ -11,6 +11,7 @@
 #include "layout.h"
 #include "mouse-input.h"
 #include "peer.h"
+#include "selection-input.h"
 #include "service.h"
 #include "session.h"
 #include "sharing.h"
@@ -468,6 +469,12 @@ class Host {
     pointerKeys = {};
   }
   std::set<unsigned> buttons;
+  zeph::SelectionInput<J> selection;
+  struct DragObservation {
+    Clock::time_point start{};
+    unsigned moves{};
+    bool captured{};
+  } drag;
   struct Launch {
     uint64_t operation;
     std::wstring app;
@@ -502,6 +509,8 @@ class Host {
       GetWindowThreadProcessId(h, &focusPid);
   }
   void release(const char *reason) {
+    selection.forget();
+    drag = {};
     if (inputSource || !keys.empty() || !buttons.empty())
       std::cout << "release=" << reason << " source=" << inputSource
                 << " keys=" << keys.size() << " buttons=" << buttons.size()
@@ -980,6 +989,29 @@ class Host {
     release("activation-lost");
     return false;
   }
+  bool beforeInjection(const J &j) {
+    if (!panel.pollActivity())
+      return false;
+    pollLink();
+    return gate.accepts(number(j, L"inputVersion")) && !panel.requested() &&
+           (!workspace || (!workspace->cancel && workspace->pauseRequest != 1));
+  }
+  bool wordWithChineseLayout() const {
+    DWORD pid{};
+    const DWORD thread = GetWindowThreadProcessId(focus, &pid);
+    if (!thread || !pid || pid != focusPid ||
+        PRIMARYLANGID(LOWORD(reinterpret_cast<uintptr_t>(
+            GetKeyboardLayout(thread)))) != LANG_CHINESE)
+      return false;
+    winrt::handle process(
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    wchar_t path[32768]{};
+    DWORD length = DWORD(std::size(path));
+    return process &&
+           QueryFullProcessImageNameW(process.get(), 0, path, &length) &&
+           lower(std::filesystem::path(path).filename().wstring()) ==
+               L"winword.exe";
+  }
   bool operate(Live &l, const J &j, std::wstring action) {
     auto &s = l.source;
     const HWND h = s.window;
@@ -1072,6 +1104,9 @@ class Host {
     }
     if (action == L"down")
       localGesture = nullptr;
+    if (action == L"down" || action == L"wheel" || action == L"zoom" ||
+        action == L"text")
+      selection.forget();
     if (localGesture && localGesture == h &&
         (action == L"up" || action == L"move")) {
       if (action == L"up")
@@ -1133,7 +1168,7 @@ class Host {
                   << " gesture=" << number(j, L"gesture") << "\n";
         if (!probe.responsive)
           return refuse(L"hit-timeout");
-        if (!current(s) || GetForegroundWindow() != h ||
+        if (!beforeInjection(j) || !current(s) || GetForegroundWindow() != h ||
             GetAncestor(WindowFromPoint(point), GA_ROOT) != h)
           return refuse(L"hit-changed");
         if (zeph::captionControl(hitCode)) {
@@ -1159,6 +1194,12 @@ class Host {
       if (action == L"up" &&
           (inputSource != l.id || !buttons.contains(unsigned(which))))
         return refuse(L"unpaired-up");
+      if (!beforeInjection(j) ||
+          ((dragging || action == L"up") && !focused()) ||
+          (h && !passive && !s.menu && GetForegroundWindow() != h)) {
+        release("handoff");
+        return refuse(L"input-changed");
+      }
       POINT now{};
       INPUT move{};
       const bool moveFirst =
@@ -1176,8 +1217,18 @@ class Host {
       }
       if (action == L"down" && (!h || IsWindowEnabled(h)))
         l.closePending = false;
-      if (action == L"move")
+      if (action == L"move") {
+        if (moveFirst && dragging && buttons.contains(0)) {
+          ++drag.moves;
+          if (!drag.captured) {
+            GUITHREADINFO info{sizeof(info)};
+            const DWORD thread = GetWindowThreadProcessId(focus, nullptr);
+            drag.captured = thread && GetGUIThreadInfo(thread, &info) &&
+                            info.hwndActive == focus && info.hwndCapture;
+          }
+        }
         return true;
+      }
       if (action == L"wheel" || action == L"zoom") {
         INPUT i{};
         i.type = INPUT_MOUSE;
@@ -1245,12 +1296,27 @@ class Host {
         release("button-failed");
         return refuse(L"button");
       }
-      if (down)
+      if (down) {
         buttons.insert(unsigned(which));
-      else {
-        buttons.erase(unsigned(which));
         if (!which)
+          drag = {Clock::now()};
+      } else {
+        buttons.erase(unsigned(which));
+        if (!which) {
+          auto now = Clock::now();
+          if (drag.moves)
+            std::cout << "drag moves=" << drag.moves << " ms="
+                      << std::chrono::duration_cast<std::chrono::milliseconds>(
+                             now - drag.start)
+                             .count()
+                      << " capture=" << drag.captured
+                      << " same_root=" << (hit == focus) << "\n";
+          if (buttons.empty() && keys.empty() && !pointerKeys.any() &&
+              hit == focus)
+            selection.released(now);
+          drag = {};
           releasePointerKeys();
+        }
       }
       if (down && !h && previous != target) {
         // SendInput returns after queueing, not after WM_MOUSEACTIVATE.
@@ -1268,7 +1334,7 @@ class Host {
     }
     if (inputSource != l.id || (h && focus != (s.menu ? s.owner : h)))
       return false;
-    if (!focused()) {
+    if (!beforeInjection(j) || !focused()) {
       release("foreground-lost");
       return false;
     }
@@ -1844,6 +1910,78 @@ class Host {
     reportMedia();
   }
 
+  // Only hold a rapid physical first letter in the reproduced Word case.
+  // Command shortcuts, Mac IME text, other apps and ordinary typing don't
+  // wait. Control sequence numbers remain in wire order, including pulses.
+  void flushSelection(bool cancel = false) {
+    if (!selection.waiting())
+      return;
+    using Step = zeph::SelectionInput<J>::Step;
+    const auto &head = selection.front();
+    const auto version = number(head, L"inputVersion");
+    auto it = live.find(inputSource);
+    const bool same = !cancel && focused() && it != live.end() &&
+                      inputSource == number(head, L"id") &&
+                      epoch == number(head, L"epoch") && it->second.presented &&
+                      it->second.track == number(head, L"track") &&
+                      it->second.geometry == number(head, L"geometry") &&
+                      keys.empty() && buttons.empty() && beforeInjection(head);
+    GUITHREADINFO info{sizeof(info)};
+    const auto thread = same ? GetWindowThreadProcessId(focus, nullptr) : 0;
+    bool known = thread && GetGUIThreadInfo(thread, &info) &&
+                 info.hwndActive == focus && info.hwndFocus &&
+                 GetAncestor(info.hwndFocus, GA_ROOT) == focus;
+    const auto now = Clock::now();
+    const auto step = selection.sample(
+        now, same, known ? reinterpret_cast<uintptr_t>(info.hwndFocus) : 0,
+        info.hwndCapture || info.hwndMenuOwner || info.hwndMoveSize);
+    if (step == Step::Wait)
+      return;
+    std::cout << "selection="
+              << (step == Step::Dispatch ? "ready" : "cancelled")
+              << " gap_ms=" << selection.gapMs()
+              << " wait_ms=" << selection.heldMs(now) << "\n";
+    auto batch = selection.take();
+    // Invalidate the entire old generation on cancellation. An old key-up
+    // or the rest of the same burst must never reach a different text box.
+    if (step == Step::Cancel && gate.accepts(version)) {
+      gate.invalidate();
+      updateAccess();
+    }
+    for (const auto &record : batch) {
+      control(record);
+      if (closing)
+        break;
+    }
+  }
+  void receiveControl(J j, size_t bytes) {
+    const auto action = j.GetNamedString(L"action", L"");
+    if (selection.waiting()) {
+      if (selection.room(bytes) && action != L"blur" && action != L"goodbye" &&
+          action != L"activate" && action != L"down" && action != L"mode" &&
+          action != L"display" && action != L"preview" &&
+          action != L"background" && action != L"transferView" &&
+          action != L"restoreAll") {
+        selection.append(std::move(j));
+        return;
+      }
+      flushSelection(true);
+    }
+    const auto now = Clock::now();
+    if (action == L"key" &&
+        selection.letter(now, number(j, L"vk"),
+                         j.GetNamedBoolean(L"down", false),
+                         buttons.empty() && keys.empty()) &&
+        number(j, L"op") > lastControl && selection.room(bytes) &&
+        number(j, L"epoch") == epoch && inputSource == number(j, L"id") &&
+        (rights & zeph::Input) && gate.accepts(number(j, L"inputVersion")) &&
+        focused() && wordWithChineseLayout()) {
+      selection.start(now, std::move(j));
+      flushSelection();
+      return;
+    }
+    control(j);
+  }
   void control(const J &j) {
     if (!approved || !interactiveDesktop())
       return;
@@ -2245,12 +2383,17 @@ public:
         if (e.kind == zeph::Event::Control && approved) {
           if (readRules() != rules)
             refresh();
-          control(J::Parse(to_hstring(e.text)));
+          receiveControl(J::Parse(to_hstring(e.text)), e.text.size());
           if (closing) {
             std::cout << "stop=viewer-quit\n";
             return 0;
           }
         }
+      }
+      if (approved && selection.waiting()) {
+        if (readRules() != rules)
+          refresh();
+        flushSelection();
       }
       if (approval.pending()) {
         if (approval.expired() || approval.decision() == IDNO) {
