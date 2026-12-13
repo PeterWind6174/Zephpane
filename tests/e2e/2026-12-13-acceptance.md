@@ -1,11 +1,34 @@
-# Zephpane 晨间试用与人工验收
+# Zephpane 最小人工验收
 
-2026-12-13 · Mac 控制 Windows 11 · 试用版 `phase1-29fb5edafa0a` · 尚未验收
+2026-12-13 · Mac 控制已登录的 Windows 11 · `phase1-63899a5f4b38` · 个人试用，等待本人验收
 
-**先按第一轮试用。** 第一轮只需局域网和已登录、已解锁的 Windows 桌面。第二轮按你实际会用的功能选做。最后的全量回归清单用于正式签收。自动化和此前双机测试分散在多次构建中，不能替代你对本版的现场判断。
+**只做下面三组，约 8～12 分钟，另留 2 分钟连接。** 不必重复文件、备份、端口、Agent、安装包、Office 公式或浏览器复制标签页测试。已经复现的故障由开发侧继续处理。详细记录见[双机现场测试](2026-12-13-computer-use.md)与[交付状态](2026-12-13-handoff.md)。
 
-- [直接打开 Mac 应用](../../dist/phase1-29fb5edafa0a/mac/Zephpane.app) · [Mac DMG](../../dist/phase1-29fb5edafa0a/mac/Zephpane-phase1-29fb5edafa0a-mac-arm64.dmg) · [Mac ZIP](../../dist/phase1-29fb5edafa0a/mac/Zephpane-mac-arm64.zip) · [Windows ZIP](../../dist/phase1-29fb5edafa0a/windows/Zephpane-phase1-29fb5edafa0a-win-x64.zip)
-- Windows 资源管理器地址栏粘贴 `%USERPROFILE%\ZephpanePhase1\prep-1213\current`，双击 `ZephpaneHost.exe`。本次联调的防火墙规则对应这个目录和当前两台设备。单独保留的 `%USERPROFILE%\ZephpanePhase1\prep-1213\updates\p8offline03\phase1-29fb5edafa0a\payload` 是已校验的同版副本，可用于回退。两者不要同时启动。
+### 开始前
+
+- Mac 打开[这个 Zephpane.app](../../dist/phase1-63899a5f4b38/mac/Zephpane.app)，核对左侧版本末六位 **5f4b38**。在 Windows 资源管理器地址栏输入 `%USERPROFILE%\ZephpanePhase1\prep-1213\current`，双击 **ZephpaneHost.exe**。两端各运行一份。
+- 在 Mac 选「由 Windows 发起」→「等待连接」。Windows 选「连接到 Mac」，填 Mac 显示的局域网 IPv4 和端口。核对两组代码都相同，在两端确认。不同就拒绝。本次勾整屏、融合、键鼠和启动应用。愿意听声音时加选声音，先关掉私人音源，避免 UU 同时转发声音。无需长期信任、剪贴板、文件或 Agent 权限。
+- 文字只输入到新建的记事本空白页，另外用计算器和 Edge 测试切窗。不要改已有的 Sample.txt。出现错窗输入、松不开键、退出共享后仍有控制等情况，立即在 Windows 点「结束共享」，记录时间和上一步。
+
+### 需要本人判断的三组体验
+
+| 结果 | 操作 | 怎么算通过 |
+| --- | --- | --- |
+| ☐ M1 · 约 3 分钟 | 从整屏进入标准融合。让计算器、记事本和 Edge 同时存在，用 Finder 遮住，分别点三个真实 Dock 图标。拖动其中一个窗口到 Mac 本地应用旁，再拖一下左右边缘。 | 点谁只带起谁及其对话框，交替点不串窗。移动只改变 Mac 位置，改宽会让 Windows 正文重排。你认可与 Mac 原生窗口并排时的圆角、阴影、字体、边缘命中和清晰度。 |
+| ☐ M2 · 约 3～4 分钟 | 融合新建记事本，用日常 Mac 拼音输入一句话，选一次第二候选，再用 Esc 取消一段。整屏用 Windows 拼音快速输入同一句。在 Edge 的测试页试滚动、直接捏合和按住 ⌥ 捏合。融合先缩小再放大，整屏先放大再缩小。 | 候选贴近光标，不重复、不漏字、不串窗。直接捏合由应用处理，⌥ 加捏合只放大本地画面。用你习惯的键盘、触控板和鼠标判断延迟、指针重影与滚动。 |
+| ☐ M3 · 约 2～5 分钟 | 保留临时文本，先在 Windows 轻碰鼠标，再用实体键盘明确输入。用 Mac 试一次输入，等约 3 秒后重新点击再试。若已授权声音，在整屏的「传输与声音」点「开始收听」，用短片听口型、左右和停播。切换模式会停止收听。Windows 最后点「结束共享」。 | 抖动不频繁打断，明确本机输入优先，暂停期间无补发。重新点击后恢复，声音无明显延迟、断裂或回声。结束后 Mac 代理消失，Windows 原文仍在。 |
+
+如果不方便两边同时操作或当前没有可听的素材，写「本机接管待看」或「声音待听」即可。无需接第二台物理显示器。已有虚拟屏的切换、双屏同时显示及计算器迁移复原已有机器记录。只有实际 Windows 屏幕前的人能判断高清提示条是否清楚，日后实际使用高清融合时顺带看即可。
+
+**反馈格式**　例如「M1 通过，M2 融合选第二候选后多一个字，M3 接管通过、声音未听」。异常请补充应用、时间和能否重复。无需发送配对码或私人文件。
+
+<details>
+<summary>展开研发回归表与历史判据（无需逐项手测）</summary>
+
+以下 A1～A8、H1～H10、T01～T13 是完整回归依据。方框保留作历史记录，不能据此推断本次机器测试进度。各组实测结果和已知失败见[交付记录](2026-12-13-handoff.md)。
+
+- [直接打开 Mac 应用](../../dist/phase1-63899a5f4b38/mac/Zephpane.app) · [Mac DMG](../../dist/phase1-63899a5f4b38/mac/Zephpane-phase1-63899a5f4b38-mac-arm64.dmg) · [Mac ZIP](../../dist/phase1-63899a5f4b38/mac/Zephpane-mac-arm64.zip) · [Windows ZIP](../../dist/phase1-63899a5f4b38/windows/Zephpane-phase1-63899a5f4b38-win-x64.zip)
+- Windows 资源管理器地址栏粘贴 `%USERPROFILE%\ZephpanePhase1\prep-1213\current`，双击 `ZephpaneHost.exe`。本次联调的防火墙规则对应这个目录和当前两台设备。单独保留的 `%USERPROFILE%\ZephpanePhase1\prep-1213\updates\cucandidate04-qa-stage\phase1-63899a5f4b38\payload` 是已校验的同版副本，可用于回退。两者不要同时启动。
 - Mac 只运行上面的一个副本，退出其他同名测试程序。Mac 为本地临时签名，Windows 为便携测试包。若遇到系统安全或钥匙串提示，请先记下提示文字，勿关闭全局防护。可以先只授权本次连接。
 - 两端选择同一局域网。Mac 在「由 Windows 发起」下点「等待连接」。Windows 选「连接到 Mac」，填 Mac 显示的 IPv4 与端口，默认 48730。逐组核对两端显示的代码，在两端都确认。对不上直接拒绝，过期重新发起。
 - 首轮仅勾选 Windows 的「整屏桌面」「应用融合」「键盘和鼠标」「启动应用」。测试页位于同一 Windows 目录的 `fixtures\layout.html` 和 `fixtures\performance.html`。另有 A、B 两个同名 Sample.txt，建议**先复制**到独立临时文件夹再编辑。
@@ -43,7 +66,7 @@
 
 ## 全量回归与差异记录
 
-以本页构建和启动步骤为准。原始判据参照 [T01～T13](../../docs/07-phase-one.md#6-真机验收矩阵)，可照 [旧版操作清单](README.md)复查，旧版构建号和默认行为不再套用。以下各条均从本次独立样本开始。勾选表示你已现场通过，留空表示待验。若条件不足请填「受阻」，另记实际用到的应用和设备。
+使用本页当前构建和启动步骤。原始判据参照 [T01～T13](../../docs/07-phase-one.md#6-真机验收矩阵)，可照 [旧版操作清单](README.md)复查，旧版构建号和默认行为不再套用。以下各条均从本次独立样本开始。勾选表示你已现场通过，留空表示待验。若条件不足请填「受阻」，另记实际用到的应用和设备。
 
 | 结果 | 原用例 | 在第一轮基础上补做 | 还原和记录 |
 | --- | --- | --- | --- |
@@ -87,3 +110,5 @@
 ```
 
 [准备复测](2026-12-13-prep.md) · [双机及性能实测](2026-12-13-trials.md) · [服务端报告](../../server/TESTING.md) · [产品决定](../../docs/08-product-decisions.md) · [执行计划](../../docs/09-execution-plan.md)
+
+</details>

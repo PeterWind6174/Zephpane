@@ -1,6 +1,6 @@
 # 第一阶段构建与运行
 
-本版使用已登录、已解锁的 Windows 11 x64 主机和 Apple Silicon Mac 控制端。两端用 `--version` 输出相同的源文件内容编号。最新试用包、实测范围、回退办法见[晨间交付](tests/e2e/2026-12-13-handoff.md)，连接步骤见[集中人工清单](tests/e2e/2026-12-13-acceptance.md)。
+本版使用已登录、已解锁的 Windows 11 x64 主机和 Apple Silicon Mac 控制端。两端用 `--version` 输出相同的源文件内容编号。最新试用包、实测范围、回退办法见[试用交付](tests/e2e/2026-12-13-handoff.md)，连接步骤见[最小人工清单](tests/e2e/2026-12-13-acceptance.md)。
 
 ## Mac
 
