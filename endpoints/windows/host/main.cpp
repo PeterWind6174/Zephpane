@@ -11,6 +11,7 @@
 #include "layout.h"
 #include "mouse-input.h"
 #include "peer.h"
+#include "pointer-press.h"
 #include "pointer-trace.h"
 #include "selection-input.h"
 #include "service.h"
@@ -56,9 +57,19 @@ static uint64_t number(const J &j, const wchar_t *k) {
   double v = j.GetNamedNumber(k, 0);
   return v >= 0 && v <= 9007199254740991. && v == floor(v) ? uint64_t(v) : 0;
 }
+static zeph::PointerEdge pointerEdge(const J &j) {
+  const double button =
+      j.GetNamedBoolean(L"right", false) ? 1. : j.GetNamedNumber(L"button", 0);
+  const double gesture = j.GetNamedNumber(L"gesture", 0);
+  if (!(button >= 0 && button <= 4 && button == floor(button) && gesture >= 0 &&
+        gesture <= 9007199254740991. && gesture == floor(gesture)))
+    return {0, 5, 0};
+  return {number(j, L"id"), unsigned(button), uint64_t(gesture)};
+}
 static zeph::PointerTrace clickTrace(const J &j, std::wstring_view action) {
   if (!zeph::PointerTrace::enabled() ||
-      (action != L"down" && action != L"up") || !number(j, L"gesture"))
+      (action != L"down" && action != L"up") || !number(j, L"gesture") ||
+      pointerEdge(j).button)
     return {};
   return {number(j, L"epoch"),        number(j, L"id"),
           number(j, L"track"),        number(j, L"geometry"),
@@ -465,7 +476,6 @@ class Host {
   uint64_t inputSource{};
   HWND focus{};
   DWORD focusPid{};
-  HWND localGesture{};
   const wchar_t *inputFailure = nullptr;
   bool refuse(const wchar_t *reason) {
     inputFailure = reason;
@@ -480,7 +490,7 @@ class Host {
       keyEvent(VK_SHIFT, false);
     pointerKeys = {};
   }
-  std::set<unsigned> buttons;
+  zeph::PointerPresses buttons;
   zeph::SelectionInput<J> selection;
   struct DragObservation {
     Clock::time_point start{};
@@ -528,15 +538,12 @@ class Host {
       std::cout << "release=" << reason << " source=" << inputSource
                 << " keys=" << keys.size() << " buttons=" << buttons.size()
                 << "\n";
-    for (auto which : buttons)
-      button(false, which);
-    buttons.clear();
+    buttons.reset([](unsigned which) { button(false, which); });
     releasePointerKeys();
     for (auto key : keys)
       keyEvent(key, false);
     keys.clear();
     arm(0, nullptr);
-    localGesture = nullptr;
   }
   void stopTrack(Live &l) {
     // A desktop click owns the monitor's stream. Its target HWND also
@@ -1119,21 +1126,31 @@ class Host {
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
       }
     }
-    if (action == L"down")
-      localGesture = nullptr;
     if (action == L"down" || action == L"wheel" || action == L"zoom" ||
         action == L"text")
       selection.forget();
-    if (localGesture && localGesture == h &&
-        (action == L"up" || action == L"move")) {
-      if (action == L"up") {
-        clickTrace(j, action).record("caption");
-        localGesture = nullptr;
-      }
-      return true;
-    }
     if (action == L"down" || action == L"up" || action == L"move" ||
         action == L"wheel" || action == L"zoom") {
+      const auto edge = pointerEdge(j);
+      const auto which = edge.button;
+      if (which > 4)
+        return refuse(L"pointer-invalid");
+      // Check ownership before hit-testing, changing focus or moving the
+      // desktop cursor. An unrelated up must not finish a newer press.
+      if (action == L"up" && !buttons.matches(edge))
+        return refuse(L"unpaired-up");
+      if (action == L"down" && !buttons.accepts(edge))
+        return refuse(L"press-in-progress");
+      if (action == L"move" && edge.gesture && !buttons.matches(edge))
+        return refuse(L"unpaired-drag");
+      if (buttons.local() && inputSource == l.id &&
+          (action == L"up" || action == L"move")) {
+        if (action == L"up") {
+          clickTrace(j, action).record("caption");
+          buttons.lift(edge);
+        }
+        return true;
+      }
       double x = j.GetNamedNumber(L"x", -1), y = j.GetNamedNumber(L"y", -1);
       // A held drag can leave a window to detach a browser tab.
       bool dragging = !buttons.empty() && inputSource == l.id &&
@@ -1146,11 +1163,6 @@ class Host {
           (!h || !buttons.empty() || GetForegroundWindow() != h ||
            !IsWindowEnabled(h)))
         return true;
-      auto which = number(j, L"button");
-      if (j.GetNamedBoolean(L"right", false))
-        which = 1;
-      if (which > 4)
-        return false;
       if (!std::isfinite(x) || !std::isfinite(y) || x < -1 || x > 2 || y < -1 ||
           y > 2)
         return false;
@@ -1191,7 +1203,9 @@ class Host {
             GetAncestor(WindowFromPoint(point), GA_ROOT) != h)
           return refuse(L"hit-changed");
         if (zeph::captionControl(hitCode)) {
-          localGesture = h;
+          if (!buttons.press(edge, true))
+            return refuse(L"press-in-progress");
+          arm(l.id, h);
           clickTrace(j, action).record("caption");
           auto local = message(L"local");
           num(local, L"id", l.id);
@@ -1209,10 +1223,7 @@ class Host {
           return true;
         }
       }
-      // Do not move the cursor on a rejected up. A stale release can arrive
-      // after a dialog replaces its owner at the same screen location.
-      if (action == L"up" &&
-          (inputSource != l.id || !buttons.contains(unsigned(which))))
+      if (action == L"up" && inputSource != l.id)
         return refuse(L"unpaired-up");
       if (!beforeInjection(j) ||
           ((dragging || action == L"up") && !focused()) ||
@@ -1283,8 +1294,6 @@ class Host {
           release("hit-changed");
           return refuse(L"hit-changed");
         }
-        if (buttons.contains(unsigned(which)))
-          return refuse(L"already-held");
         auto mods = zeph::clickModifiers(
             unsigned(which), j.GetNamedBoolean(L"shift", false),
             j.GetNamedBoolean(L"ctrl", false), keys.contains(VK_SHIFT),
@@ -1319,11 +1328,11 @@ class Host {
       const auto trace = clickTrace(j, action);
       trace.record("queued");
       if (down) {
-        buttons.insert(unsigned(which));
+        buttons.press(edge);
         if (!which)
           drag = {Clock::now(), 0, false, leaf};
       } else {
-        buttons.erase(unsigned(which));
+        buttons.lift(edge);
         if (!which) {
           trace.record(leaf == drag.pressedLeaf ? "same-child" : "other-child");
           l.nextPush = trace;
@@ -2198,7 +2207,8 @@ class Host {
         if (!ok && action == L"activate" && buttons.empty())
           release("activation-rejected");
         if (!ok && id == inputSource &&
-            (action == L"up" || action == L"blur" ||
+            ((action == L"up" && buttons.matches(pointerEdge(j))) ||
+             action == L"blur" ||
              (action == L"key" && !j.GetNamedBoolean(L"down", false))))
           release("invalid-release");
       }
@@ -2215,6 +2225,7 @@ class Host {
     }
     str(ack, L"action", action);
     if (edge) {
+      num(ack, L"button", pointerEdge(j).button);
       num(ack, L"gesture", number(j, L"gesture"));
       num(ack, L"track", number(j, L"track"));
       num(ack, L"geometry", number(j, L"geometry"));

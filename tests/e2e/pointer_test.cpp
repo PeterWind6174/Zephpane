@@ -1,7 +1,66 @@
+#include "pointer-press.h"
 #include "pointer-trace.h"
 #include "pointer.h"
 #include <iostream>
 #include <limits>
+
+static bool presses() {
+  using namespace zeph;
+  PointerPresses buttons;
+  unsigned released{};
+  auto release = [&](unsigned i) { released |= 1U << i; };
+  const PointerEdge title{17, 0, 81}, text{17, 0, 82};
+  if (!buttons.press(title, true) || !buttons.local() ||
+      buttons.press({17, 1, 1}) || buttons.press(text, true) ||
+      buttons.lift({18, 0, 81}) || buttons.lift({17, 1, 81}) ||
+      buttons.lift(text) || buttons.lift({17, 0, 0}) ||
+      !buttons.matches(title) || !buttons.lift(title) || !buttons.empty())
+    return false;
+  buttons.press(title, true);
+  buttons.reset(release); // local caption blur must never synthesize a click
+  if (released || buttons.local() || !buttons.press(text) ||
+      buttons.lift(title) || buttons.lift({17, 0, 0}) ||
+      !buttons.matches(text) || !buttons.lift(text) || buttons.lift(text))
+    return false;
+  if (buttons.press({0, 0, 1}) || buttons.press({1, 5, 1}) ||
+      buttons.press({9, 1, 8}, true) || !buttons.press({9, 0, 0}) ||
+      buttons.lift({9, 0, 4}) || !buttons.lift({9, 0, 0}))
+    return false;
+  // Exhaust all button combinations, including matching gestures on
+  // different buttons, release order, duplicate edges and stale sources.
+  for (unsigned mask = 0; mask < 32; ++mask) {
+    for (unsigned lift = 0; lift < 32; ++lift) {
+      const auto gesture = 1000ULL + mask * 32 + lift;
+      for (unsigned i = 0; i < 5; ++i) {
+        if (!(mask & (1U << i)))
+          continue;
+        PointerEdge edge{6, i, gesture};
+        if (!buttons.press(edge) || buttons.press(edge) ||
+            buttons.press({7, i, gesture}) || buttons.press(title, true) ||
+            buttons.lift({6, i, gesture - 1}) ||
+            buttons.lift({7, i, gesture}) || !buttons.matches(edge))
+          return false;
+      }
+      if (buttons.size() != std::popcount(mask))
+        return false;
+      for (int i = 4; i >= 0; --i)
+        if ((lift & (1U << i)) &&
+            buttons.lift({6, unsigned(i), gesture}) != bool(mask & (1U << i)))
+          return false;
+      if (buttons.size() != std::popcount(mask & ~lift))
+        return false;
+      released = 0;
+      buttons.reset(release);
+      if (released != (mask & ~lift) || !buttons.empty())
+        return false;
+      released = 0;
+      buttons.reset(release);
+      if (released)
+        return false;
+    }
+  }
+  return true;
+}
 
 // Synthetic records only. Never open windows, send input or read the desktop.
 static int sample(bool host) {
@@ -43,6 +102,8 @@ int main(int argc, char **argv) {
     return sample(true);
   if (argc != 1)
     return 7;
+  if (!presses())
+    return 8;
   using Shape = PointerShape;
   const auto active = pointerState(3, 42, 9, 1, Shape::Text, false, .3, .8);
   if (active.x || active.y || active.observing || active.id != 3 ||

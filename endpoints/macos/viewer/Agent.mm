@@ -193,6 +193,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
 @implementation Surface {
   zk::KeyMap bindings;
   zeph::CaptionGesture captionRequest;
+  uint64_t otherGestures[5];
   zeph::PointerTrace nextLayer;
   DeskKey deskKey;
   zeph::AccessibilityRefresh ax;
@@ -718,7 +719,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   } mutableCopy];
   j[@"inputVersion"] = self.config[@"inputVersion"] ?: @0;
   [j addEntriesFromDictionary:extras];
-  if ([extras[@"gesture"] unsignedLongLongValue] &&
+  if (([name isEqual:@"down"] || [name isEqual:@"up"]) &&
+      ![extras[@"button"] unsignedIntValue] &&
+      [extras[@"gesture"] unsignedLongLongValue] &&
       zeph::PointerTrace::enabled()) {
     const auto trace = [self clickTrace:[name isEqual:@"down"]];
     trace.record("dispatch");
@@ -1168,7 +1171,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     return;
   CGFloat x = (p.x - frame.x) / frame.width;
   CGFloat y = 1. - (p.y - frame.y) / frame.height;
-  const NSInteger button = right ? 1 : (click || up ? e.buttonNumber : 0);
+  const bool drag = [name isEqual:@"move"] && self.pointerHeld;
+  const NSInteger button =
+      right ? 1 : (click || up || drag ? e.buttonNumber : 0);
   if (button < 0 || button > 4)
     return;
   const NSUInteger mask = 1U << button;
@@ -1177,6 +1182,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
         ![self.config[@"canControl"] boolValue])
       return;
     self.pressedButtons |= mask;
+    if (button)
+      ++otherGestures[button];
     if (!button && self.pressedButtons == 1 && ![self isDesktop])
       captionRequest.begin(self.gesture);
     self.caret = p;
@@ -1225,7 +1232,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
           @"ctrl" : @(click && !button &&
                       (e.modifierFlags & (NSEventModifierFlagControl |
                                           NSEventModifierFlagCommand))),
-          @"gesture" : @((click || up) && !button ? self.gesture : 0)
+          @"gesture" : @(click || up || drag
+                             ? (button ? otherGestures[button] : self.gesture)
+                             : 0)
         }];
 }
 - (void)mouseMoved:(NSEvent *)e {

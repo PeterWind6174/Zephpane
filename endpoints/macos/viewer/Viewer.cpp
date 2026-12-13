@@ -30,6 +30,7 @@ static uint64_t inputClock() {
 }
 static zeph::PointerTrace clickTrace(const QJsonObject &j) {
   if (!zeph::PointerTrace::enabled() || j["gesture"].toInteger() <= 0 ||
+      j["button"].toInt() != 0 || j["right"].toBool() ||
       (j["action"] != "down" && j["action"] != "up"))
     return {};
   return {quint64(j["epoch"].toInteger()),
