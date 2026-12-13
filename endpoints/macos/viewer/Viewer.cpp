@@ -858,7 +858,7 @@ void Viewer::source(const QJsonObject &j) {
   const bool moved = !app.isEmpty() && prior["app"] == j["app"] &&
                      prior["display"] == j["display"] &&
                      prior["owner"] == j["owner"] &&
-                     zeph::surfaceChange(version(prior), version(j), false) ==
+                     zeph::surfaceChange(version(prior), version(j)) ==
                          zeph::FrameChange::Reposition;
   if (prior["track"] != j["track"] || prior["geometry"] != j["geometry"]) {
     if (!moved) {

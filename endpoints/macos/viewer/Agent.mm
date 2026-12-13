@@ -980,30 +980,37 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
             [r[@"width"] longLongValue], [r[@"height"] longLongValue],
             [r[@"dpi"] longLongValue]};
   };
+  const bool sameContext = [self.meta[@"display"] isEqual:row[@"display"]] &&
+                           [self.meta[@"owner"] isEqual:row[@"owner"]];
+  const bool accessChanged =
+      [self.meta[@"restricted"] boolValue] != [row[@"restricted"] boolValue];
+  const bool allowed = !accessChanged && ![row[@"restricted"] boolValue] &&
+                       [self.config[@"canControl"] boolValue] &&
+                       ![self.config[@"paused"] boolValue];
+  const auto preview = zeph::resizePreview(
+      allowed, self.ready, self.issued.width > 0, self.pixels.contents != nil);
   const auto change =
       [row[@"app"] length] && [self.meta[@"app"] isEqual:row[@"app"]] &&
-              [self.meta[@"display"] isEqual:row[@"display"]] &&
-              [self.meta[@"owner"] isEqual:row[@"owner"]]
-          ? zeph::surfaceChange(version(self.meta), version(row),
-                                self.ready && self.issued.width > 0 &&
-                                    [self.config[@"canControl"] boolValue] &&
-                                    ![self.config[@"paused"] boolValue])
+              sameContext
+          ? zeph::surfaceChange(version(self.meta), version(row), preview)
           : zeph::FrameChange::Clear;
   BOOL changed = ![self.meta[@"track"] isEqual:row[@"track"]] ||
                  ![self.meta[@"geometry"] isEqual:row[@"geometry"]] ||
                  ![self.meta[@"epoch"] isEqual:row[@"epoch"]] ||
+                 ![self.meta[@"id"] isEqual:row[@"id"]] ||
                  ![self.meta[@"app"] isEqual:row[@"app"]];
-  const bool accessChanged =
-      [self.meta[@"restricted"] boolValue] != [row[@"restricted"] boolValue];
-  if (changed || accessChanged || ![row[@"inspectable"] boolValue])
+  if (changed || accessChanged || !sameContext ||
+      ![row[@"inspectable"] boolValue])
     [self discardNodes];
-  if (accessChanged && !changed) {
+  if ((accessChanged || !sameContext) &&
+      (!changed || change == zeph::FrameChange::Reposition)) {
     // A view-only transition can keep the same pixels. Retire the old
     // pointer and press state even if the mouse has not moved.
     if (self.pointerHeld || self.held.count)
       [self action:@"blur" extras:@{}];
     if (self.desired.width || self.issued.width || self.edges)
       [self recoverSize];
+    [self expireResizeHold];
     [self clearPointer];
     [self clearInteraction];
   }
@@ -1021,9 +1028,11 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     [self refreshNotice];
     return;
   }
-  BOOL resizing = self.issued.width > 0;
+  const bool resizing = change == zeph::FrameChange::AwaitResize ||
+                        change == zeph::FrameChange::ContinueResize;
   [self clearPointer];
-  auto continuingDrag = self.edges;
+  auto continuingDrag =
+      allowed && change != zeph::FrameChange::Clear ? self.edges : 0;
   [self clearInteraction];
   self.edges = continuingDrag;
   self.caret = NSZeroPoint;
@@ -1037,11 +1046,13 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   ++_resizeToken;
   self.geometryAt = CACurrentMediaTime();
   self.sentInterest = -1;
-  if (NSEqualSizes(self.desired, self.issued))
+  if (!resizing)
+    [self.resizeTimer invalidate];
+  if (!resizing || NSEqualSizes(self.desired, self.issued))
     self.desired = NSZeroSize;
   self.issued = NSZeroSize;
   self.ready = NO;
-  if (change == zeph::FrameChange::AwaitResize && self.pixels.contents) {
+  if (change == zeph::FrameChange::AwaitResize) {
     const auto token = ++_holdToken;
     __weak Surface *weak = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC),
@@ -1049,7 +1060,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
                      if (weak.holdToken == token)
                        [weak expireResizeHold];
                    });
-  } else {
+  } else if (!resizing) {
     [self expireResizeHold];
     self.waiting.hidden = NO;
   }

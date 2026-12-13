@@ -457,6 +457,19 @@ static int surfaceProbe() {
   [s mouseUp:event(up, 40, 40, 0)];
   if (s.ready || s.pixels.contents != previous || s.sent.count)
     return 23;
+  const auto deadline = s.holdToken;
+  for (int i = 1; i <= 3; ++i) {
+    moved[@"geometry"] = @(4 + i);
+    // A second size, a pure move, then the final size.
+    moved[@"width"] = i < 3 ? @510 : @520;
+    moved[@"track"] = i < 3 ? @31 : @32;
+    [s update:[moved copy]];
+    [s mouseDown:event(down, 40, 40, 0)];
+    [s mouseUp:event(up, 40, 40, 0)];
+    if (s.ready || s.pixels.contents != previous || s.sent.count ||
+        !s.waiting.hidden || s.holdToken != deadline)
+      return 89;
+  }
   [s expireResizeHold];
   if (s.pixels.contents || s.waiting.hidden || s.ready)
     return 24;
@@ -465,6 +478,40 @@ static int surfaceProbe() {
         height:400];
   if (!s.ready || !s.pixels.contents || !s.waiting.hidden)
     return 25;
+  s.issued = NSMakeSize(530, 400);
+  s.desired = NSMakeSize(540, 400);
+  s.edges = 2;
+  moved[@"geometry"] = @8;
+  moved[@"width"] = @530;
+  moved[@"track"] = @33;
+  [s update:[moved copy]];
+  if (s.ready || !s.pixels.contents || s.edges != 2 || s.desired.width != 540)
+    return 90;
+  moved[@"restricted"] = @YES;
+  [s update:[moved copy]];
+  if (s.ready || s.pixels.contents || s.edges || s.desired.width ||
+      s.issued.width || s.waiting.hidden)
+    return 91;
+  [moved removeObjectForKey:@"restricted"];
+  [s update:[moved copy]];
+  if (![s frameData:[NSMutableData dataWithLength:530 * 400 * 4]
+              width:530
+             height:400])
+    return 92;
+  s.issued = s.desired = NSMakeSize(540, 400);
+  s.edges = 2;
+  moved[@"restricted"] = @YES;
+  moved[@"width"] = @540;
+  moved[@"geometry"] = @9;
+  moved[@"track"] = @34;
+  [s update:[moved copy]];
+  if (s.ready || s.pixels.contents || s.edges || s.desired.width ||
+      s.issued.width || s.waiting.hidden)
+    return 93;
+  if (![s frameData:[NSMutableData dataWithLength:540 * 400 * 4]
+              width:540
+             height:400])
+    return 94;
   moved[@"track"] = @0;
   [s update:[moved copy]];
   if (s.pixels.contents || s.ready || s.waiting.hidden)

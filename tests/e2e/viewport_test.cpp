@@ -113,11 +113,45 @@ int main() {
   auto resized = moved;
   ++resized.track;
   resized.width = 1500;
-  if (surfaceChange(source, moved, false) != FrameChange::Reposition ||
-      surfaceChange(source, resized, true) != FrameChange::AwaitResize ||
-      surfaceChange(source, resized, false) != FrameChange::Clear ||
-      surfaceChange(moved, source, true) != FrameChange::Clear)
+  for (bool allowed : {false, true})
+    for (bool ready : {false, true})
+      for (bool issued : {false, true})
+        for (bool pixels : {false, true}) {
+          const auto preview = resizePreview(allowed, ready, issued, pixels);
+          auto change = surfaceChange(source, resized, preview);
+          if ((change == FrameChange::AwaitResize) !=
+                  (allowed && ready && issued && pixels) ||
+              (change == FrameChange::ContinueResize) !=
+                  (allowed && !ready && pixels) ||
+              surfaceChange(source, moved, preview) != FrameChange::Reposition)
+            return 19;
+        }
+  const auto requested = ResizePreview::Requested;
+  const auto holding = ResizePreview::Holding;
+  if (surfaceChange(source, moved) != FrameChange::Reposition ||
+      surfaceChange(source, resized, requested) != FrameChange::AwaitResize ||
+      surfaceChange(source, resized) != FrameChange::Clear ||
+      surfaceChange(moved, source, requested) != FrameChange::Clear)
     return 8;
+  auto prior = resized;
+  for (int n = 0; n < 100; ++n) {
+    auto step = prior;
+    ++step.geometry;
+    ++step.track;
+    ++step.height;
+    if (surfaceChange(prior, step, holding) != FrameChange::ContinueResize ||
+        surfaceChange(prior, step) != FrameChange::Clear ||
+        surfaceChange(step, prior, holding) != FrameChange::Clear)
+      return 20;
+    for (auto member :
+         {&SurfaceVersion::epoch, &SurfaceVersion::id, &SurfaceVersion::dpi}) {
+      auto other = step;
+      ++(other.*member);
+      if (surfaceChange(prior, other, holding) != FrameChange::Clear)
+        return 21;
+    }
+    prior = step;
+  }
   for (auto target : {moved, resized}) {
     for (auto member :
          {&SurfaceVersion::id, &SurfaceVersion::epoch, &SurfaceVersion::track,
@@ -125,11 +159,12 @@ int main() {
           &SurfaceVersion::height, &SurfaceVersion::dpi}) {
       auto cleared = target;
       cleared.*member = 0;
-      if (surfaceChange(source, cleared, true) != FrameChange::Clear)
+      if (surfaceChange(source, cleared, requested) != FrameChange::Clear ||
+          surfaceChange(source, cleared, holding) != FrameChange::Clear)
         return 9;
     }
     target.dpi = 144;
-    if (surfaceChange(source, target, true) != FrameChange::Clear)
+    if (surfaceChange(source, target, requested) != FrameChange::Clear)
       return 10;
   }
   if (!sameAspect(1921, 1079, 960, 540) || sameAspect(1920, 1080, 640, 480) ||

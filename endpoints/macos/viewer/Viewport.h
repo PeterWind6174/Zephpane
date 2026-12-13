@@ -10,7 +10,16 @@ namespace zeph {
 struct SurfaceVersion {
   int64_t id, epoch, track, geometry, width, height, dpi;
 };
-enum class FrameChange { Clear, Reposition, AwaitResize };
+enum class ResizePreview { None, Requested, Holding };
+enum class FrameChange { Clear, Reposition, AwaitResize, ContinueResize };
+inline ResizePreview resizePreview(bool allowed, bool ready, bool issued,
+                                   bool pixels) {
+  if (!allowed || !pixels)
+    return ResizePreview::None;
+  if (!ready)
+    return ResizePreview::Holding;
+  return issued ? ResizePreview::Requested : ResizePreview::None;
+}
 enum class ResizeEnd { Ignore, Dragging, NextSize, Restore };
 // A refusal and a local timeout end the same request. The edge can
 // already be moving again, or the user may have released it at a new size.
@@ -23,7 +32,7 @@ inline ResizeEnd resizeEnd(uint64_t active, uint64_t reply, bool dragging,
   return newerSize ? ResizeEnd::NextSize : ResizeEnd::Restore;
 }
 inline FrameChange surfaceChange(SurfaceVersion a, SurfaceVersion b,
-                                 bool localResize) {
+                                 ResizePreview preview = ResizePreview::None) {
   if (a.id <= 0 || a.id != b.id || a.epoch <= 0 || a.epoch != b.epoch ||
       a.track <= 0 || b.track <= 0 || a.geometry <= 0 ||
       b.geometry <= a.geometry || a.dpi <= 0 || a.dpi != b.dpi ||
@@ -31,8 +40,12 @@ inline FrameChange surfaceChange(SurfaceVersion a, SurfaceVersion b,
     return FrameChange::Clear;
   if (a.width == b.width && a.height == b.height)
     return a.track == b.track ? FrameChange::Reposition : FrameChange::Clear;
-  return localResize && b.track > a.track ? FrameChange::AwaitResize
-                                          : FrameChange::Clear;
+  if (b.track <= a.track || preview == ResizePreview::None)
+    return FrameChange::Clear;
+  // Several rectangles can arrive before even one frame. Later ones
+  // keep the original deadline and never make the old pixels interactive.
+  return preview == ResizePreview::Holding ? FrameChange::ContinueResize
+                                           : FrameChange::AwaitResize;
 }
 inline bool sameAspect(double w, double h, double encodedW, double encodedH) {
   if (!(w > 0 && h > 0 && encodedW > 0 && encodedH > 0))
