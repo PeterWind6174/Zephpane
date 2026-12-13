@@ -43,12 +43,15 @@ struct Source {
   UINT dpi = 96;
   bool primary = false, menu = false;
 };
-inline bool sameWindowGrid(const Source &before, const Source &after) {
+inline bool sameWindowTarget(const Source &before, const Source &after) {
   return before.window && after.window == before.window &&
          before.pid == after.pid && before.app == after.app &&
          before.display == after.display && before.dpi == after.dpi &&
          before.owner == after.owner && before.menu == after.menu &&
-         !IsRectEmpty(&before.rect) &&
+         !IsRectEmpty(&before.rect) && !IsRectEmpty(&after.rect);
+}
+inline bool sameWindowGrid(const Source &before, const Source &after) {
+  return sameWindowTarget(before, after) &&
          (int64_t(before.rect.right) - before.rect.left ==
           int64_t(after.rect.right) - after.rect.left) &&
          (int64_t(before.rect.bottom) - before.rect.top ==

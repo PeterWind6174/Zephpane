@@ -293,7 +293,7 @@ int main() {
   OffsetRect(&moved.rect, 235, -480);
   if (!sameWindowGrid(win, moved) || sameWindowGrid({}, {}))
     return 28;
-  for (int i = 0; i < 8; ++i) {
+  for (int i = 0; i < 10; ++i) {
     auto next = moved;
     switch (i) {
     case 0:
@@ -320,8 +320,14 @@ int main() {
     case 7:
       next.menu = true;
       break;
+    case 8:
+      next.owner = win.window;
+      break;
+    case 9:
+      next.rect = {};
+      break;
     }
-    if (sameWindowGrid(win, next))
+    if (sameWindowGrid(win, next) || sameWindowTarget(win, next) != (i < 2))
       return 29;
   }
   auto generation = zp_reset(s, true);

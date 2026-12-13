@@ -26,25 +26,16 @@ struct Capture::Device {
     runtime = inspectable.as<IDirect3DDevice>();
   }
 };
-struct Capture::State {
-  std::shared_ptr<Device> gpu;
+struct Capture::Target {
+  HWND window{};
+  DWORD thread{}, process{};
   GraphicsCaptureItem item{nullptr};
   std::shared_ptr<std::atomic_bool> closed =
       std::make_shared<std::atomic_bool>(false);
   GraphicsCaptureItem::Closed_revoker closedEvent;
-  Direct3D11CaptureFramePool pool{nullptr};
-  GraphicsCaptureSession session{nullptr};
-  com_ptr<ID3D11Texture2D> staging;
-  State(HWND h, HMONITOR m, bool cursor, Context *owner) {
-    // One-off captures can share while overlapping, but never retain a
-    // device after the last item closes or use another thread's context.
-    static thread_local std::weak_ptr<Device> transient;
-    gpu = owner ? owner->device : transient.lock();
-    if (!gpu || FAILED(gpu->device->GetDeviceRemovedReason())) {
-      gpu = std::make_shared<Device>();
-      if (!owner)
-        transient = gpu;
-    }
+  Target(HWND h, HMONITOR m) : window(h) {
+    if (h)
+      thread = GetWindowThreadProcessId(h, &process);
     auto factory = get_activation_factory<GraphicsCaptureItem,
                                           IGraphicsCaptureItemInterop>();
     if (h)
@@ -56,6 +47,31 @@ struct Capture::State {
     closedEvent = item.Closed(
         winrt::auto_revoke,
         [flag = closed](auto const &, auto const &) { flag->store(true); });
+  }
+  bool matches(HWND h) const {
+    DWORD pid{};
+    return h && h == window && !closed->load() && thread && process &&
+           GetWindowThreadProcessId(h, &pid) == thread && pid == process;
+  }
+};
+struct Capture::State {
+  std::shared_ptr<Device> gpu;
+  WindowRef target;
+  Direct3D11CaptureFramePool pool{nullptr};
+  GraphicsCaptureSession session{nullptr};
+  com_ptr<ID3D11Texture2D> staging;
+  State(HWND h, HMONITOR m, bool cursor, Context *owner, WindowRef previous) {
+    // One-off captures can share while overlapping, but never retain a
+    // device after the last item closes or use another thread's context.
+    static thread_local std::weak_ptr<Device> transient;
+    gpu = owner ? owner->device : transient.lock();
+    if (!gpu || FAILED(gpu->device->GetDeviceRemovedReason())) {
+      gpu = std::make_shared<Device>();
+    }
+    transient = gpu;
+    target = previous && previous->matches(h) ? std::move(previous)
+                                              : std::make_shared<Target>(h, m);
+    auto &item = target->item;
     pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
         gpu->runtime, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
         item.Size());
@@ -66,19 +82,30 @@ struct Capture::State {
     if (owner)
       owner->device = gpu;
   }
+  // A display or graphics device can disappear before shutdown. A closed
+  // WinRT object must not prevent the other one from being released.
+  static void close(auto &object) noexcept {
+    if (object)
+      try {
+        object.Close();
+      } catch (const hresult_error &) {
+      }
+  }
   ~State() {
-    if (session)
-      session.Close();
-    if (pool)
-      pool.Close();
+    close(session);
+    close(pool);
   }
 };
-Capture::Capture(HWND h, HMONITOR m, bool cursor, Context *context)
-    : s(std::make_unique<State>(h, m, cursor, context)) {}
+Capture::Capture(HWND h, HMONITOR m, bool cursor, Context *context,
+                 WindowRef previous)
+    : s(std::make_unique<State>(h, m, cursor, context, std::move(previous))) {}
+Capture::WindowRef Capture::windowRef() const {
+  return s->target->window && !s->target->closed->load() ? s->target : nullptr;
+}
 Capture::~Capture() = default;
 bool Capture::frame(int w, int h,
                     const std::function<void(const uint8_t *, int)> &consume) {
-  if (s->closed->load())
+  if (s->target->closed->load())
     throw std::runtime_error("capture item closed");
   auto f = s->pool.TryGetNextFrame();
   if (!f)

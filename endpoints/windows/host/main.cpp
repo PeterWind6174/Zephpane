@@ -119,6 +119,8 @@ struct Live {
   Source source;
   uint64_t id{}, geometry = 1, track = 0;
   std::unique_ptr<Capture> capture;
+  Capture::WindowRef previous;
+  Clock::time_point previousUntil{};
   Clock::time_point retry{}, lastFrame{};
   bool presented = false, closePending = false;
   std::optional<bool> restricted;
@@ -611,15 +613,31 @@ class Host {
     l.capture.reset();
     l.presented = false;
   }
-  void reset() {
+  void reset(bool switchingView = false) {
     windowChange = {};
     lastPointer = {};
     pollPointer = {};
     resetAudio();
     automation.cancel();
     release("reset");
-    for (auto &[id, l] : live)
+    // Briefly retain only the window identity on a direct trip to the
+    // desktop. No frame pools, sessions, tracks or textures survive reset.
+    unsigned saved = 0;
+    auto expiry = Clock::now() + 10s;
+    for (auto &[id, l] : live) {
+      if (!switchingView || !fusion)
+        l.previous.reset();
+      if (switchingView && !fusion && saved < 16 && l.presented && l.capture &&
+          !l.source.menu && current(l.source)) {
+        l.previous = l.capture->windowRef();
+        l.previousUntil = expiry;
+        if (l.previous)
+          ++saved;
+      }
       stopTrack(l);
+    }
+    if (!switchingView)
+      captureContext.clear();
     epoch = zp_reset(state.get(), approved);
     launches.clear();
     cache.clear();
@@ -769,6 +787,10 @@ class Host {
       }
       auto &l = it->second;
       alive.insert(l.id);
+      const bool sameTarget = sameWindowTarget(l.source, s);
+      if (l.previous &&
+          (!sameTarget || Clock::now() >= l.previousUntil || !current(s)))
+        l.previous.reset();
       if (!EqualRect(&s.rect, &l.source.rect) || l.source.dpi != s.dpi) {
         l.retry = {};
         ++l.geometry;
@@ -778,6 +800,10 @@ class Host {
             release("source-repositioned");
           l.cadence = {};
         } else if (l.track) {
+          if (sameTarget && l.capture && l.presented && !s.menu && current(s)) {
+            l.previous = l.capture->windowRef();
+            l.previousUntil = Clock::now() + 1s;
+          }
           stopTrack(l);
         }
       }
@@ -860,6 +886,9 @@ class Host {
         delta(L"d" + s.display, j, seen);
       }
       if (!visible || background) {
+        if (background || fusion || !(rights & zeph::Fusion) ||
+            options.hide.contains(s.app))
+          l.previous.reset();
         stopTrack(l);
         continue;
       }
@@ -867,8 +896,12 @@ class Host {
         l.restricted = zeph::uia::higherIntegrity(s.pid);
       if (!l.capture && l.interest && Clock::now() >= l.retry) {
         try {
-          l.capture = std::make_unique<Capture>(
-              s.window, s.monitor, !separatePointer, &captureContext);
+          auto previous = std::move(l.previous);
+          if (previous && (Clock::now() >= l.previousUntil || !current(s)))
+            previous.reset();
+          l.capture =
+              std::make_unique<Capture>(s.window, s.monitor, !separatePointer,
+                                        &captureContext, std::move(previous));
           if (!l.track) {
             l.track = zp_bind(state.get(), id, l.geometry);
             l.avc = wantsHardware(l);
@@ -2459,8 +2492,9 @@ class Host {
               layout.restore();
               panel.status(layout.summary());
             }
+            bool switchingView = fusion != nextFusion && action == L"mode";
             fusion = nextFusion;
-            reset();
+            reset(switchingView);
           }
           refresh();
           ok = true;

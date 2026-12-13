@@ -18,10 +18,16 @@ public:
     Context() = default;
     Context(const Context &) = delete;
     Context &operator=(const Context &) = delete;
+    void clear() { device.reset(); }
   };
+  // A reference names a window only. A new session and an empty frame
+  // pool are always required before any pixels can be read.
+  struct Target;
+  using WindowRef = std::shared_ptr<Target>;
   Capture(HWND window, HMONITOR monitor, bool cursor = true,
-          Context *context = nullptr);
+          Context *context = nullptr, WindowRef previous = {});
   ~Capture();
+  WindowRef windowRef() const;
   // Row pitch may exceed the active content width.
   bool frame(int width, int height,
              const std::function<void(const uint8_t *, int)> &consume);
