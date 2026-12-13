@@ -10,6 +10,9 @@ struct App {
   // Old versions matched File Explorer windows by exe rather than by the
   // shell namespace. Preserve restrictions set against that older key.
   std::wstring legacyId{};
+  // A shell entry may contain only an AppUserModelID. A matching exclusion
+  // learned from a live window must never become a launch or allow identity.
+  std::wstring deniedImage{};
   bool listedIn(const std::set<std::wstring> &rules) const {
     return rules.contains(id) ||
            (!legacyId.empty() && rules.contains(legacyId));
@@ -42,6 +45,8 @@ std::map<std::wstring, App> applications();
 std::vector<Source> windows(std::map<std::wstring, App> &apps,
                             const std::set<std::wstring> &blacklist);
 bool blocked(const App &, const std::set<std::wstring> &);
+void checkWindowImage(App &, const std::wstring &,
+                      const std::set<std::wstring> &);
 void matchExplorer(std::map<std::wstring, App> &apps, const std::wstring &exe);
 bool interactiveDesktop();
 inline bool passivePopupStyle(LONG_PTR style, LONG_PTR extra) {

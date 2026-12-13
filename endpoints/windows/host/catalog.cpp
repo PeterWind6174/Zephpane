@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "uia/frame.h"
 #include <algorithm>
 #include <appmodel.h>
 #include <dwmapi.h>
@@ -110,14 +111,28 @@ std::map<std::wstring, App> applications() {
   matchExplorer(out, explorerImage());
   return out;
 }
+static bool excludedImage(const std::wstring &image,
+                          const std::set<std::wstring> &rules) {
+  return !image.empty() &&
+         (rules.contains(image) ||
+          rules.contains(std::filesystem::path(image).filename().wstring()));
+}
+void checkWindowImage(App &app, const std::wstring &image,
+                      const std::set<std::wstring> &rules) {
+  if (rules.empty())
+    return;
+  auto path = lower(image);
+  if (excludedImage(path, rules))
+    app.deniedImage = std::move(path);
+}
 bool blocked(const App &app, const std::set<std::wstring> &rules) {
+  if (rules.empty())
+    return false;
   return app.listedIn(rules) || rules.contains(lower(app.id)) ||
          rules.contains(lower(app.launch)) ||
-         (!app.legacyId.empty() &&
-          rules.contains(
-              std::filesystem::path(app.legacyId).filename().wstring())) ||
-         rules.contains(
-             lower(std::filesystem::path(app.exe).filename().wstring()));
+         excludedImage(app.legacyId, rules) ||
+         excludedImage(lower(app.exe), rules) ||
+         excludedImage(app.deniedImage, rules);
 }
 std::vector<Source> displays() {
   std::vector<Source> out;
@@ -253,6 +268,21 @@ static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
       DestroyIcon(info.hIcon);
     i = d.apps.emplace(s.app, std::move(app)).first;
   }
+  // The shell often resolves Terminal and Notepad to a package without
+  // an executable. Enforce filename rules against the real process too.
+  checkWindowImage(i->second, exe, d.rules);
+  if (!d.rules.empty() &&
+      zeph::uia::hasClass(root, L"ApplicationFrameWindow")) {
+    auto content = zeph::uia::framedContent(root);
+    if (content.pid && content.pid != pid) {
+      winrt::handle child(
+          OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, content.pid));
+      n = DWORD(std::size(path));
+      if (!child || !QueryFullProcessImageNameW(child.get(), 0, path, &n))
+        return TRUE;
+      checkWindowImage(i->second, std::wstring(path, n), d.rules);
+    }
+  }
   if (blocked(i->second, d.rules))
     return TRUE;
   wchar_t title[1024]{};
@@ -275,6 +305,12 @@ std::vector<Source> windows(std::map<std::wstring, App> &apps,
                             const std::set<std::wstring> &rules) {
   Directory d{apps, rules, {}};
   EnumWindows(includeWindow, reinterpret_cast<LPARAM>(&d));
+  // A later window may have identified an excluded image for a shell ID
+  // that was also attached to an earlier window in this enumeration.
+  if (!rules.empty())
+    std::erase_if(d.rows, [&](const Source &s) {
+      return excludedImage(apps.at(s.app).deniedImage, rules);
+    });
   // Drop orphaned transient windows when their owner cannot be verified.
   std::set<HWND> allowed;
   for (auto &s : d.rows)
