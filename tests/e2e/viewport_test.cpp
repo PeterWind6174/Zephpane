@@ -1,8 +1,44 @@
+#include "../../endpoints/macos/viewer/CaptionGesture.h"
 #include "../../endpoints/macos/viewer/Viewport.h"
 #include <cmath>
 #include <iostream>
 int main() {
   using namespace zeph;
+  for (auto kind : {Caption::Move, Caption::Fit, Caption::Minimize}) {
+    CaptionGesture caption;
+    const double travel = kind == Caption::Move ? 3. : 2.;
+    caption.begin(41);
+    if (caption.receive(0, kind, 1, travel) != Caption::None ||
+        caption.receive(40, kind, 1, travel) != Caption::None ||
+        caption.release(41, 1, travel) != Caption::None ||
+        caption.receive(41, kind, 1.31, travel) != kind ||
+        caption.receive(41, kind, 1.31, travel) != Caption::None)
+      return 11;
+    caption.begin(42);
+    caption.release(42, 2, travel);
+    if (caption.receive(42, kind, 2.33, travel) != Caption::None)
+      return 12;
+    caption.begin(43);
+    auto held = caption.receive(43, kind, 2.5, 0);
+    if (held != (kind == Caption::Move ? kind : Caption::None) ||
+        caption.receive(43, Caption::Move, 3, 8.) != Caption::None ||
+        caption.release(43, 4, travel) !=
+            (kind == Caption::Move ? Caption::None : kind) ||
+        caption.release(43, 4, travel) != Caption::None)
+      return 13;
+    caption.begin(44);
+    caption.release(44, 5, 5. - travel);
+    if (caption.receive(44, kind, 5.03, 5. - travel) != Caption::None)
+      return 14;
+    caption.begin(45);
+    caption.release(45, 6, travel);
+    caption.begin(46);
+    if (caption.receive(45, kind, 6.01, travel) != Caption::None)
+      return 15;
+    caption = {};
+    if (caption.receive(46, kind, 6.02, travel) != Caption::None)
+      return 16;
+  }
   SurfaceVersion source{9, 8, 7, 6, 1024, 768, 96};
   auto moved = source;
   ++moved.geometry;

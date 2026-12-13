@@ -2,9 +2,13 @@
 // UI access or network connection. Exercise the same AppKit surface as a proxy.
 @interface SurfaceProbe : Surface
 @property(nonatomic) BOOL inScope;
+@property(nonatomic) NSUInteger captionFits;
 @property(nonatomic, strong) NSMutableArray<NSDictionary *> *sent;
 @end
 @implementation SurfaceProbe
+- (void)fitWindow:(id)sender {
+  self.captionFits++;
+}
 - (BOOL)offersAX {
   return self.inScope;
 }
@@ -194,21 +198,22 @@ static int surfaceProbe() {
   [w setFrame:before display:NO];
   [s mouseDown:event(down, 60, 370, 0)];
   NSMutableDictionary *caption = [s.meta mutableCopy];
+  caption[@"kind"] = @"move";
   caption[@"gesture"] = @(s.gesture);
   caption[@"inputVersion"] = @4;
   [s mouseUp:event(up, 60, 370, 0)];
   [s mouseDown:event(down, 60, 370, 0)];
-  [s captionMove:caption];
+  [s receiveCaption:caption];
   if (s.localDrag || !s.pointerHeld)
     return 15;
   caption[@"gesture"] = @(s.gesture);
   caption[@"inputVersion"] = @3;
-  [s captionMove:caption];
+  [s receiveCaption:caption];
   if (s.localDrag)
     return 16;
   caption[@"inputVersion"] = @4;
   [s mouseDragged:event(drag, 104, 356, 0)];
-  [s captionMove:caption];
+  [s receiveCaption:caption];
   if (!s.localDrag || !NSEqualRects(w.frame, NSOffsetRect(before, 44, -14)))
     return 17;
   [s mouseUp:event(up, 64, 371, 0)];
@@ -216,7 +221,7 @@ static int surfaceProbe() {
       ![s.sent.lastObject[@"action"] isEqual:@"up"] ||
       !NSEqualRects(w.frame, NSOffsetRect(before, 48, -13)))
     return 18;
-  [s captionMove:caption];
+  [s receiveCaption:caption];
   if (s.localDrag)
     return 19;
   [w setFrame:before display:NO];
@@ -227,20 +232,58 @@ static int surfaceProbe() {
   if (s.sent.count != 2 || s.pointerHeld ||
       ![s.sent[0][@"args"][@"gesture"] isEqual:s.sent[1][@"args"][@"gesture"]])
     return 27;
-  [s captionMove:caption];
+  [s receiveCaption:caption];
   if (s.localDrag || !NSEqualRects(w.frame, NSOffsetRect(before, 31, -16)))
     return 28;
   [w setFrame:before display:NO];
-  [s captionMove:caption];
+  [s receiveCaption:caption];
   if (s.localDrag || !NSEqualRects(w.frame, before))
     return 29;
   [s mouseDown:event(down, 60, 370, 0)];
   caption[@"gesture"] = @(s.gesture);
   [s mouseUp:event(up, 77, 347, 0)];
   [s clearInteraction];
-  [s captionMove:caption];
+  [s receiveCaption:caption];
   if (s.localDrag || !NSEqualRects(w.frame, before))
     return 30;
+  // A caption button can respond on either side of mouseUp. Neither a
+  // duplicate response nor a different action can consume the press twice.
+  caption[@"kind"] = @"fit";
+  [s mouseDown:event(down, 450, 375, 0)];
+  caption[@"gesture"] = @(s.gesture);
+  [s receiveCaption:caption];
+  if (s.captionFits || !s.pointerHeld)
+    return 56;
+  [s mouseUp:event(up, 450, 375, 0)];
+  [s receiveCaption:caption];
+  if (s.captionFits != 1 || s.pointerHeld ||
+      ![s.sent.lastObject[@"action"] isEqual:@"up"])
+    return 57;
+  [s mouseDown:event(down, 450, 375, 0)];
+  [s mouseUp:event(up, 450, 375, 0)];
+  [s receiveCaption:caption];
+  caption[@"gesture"] = @(s.gesture);
+  caption[@"id"] = @7;
+  [s receiveCaption:caption];
+  if (s.captionFits != 1)
+    return 58;
+  caption[@"id"] = s.meta[@"id"];
+  [s receiveCaption:caption];
+  if (s.captionFits != 2)
+    return 59;
+  [s mouseDown:event(down, 450, 375, 0)];
+  caption[@"gesture"] = @(s.gesture);
+  [s receiveCaption:caption];
+  [s mouseUp:event(up, 390, 300, 0)];
+  [s mouseDown:event(down, 450, 375, 0)];
+  caption[@"gesture"] = @(s.gesture);
+  [s mouseUp:event(up, 450, 375, 0)];
+  [w setFrameOrigin:NSMakePoint(before.origin.x + 6, before.origin.y)];
+  [s receiveCaption:caption];
+  [w setFrame:before display:NO];
+  [s receiveCaption:caption];
+  if (s.captionFits != 2)
+    return 60;
   [s.sent removeAllObjects];
   [s mouseDown:event(down, 44, 100, 0)];
   [s rightMouseDown:event(NSEventTypeRightMouseDown, 44, 100, 0)];

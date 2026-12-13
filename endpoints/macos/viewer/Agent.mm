@@ -1,6 +1,7 @@
 // Each process owns the NSWindows of exactly one remote app. The parent
 // alone owns the WebRTC session. Pipes close when either process exits.
 #include "AccessibilityRefresh.h"
+#include "CaptionGesture.h"
 #include "CursorStyle.h"
 #include "FrameMemory.h"
 #include "KeyBindings.h"
@@ -125,11 +126,10 @@ enum class DeskKey : NSInteger {
 @property(nonatomic) NSUInteger pressedButtons, gesture;
 @property(nonatomic) NSPoint dragPoint;
 - (BOOL)pointerHeld;
-- (void)captionMove:(NSDictionary *)reply;
+- (void)receiveCaption:(NSDictionary *)reply;
 @property(nonatomic) NSUInteger resizeToken;
 @property(nonatomic) NSUInteger holdToken;
 @property(nonatomic) CFTimeInterval lastHover;
-@property(nonatomic) CFTimeInterval captionDeadline;
 @property(nonatomic, strong) NSPopUpButton *screenChoice;
 @property(nonatomic, strong) NSTextField *controlState;
 @property(nonatomic, strong) NSTitlebarAccessoryViewController *tools;
@@ -191,6 +191,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
 }
 @implementation Surface {
   zk::KeyMap bindings;
+  zeph::CaptionGesture captionRequest;
   DeskKey deskKey;
   zeph::AccessibilityRefresh ax;
 }
@@ -719,7 +720,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.marked = nil;
   self.pendingFocus = NO;
   self.pressedButtons = 0;
-  self.captionDeadline = 0;
+  captionRequest = {};
   ++_gesture;
   self.localDrag = NO;
   self.panning = NO;
@@ -1149,6 +1150,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
         ![self.config[@"canControl"] boolValue])
       return;
     self.pressedButtons |= mask;
+    if (!button && self.pressedButtons == 1 && ![self isDesktop])
+      captionRequest.begin(self.gesture);
     self.caret = p;
   }
   if (up) {
@@ -1214,7 +1217,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   [self pointer:e action:@"move" right:NO];
 }
 - (void)otherMouseDown:(NSEvent *)e {
-  self.captionDeadline = 0;
+  captionRequest = {};
   [self pointer:e action:@"down" right:NO];
 }
 - (void)otherMouseUp:(NSEvent *)e {
@@ -1258,8 +1261,10 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.pinch = 0.;
 }
 - (void)mouseDown:(NSEvent *)e {
+  if (self.pressedButtons & 1)
+    return;
   ++_gesture;
-  self.captionDeadline = 0;
+  captionRequest = {};
   self.pendingFocus = NO;
   self.dragStart = self.window.frame;
   self.lastMouse = self.dragPoint =
@@ -1299,25 +1304,43 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
                                  origin.y + self.dragPoint.y -
                                      self.lastMouse.y)];
 }
-- (void)captionMove:(NSDictionary *)reply {
-  // A quick drag can finish before the host replies. Apply its final local
-  // displacement once, only for this exact gesture and unchanged window.
-  BOOL held = self.pressedButtons & 1;
-  BOOL justFinished = self.captionDeadline > CACurrentMediaTime() &&
-                      !self.pointerHeld &&
-                      NSEqualRects(self.window.frame, self.dragStart);
-  if ((!held && !justFinished) || self.edges || [self isDesktop] ||
-      self.localDrag || [self.config[@"paused"] boolValue] ||
-      ![self.config[@"canControl"] boolValue] ||
+- (CGFloat)captionTravel {
+  return hypot(self.dragPoint.x - self.lastMouse.x,
+               self.dragPoint.y - self.lastMouse.y);
+}
+- (void)applyCaption:(zeph::Caption)kind {
+  if (kind == zeph::Caption::None || !self.ready || self.edges ||
+      [self isDesktop] || self.localDrag ||
+      [self.meta[@"restricted"] boolValue] ||
+      [self.config[@"paused"] boolValue] ||
+      ![self.config[@"canControl"] boolValue] || self.issued.width > 0 ||
+      self.desired.width > 0 ||
+      !NSEqualRects(self.window.frame, self.dragStart))
+    return;
+  if (kind == zeph::Caption::Move) {
+    self.localDrag = self.pressedButtons == 1;
+    [self moveFromStart];
+  } else if (kind == zeph::Caption::Fit)
+    [self fitWindow:nil];
+  else if (kind == zeph::Caption::Minimize)
+    [self.window miniaturize:nil];
+}
+- (void)receiveCaption:(NSDictionary *)reply {
+  if (![reply[@"id"] isEqual:self.meta[@"id"]] ||
       ![reply[@"gesture"] isEqual:@(self.gesture)] ||
       ![reply[@"inputVersion"] isEqual:self.config[@"inputVersion"]] ||
       ![reply[@"epoch"] isEqual:self.meta[@"epoch"]] ||
       ![reply[@"track"] isEqual:self.meta[@"track"]] ||
       ![reply[@"geometry"] isEqual:self.meta[@"geometry"]])
     return;
-  self.captionDeadline = 0;
-  self.localDrag = held;
-  [self moveFromStart];
+  const auto kind = [reply[@"kind"] isEqual:@"move"]  ? zeph::Caption::Move
+                    : [reply[@"kind"] isEqual:@"fit"] ? zeph::Caption::Fit
+                    : [reply[@"kind"] isEqual:@"minimize"]
+                        ? zeph::Caption::Minimize
+                        : zeph::Caption::None;
+  [self applyCaption:captionRequest.receive(self.gesture, kind,
+                                            CACurrentMediaTime(),
+                                            self.captionTravel)];
 }
 - (void)mouseDragged:(NSEvent *)e {
   if (self.panning) {
@@ -1365,12 +1388,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   // Coalesced events may carry the last point only in mouseUp.
   if (self.edges || self.localDrag)
     [self mouseDragged:e];
-  else if (self.pressedButtons == 1) {
+  else if (self.pressedButtons == 1)
     self.dragPoint = [self.window convertPointToScreen:e.locationInWindow];
-    if (hypot(self.dragPoint.x - self.lastMouse.x,
-              self.dragPoint.y - self.lastMouse.y) >= 3)
-      self.captionDeadline = CACurrentMediaTime() + .32;
-  }
   if (self.edges) {
     self.edges = 0;
     self.desired = self.bounds.size;
@@ -1379,11 +1398,15 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   }
   self.localDrag = NO;
   // Option-drag never sent a remote button-down.
-  if (self.pressedButtons & 1)
+  if (self.pressedButtons & 1) {
     [self pointer:e action:@"up" right:NO];
+    [self
+        applyCaption:captionRequest.release(self.gesture, CACurrentMediaTime(),
+                                            self.captionTravel)];
+  }
 }
 - (void)rightMouseDown:(NSEvent *)e {
-  self.captionDeadline = 0;
+  captionRequest = {};
   [self pointer:e action:@"down" right:YES];
 }
 - (void)rightMouseDragged:(NSEvent *)e {
@@ -2285,6 +2308,10 @@ static zk::Chord chord(NSEvent *e) {
         });
     return;
   }
+  if ([t isEqual:@"caption"]) {
+    [(Surface *)w.contentView receiveCaption:j];
+    return;
+  }
   if ([t isEqual:@"local"]) {
     if ([j[@"kind"] isEqual:@"clearPointer"])
       [(Surface *)w.contentView clearPointer];
@@ -2296,8 +2323,6 @@ static zk::Chord chord(NSEvent *e) {
       [(Surface *)w.contentView actualPixels:nil];
     if ([j[@"kind"] isEqual:@"reset"])
       [(Surface *)w.contentView resetZoom:nil];
-    if ([j[@"kind"] isEqual:@"move"])
-      [(Surface *)w.contentView captionMove:j];
     if ([j[@"kind"] isEqual:@"minimize"])
       [w miniaturize:nil];
     if ([j[@"kind"] isEqual:@"reveal"] && w) {

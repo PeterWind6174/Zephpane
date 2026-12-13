@@ -1132,10 +1132,12 @@ void Viewer::receive(QJsonObject j) {
     const auto kind = j["kind"].toString();
     if (!isFusion || suspended || !(rights & zeph::Input) ||
         (kind != "move" && kind != "fit" && kind != "minimize") ||
-        row.isEmpty() || row["track"] != j["track"] ||
+        row.isEmpty() || row["restricted"].toBool() ||
+        j["gesture"].toInteger() <= 0 || row["track"] != j["track"] ||
         row["geometry"] != j["geometry"] ||
         j["inputVersion"].toInteger(-1) != inputVersion)
       return;
+    j["type"] = "caption";
     auto it = agents.find(row["app"].toString());
     if (it != agents.end())
       write(*it->second, wire(j));
