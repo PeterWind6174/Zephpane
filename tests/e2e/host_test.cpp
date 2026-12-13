@@ -45,9 +45,25 @@ static bool pointerPlan() {
           batch.items[1].mi.mouseData != original.mi.mouseData)
         return false;
     }
+  if (!batch.tap(nullptr) || batch.count != 2 ||
+      batch.items[0].mi.dwFlags != MOUSEEVENTF_LEFTDOWN ||
+      batch.items[1].mi.dwFlags != MOUSEEVENTF_LEFTUP || !batch.tap(&move) ||
+      batch.count != 3 || batch.items[0].mi.dwFlags != move.mi.dwFlags ||
+      batch.items[1].mi.dwFlags != MOUSEEVENTF_LEFTDOWN ||
+      batch.items[2].mi.dwFlags != MOUSEEVENTF_LEFTUP)
+    return false;
+  const RibbonTap tap{HWND_MESSAGE, {-50, 38}, 1000};
+  if (!tap.matches(HWND_MESSAGE, {-50, 38}, 1500) ||
+      tap.matches(HWND_MESSAGE, {-50, 38}, 1501) ||
+      tap.matches(HWND_MESSAGE, {-50, 38}, 999) ||
+      tap.matches(HWND_MESSAGE, {-49, 38}, 1020) ||
+      tap.matches(HWND_MESSAGE, {-50, 39}, 1020) ||
+      tap.matches(nullptr, {-50, 38}, 1020) ||
+      RibbonTap{}.matches(nullptr, {}, 0))
+    return false;
   move.mi.dwFlags |= MOUSEEVENTF_RIGHTDOWN;
-  return !batch.build(&move, true, 0) && !batch.count &&
-         !batch.build(nullptr, true, 5) && !batch.count;
+  return !batch.tap(&move) && !batch.count && !batch.build(&move, true, 0) &&
+         !batch.count && !batch.build(nullptr, true, 5) && !batch.count;
 }
 static bool localPreferences() {
   namespace fs = std::filesystem;

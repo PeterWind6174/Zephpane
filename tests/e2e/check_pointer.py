@@ -12,7 +12,7 @@ import sys
 LOCAL = {"local-still", "local-moved", "local-fit", "local-minimize"}
 MAC = LOCAL | {"event", "dispatch", "sent", "ack", "layer", "rejected",
                "discarded", "unsent"}
-WIN = {"received", "queued", "caption", "same-child", "other-child", "push"}
+WIN = {"received", "queued", "caption", "ribbon-tap", "same-child", "other-child", "push"}
 WITHOUT_OP = LOCAL | {"event", "dispatch", "layer", "discarded", "unsent"}
 ROW = re.compile(
     r"pointer_trace=([a-z-]+) edge=(down|up) epoch=(\d+) source=(\d+)"
@@ -39,7 +39,7 @@ def read(text, allowed, samples):
         require((stage in WITHOUT_OP) == (op == 0), "invalid operation number")
         if stage in LOCAL:
             require(edge == "down", "local action without down")
-        if stage in {"push", "layer", "same-child", "other-child"}:
+        if stage in {"push", "layer", "ribbon-tap", "same-child", "other-child"}:
             require(edge == "up", "unexpected stage before release")
         events = samples.setdefault(tuple(key), {"down": {}, "up": {}})[edge]
         require(stage not in events, f"duplicate {edge} {stage}")
@@ -51,7 +51,7 @@ def check_edge(events, edge, used):
         require(stage not in events, f"{edge} {stage}")
     for stage in ("event", "dispatch", "sent", "received", "ack"):
         require(stage in events, f"{edge} missing {stage}")
-    route = {"queued", "caption"} & events.keys()
+    route = {"queued", "caption", "ribbon-tap"} & events.keys()
     require(len(route) == 1, f"{edge} missing or ambiguous Windows route")
     route = route.pop()
     op = events["sent"][0]
@@ -66,7 +66,8 @@ def check_edge(events, edge, used):
     if "layer" in times:
         require(times["layer"] >= times["dispatch"], "premature layer")
     if "push" in times:
-        require(route == "queued" and times["push"] >= times[route], "premature push")
+        require(route in ("queued", "ribbon-tap") and times["push"] >= times[route],
+                "premature push")
     return route, times
 
 
@@ -81,7 +82,8 @@ def check(viewer, host, expect=None):
         try:
             route, down = check_edge(pair["down"], "down", used)
             end, up = check_edge(pair["up"], "up", used)
-            require(route == end, "down/up routed differently")
+            tap = route == "caption" and end == "ribbon-tap"
+            require(route == end or tap, "down/up routed differently")
             require(pair["down"]["sent"][0] < pair["up"]["sent"][0] and
                     down["event"] <= up["event"] and down[route] <= up["received"],
                     "release before press")
@@ -90,17 +92,20 @@ def check(viewer, host, expect=None):
             if route == "queued":
                 require(len(child) == 1 and not local, "inconsistent click delivery")
                 kind = "click"
+            elif tap:
+                require(not child and local <= {"local-still"}, "tap on moving title")
+                kind = "ribbon-tap"
             else:
                 require(not child and len(local) <= 1, "inconsistent caption delivery")
                 kind = next(iter(local), "caption")
-            record = {"kind": kind, "edges_queued": 2 if route == "queued" else 0}
+            record = {"kind": kind, "edges_queued": 2 if route == "queued" or tap else 0}
             if child:
                 record["same_child"] = "same-child" in child
-            for name, points in (("down", down), ("up", up)):
+            for name, points, delivery in (("down", down, route), ("up", up, end)):
                 record[name + "_to_ack_ms"] = (points["ack"] - points["event"]) / 1000
-                record[name + "_host_ms"] = (points[route] - points["received"]) / 1000
+                record[name + "_host_ms"] = (points[delivery] - points["received"]) / 1000
             if "push" in up:
-                record["up_to_next_push_ms"] = (up["push"] - up[route]) / 1000
+                record["up_to_next_push_ms"] = (up["push"] - up[end]) / 1000
             if "layer" in up:
                 record["up_to_next_layer_ms"] = (up["layer"] - up["event"]) / 1000
             result.append(record)
@@ -151,7 +156,15 @@ def self_test(binary):
     viewer, host = sample("viewer"), sample("host")
     result = check(viewer, host, "click,local-moved")
     require(result[0]["same_child"] and result[1]["edges_queued"] == 0, "wrong route")
+    tap_host = host.replace("=caption edge=up", "=ribbon-tap edge=up")
+    still = viewer.replace("=local-moved ", "=local-still ")
+    require(check(still, tap_host, "click,ribbon-tap")[1]["edges_queued"] == 2,
+            "stationary title tap not queued")
     cases = [
+        (viewer, tap_host, None),
+        (still, tap_host.replace("=caption ", "=ribbon-tap "), None),
+        (still, tap_host.replace("=queued edge=up", "=ribbon-tap edge=up"), None),
+        (still.replace("=local-still ", "=local-fit "), tap_host, None),
         ("", "", None), (host, viewer, None), (viewer, "", None),
         (viewer, host + host, None), (viewer + viewer, host, None),
         (viewer.replace("=ack ", "=rejected ", 1), host, None),

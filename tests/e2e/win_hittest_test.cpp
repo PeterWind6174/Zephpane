@@ -9,6 +9,7 @@
 
 namespace {
 constexpr wchar_t type[] = L"ZephpaneHitTestFixture";
+constexpr wchar_t ribbon[] = L"NetUIHWND";
 struct Hit {
   LRESULT value{HTCLIENT};
   unsigned calls{};
@@ -135,6 +136,29 @@ int verify() {
       ++cases;
     }
   }
+  const auto strip =
+      CreateWindowExW(0, ribbon, L"", WS_CHILD, 0, 0, 0, 0, owner.title,
+                      nullptr, GetModuleHandleW(nullptr), &owner.tab);
+  if (!strip)
+    return 12;
+  for (auto root : {HTCAPTION, HTMINBUTTON, HTMAXBUTTON, HTCLOSE, HTLEFT}) {
+    for (auto leaf : {HTCAPTION, HTCLIENT, HTERROR, HTTRANSPARENT}) {
+      owner.top = {root};
+      owner.tab = {leaf};
+      auto hit = captionAt(owner.root, strip, {-101, 351});
+      const auto expected =
+          root == HTCAPTION && (leaf == HTCLIENT || leaf == HTERROR) ? leaf
+                                                                     : root;
+      if (!hit.responsive || hit.effective() != expected ||
+          hit.ribbon != (root == HTCAPTION) ||
+          hit.ribbonCaption() != (root == HTCAPTION && leaf == HTCAPTION) ||
+          owner.tab.calls != unsigned(root == HTCAPTION))
+        return 13;
+      ++cases;
+    }
+  }
+  if (!DestroyWindow(strip))
+    return 14;
   owner.top = {HTCAPTION};
   for (auto p : std::array<POINT, 4>{
            {{-32769, 10}, {32768, 0}, {0, -32769}, {0, 32768}}}) {
@@ -158,7 +182,12 @@ int main() {
   wc.lpszClassName = type;
   if (!RegisterClassW(&wc))
     return 1;
+  wc.lpszClassName = ribbon;
+  if (!RegisterClassW(&wc))
+    return 15;
   const int result = verify();
+  if (!UnregisterClassW(ribbon, wc.hInstance))
+    return 16;
   if (!UnregisterClassW(type, wc.hInstance))
     return 8;
   return result;

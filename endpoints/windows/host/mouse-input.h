@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <cwchar>
 #include <windows.h>
 
 namespace zeph {
@@ -14,10 +15,15 @@ inline bool captionPassThrough(LRESULT hit) {
 }
 struct CaptionResult {
   LRESULT root{HTCLIENT}, child{HTCLIENT};
-  bool responsive{true};
+  bool responsive{true}, ribbon{};
+  bool ribbonCaption() const {
+    return responsive && ribbon && root == HTCAPTION && child == HTCAPTION;
+  }
   LRESULT effective() const {
     if (!responsive || child == HTERROR)
       return HTERROR;
+    if (ribbon && root == HTCAPTION && child == HTCLIENT)
+      return HTCLIENT;
     if (captionPassThrough(root) && child == HTCAPTION)
       return HTCAPTION;
     return root;
@@ -46,7 +52,24 @@ inline CaptionResult captionAt(HWND root, HWND leaf, POINT point) {
     return true;
   };
   result.responsive = probe(root, result.root);
-  if (!result.responsive || !captionPassThrough(result.root))
+  if (!result.responsive)
+    return result;
+  if (result.root == HTCAPTION && leaf != root) {
+    // Office's ribbon spans the draggable title, quick access buttons and
+    // search field. The frame reports HTCAPTION even on Undo. Only the
+    // actual, same-process NetUI child may refine this particular hit.
+    DWORD owner{}, child{};
+    wchar_t cls[32]{};
+    if (GetWindowThreadProcessId(root, &owner) &&
+        GetWindowThreadProcessId(leaf, &child) && owner == child &&
+        IsChild(root, leaf) && GetClassNameW(leaf, cls, 32) &&
+        !std::wcscmp(cls, L"NetUIHWND")) {
+      result.ribbon = true;
+      result.responsive = probe(leaf, result.child);
+    }
+    return result;
+  }
+  if (!captionPassThrough(result.root))
     return result;
   DWORD pid{};
   GetWindowThreadProcessId(root, &pid);
@@ -64,6 +87,19 @@ inline CaptionResult captionAt(HWND root, HWND leaf, POINT point) {
   }
   return result;
 }
+
+// The search box itself can return HTCAPTION, just like the empty strip.
+// An unmoved, unmodified first click is delivered only at release. A drag,
+// even one which returned to the original pixel, always stays on the Mac.
+struct RibbonTap {
+  HWND leaf{};
+  POINT point{};
+  ULONGLONG tick{};
+  bool matches(HWND child, POINT at, ULONGLONG now) const {
+    return leaf && child == leaf && at.x == point.x && at.y == point.y &&
+           now >= tick && now - tick <= 500;
+  }
+};
 
 // These modifiers belong only to the left press. Do not release a modifier
 // owned by the keyboard (e.g. Ctrl+click following Ctrl+A).
@@ -148,7 +184,7 @@ inline bool buttonInput(bool down, unsigned which, INPUT &i) {
   return true;
 }
 struct ButtonBatch {
-  INPUT items[2]{};
+  INPUT items[3]{};
   UINT count{};
   bool build(const INPUT *move, bool down, unsigned which) {
     count = 0;
@@ -162,6 +198,12 @@ struct ButtonBatch {
     if (!buttonInput(down, which, items[move ? 1 : 0]))
       return false;
     count = move ? 2 : 1;
+    return true;
+  }
+  bool tap(const INPUT *move) {
+    if (!build(move, true, 0))
+      return false;
+    buttonInput(false, 0, items[count++]);
     return true;
   }
 };

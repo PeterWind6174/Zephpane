@@ -522,6 +522,7 @@ class Host {
     pointerKeys = {};
   }
   zeph::PointerPresses buttons;
+  zeph::RibbonTap ribbonTap;
   zeph::SelectionInput<J> selection;
   struct DragObservation {
     Clock::time_point start{};
@@ -571,6 +572,7 @@ class Host {
   void release(const char *reason) {
     selection.forget();
     drag = {};
+    ribbonTap = {};
     if (inputSource || !keys.empty() || !buttons.empty())
       std::cout << "release=" << reason << " source=" << inputSource
                 << " keys=" << keys.size() << " buttons=" << buttons.size()
@@ -1113,6 +1115,48 @@ class Host {
            QueryFullProcessImageNameW(process.get(), 0, path, &length) &&
            lower(std::filesystem::path(path).filename().wstring()) == name;
   }
+  bool finishRibbonTap(Live &l, const J &j, const zeph::RibbonTap &tap) {
+    const auto &s = l.source;
+    const auto h = s.window;
+    const auto x = j.GetNamedNumber(L"x", -1), y = j.GetNamedNumber(L"y", -1);
+    if (!(x >= 0 && x < 1 && y >= 0 && y < 1) || h != focus || !focused() ||
+        !keys.empty() || pointerKeys.any() || !current(s))
+      return refuse(L"input-changed");
+    const POINT point{s.rect.left + LONG(x * (s.rect.right - s.rect.left)),
+                      s.rect.top + LONG(y * (s.rect.bottom - s.rect.top))};
+    HWND leaf = WindowFromPoint(point);
+    if (!tap.matches(leaf, point, GetTickCount64()) ||
+        !zeph::captionAt(h, leaf, point).ribbonCaption())
+      return refuse(L"hit-changed");
+    POINT cursor{};
+    INPUT move{};
+    const bool moving =
+        !GetCursorPos(&cursor) || cursor.x != point.x || cursor.y != point.y;
+    zeph::ButtonBatch batch;
+    if ((moving && !zeph::pointerMove(point, move)) ||
+        !batch.tap(moving ? &move : nullptr))
+      return refuse(L"position");
+    // Revalidate after the synchronous hit test. A modal, local input or
+    // a new mapping must cancel the tap, not redirect it to the new target.
+    GUITHREADINFO gui{sizeof(gui)};
+    const auto thread = GetWindowThreadProcessId(h, nullptr);
+    if (!thread || !GetGUIThreadInfo(thread, &gui) || gui.hwndCapture ||
+        !beforeInjection(j) || !focused() || !current(s) ||
+        !IsWindowEnabled(leaf) || destroyed.contains(leaf) ||
+        GetAncestor(leaf, GA_ROOT) != h || WindowFromPoint(point) != leaf ||
+        !tap.matches(leaf, point, GetTickCount64()))
+      return refuse(L"hit-changed");
+    const auto sent = sendRemoteInput(batch.count, batch.items);
+    if (sent != batch.count) {
+      if (sent + 1 == batch.count)
+        button(false, 0);
+      return refuse(L"button");
+    }
+    auto trace = clickTrace(j, L"up");
+    trace.record("ribbon-tap");
+    l.nextPush = trace;
+    return true;
+  }
   bool operate(Live &l, const J &j, std::wstring action) {
     auto &s = l.source;
     const HWND h = s.window;
@@ -1243,9 +1287,13 @@ class Host {
         return refuse(L"unpaired-drag");
       if (buttons.local() && inputSource == l.id &&
           (action == L"up" || action == L"move")) {
+        const auto tap = ribbonTap;
+        ribbonTap = {};
         if (action == L"up") {
-          clickTrace(j, action).record("caption");
           buttons.lift(edge);
+          if (tap.leaf && j.GetNamedBoolean(L"stationary", false))
+            return finishRibbonTap(l, j, tap);
+          clickTrace(j, action).record("caption");
         }
         return true;
       }
@@ -1302,10 +1350,18 @@ class Host {
         if (!beforeInjection(j) || !current(s) || GetForegroundWindow() != h ||
             GetAncestor(WindowFromPoint(point), GA_ROOT) != h)
           return refuse(L"hit-changed");
+        if (probe.ribbon && WindowFromPoint(point) != leaf)
+          return refuse(L"hit-changed");
         if (zeph::captionControl(hitCode)) {
           if (!buttons.press(edge, true))
             return refuse(L"press-in-progress");
           arm(l.id, h);
+          ribbonTap = {};
+          if (probe.ribbonCaption() && edge.gesture &&
+              number(j, L"count") == 1 && keys.empty() && !pointerKeys.any() &&
+              !j.GetNamedBoolean(L"shift", false) &&
+              !j.GetNamedBoolean(L"ctrl", false))
+            ribbonTap = {leaf, point, GetTickCount64()};
           clickTrace(j, action).record("caption");
           auto local = message(L"local");
           num(local, L"id", l.id);

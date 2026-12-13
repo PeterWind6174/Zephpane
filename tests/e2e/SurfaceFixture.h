@@ -668,6 +668,20 @@ static int surfaceProbe() {
   caption[@"gesture"] = @(s.gesture);
   caption[@"inputVersion"] = @4;
   [s mouseUp:event(up, 60, 370, 0)];
+  if (![s.sent.lastObject[@"args"][@"stationary"] boolValue])
+    return 132;
+  [s mouseDown:event(down, 60, 370, 0)];
+  caption[@"gesture"] = @(s.gesture);
+  [s receiveCaption:caption];
+  [s mouseUp:event(up, 60, 370, 0)];
+  if (![s.sent.lastObject[@"args"][@"stationary"] boolValue])
+    return 133;
+  [s mouseDown:event(down, 60, 370, 0)];
+  [s mouseDragged:event(drag, 96, 370, 0)];
+  [s mouseDragged:event(drag, 60, 370, 0)];
+  [s mouseUp:event(up, 60, 370, 0)];
+  if ([s.sent.lastObject[@"args"][@"stationary"] boolValue])
+    return 134;
   [s mouseDown:event(down, 60, 370, 0)];
   [s receiveCaption:caption];
   if (s.localDrag || !s.pointerHeld)
@@ -685,6 +699,7 @@ static int surfaceProbe() {
   [s mouseUp:event(up, 64, 371, 0)];
   if (s.localDrag || s.pointerHeld ||
       ![s.sent.lastObject[@"action"] isEqual:@"up"] ||
+      [s.sent.lastObject[@"args"][@"stationary"] boolValue] ||
       !NSEqualRects(w.frame, NSOffsetRect(before, 48, -13)))
     return 18;
   [s receiveCaption:caption];
@@ -696,6 +711,7 @@ static int surfaceProbe() {
   caption[@"gesture"] = @(s.gesture);
   [s mouseUp:event(up, 91, 354, 0)];
   if (s.sent.count != 2 || s.pointerHeld ||
+      [s.sent.lastObject[@"args"][@"stationary"] boolValue] ||
       ![s.sent[0][@"args"][@"gesture"] isEqual:s.sent[1][@"args"][@"gesture"]])
     return 27;
   [s receiveCaption:caption];

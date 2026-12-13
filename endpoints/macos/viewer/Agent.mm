@@ -1443,21 +1443,28 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     }
     return;
   }
-  [self action:name
-        extras:@{
-          @"x" : @(x),
-          @"y" : @(y),
-          @"button" : @(button),
-          @"count" : @(click ? e.clickCount : 0),
-          @"shift" : @(click && !button &&
-                       (e.modifierFlags & NSEventModifierFlagShift)),
-          @"ctrl" : @(click && !button &&
-                      (e.modifierFlags & (NSEventModifierFlagControl |
-                                          NSEventModifierFlagCommand))),
-          @"gesture" : @(click || up || drag
-                             ? (button ? otherGestures[button] : self.gesture)
-                             : 0)
-        }];
+  NSDictionary *payload = @{
+    @"x" : @(x),
+    @"y" : @(y),
+    @"button" : @(button),
+    @"count" : @(click ? e.clickCount : 0),
+    @"shift" :
+        @(click && !button && (e.modifierFlags & NSEventModifierFlagShift)),
+    @"ctrl" : @(click && !button &&
+                (e.modifierFlags &
+                 (NSEventModifierFlagControl | NSEventModifierFlagCommand))),
+    @"gesture" :
+        @(click || up || drag ? (button ? otherGestures[button] : self.gesture)
+                              : 0)
+  };
+  if (up && !button && !hadDrag && ![self isDesktop] &&
+      NSEqualPoints(self.dragPoint, self.lastMouse) &&
+      NSEqualRects(self.dragStart, self.window.frame)) {
+    NSMutableDictionary *tap = [payload mutableCopy];
+    tap[@"stationary"] = @YES;
+    payload = tap;
+  }
+  [self action:name extras:payload];
 }
 - (void)mouseMoved:(NSEvent *)e {
   if (self.floating && [self.config[@"toolbar"] boolValue]) {
@@ -1635,7 +1642,10 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       e.deltaY == 0)
     return;
   lastDragInWindow = e.locationInWindow;
-  hadDrag = true;
+  // A coalesced final position is also handled here on mouse-up. Only
+  // a genuine drag event invalidates an otherwise stationary title tap.
+  if (e.type == NSEventTypeLeftMouseDragged)
+    hadDrag = true;
   self.dragPoint = eventPosition(e, self.window);
   if (self.edges) {
     NSRect r = self.dragStart;
