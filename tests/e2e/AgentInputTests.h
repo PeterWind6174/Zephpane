@@ -1,5 +1,6 @@
 #pragma once
 #include <QtEndian>
+#include <tuple>
 
 // Exercise both Agent pipe formats and the actual ordered control channel
 // without launching a desktop helper or generating OS input.
@@ -312,8 +313,45 @@ void ViewerTests::agentInput() {
     const auto length = qToBigEndian(quint32(data.size()));
     return QByteArray(reinterpret_cast<const char *>(&length), 4) + data;
   };
+  // Releasing an edge starts an asynchronous resize. An old failed resize
+  // must not snap a newer drag back, even within the same window and epoch.
+  const auto captions = packet(good) + packet(fit);
+  QTRY_VERIFY(pipe.bytesAvailable() >= captions.size());
+  QCOMPARE(pipe.readAllStandardOutput(), captions);
+  const auto previous = qint64(v.sequence);
+  QList<J> sent;
+  for (const auto &[id, width, token] :
+       {std::tuple{8, 840, 3}, {9, 915, 1}, {8, 860, 4}}) {
+    auto command = event(id, "resize", 0);
+    command["width"] = width;
+    command["height"] = 600;
+    sent << command;
+    command["resizeToken"] = token;
+    const auto bytes = encode(command);
+    QCOMPARE(pipe.write(bytes), bytes.size());
+    QTRY_VERIFY(pipe.bytesAvailable() >= bytes.size());
+    v.readAgent(*agent);
+  }
+  auto ack = [&](int id, int delta, bool ok, int token) {
+    J j{{"type", "ack"},
+        {"epoch", 1},
+        {"revision", qint64(v.revision + 1)},
+        {"action", "resize"},
+        {"id", id},
+        {"op", previous + delta},
+        {"ok", ok}};
+    v.receive(j);
+    j["resizeToken"] = token;
+    return packet(j);
+  };
+  ack(8, 1, false, 3);
+  ack(9, 3, false, 4);
+  const auto siblingResize = ack(9, 2, false, 1);
+  const auto currentResize = ack(8, 3, true, 4);
+  ack(8, 3, false, 4);
   pipe.closeWriteChannel();
   QVERIFY(pipe.waitForFinished(2000));
-  QCOMPARE(pipe.readAllStandardOutput(), packet(good) + packet(fit));
+  QCOMPARE(pipe.readAllStandardOutput(), siblingResize + currentResize);
+  verify(sent);
   v.agents.clear();
 }

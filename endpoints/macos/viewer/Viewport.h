@@ -11,6 +11,17 @@ struct SurfaceVersion {
   int64_t id, epoch, track, geometry, width, height, dpi;
 };
 enum class FrameChange { Clear, Reposition, AwaitResize };
+enum class ResizeEnd { Ignore, Dragging, NextSize, Restore };
+// A refusal and a local timeout end the same request. The edge can
+// already be moving again, or the user may have released it at a new size.
+inline ResizeEnd resizeEnd(uint64_t active, uint64_t reply, bool dragging,
+                           bool newerSize) {
+  if (!active || active != reply)
+    return ResizeEnd::Ignore;
+  if (dragging)
+    return ResizeEnd::Dragging;
+  return newerSize ? ResizeEnd::NextSize : ResizeEnd::Restore;
+}
 inline FrameChange surfaceChange(SurfaceVersion a, SurfaceVersion b,
                                  bool localResize) {
   if (a.id <= 0 || a.id != b.id || a.epoch <= 0 || a.epoch != b.epoch ||

@@ -58,6 +58,20 @@ int main() {
   using namespace zeph;
   if (!inputMapping())
     return 17;
+  for (uint64_t active : {0, 1, 2, 14})
+    for (uint64_t reply : {0, 1, 2, 14, 15})
+      for (bool dragging : {false, true})
+        for (bool changed : {false, true}) {
+          auto result = resizeEnd(active, reply, dragging, changed);
+          bool current = active && active == reply;
+          if ((result == ResizeEnd::Ignore) != !current ||
+              (result == ResizeEnd::Dragging) != (current && dragging) ||
+              (result == ResizeEnd::NextSize) !=
+                  (current && !dragging && changed) ||
+              (result == ResizeEnd::Restore) !=
+                  (current && !dragging && !changed))
+            return 18;
+        }
   for (auto kind : {Caption::Move, Caption::Fit, Caption::Minimize}) {
     CaptionGesture caption;
     const double travel = kind == Caption::Move ? 3. : 2.;

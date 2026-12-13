@@ -156,6 +156,8 @@ enum class DeskKey : NSInteger {
 - (void)resetZoom:(id)sender;
 - (void)requestSize;
 - (void)recoverSize;
+- (void)receiveResize:(NSDictionary *)event;
+- (void)endResize:(NSUInteger)token;
 - (void)placeTools;
 - (void)showTools;
 @end
@@ -815,6 +817,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       (![self.config[@"scaleMode"] isEqual:options[@"scaleMode"]] ||
        ![self.config[@"zoom"] isEqual:options[@"zoom"]]);
   if (reset) {
+    if (self.desired.width || self.issued.width || self.edges)
+      [self recoverSize];
     [self clearPointer];
     [self expireResizeHold];
     [self action:@"blur" extras:@{}];
@@ -925,10 +929,41 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   [self requestSize];
 }
 - (void)recoverSize {
+  [self.resizeTimer invalidate];
   self.issued = NSZeroSize;
   self.desired = NSZeroSize;
   ++_resizeToken;
   [self resetZoom:nil];
+}
+- (void)receiveResize:(NSDictionary *)event {
+  if (![event[@"ok"] boolValue])
+    [self endResize:[event[@"resizeToken"] unsignedIntegerValue]];
+}
+- (void)endResize:(NSUInteger)token {
+  const auto pixels = [&](CGFloat length) {
+    return lround(length / MAX(.05, self.scale));
+  };
+  const bool changed =
+      self.desired.width &&
+      (pixels(self.issued.width) != pixels(self.desired.width) ||
+       pixels(self.issued.height) != pixels(self.desired.height));
+  switch (zeph::resizeEnd(self.issued.width ? self.resizeToken : 0, token,
+                          self.edges || self.inLiveResize, changed)) {
+  case zeph::ResizeEnd::Ignore:
+    break;
+  case zeph::ResizeEnd::Dragging:
+    // Mouse-up will supply the final size. Do not jump during the drag.
+    self.desired = self.issued = NSZeroSize;
+    [self.resizeTimer invalidate];
+    break;
+  case zeph::ResizeEnd::NextSize:
+    self.issued = NSZeroSize;
+    [self requestSize];
+    break;
+  case zeph::ResizeEnd::Restore:
+    [self recoverSize];
+    break;
+  }
 }
 - (void)update:(NSDictionary *)row {
   auto version = [](NSDictionary *r) -> zeph::SurfaceVersion {
@@ -1060,7 +1095,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     [self requestSize];
 }
 - (void)requestSize {
-  if ([self isDesktop] || !self.ready || self.desired.width == 0)
+  if ([self isDesktop] || !self.ready || self.edges || self.desired.width == 0)
     return;
   if ([self.meta[@"restricted"] boolValue] ||
       ![self.config[@"canControl"] boolValue] ||
@@ -1076,13 +1111,14 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.issued = self.desired;
   if (abs(w - [self.meta[@"width"] intValue]) > 1 ||
       abs(h - [self.meta[@"height"] intValue]) > 1) {
-    [self action:@"resize" extras:@{@"width" : @(w), @"height" : @(h)}];
     const auto token = ++_resizeToken;
+    [self
+        action:@"resize"
+        extras:@{@"width" : @(w), @"height" : @(h), @"resizeToken" : @(token)}];
     __weak Surface *weak = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{
-                     if (weak.resizeToken == token && weak.issued.width > 0)
-                       [weak recoverSize];
+                     [weak endResize:token];
                    });
   } else {
     self.issued = NSZeroSize;
@@ -2333,8 +2369,7 @@ static zk::Chord chord(NSEvent *e) {
     return;
   }
   if ([t isEqual:@"ack"] && [j[@"action"] isEqual:@"resize"]) {
-    if (![j[@"ok"] boolValue])
-      [(Surface *)w.contentView recoverSize];
+    [(Surface *)w.contentView receiveResize:j];
     return;
   }
   if ([t isEqual:@"identity"]) {

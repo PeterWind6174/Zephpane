@@ -482,6 +482,8 @@ void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
     layoutDue = QDeadlineTimer(900);
   scheduling = true;
   if (suspended || wasSuspended || priorVersion != inputVersion) {
+    for (auto &[_, a] : agents)
+      a->resizes.clear();
     if (pointerTarget)
       localAction("clearPointer", std::exchange(pointerTarget, 0));
     ignoreInputThrough = sequence;
@@ -811,6 +813,7 @@ void Viewer::source(const QJsonObject &j) {
                          zeph::FrameChange::Reposition;
   if (prior["track"] != j["track"] || prior["geometry"] != j["geometry"]) {
     if (!moved) {
+      a->resizes.remove(id);
       a->displayed.remove(prior["track"].toInteger());
       a->decoded.remove(prior["track"].toInteger());
       a->frames.remove(id);
@@ -829,6 +832,7 @@ void Viewer::readAgent(Agent &a) {
     // add the viewer's local generation to the network protocol.
     const bool fresh =
         packet.take("viewerGeneration").toInteger(-1) == viewerGeneration;
+    const auto resizeToken = packet.take("resizeToken").toInteger();
     const auto &j = packet;
     if (j["type"] == "accessibility") {
       if (fresh)
@@ -929,7 +933,18 @@ void Viewer::readAgent(Agent &a) {
       trace.record("discarded");
       continue;
     }
+    if (action == "resize" && (a.app.isEmpty() || resizeToken <= 0))
+      continue;
     trace.op = send(j);
+    if (action == "resize") {
+      // Keep the local request number out of the wire protocol. Each
+      // window may independently time out and start a new edge drag.
+      const auto id = j["id"].toInt();
+      if (trace.op)
+        a.resizes[id] = {trace.op, resizeToken};
+      else
+        a.resizes.remove(id);
+    }
     if (trace.op && (action == "down" || action == "activate")) {
       launchOp = 0;
       pendingActivation = {};
@@ -1187,6 +1202,7 @@ void Viewer::receive(QJsonObject j) {
       QString app = removed["app"].toString();
       auto it = agents.find(app);
       if (it != agents.end()) {
+        it->second->resizes.remove(id);
         it->second->frames.remove(id);
         it->second->displayed.remove(removed["track"].toInteger());
         it->second->decoded.remove(removed["track"].toInteger());
@@ -1239,9 +1255,20 @@ void Viewer::receive(QJsonObject j) {
     if (!j["ok"].toBool() && launchOp == quint64(j["op"].toInteger()))
       launchOp = 0;
     if (j["action"] == "resize") {
-      auto it = agents.find(sources.value(j["id"].toInt())["app"].toString());
-      if (it != agents.end())
-        write(*it->second, wire(j));
+      const int id = j["id"].toInt();
+      const auto row = sources.value(id);
+      auto it = agents.find(row["app"].toString());
+      const auto op = j["op"].toInteger();
+      if (op <= 0 || it == agents.end() ||
+          it->second->resizes.value(id).op != quint64(op)) {
+        // Other callers can still use the raw acknowledgement. Do not
+        // reset the current surface or put an old error in its status.
+        emit operationFinished(j);
+        return;
+      }
+      auto response = j;
+      response["resizeToken"] = it->second->resizes.take(id).token;
+      write(*it->second, wire(response));
     }
     if (j["action"] != "move" || !j["ok"].toBool())
       qInfo() << "op" << j["op"].toInteger() << j["action"].toString()

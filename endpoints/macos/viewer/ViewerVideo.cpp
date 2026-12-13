@@ -150,6 +150,7 @@ void Viewer::updateInterest(const QJsonObject &row, int level) {
     retiredForWake.insert(track);
     auto agent = agents.find(row["app"].toString());
     if (agent != agents.end()) {
+      agent->second->resizes.remove(row["id"].toInt());
       agent->second->frames.remove(row["id"].toInt());
       agent->second->displayed.remove(track);
     }

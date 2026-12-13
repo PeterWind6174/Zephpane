@@ -196,10 +196,15 @@ signals:
 
 private:
   struct Agent {
+    struct Resize {
+      quint64 op{};
+      qint64 token{};
+    };
     QProcess process;
     QString app;
     zeph::FrameMemory shared;
     QMap<int, zeph::Frame> frames;
+    QMap<int, Resize> resizes;
     QSet<qint64> displayed;
     int previous = 0, shownTrack = 0, windowCount = 0;
     qint64 outstanding = 0;

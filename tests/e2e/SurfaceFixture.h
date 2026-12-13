@@ -179,6 +179,10 @@ static int surfaceProbe() {
       ![s.sent.lastObject[@"action"] isEqual:@"resize"] || s.sent.count != 1 ||
       [s.sent.lastObject[@"args"][@"width"] intValue] != 512)
     return 12;
+  const auto firstResize = s.resizeToken;
+  if (!firstResize || [s.sent.lastObject[@"args"][@"resizeToken"]
+                          unsignedIntegerValue] != firstResize)
+    return 71;
   [s.sent removeAllObjects];
   s.desired = s.issued = NSZeroSize;
   [w setFrame:before display:NO];
@@ -187,6 +191,30 @@ static int surfaceProbe() {
   if (NSWidth(w.frame) != 680 || s.sent.count != 1 ||
       [s.sent.lastObject[@"args"][@"width"] intValue] != 680)
     return 13;
+  const auto secondResize = s.resizeToken;
+  [s receiveResize:@{@"ok" : @NO, @"resizeToken" : @(firstResize)}];
+  [s receiveResize:@{@"ok" : @YES, @"resizeToken" : @(secondResize)}];
+  if (secondResize == firstResize || s.issued.width != 680 ||
+      NSWidth(w.frame) != 680 || s.sent.count != 1)
+    return 72;
+  [s mouseDown:event(down, 678, 170, 0)];
+  [s mouseUp:event(up, 698, 170, 0)];
+  if (s.desired.width != 700 || s.issued.width != 680 || s.sent.count != 1)
+    return 73;
+  [s endResize:secondResize];
+  if (s.sent.count != 2 || s.issued.width != 700 || NSWidth(w.frame) != 700 ||
+      [s.sent.lastObject[@"args"][@"width"] intValue] != 700)
+    return 74;
+  [s endResize:secondResize];
+  if (s.sent.count != 2 || s.issued.width != 700)
+    return 75;
+  [s mouseDown:event(down, 698, 170, 0)];
+  [s endResize:s.resizeToken];
+  if (!s.edges || s.issued.width || s.desired.width || NSWidth(w.frame) != 700)
+    return 76;
+  [s mouseUp:event(up, 671, 170, 0)];
+  if (s.sent.count != 3 || s.issued.width != 673 || s.edges)
+    return 77;
   [s.sent removeAllObjects];
   s.desired = s.issued = NSZeroSize;
   [w setFrame:before display:NO];
