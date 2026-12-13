@@ -1,4 +1,5 @@
 #pragma once
+#include "video_transfer.h"
 // Included by load_test.cpp to reuse monotonic and per-process counters.
 namespace video_test {
 using namespace zeph;
@@ -61,9 +62,11 @@ public:
 // image with the viewer's clock, without capturing a desktop or injecting
 // input.
 int compare(bool host, const std::string &address, bool hardware, bool active,
-            int hz, bool paced) try {
+            int hz, bool paced, CopyTest copy) try {
   const int frames = hz * 30;
-  Peer p(host, address);
+  DeviceKey key;
+  Peer p(host, address, key);
+  VideoTransfer traffic(host, copy);
   const uint64_t track = 9603;
   const auto format = hardware ? VideoCodec::HardwareAvc : VideoCodec::VP8;
   auto fail = [](const std::string &s) { throw std::runtime_error(s); };
@@ -90,6 +93,9 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
   int messages = 0, submitted = 0, previous = -1000;
   std::vector<Clock::time_point> requested;
   std::vector<double> echoes, responses;
+  std::vector<bool> measured;
+  std::vector<double> windowEcho, windowDecode;
+  bool completeInterval = true;
   int marker = active ? 0 : -1, observed = 0, damaged = 0;
   auto probeAt = begin;
   auto launch = [&] {
@@ -150,6 +156,22 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
       };
       summarize("echo", echoes);
       summarize("decode", responses);
+      if (paced) {
+        auto window = [&](const char *which, std::vector<double> &samples) {
+          const auto n = std::count(measured.begin(), measured.end(), true);
+          if (n < 30 || n != int(samples.size())) {
+            completeInterval = false;
+            return;
+          }
+          std::sort(samples.begin(), samples.end());
+          std::cout << "interval=" << which << " begin_ms=4000 end_ms=18000"
+                    << " seen=" << n << " p50_ms=" << samples[n / 2]
+                    << " p95_ms=" << samples[n * 95 / 100]
+                    << " p99_ms=" << samples[n * 99 / 100] << std::endl;
+        };
+        window("echo", windowEcho);
+        window("decode", windowDecode);
+      }
       // Let both peers finish the ordered shutdown so the sender does not
       // report a transport failure merely because the charts missed a probe.
     }
@@ -169,6 +191,11 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
         fail(e.text);
       if (e.kind == Event::Route)
         std::cout << "ice=" << e.text.substr(0, e.text.find(' ')) << std::endl;
+      if (e.kind == Event::Open) {
+        std::cout << "local=" << key.publicId() << " accepted=" << p.remoteKey()
+                  << std::endl;
+        traffic.open(p);
+      }
       if (e.kind == Event::Open && host) {
         if (!p.publish(track, format, active))
           fail("publish");
@@ -195,9 +222,12 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
                    e.text ==
                        "{echo-" + std::to_string(echoes.size() + 1) + "}") {
           echoes.push_back(ms(Clock::now() - requested[echoes.size()]));
+          if (measured[echoes.size() - 1])
+            windowEcho.push_back(echoes.back());
         } else if (host && e.text == "{done}" && stopped) {
-          send("{ok}");
-          std::this_thread::sleep_for(250ms);
+          traffic.verify();
+          if (!p.finish("{ok}"))
+            fail("finish host");
           return 0;
         } else if (!host && e.text == "{stop}" && running) {
           stopped = true;
@@ -205,7 +235,8 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
         } else if (!host && e.text == "{ok}" && complete) {
           if (active &&
               (requested.size() < 60 || echoes.size() != requested.size() ||
-               responses.size() != requested.size() || damaged))
+               responses.size() != requested.size() || damaged ||
+               !completeInterval))
             fail("probe coverage");
           return 0;
         } else
@@ -255,8 +286,13 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
       }
     }
     if (!host) {
+      if (running && !stopped)
+        traffic.tick(ms(now - first));
       if (active && running && !stopped && now >= probeAt &&
           now < first + 28s) {
+        measured.push_back(paced && now >= first + 4s && now < first + 18s);
+        if (measured.back())
+          traffic.probe();
         requested.push_back(Clock::now());
         send("{probe-" + std::to_string(requested.size()) + "}");
         probeAt = now + 397ms;
@@ -294,6 +330,8 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
           else if (visible > observed) {
             observed = visible;
             responses.push_back(ms(Clock::now() - requested[visible - 1]));
+            if (measured[visible - 1])
+              windowDecode.push_back(responses.back());
           }
         }
         if (count)
@@ -304,8 +342,10 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
       }
       if (stopped && !complete && now >= warmup + 300ms) {
         report();
+        traffic.verify();
         complete = true;
-        send("{done}");
+        if (!p.finish("{done}"))
+          fail("finish viewer");
       }
     }
     if (!host && now - begin > 24s && !armed)

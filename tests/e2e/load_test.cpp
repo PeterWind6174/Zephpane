@@ -20,6 +20,19 @@ int main(int argc, char **argv) {
   if (argc == 4 &&
       (std::string(argv[2]) == "host" || std::string(argv[2]) == "viewer")) {
     std::string mode(argv[3]);
+    video_test::CopyTest copy;
+    if (mode.ends_with("-512") || mode.ends_with("-2048")) {
+      copy.rate = mode.ends_with("-512") ? 512 : 2048;
+      mode.resize(mode.rfind('-'));
+    }
+    if (mode.ends_with("-upload") || mode.ends_with("-download")) {
+      copy.direction = mode.ends_with("-upload") ? video_test::Copy::Upload
+                                                 : video_test::Copy::Download;
+      mode.resize(mode.rfind('-'));
+      if (mode.find("-paced") == std::string::npos)
+        return 2;
+    } else if (copy.rate != 768)
+      return 2;
     for (std::string codec : {"--avc", "--vp8"})
       if (mode == codec || mode == codec + "-active30" ||
           mode == codec + "-active60" || mode == codec + "-paced30" ||
@@ -27,7 +40,7 @@ int main(int argc, char **argv) {
         return video_test::compare(std::string(argv[2]) == "host", argv[1],
                                    codec == "--avc", mode != codec,
                                    mode.ends_with("60") ? 60 : 30,
-                                   mode.starts_with(codec + "-paced"));
+                                   mode.starts_with(codec + "-paced"), copy);
   }
   if (argc != 3)
     return 2;

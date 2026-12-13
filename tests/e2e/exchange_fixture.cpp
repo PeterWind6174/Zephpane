@@ -2,6 +2,7 @@
 #include "peer.h"
 #include "policy.h"
 #include "transfer.h"
+#include "transfer_sample.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -25,61 +26,13 @@ using namespace std::chrono_literals;
 namespace {
 namespace fs = std::filesystem;
 using Time = std::chrono::steady_clock;
-void require(bool ok, const char *where) {
-  if (!ok)
-    throw std::runtime_error(where);
-}
-std::string utf8(const fs::path &name) {
-  auto s = name.u8string();
-  return std::string(s.begin(), s.end());
-}
-struct Scratch {
-  fs::path root;
-  Scratch(bool needed) {
-    if (!needed)
-      return;
-    auto unique = std::to_string(std::random_device{}()) + "-" +
-                  std::to_string(std::random_device{}());
-    auto temp =
-        fs::canonical(fs::temp_directory_path()) / ("zp-exchange-" + unique);
-    require(fs::create_directory(temp), "scratch");
-    root = temp;
-  }
-  ~Scratch() {
-    if (!root.empty()) {
-      std::error_code ec;
-      fs::remove_all(root, ec);
-    }
-  }
-};
+using transfer_sample::pattern;
+using transfer_sample::require;
+using transfer_sample::Scratch;
+using transfer_sample::utf8;
 constexpr uint64_t GiB = 1ULL << 30;
 constexpr char expected[] =
     "3cf98b7116fb7e80ae9440953378bea34ab7af64712274683d8328aec831f063";
-void pattern(const fs::path &path, uint64_t size, bool verify) {
-  std::array<uint32_t, 16384> words{}, other{};
-  std::fstream io(path,
-                  std::ios::binary | (verify ? std::ios::in : std::ios::out));
-  uint32_t seed = 0x6570685a;
-  for (uint64_t i = 0; i < size / sizeof(words); ++i) {
-    for (auto &w : words) {
-      seed ^= seed << 13;
-      seed ^= seed >> 17;
-      seed ^= seed << 5;
-      w = seed;
-    }
-    std::memcpy(words.data(), &i, sizeof(i));
-    if (!verify)
-      io.write(reinterpret_cast<const char *>(words.data()), sizeof(words));
-    else {
-      io.read(reinterpret_cast<char *>(other.data()), sizeof(other));
-      require(other == words, "read-back mismatch");
-    }
-    require(io.good(), "scratch IO");
-  }
-  if (verify)
-    require(io.peek() == EOF, "trailing bytes");
-  io.close();
-}
 std::string readFile(const fs::path &file) {
   std::ifstream in(file, std::ios::binary);
   return {std::istreambuf_iterator<char>(in), {}};

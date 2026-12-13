@@ -104,6 +104,18 @@ python3 -B tests/e2e/check_pointer.py viewer.log host.log --probe click-probe.lo
 
 将 `active` 改为 `paced` 会在画面持续积压时反馈给发送端，临时降低提交频率。日志的 submitted 是发送端真实提交帧数，missed 是没有单独看到的操作标记数，backlog 是基于 RTP 时钟的相对积压估计。缺少任何标记会在正常结束握手后报告失败。没有触发反馈的试次不能用于判断限帧是否有效。
 
+对照传输期间的操作响应时，两端给 `paced` 参数加同一个后缀。`-upload` 从 Mac 发到 Windows，`-download` 相反。可选 `-512` 和 `-2048` 对应界面的 512 KiB/s 和 2 MiB/s，不加数字时使用 768 KiB/s。无上传或下载后缀的组不启用文件通道。只使用新建的临时目录和自动生成的数据，结束时清理。示例在两台机器分别运行，Mac 先启动。
+
+```sh
+build/mac/load_test listen@<Mac-IP>:48857 viewer --vp8-paced30-download-512 >viewer.log 2>&1
+```
+
+```bat
+build\win\load_test.exe dial@<Mac-IP>:48857 host --vp8-paced30-download-512 >host.log 2>&1
+```
+
+两端退出码均应为 0。取回 Windows 日志，在 Mac 运行 `python3 -B tests/e2e/check_comparison.py vp8-paced30-download-512 viewer.log host.log`。脚本核对两端临时设备公钥、方向、实际 ICE、编解码路径、样本字节数与 SHA-256。两端各自核对完整内容。文件与视频用同一连接，第三秒开始传，按限速准备约 16 秒的数据。全程测量另取第 4 至 18 秒发出的相同节奏的指令作为对照区间，记录 P50、P95 和 P99。并发时要求区间内每个采样点都在传输中，且传输进度至少推进文件的一半。区间较短，尾延迟尤其容易受偶发停顿影响，需交替顺序复测。所有数据均止于解码。
+
 无桌面联测可用 `stream_session_test`。仅发送合成像素与计数器，无系统输入、桌面捕获和文件授权。先运行 Mac 命令，Windows 使用相同模式拨号。每次生成临时设备密钥，结束时交叉核对两端 local 与对侧 accepted 的公钥、实际 ICE 路径、退出码与 done=1。Windows 发送视频，Mac 发出模拟命令。两端各自统计耗时，不跨机相减。
 
 ```sh
