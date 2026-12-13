@@ -818,7 +818,7 @@ void Viewer::source(const QJsonObject &j) {
 }
 void Viewer::readAgent(Agent &a) {
   while (a.process.canReadLine()) {
-    auto j = QJsonDocument::fromJson(a.process.readLine()).object();
+    const auto j = QJsonDocument::fromJson(a.process.readLine()).object();
     if (j["type"] == "accessibility") {
       readAX(a, j);
       continue;
@@ -905,22 +905,26 @@ void Viewer::readAgent(Agent &a) {
       pump(a);
       continue;
     }
-    auto row = sources.value(j["id"].toInt());
+    const auto row = sources.value(j["id"].toInt());
     auto trace = clickTrace(j);
+    // The OS pipe can still contain events from just before a hide, handover
+    // or access change. A matching track alone is insufficient while waking.
+    // A blur may release held input, but never invalidate another window.
+    const auto action = j["action"].toString();
     if (row.isEmpty() || row["app"].toString() != a.app ||
         row["track"] != j["track"] || row["geometry"] != j["geometry"] ||
         row["epoch"] != j["epoch"] ||
-        j["inputVersion"].toInteger() != inputVersion ||
-        (suspended && j["action"] != "blur")) {
+        j["inputVersion"].toInteger(-1) != inputVersion || action.isEmpty() ||
+        (action != "blur" && !canControlSource(row))) {
       trace.record("discarded");
       continue;
     }
-    if (j["action"] == "down" || j["action"] == "activate") {
+    trace.op = send(j);
+    if (trace.op && (action == "down" || action == "activate")) {
       launchOp = 0;
       pendingActivation = {};
       activationOp = 0;
     }
-    trace.op = send(j);
     trace.record(trace.op ? "sent" : "unsent");
   }
 }
@@ -1016,6 +1020,21 @@ void Viewer::frame(zeph::Frame f, bool defer) {
     return;
   }
 }
+bool Viewer::visibleSource(const QJsonObject &row) const {
+  const auto track = row["track"].toInteger();
+  if (hiddenView || track <= 0 || !interest.value(track, 2) ||
+      retiredForWake.contains(track))
+    return false;
+  const auto app = row["app"].toString();
+  if (app.isEmpty())
+    return (rights & zeph::Desktop) && (!isFusion || isPreview);
+  return (rights & zeph::Fusion) && isFusion && !filtered(app) &&
+         !parked.contains(app);
+}
+bool Viewer::canControlSource(const QJsonObject &row) const {
+  return !suspended && (rights & zeph::Input) && !row["restricted"].toBool() &&
+         visibleSource(row);
+}
 bool Viewer::validPointer(const QJsonObject &j) const {
   if (!separatePointer || hiddenView ||
       j["inputVersion"].toInteger(-1) != inputVersion ||
@@ -1025,16 +1044,10 @@ bool Viewer::validPointer(const QJsonObject &j) const {
   if (!id)
     return true;
   const auto row = sources.value(id);
-  if (id < 0 || row.isEmpty() || !row["track"].toInteger() ||
-      row["track"] != j["track"] || row["geometry"] != j["geometry"] ||
+  if (id < 0 || !visibleSource(row) || row["track"] != j["track"] ||
+      row["geometry"] != j["geometry"] ||
       !zeph::validPointerShape(j["shape"].toInt(-1)) ||
-      !j["observing"].isBool() || !interest.value(j["track"].toInteger(), 2) ||
-      retiredForWake.contains(j["track"].toInteger()))
-    return false;
-  const auto app = row["app"].toString();
-  if (app.isEmpty() ? !(rights & zeph::Desktop) || (isFusion && !isPreview)
-                    : !(rights & zeph::Fusion) || !isFusion || filtered(app) ||
-                          parked.contains(app))
+      !j["observing"].isBool())
     return false;
   const bool observing =
       suspended || !(rights & zeph::Input) || row["restricted"].toBool();
@@ -1194,9 +1207,9 @@ void Viewer::receive(QJsonObject j) {
     // late drag, fit or minimize affect a replacement window or handover.
     const auto row = sources.value(j["id"].toInt());
     const auto kind = j["kind"].toString();
-    if (!isFusion || suspended || !(rights & zeph::Input) ||
+    if (!isFusion || row["app"].toString().isEmpty() ||
+        !canControlSource(row) ||
         (kind != "move" && kind != "fit" && kind != "minimize") ||
-        row.isEmpty() || row["restricted"].toBool() ||
         j["gesture"].toInteger() <= 0 || row["track"] != j["track"] ||
         row["geometry"] != j["geometry"] ||
         j["inputVersion"].toInteger(-1) != inputVersion)

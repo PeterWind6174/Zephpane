@@ -359,6 +359,8 @@ private:
   void stopAgent(const QString &key);
   Agent *ensureAgent(const QString &key);
   void source(const QJsonObject &j);
+  bool visibleSource(const QJsonObject &row) const;
+  bool canControlSource(const QJsonObject &row) const;
   bool validPointer(const QJsonObject &j) const;
   void pointerUpdate(const QJsonObject &j);
   void frame(zeph::Frame f, bool defer = false);
