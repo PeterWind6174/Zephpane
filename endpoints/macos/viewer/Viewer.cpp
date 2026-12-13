@@ -931,16 +931,23 @@ void Viewer::readAgent(Agent &a) {
     // or access change. A matching track alone is insufficient while waking.
     // A blur may release held input, but never invalidate another window.
     const auto action = j["action"].toString();
-    if (row.isEmpty() || row["app"].toString() != a.app ||
-        row["track"] != j["track"] || row["geometry"] != j["geometry"] ||
-        row["epoch"] != j["epoch"] ||
-        j["inputVersion"].toInteger(-1) != inputVersion || action.isEmpty() ||
+    // Only untyped surface input belongs on this path. Mode changes, file
+    // actions, launches and session management have separate viewer checks.
+    static const QSet<QString> inputActions{"blur", "activate", "down",
+                                            "up",   "move",     "wheel",
+                                            "zoom", "key",      "text"};
+    const bool windowAction =
+        !a.app.isEmpty() && (action == "close" || action == "maximize" ||
+                             (action == "resize" && resizeToken > 0));
+    if (j.contains("type") ||
+        (!windowAction && !inputActions.contains(action)) || row.isEmpty() ||
+        row["app"].toString() != a.app || row["track"] != j["track"] ||
+        row["geometry"] != j["geometry"] || row["epoch"] != j["epoch"] ||
+        j["inputVersion"].toInteger(-1) != inputVersion ||
         (action != "blur" && (!fresh || !canControlSource(row)))) {
       trace.record("discarded");
       continue;
     }
-    if (action == "resize" && (a.app.isEmpty() || resizeToken <= 0))
-      continue;
     trace.op = send(j);
     if (action == "resize") {
       // Keep the local request number out of the wire protocol. Each

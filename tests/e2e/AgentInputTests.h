@@ -128,6 +128,28 @@ void ViewerTests::agentInput() {
   }
   post(bytes);
   verify(burst);
+  // A surface can send only native input and actions on that window. All
+  // session changes and data operations are owned by the viewer.
+  const QStringList surfaceActions{"activate", "blur", "close",
+                                   "maximize", "move", "key",
+                                   "wheel",    "zoom", "text"};
+  QList<J> events;
+  bytes.clear();
+  for (const auto &kind : surfaceActions) {
+    auto j = event(8, kind, 0);
+    events << j;
+    bytes += encode(j);
+  }
+  post(bytes);
+  verify(events);
+  bytes.clear();
+  for (const auto *kind : {"mode", "launch", "layout", "openDocument",
+                           "goodbye", "confirm", "report", "unknown", "resize"})
+    bytes += encode(event(8, kind, 0));
+  auto other = down;
+  other["type"] = "unrecognized";
+  post(bytes + encode(other));
+  verify({});
   bytes = encode(event(10, "down", 18));
   for (auto field : {"epoch", "geometry", "track", "inputVersion", "id"}) {
     auto stale = down;
@@ -176,6 +198,11 @@ void ViewerTests::agentInput() {
   blocked();
   input.app.clear();
   v.sources[8]["app"] = "";
+  auto resizeDesktop = event(8, "resize", 0);
+  resizeDesktop["resizeToken"] = 1;
+  post(encode(event(8, "close", 0)) + encode(event(8, "maximize", 0)) +
+       encode(resizeDesktop));
+  verify({});
   post(encode(down) + encode(up));
   verify({down, up});
   v.isFusion = true;
