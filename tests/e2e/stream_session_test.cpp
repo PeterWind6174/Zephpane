@@ -1,5 +1,6 @@
 // Synthetic Windows host / Mac viewer. No window system, device input,
 // clipboard, sound or desktop capture. Only generated pixels and counters.
+#include "frame-pacing.h"
 #include "input-pulse.h"
 #include "peer.h"
 #include "process_metrics.h"
@@ -56,7 +57,8 @@ struct Sample {
 struct Window {
   uint64_t track{}, count{};
   bool configured{}, active{};
-  Time next{}, last{};
+  zeph::CaptureCadence cadence;
+  Time last{};
   std::vector<uint32_t> pixels;
   const uint8_t *draw(int w, int h, uint16_t tag) {
     if (pixels.empty())
@@ -346,9 +348,9 @@ struct Endpoint {
     for (size_t slot = 0; slot < windows.size(); ++slot) {
       auto &win = windows[slot];
       if (!win.active && slot == front)
-        win.next = {};
+        win.cadence = {};
       win.active = slot == front;
-      if (now < win.next)
+      if (!win.cadence.due(now))
         continue;
       if (!win.configured)
         win.configured =
@@ -359,7 +361,7 @@ struct Endpoint {
       monitor(lastFrame, now, "publish", 600);
       ++win.count;
       auto rate = slot == front ? config.focusRate : config.otherRate;
-      win.next = now + std::chrono::microseconds(1000000 / rate);
+      win.cadence.captured(now, rate);
     }
   }
   uint64_t decoded{}, afterRecovery{};

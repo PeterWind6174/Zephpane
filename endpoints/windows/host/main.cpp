@@ -84,7 +84,8 @@ struct Live {
   bool presented = false, closePending = false;
   std::optional<bool> restricted;
   Clock::time_point closeIssued{};
-  Clock::time_point repeat{}, nextFrame{}, started{};
+  Clock::time_point repeat{}, started{};
+  zeph::CaptureCadence cadence;
   unsigned interest = 2, target{};
   bool configured{}, avc{}, softwareFallback{}, videoConfirmed{};
   Clock::time_point videoDeadline{}, operated{}, responsiveUntil{};
@@ -558,6 +559,7 @@ class Host {
     l.inputToFrame = -1;
     l.nextPush = {};
     l.pacing = {};
+    l.cadence = {};
     l.delayReports = 0;
     l.cornerInsets.clear();
     l.target = 0;
@@ -725,7 +727,7 @@ class Host {
             zp_reposition(state.get(), epoch, l.id, l.track, l.geometry)) {
           if (inputSource == l.id)
             release("source-repositioned");
-          l.nextFrame = {};
+          l.cadence = {};
         } else if (l.track) {
           stopTrack(l);
         }
@@ -835,7 +837,7 @@ class Host {
           }
           l.lastFrame = Clock::now();
           l.started = l.lastFrame;
-          l.nextFrame = {};
+          l.cadence = {};
         } catch (...) {
           stopTrack(l);
           l.retry = Clock::now() + 2s;
@@ -1665,7 +1667,7 @@ class Host {
     if (l.interest != level) {
       const auto before = l.interest;
       l.interest = unsigned(level);
-      l.nextFrame = {};
+      l.cadence = {};
       if (level < 2)
         l.pacing = {};
       if (!level) {
@@ -1856,7 +1858,7 @@ class Host {
         }) > 4;
     for (auto &[id, l] : live) {
       auto now = Clock::now();
-      if (!l.capture || now < l.nextFrame || !l.interest)
+      if (!l.capture || !l.cadence.due(now) || !l.interest)
         continue;
       const bool front = !l.source.window ||
                          GetForegroundWindow() == l.source.window ||
@@ -1876,15 +1878,14 @@ class Host {
         fps = std::max(std::min(policy.hz, 24u), fps);
       fps = l.pacing.limit(fps, now);
       l.target = fps;
-      // A poll that had no fresh image must not spend a frame interval.
-      const auto delay = std::chrono::microseconds(1000000 / fps);
       auto r = l.source.rect;
       auto width = r.right - r.left, height = r.bottom - r.top;
       try {
         bool updated = false;
         l.capture->frame(width, height, [&](auto pixels, int stride) {
           ++l.captures;
-          l.nextFrame = now + delay;
+          // Polling an empty pool must not spend a frame interval.
+          l.cadence.captured(now, fps);
           if (l.source.window)
             l.cornerInsets =
                 zeph::WindowCorners::measure(pixels, width, height, stride);
@@ -2185,7 +2186,7 @@ class Host {
             // repeats must not bypass either the user's cap or backpressure.
             if (l.interest && now >= l.responsiveUntil && policy.hz >= 30 &&
                 l.pacing.limit(policy.hz, now) == policy.hz)
-              l.nextFrame = {};
+              l.cadence = {};
             if (l.operated == Clock::time_point{} || now >= l.responsiveUntil)
               l.operated = now;
             l.responsiveUntil = now + 450ms;

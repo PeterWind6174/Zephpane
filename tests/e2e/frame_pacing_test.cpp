@@ -3,6 +3,60 @@
 #include <iostream>
 
 namespace {
+bool cadence() {
+  using namespace zeph;
+  using namespace std::chrono;
+  const auto start = FrameClock::time_point{} + 10s;
+  // Simulate the same Windows polling intervals for the old relative
+  // deadlines and the new cadence. Every poll has fresh pixels available.
+  for (unsigned rate = 1; rate <= 240; ++rate) {
+    for (bool active : {true, false}) {
+      const auto poll =
+          rate >= 90 ? 1700us : (active || rate >= 60 ? 3000us : 6500us);
+      CaptureCadence schedule;
+      unsigned prior{}, aligned{};
+      auto relative = start;
+      for (auto now = start; now < start + 10s; now += poll) {
+        if (now >= relative) {
+          relative = now + microseconds(1000000 / rate);
+          ++prior;
+        }
+        if (schedule.due(now)) {
+          schedule.captured(now, rate);
+          if (schedule.due(now + microseconds(499999 / rate)))
+            return false;
+          ++aligned;
+        }
+      }
+      if (rate == 30 || (active && (rate == 60 || rate == 120)))
+        std::cout << "cadence_hz=" << rate << " poll_us=" << poll.count()
+                  << " relative=" << prior << " aligned=" << aligned << "\n";
+      if (aligned != 10 * rate)
+        return false;
+    }
+  }
+  CaptureCadence schedule;
+  schedule.captured(start, 100);
+  // Multiple empty polls cannot move the deadline. A large delay cannot
+  // create an immediate burst and a rate change resets all old credit.
+  if (schedule.due(start + 9ms) || !schedule.due(start + 10ms) ||
+      !schedule.due(start + 55ms))
+    return false;
+  schedule.captured(start + 55ms, 100);
+  if (schedule.due(start + 64ms) || !schedule.due(start + 65ms))
+    return false;
+  schedule.captured(start + 73ms, 100);
+  if (schedule.due(start + 77ms) || !schedule.due(start + 78ms))
+    return false;
+  schedule.captured(start + 80ms, 10);
+  if (schedule.due(start + 179ms) || !schedule.due(start + 180ms))
+    return false;
+  schedule.captured(start + 200ms, 10);
+  if (schedule.due(start + 291ms) || !schedule.due(start + 292ms))
+    return false;
+  schedule.captured(start + 292ms, 0);
+  return schedule.due(start + 292ms);
+}
 struct Result {
   unsigned peak{}, sent{}, messages{}, recovery{}, tail{};
 };
@@ -55,6 +109,8 @@ Result simulate(bool enabled, bool congestion) {
 int main() {
   using namespace zeph;
   using namespace std::chrono_literals;
+  if (!cadence())
+    return 12;
   FrameBacklog age;
   uint32_t rtp = UINT32_MAX - 17;
   int64_t now = 10;

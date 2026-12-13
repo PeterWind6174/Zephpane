@@ -32,6 +32,35 @@ public:
 };
 
 using FrameClock = std::chrono::steady_clock;
+
+// Anchor consecutive captures to their deadlines, not to the time a busy
+// polling loop happened to wake up. Credit at most half a period (and 8 ms)
+// for timer jitter. A late frame after an idle period starts a new cadence.
+class CaptureCadence {
+  FrameClock::time_point next{};
+  unsigned rate{};
+
+public:
+  bool due(FrameClock::time_point now) const { return now >= next; }
+  void captured(FrameClock::time_point now, unsigned hz) {
+    using namespace std::chrono;
+    if (!hz) {
+      *this = {};
+      return;
+    }
+    using Duration = FrameClock::duration;
+    const auto period =
+        ceil<Duration>(nanoseconds((1000000000LL + hz - 1) / hz));
+    const auto late = now - next;
+    auto credit = Duration::zero();
+    if (rate == hz && late > Duration::zero() && late < period &&
+        late < milliseconds(24))
+      credit = std::min({late, period / 2, ceil<Duration>(milliseconds(8))});
+    next = now + (period - credit);
+    rate = hz;
+  }
+};
+
 class BacklogReport {
   FrameClock::time_point since{}, next{};
   bool elevated{};
