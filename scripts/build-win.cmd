@@ -13,4 +13,6 @@ if not defined ZP_BUILD_DIR set "ZP_BUILD_DIR=build/win"
 cargo test --locked --offline --target-dir "%ZP_BUILD_DIR%/cargo" || exit /b 1
 cmake --preset win -B "%ZP_BUILD_DIR%" || exit /b 1
 cmake --build "%ZP_BUILD_DIR%" || exit /b 1
-ctest --test-dir "%ZP_BUILD_DIR%" --output-on-failure --timeout 90 || exit /b 1
+set "ZP_CTEST_FILTER="
+if "%ZP_NONINTERACTIVE%"=="1" set "ZP_CTEST_FILTER=-LE interactive"
+ctest --test-dir "%ZP_BUILD_DIR%" --output-on-failure --timeout 90 %ZP_CTEST_FILTER% || exit /b 1

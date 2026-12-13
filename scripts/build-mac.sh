@@ -9,4 +9,8 @@ build_dir=${ZP_BUILD_DIR:-build/mac}
 cargo test --offline --locked --target-dir "$build_dir/cargo"
 cmake --preset mac -B "$build_dir" "$@"
 cmake --build "$build_dir"
-ctest --test-dir "$build_dir" --output-on-failure --timeout 90
+set --
+if [ "${ZP_NONINTERACTIVE:-0}" = 1 ]; then
+    set -- -LE interactive
+fi
+ctest --test-dir "$build_dir" --output-on-failure --timeout 90 "$@"

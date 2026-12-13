@@ -124,6 +124,7 @@ if(WIN32)
   target_compile_options(uia_test PRIVATE /utf-8 /bigobj)
   target_link_libraries(uia_test PRIVATE windowsapp ole32 oleaut32 user32 gdi32 dwmapi bcrypt uiautomationcore advapi32)
   add_test(NAME automation_authority COMMAND uia_test)
+  set_tests_properties(automation_authority PROPERTIES LABELS interactive)
   add_executable(document_test tests/e2e/document_test.cpp endpoints/windows/host/documents.cpp endpoints/windows/host/catalog.cpp)
   target_compile_definitions(document_test PRIVATE ZP_DOCUMENT_TEST UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
   target_compile_options(document_test PRIVATE /utf-8 /bigobj)
@@ -211,6 +212,14 @@ if(APPLE)
       ZP_FIXTURE_BINARY="$<TARGET_FILE:ZephpaneFixtureAgent>")
   add_test(NAME viewer_model_and_signed_agents COMMAND viewer_test)
   set_tests_properties(viewer_model_and_signed_agents PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+  # Offscreen Qt also runs real AppKit helpers in the complete suite. Keep
+  # desktop-free model tests separately selectable while the user is working.
+  set_tests_properties(viewer_model_and_signed_agents appkit_shortcuts appkit_surface
+      PROPERTIES LABELS interactive)
+  add_test(NAME viewer_noninteractive COMMAND viewer_test
+      inputStatusAndPause mcpScopeAndRevocation repeatedWaitAndRealCollision)
+  set_tests_properties(viewer_noninteractive PROPERTIES
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
 endif()
 if(WIN32)
   add_executable(desktop_probe tests/e2e/desktop_probe.cpp)
