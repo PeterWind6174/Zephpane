@@ -134,6 +134,13 @@ void Viewer::configureVideo() {
 }
 void Viewer::updateInterest(const QJsonObject &row, int level) {
   auto track = row["track"].toInteger();
+  // A late host reply must never undo a newer minimize or local quit.
+  // Cancel even on older peers without dynamic video subscriptions.
+  if (!level && track && pendingActivation.value("track") == row["track"] &&
+      pendingActivation.value("id") == row["id"]) {
+    pendingActivation = {};
+    activationOp = 0;
+  }
   if (!supportsMedia || !track || !peer || level < 0 || level > 3 ||
       interest.value(track, -1) == level)
     return;

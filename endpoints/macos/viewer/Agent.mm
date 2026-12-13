@@ -784,16 +784,24 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     return;
   const BOOL restricted = [self.meta[@"restricted"] boolValue];
   const BOOL slow = [self.config[@"linkPaused"] boolValue];
-  self.waiting.hidden = !restricted && !slow;
-  self.waiting.drawsBackground = restricted || slow;
-  if (restricted || slow) {
-    self.waiting.stringValue =
-        restricted ? word(self.config, @" 仅查看 · Windows 窗口权限较高 ",
-                          @" 僅檢視 · Windows 視窗權限較高 ",
-                          @" View only · Higher Windows privileges ")
-                   : word(self.config, @" 网络延迟 · 输入已暂停 ",
-                          @" 網路延遲 · 輸入已暫停 ",
-                          @" Slow connection · Input paused ");
+  const BOOL viewOnly =
+      ![self isDesktop] && ![self.config[@"canControl"] boolValue];
+  self.waiting.hidden = !restricted && !slow && !viewOnly;
+  self.waiting.drawsBackground = !self.waiting.hidden;
+  if (!self.waiting.hidden) {
+    if (restricted)
+      self.waiting.stringValue =
+          word(self.config, @" 仅查看 · Windows 窗口权限较高 ",
+               @" 僅檢視 · Windows 視窗權限較高 ",
+               @" View only · Higher Windows privileges ");
+    else if (slow)
+      self.waiting.stringValue =
+          word(self.config, @" 网络延迟 · 输入已暂停 ",
+               @" 網路延遲 · 輸入已暫停 ", @" Slow connection · Input paused ");
+    else
+      self.waiting.stringValue = word(self.config, @" 仅查看 · 未允许远程输入 ",
+                                      @" 僅檢視 · 未允許遠端輸入 ",
+                                      @" View only · Remote input disabled ");
     self.waiting.backgroundColor = [NSColor colorWithWhite:0.12 alpha:0.9];
     self.waiting.lineBreakMode = NSLineBreakByTruncatingTail;
     self.needsLayout = YES;
@@ -2417,6 +2425,10 @@ static zk::Chord chord(NSEvent *e) {
     return;
   }
   if ([t isEqual:@"activate"] && w) {
+    // An explicit wake has its own reveal before the first frame. A hide
+    // or minimize since then wins over a reply already in the pipe.
+    if (NSApp.hidden || w.miniaturized)
+      return;
     self.recent = w;
     Surface *s = (Surface *)w.contentView;
     s.pendingFocus = NO;
@@ -2424,7 +2436,6 @@ static zk::Chord chord(NSEvent *e) {
     self.confirmingActivation = !NSApp.active;
     self.activationOp = [j[@"op"] longLongValue];
     [NSApp activate];
-    [w deminiaturize:nil];
     [w makeKeyAndOrderFront:nil];
     long long op = self.activationOp;
     dispatch_after(

@@ -501,8 +501,8 @@ void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
 void Viewer::selectEntry(QVariantMap entry) {
   int id = entry.value("id").toInt();
   QString app = entry.value("app").toString();
-  if (!isFusion || suspended || !apps.contains(app) || app.isEmpty() ||
-      hiddenView)
+  if (!isFusion || !(rights & zeph::Fusion) || suspended ||
+      !apps.contains(app) || app.isEmpty() || hiddenView)
     return;
   if (id && sources.value(id)["app"].toString() != app)
     return;
@@ -550,14 +550,42 @@ void Viewer::selectEntry(QVariantMap entry) {
     requestActivation();
   }
 }
+// Titles, audio indicators and catalog revisions can change while a new
+// frame is on the way. Match the window and its input boundary instead.
+static bool matchesSelection(const QJsonObject &request,
+                             const QJsonObject &row) {
+  return request["id"].toInt() > 0 && request["id"] == row["id"] &&
+         request["epoch"] == row["epoch"] && request["app"] == row["app"] &&
+         request["track"] == row["track"] &&
+         request["geometry"] == row["geometry"] &&
+         request["owner"] == row["owner"] &&
+         request["restricted"].toBool() == row["restricted"].toBool();
+}
 void Viewer::requestActivation() {
   if (pendingActivation.isEmpty() || activationOp)
     return;
   const auto &row = pendingActivation;
+  const auto current = sources.value(row["id"].toInt());
+  if (suspended || viewerPulse.overdue(inputClock()) ||
+      !(rights & zeph::Fusion) || hiddenView || !isFusion ||
+      parked.contains(row["app"].toString()) ||
+      !matchesSelection(row, current) ||
+      current["epoch"].toInteger() != qint64(epoch)) {
+    pendingActivation = {};
+    return;
+  }
   auto it = agents.find(row["app"].toString());
-  if (it == agents.end() ||
+  if (!visibleSource(current, true) || it == agents.end() ||
+      it->second->process.state() != QProcess::Running ||
       !it->second->displayed.contains(row["track"].toInteger()))
     return;
+  // View-only is still a local window. Present that exact surface without
+  // trying to change Windows focus, or synthesizing a remote receipt.
+  if (!(rights & zeph::Input) || current["restricted"].toBool()) {
+    pendingActivation = {};
+    presentSelection(*it->second, current["id"].toInt(), --localActivationOp);
+    return;
+  }
   activationOp = send({{"action", "activate"},
                        {"id", row["id"]},
                        {"geometry", row["geometry"]},
@@ -576,9 +604,12 @@ void Viewer::confirmActivation(const QJsonObject &ack) {
   const auto actual = sources.value(ack["target"].toInt());
   const auto app = request["app"].toString();
   auto it = agents.find(app);
-  if (!ack["ok"].toBool() || ack["id"] != id || row.isEmpty() ||
-      row["track"] != request["track"] ||
-      row["geometry"] != request["geometry"] || row["app"] != request["app"] ||
+  if (!ack["ok"].toBool() || ack["id"] != id || suspended ||
+      viewerPulse.overdue(inputClock()) || !(rights & zeph::Input) ||
+      row["restricted"].toBool() || actual["restricted"].toBool() ||
+      !visibleSource(row, true) || !visibleSource(actual, true) ||
+      row["epoch"].toInteger() != qint64(epoch) ||
+      actual["epoch"] != row["epoch"] || !matchesSelection(request, row) ||
       actual.isEmpty() || actual["app"] != request["app"] ||
       (actual["id"] != id && actual["owner"] != id) ||
       actual["track"] != ack["targetTrack"] ||
@@ -587,13 +618,20 @@ void Viewer::confirmActivation(const QJsonObject &ack) {
     note = "窗口激活未确认，请重新选择";
     return;
   }
-  const bool yielded = yieldToAgent(int(it->second->process.processId()));
-  qInfo() << "activation-yield" << ack["op"].toInteger() << yielded;
-  write(*it->second,
-        wire({{"type", "activate"}, {"id", actual["id"]}, {"op", ack["op"]}}));
+  presentSelection(*it->second, actual["id"].toInt(), ack["op"].toInteger());
+}
+void Viewer::presentSelection(Agent &agent, int id, qint64 op) {
+  const auto pid = int(agent.process.processId());
+#ifdef ZP_FIXTURE_BINARY
+  const bool yielded = yieldProbe ? yieldProbe(pid) : yieldToAgent(pid);
+#else
+  const bool yielded = yieldToAgent(pid);
+#endif
+  qInfo() << "activation-yield" << op << yielded;
+  write(agent, wire({{"type", "activate"}, {"id", id}, {"op", op}}));
   note = "融合视图";
   if (prefs.value("singleApp").toBool())
-    focusApp(app);
+    focusApp(agent.app);
 }
 bool Viewer::filtered(const QString &app) const {
   if (solo.isEmpty() || app.isEmpty() || solo == app)
@@ -767,14 +805,19 @@ void Viewer::source(const QJsonObject &j) {
       (prior["geometry"] != j["geometry"] || prior["track"] != j["track"] ||
        prior["app"] != j["app"] || accessChanged))
     localAction("clearPointer", std::exchange(pointerTarget, 0));
+  if (pendingActivation.value("id") == j["id"] &&
+      (accessChanged || prior["owner"] != j["owner"] ||
+       prior["app"] != j["app"])) {
+    activationOp = 0;
+    pendingActivation = {};
+  }
   // The selected minimized view wakes on a fresh track. Only carry the
   // unsent request over that exact replacement. Never replay a sent op.
-  const bool waking = !activationOp && !prior.isEmpty() &&
-                      pendingActivation == prior && prior["app"] == j["app"] &&
-                      prior["epoch"] == j["epoch"] &&
-                      prior["geometry"] == j["geometry"] &&
-                      j["track"].toInteger() > prior["track"].toInteger() &&
-                      retiredForWake.contains(prior["track"].toInteger());
+  const bool waking =
+      !activationOp && matchesSelection(pendingActivation, prior) &&
+      prior["epoch"] == j["epoch"] && prior["geometry"] == j["geometry"] &&
+      j["track"].toInteger() > prior["track"].toInteger() &&
+      retiredForWake.contains(prior["track"].toInteger());
   if (prior["track"] != j["track"])
     retireVideo(prior["track"].toInteger());
   if (prior["title"] != j["title"])
@@ -1058,7 +1101,7 @@ void Viewer::frame(zeph::Frame f, bool defer) {
     return;
   }
 }
-bool Viewer::visibleSource(const QJsonObject &row) const {
+bool Viewer::visibleSource(const QJsonObject &row, bool selecting) const {
   const auto track = row["track"].toInteger();
   if (hiddenView || track <= 0 || !interest.value(track, 2) ||
       retiredForWake.contains(track))
@@ -1066,7 +1109,9 @@ bool Viewer::visibleSource(const QJsonObject &row) const {
   const auto app = row["app"].toString();
   if (app.isEmpty())
     return (rights & zeph::Desktop) && (!isFusion || isPreview);
-  return (rights & zeph::Fusion) && isFusion && !filtered(app) &&
+  // In single-app mode the app being selected replaces the current one
+  // only after activation. All other traffic still honours the filter.
+  return (rights & zeph::Fusion) && isFusion && (selecting || !filtered(app)) &&
          !parked.contains(app);
 }
 bool Viewer::canControlSource(const QJsonObject &row) const {

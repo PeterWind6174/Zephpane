@@ -216,6 +216,7 @@ private:
   };
 #ifdef ZP_FIXTURE_BINARY
   std::function<void(qint64, int)> layerProbe;
+  std::function<bool(int)> yieldProbe;
   bool simulateNoDecoder{};
   std::function<void(qint64, int)> dispatchProbe;
 #endif
@@ -352,11 +353,13 @@ private:
   std::map<QString, std::unique_ptr<Agent>> agents;
   QJsonObject pendingActivation;
   quint64 activationOp = 0;
+  qint64 localActivationOp = 0;
   quint64 launchOp = 0;
   QString launching;
   QSet<int> existingAtLaunch;
   void requestActivation();
   void confirmActivation(const QJsonObject &ack);
+  void presentSelection(Agent &agent, int id, qint64 op);
   void tick();
   void receive(QJsonObject j);
   quint64 send(QJsonObject j);
@@ -365,7 +368,7 @@ private:
   void stopAgent(const QString &key);
   Agent *ensureAgent(const QString &key);
   void source(const QJsonObject &j);
-  bool visibleSource(const QJsonObject &row) const;
+  bool visibleSource(const QJsonObject &row, bool selecting = false) const;
   bool canControlSource(const QJsonObject &row) const;
   bool validPointer(const QJsonObject &j) const;
   void pointerUpdate(const QJsonObject &j);

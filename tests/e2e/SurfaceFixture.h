@@ -377,6 +377,15 @@ static int surfaceProbe() {
   [s update:prior];
   if (!s.waiting.hidden)
     return 64;
+  s.config = @{@"inputVersion" : @4, @"canControl" : @NO, @"language" : @"en"};
+  [s refreshNotice];
+  if (s.waiting.hidden ||
+      ![s.waiting.stringValue containsString:@"Remote input disabled"])
+    return 85;
+  s.config = regular;
+  [s refreshNotice];
+  if (!s.waiting.hidden)
+    return 86;
   NSMutableDictionary *pointer = [s.meta mutableCopy];
   pointer[@"inputVersion"] = @4;
   pointer[@"shape"] = @(int(zeph::PointerShape::Text));

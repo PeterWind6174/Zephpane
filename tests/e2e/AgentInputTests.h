@@ -439,11 +439,145 @@ void ViewerTests::agentInput() {
   cursor(8, true);
   QCOMPARE(v.pointerTarget, 0);
   const auto finalCursor = cursor(8, false);
+  const auto updates = onFirst + clear(8) + onSecond + clear(9) + back +
+                       clear(8) + packet(limited) + observing + clear(8) +
+                       packet(row) + finalCursor;
+  QTRY_VERIFY(pipe.bytesAvailable() >= updates.size());
+  QCOMPARE(pipe.readAllStandardOutput(), updates);
+
+  // Simulate delayed host activation replies with no interaction with
+  // the native desktop. Both windows share the same process.
+  v.viewerPulse = {};
+  v.sources.remove(10);
+  v.apps[app] = J{{"title", app}};
+  v.prefs["singleApp"] = false;
+  QList<int> yields;
+  v.yieldProbe = [&](int pid) {
+    yields << pid;
+    return true;
+  };
+  const auto select = [&](int id) {
+    const auto r = v.sources.value(id);
+    v.selectEntry({{"id", id}, {"app", app}});
+    return J{{"action", "activate"},
+             {"id", id},
+             {"track", r["track"]},
+             {"geometry", r["geometry"]}};
+  };
+  const auto response = [&](int id, int target) {
+    const auto r = v.sources.value(target);
+    return J{{"type", "ack"},
+             {"action", "activate"},
+             {"ok", true},
+             {"op", qint64(v.activationOp)},
+             {"id", id},
+             {"target", target},
+             {"targetTrack", r["track"]},
+             {"targetGeometry", r["geometry"]}};
+  };
+  const auto confirmed = [&](const J &ack) {
+    return packet(
+        J{{"type", "activate"}, {"id", ack["target"]}, {"op", ack["op"]}});
+  };
+  agent->displayed = {308, 309};
+  const auto request = select(8);
+  const auto accepted = response(8, 8);
+  QVERIFY(v.activationOp);
+  v.updateInterest(v.sources[9], 0);
+  v.confirmActivation(accepted);
+  v.confirmActivation(accepted);
+  QCOMPARE(yields, QList<int>{int(pipe.processId())});
+  // A response redirected to a modal child that has just been hidden
+  // must not bring that child back. Nor should hiding the selected parent.
+  v.sources[9]["owner"] = 8;
+  select(8);
+  v.confirmActivation(response(8, 9));
+  select(8);
+  const auto late = response(8, 8);
+  v.updateInterest(v.sources[8], 0);
+  const bool cancelled = !v.activationOp && v.pendingActivation.isEmpty();
+  v.confirmActivation(late);
+  verify({request, level(9, 0), request, request, level(8, 0)});
+  QCOMPARE(yields.size(), 1);
+  QVERIFY(cancelled);
+  // A deliberate wake waits for a displayed frame on a replacement
+  // track, even if the other app is still selected in single-app mode.
+  v.sources[9].remove("owner");
+  v.solo = "other";
+  v.prefs["singleApp"] = true;
+  QVERIFY(v.filtered(app));
+  select(8);
+  QVERIFY(!v.pendingActivation.isEmpty() && !v.activationOp);
+  const auto wake = level(8, 2);
+  // A live title change updates the catalog without replacing the
+  // requested window while the new video track is being published.
+  auto title = row;
+  title["title"] = "Document";
+  v.source(title);
+  auto replacement = title;
+  replacement["track"] = 408;
+  v.source(replacement);
+  v.requestActivation();
+  QVERIFY(!v.pendingActivation.isEmpty() && !v.activationOp);
+  agent->displayed.insert(408);
+  v.requestActivation();
+  QVERIFY(v.activationOp);
+  const auto awakened = response(8, 8);
+  v.confirmActivation(awakened);
+  QCOMPARE(v.solo, app);
+  auto current = request;
+  current["track"] = 408;
+  verify({wake, current});
+  // Changing access in place also invalidates an in-flight operation,
+  // even if the original access returns before the reply.
+  select(8);
+  const auto old = response(8, 8);
+  auto restricted = replacement;
+  restricted["restricted"] = true;
+  v.source(restricted);
+  v.source(replacement);
+  v.confirmActivation(old);
+  QVERIFY(v.pendingActivation.isEmpty() && !v.activationOp);
+  verify({current});
+  // Occlusion alone does not cancel selection. A visible modal of
+  // the same application is a legitimate activation target.
+  auto modal = v.sources.value(9);
+  modal["owner"] = 8;
+  modal["track"] = 409;
+  modal["type"] = "source";
+  v.source(modal);
+  select(8);
+  v.updateInterest(replacement, 1);
+  const auto redirected = response(8, 9);
+  v.confirmActivation(redirected);
+  verify({current, level(8, 1)});
+  const auto reveal =
+      packet(J{{"type", "local"}, {"id", 8}, {"kind", "reveal"}});
+  // Choosing a view-only window is a local request. No remote activation,
+  // either when the whole session is read-only or just this window.
+  v.rights &= ~zeph::Input;
+  select(8);
+  verify({});
+  QVERIFY(v.pendingActivation.isEmpty() && !v.activationOp);
+  v.rights |= zeph::Input;
+  v.source(restricted);
+  select(8);
+  verify({});
+  QVERIFY(v.pendingActivation.isEmpty() && !v.activationOp);
+  v.rights &= ~zeph::Fusion;
+  select(8);
+  verify({});
+  QVERIFY(v.pendingActivation.isEmpty() && !v.activationOp);
+  const auto local = [&](int op) {
+    return packet(J{{"type", "activate"}, {"id", 8}, {"op", op}});
+  };
   pipe.closeWriteChannel();
   QVERIFY(pipe.waitForFinished(2000));
+  QCOMPARE(yields.size(), 5);
   QCOMPARE(pipe.readAllStandardOutput(),
-           onFirst + clear(8) + onSecond + clear(9) + back + clear(8) +
-               packet(limited) + observing + clear(8) + packet(row) +
-               finalCursor);
+           confirmed(accepted) + clear(8) + reveal + packet(title) +
+               packet(replacement) + confirmed(awakened) + packet(restricted) +
+               packet(replacement) + packet(modal) + confirmed(redirected) +
+               local(-1) + packet(restricted) + local(-2));
   v.agents.clear();
 }
