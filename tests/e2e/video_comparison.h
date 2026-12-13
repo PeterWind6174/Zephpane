@@ -61,7 +61,7 @@ public:
 // image with the viewer's clock, without capturing a desktop or injecting
 // input.
 int compare(bool host, const std::string &address, bool hardware, bool active,
-            int hz) try {
+            int hz, bool paced) try {
   const int frames = hz * 30;
   Peer p(host, address);
   const uint64_t track = 9603;
@@ -84,6 +84,10 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
   long long high = 0;
   StreamStats current{}, baseline{};
   std::vector<double> spacing;
+  std::vector<unsigned> backlog;
+  BacklogReport alerts;
+  CapturePacing pacing;
+  int messages = 0, submitted = 0, previous = -1000;
   std::vector<Clock::time_point> requested;
   std::vector<double> echoes, responses;
   int marker = active ? 0 : -1, observed = 0, damaged = 0;
@@ -110,10 +114,11 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
               << " codec=" << current.codec
               << " impl=" << current.implementation
               << " hardware=" << current.efficient
-              << " submitted_or_unique=" << count << " last=" << last
-              << " invalid=" << invalid << " backwards=" << backwards
-              << " elapsed_s=" << duration << " cpu_s=" << time
-              << " cpu_pct=" << time * 100 / duration << " peak_kib=" << high
+              << " submitted_or_unique=" << (host ? submitted : count)
+              << " last=" << last << " invalid=" << invalid
+              << " backwards=" << backwards << " elapsed_s=" << duration
+              << " cpu_s=" << time << " cpu_pct=" << time * 100 / duration
+              << " peak_kib=" << high
               << " rtc_frames=" << current.frames - baseline.frames
               << " avg_codec_ms=" << current.codecMs
               << " rtp_bytes=" << current.bytes - baseline.bytes
@@ -121,6 +126,12 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
               << (spacing.empty() ? 0. : spacing[spacing.size() * 95 / 100])
               << " longest_ms=" << (spacing.empty() ? 0. : spacing.back())
               << " hz=" << hz << " active=" << active << std::endl;
+    std::sort(backlog.begin(), backlog.end());
+    std::cout << "pacing active=" << paced << " messages=" << messages
+              << " submitted=" << submitted << " backlog_p95="
+              << (backlog.empty() ? 0 : backlog[backlog.size() * 95 / 100])
+              << " backlog_peak=" << (backlog.empty() ? 0 : backlog.back())
+              << std::endl;
     if (active && !host) {
       auto summarize = [&](const char *which, std::vector<double> &samples) {
         std::sort(samples.begin(), samples.end());
@@ -128,18 +139,19 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
           return samples.empty() ? 0. : samples[samples.size() * percent / 100];
         };
         std::cout << "response kind=" << which << " issued=" << requested.size()
-                  << " seen=" << samples.size() << " p50_ms=" << pctl(50)
-                  << " p95_ms=" << pctl(95) << " p99_ms=" << pctl(99)
-                  << " damaged=" << damaged << " rtt_ms=" << current.rttMs
+                  << " seen=" << samples.size()
+                  << " missed=" << requested.size() - samples.size()
+                  << " p50_ms=" << pctl(50) << " p95_ms=" << pctl(95)
+                  << " p99_ms=" << pctl(99) << " damaged=" << damaged
+                  << " rtt_ms=" << current.rttMs
                   << " buffer_ms=" << current.bufferMs
                   << " processing_ms=" << current.processingMs
                   << " lost=" << current.lost << std::endl;
       };
       summarize("echo", echoes);
       summarize("decode", responses);
-      if (requested.size() < 60 || echoes.size() != requested.size() ||
-          responses.size() * 10 < requested.size() * 9 || damaged)
-        fail("probe coverage");
+      // Let both peers finish the ordered shutdown so the sender does not
+      // report a transport failure merely because the charts missed a probe.
     }
     if (count < frames / 2 || invalid || backwards || last < frames - 12 ||
         (host && count != frames))
@@ -169,6 +181,15 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
         } else if (active && running && host && marker < 255 &&
                    e.text == "{probe-" + std::to_string(marker + 1) + "}") {
           send("{echo-" + std::to_string(++marker) + "}");
+        } else if (paced && running && host && e.text.starts_with("{lag-") &&
+                   e.text.ends_with("}")) {
+          unsigned lag{};
+          auto end = e.text.data() + e.text.size() - 1;
+          auto parsed = std::from_chars(e.text.data() + 5, end, lag);
+          if (parsed.ec != std::errc{} || parsed.ptr != end || lag > 5000)
+            fail("delay feedback");
+          pacing.feedback(lag, Clock::now());
+          ++messages;
         } else if (active && running && !host &&
                    echoes.size() < requested.size() &&
                    e.text ==
@@ -181,9 +202,13 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
         } else if (!host && e.text == "{stop}" && running) {
           stopped = true;
           warmup = Clock::now();
-        } else if (!host && e.text == "{ok}" && complete)
+        } else if (!host && e.text == "{ok}" && complete) {
+          if (active &&
+              (requested.size() < 60 || echoes.size() != requested.size() ||
+               responses.size() != requested.size() || damaged))
+            fail("probe coverage");
           return 0;
-        else
+        } else
           fail("unexpected control");
       }
     }
@@ -216,7 +241,12 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
         fail("encoding parameters");
       if (count < frames && ms(now - first) >= 1000. * count / hz) {
         last = ++count;
-        p.push(track, width, height, chart->draw(count, marker), width * 4);
+        if (!paced || count == frames ||
+            (count - previous) * int(pacing.limit(hz, now)) >= hz) {
+          p.push(track, width, height, chart->draw(count, marker), width * 4);
+          previous = count;
+          ++submitted;
+        }
       }
       if (count == frames && now >= first + 30s) {
         stopped = true;
@@ -252,6 +282,11 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
           continue;
         if (!running)
           launch();
+        backlog.push_back(frame.backlogMs);
+        if (paced && !stopped && alerts.due(frame.backlogMs, now)) {
+          send("{lag-" + std::to_string(frame.backlogMs) + "}");
+          ++messages;
+        }
         if (active) {
           int visible = Chart::read(frame, true);
           if (visible < observed || visible > int(requested.size()))

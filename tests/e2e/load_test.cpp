@@ -1,5 +1,7 @@
 // Two processes, one machine clock per metric. Uses only test-owned windows.
+#include "frame-pacing.h"
 #include "peer.h"
+#include <charconv>
 #ifdef _WIN32
 #include "capture_fixture.h"
 #include <windows.h>
@@ -54,10 +56,12 @@ int main(int argc, char **argv) {
     std::string mode(argv[3]);
     for (std::string codec : {"--avc", "--vp8"})
       if (mode == codec || mode == codec + "-active30" ||
-          mode == codec + "-active60")
+          mode == codec + "-active60" || mode == codec + "-paced30" ||
+          mode == codec + "-paced60")
         return video_test::compare(std::string(argv[2]) == "host", argv[1],
                                    codec == "--avc", mode != codec,
-                                   mode.ends_with("60") ? 60 : 30);
+                                   mode.ends_with("60") ? 60 : 30,
+                                   mode.starts_with(codec + "-paced"));
   }
   if (argc != 3)
     return 2;

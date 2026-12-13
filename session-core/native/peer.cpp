@@ -16,6 +16,7 @@
 #include "api/video_codecs/video_encoder_factory_template.h"
 #include "api/video_codecs/video_encoder_factory_template_libvpx_vp8_adapter.h"
 #include "avc.h"
+#include "frame-pacing.h"
 #include "ice-routing.h"
 #include "interactive.h"
 #include "libyuv.h"
@@ -139,6 +140,7 @@ struct Inbox {
 };
 struct Sink : w::VideoSinkInterface<w::VideoFrame> {
   uint64_t id;
+  FrameBacklog backlog;
   std::shared_ptr<Inbox> inbox;
   w::scoped_refptr<w::VideoTrackInterface> track;
   Sink(uint64_t id, std::shared_ptr<Inbox> q, w::VideoTrackInterface *t)
@@ -157,6 +159,7 @@ struct Sink : w::VideoSinkInterface<w::VideoFrame> {
                        yuv->StrideU(), yuv->DataV(), yuv->StrideV(),
                        f.bgra.data(), f.width * 4, f.width, f.height);
     std::lock_guard lock(inbox->mutex);
+    f.backlogMs = backlog.observe(video.rtp_timestamp(), w::TimeMillis());
     inbox->latest[id] = std::move(f);
   }
 };

@@ -11,6 +11,7 @@ struct Frame {
   uint64_t track{};
   int width{}, height{};
   std::vector<uint8_t> bgra;
+  unsigned backlogMs{};
 };
 struct StreamStats {
   uint64_t track{}, frames{}, bytes{}, delivered{};
