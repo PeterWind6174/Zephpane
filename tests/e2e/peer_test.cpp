@@ -180,6 +180,18 @@ int main(int argc, char **argv) {
     if ((!host || ack) && (!viewer || frame)) {
       if (idle && ((host && !udp[1]) || (viewer && !udp[0])))
         return 15;
+      if (idle && ((host && !host->localNetwork()) ||
+                   (viewer && !viewer->localNetwork()))) {
+        std::cerr << "LAN route not applied after idle pairing\n";
+        return 18;
+      }
+      if (host && viewer && udp[0] && udp[1] &&
+          host->localNetwork() != viewer->localNetwork()) {
+        std::cerr << "different host/udp classification: sender="
+                  << host->localNetwork()
+                  << " viewer=" << viewer->localNetwork() << "\n";
+        return 19;
+      }
       if (host && viewer &&
           (a.size() != 49 || a != b ||
            host->remoteKey() != localViewerKey.publicId() ||

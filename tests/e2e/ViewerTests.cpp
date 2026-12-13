@@ -1942,6 +1942,23 @@ void ViewerTests::livePreparation() {
     v.setPreference("quality", "economy");
     QTRY_VERIFY_WITH_TIMEOUT(
         v.video()["fps"].toInt() == 15 && !v.held.contains(track), 6000);
+    // Keep the synthetic backlog outside all 50 latency measurements.
+    // Use the new live track after resume, when no still overlay is held.
+    if (qEnvironmentVariable("ZP_TEST_BACKLOG") == "1") {
+      QVERIFY(v.peer && v.peer->localNetwork() && v.supportsDelay);
+      QTRY_VERIFY_WITH_TIMEOUT(v.videoSeen.contains(track) &&
+                                   stats().contains("delayReports"),
+                               4000);
+      QTest::qWait(220); // Past the 180 ms report cooldown.
+      auto before = stats()["delayReports"].toULongLong();
+      auto seqBefore = v.sequence;
+      v.receivedVideo(track, 220);
+      v.receivedVideo(track, 220);
+      QCOMPARE(v.sequence, seqBefore + 1);
+      QTRY_COMPARE_WITH_TIMEOUT(stats()["delayReports"].toULongLong(),
+                                before + 1, 4500);
+      qInfo() << "backlog-probe" << track << before << before + 1;
+    }
     v.setPreference("quality", "office");
     QTRY_VERIFY_WITH_TIMEOUT(
         v.video()["fps"].toInt() == 30 && v.held.contains(track), 12000);

@@ -49,7 +49,8 @@ def verify_load_sample(sample, ids, quality=None):
         require(all("label" not in row for row in rows), "unexpected window label")
 
 
-def check(mac, host, probe, case, masked="", ax_refresh=False):
+def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False):
+    require(not backlog or case == "media", "backlog probe belongs to media")
     require(not ax_refresh or case == "agent", "AX refresh belongs to agent")
     require("0 failed, 0 skipped" in mac and "FAIL!" not in mac, "QtTest incomplete")
     require("PASS   : ViewerTests::livePreparation()" in mac, "missing live test")
@@ -201,6 +202,15 @@ def check(mac, host, probe, case, masked="", ax_refresh=False):
         stats = json.loads(record[1])
         require(stats["configured"] and stats["encoded"] and stats["decoded"] and
                 stats["sourceW"] == 1920 and stats["sourceH"] == 1080, "missing video stats")
+        if backlog:
+            feedback = re.findall(r"backlog-probe (\d+) (\d+) (\d+)", mac)
+            require(len(feedback) == 1 and routes[-1] == "host/udp",
+                    "missing single LAN feedback check")
+            track, before, after = map(int, feedback[0])
+            require(stats.get("track") == track and track > 0 and before + 1 == after
+                    and stats.get("delayReports", -1) >= after,
+                    "host did not confirm one backlog report on the active track")
+            result["backlog_confirmed"] = True
         if stats.get("codec") == "video/H264":
             require(stats["encoder"] == "MediaFoundation" and stats["decoder"] == "VideoToolbox" and
                     stats["efficient"] == stats["decodePower"] == 1 and
@@ -311,12 +321,13 @@ def main():
     p.add_argument("probe", nargs="?", type=Path)
     p.add_argument("--masked", type=Path)
     p.add_argument("--ax-refresh", action="store_true")
+    p.add_argument("--backlog", action="store_true")
     args = p.parse_args()
     try:
         texts = [path.read_text(encoding="utf-8-sig", errors="replace") if path else ""
                  for path in (args.mac, args.host, args.probe)]
         masked = args.masked.read_text(encoding="utf-8-sig") if args.masked else ""
-        print(json.dumps(check(*texts, args.case, masked, args.ax_refresh), sort_keys=True))
+        print(json.dumps(check(*texts, args.case, masked, args.ax_refresh, args.backlog), sort_keys=True))
     except (ValueError, OSError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1

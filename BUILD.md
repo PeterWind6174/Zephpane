@@ -129,6 +129,8 @@ python3 -B tests/e2e/check_pointer.py viewer.log host.log --probe click-probe.lo
 
 测试专用 Mac 代理只在指定的 `click_probe.exe` 和匹配的标题、轨道、代际上生成固定手势。经实际输入链路送达 Windows 原生按钮，依次验证刚输入后的关闭及取消、切窗后的关闭及保存、拖动 Mac 标题后的关闭及不保存。成功需六组按下、抬起和按钮通知各一次，标题拖动仅改变 Mac 位置，Windows 原窗口的矩形与视频轨保持不变。这个用例不能代替真实记事本或资源管理器操作。测试代理和测试窗口程序不进发行包。
 
+单窗延迟与积压反馈专项沿用上述地址和单次办公权限。Windows 只开本轮的 `desktop_probe.exe <本次串> --media` 探针，分别记录它与 Host 的输出。Mac 在 `clicks` 命令中改用 `ZP_TEST_CASE=media ZP_TEST_BACKLOG=1`。在 50 次图层计时、静止和唤回测试之后，Mac 向刚恢复的新轨道连续提供两次模拟的 220 毫秒积压读数。查看端应只发一次，Windows 的报告数应增加一次。用 `python3 -B tests/e2e/check_trial.py media viewer.log host.log desktop-probe.log --backlog` 验证。此项要求两端在同一局域网选中 `host/udp`，省略测试变量和检查开关可只做原始计时。指定软件编码用 `ZP_TEST_VIDEO=vp8`。
+
 双端桌面可用于测试时，可将上面的 `clicks` 换成 `windowload`。Windows 另开控制台，运行 `window_load_probe.exe <本次串> > load-probe.log`，等日志显示 9 个窗口就绪再连接。测试仅使用本次串命名的 9 个 Win32 窗口，独立绘制三份持续滚动的表格与六份静态表格。窗口数量从九减至三、一，测完关闭自己的窗口。中途可用相同的停止文件或等待 10 分钟上限。测独立订阅时先用专用的测试状态目录把其他已打开的应用加入排除列表，不要关闭用户应用。整屏本身仍显示完整桌面，应在无敏感内容的已登录环境运行。
 
 ```sh

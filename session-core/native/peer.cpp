@@ -735,8 +735,11 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         return fail("certificate changed");
       if (type == 'P')
         events.push_back({Event::Route, s});
-      if (type == 'B' && host) {
+      // Both ends consume the selected path. The viewer uses it to send
+      // backlog reports, while only the host sets outgoing video rates.
+      if (type == 'B')
         localPair = s == "lan";
+      if (type == 'B' && host) {
         // The default camera ramp-up starves the last of several simultaneous
         // display senders. Apply the LAN start rate only to two host candidates
         // on private addresses. The congestion controller still adapts it.
