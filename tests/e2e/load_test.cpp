@@ -50,10 +50,15 @@ static double ms(Clock::duration d) {
 #include "video_comparison.h"
 int main(int argc, char **argv) {
   if (argc == 4 &&
-      (std::string(argv[2]) == "host" || std::string(argv[2]) == "viewer") &&
-      (std::string(argv[3]) == "--vp8" || std::string(argv[3]) == "--avc"))
-    return video_test::compare(std::string(argv[2]) == "host", argv[1],
-                               std::string(argv[3]) == "--avc");
+      (std::string(argv[2]) == "host" || std::string(argv[2]) == "viewer")) {
+    std::string mode(argv[3]);
+    for (std::string codec : {"--avc", "--vp8"})
+      if (mode == codec || mode == codec + "-active30" ||
+          mode == codec + "-active60")
+        return video_test::compare(std::string(argv[2]) == "host", argv[1],
+                                   codec == "--avc", mode != codec,
+                                   mode.ends_with("60") ? 60 : 30);
+  }
   if (argc != 3)
     return 2;
   bool host = std::string(argv[2]) == "host";

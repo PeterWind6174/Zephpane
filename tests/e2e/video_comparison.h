@@ -2,7 +2,7 @@
 // Included by load_test.cpp to reuse monotonic and per-process counters.
 namespace video_test {
 using namespace zeph;
-constexpr int width = 1920, height = 1080, hz = 30, frames = 900;
+constexpr int width = 1920, height = 1080;
 class Chart {
   std::vector<uint32_t> image;
 
@@ -18,11 +18,18 @@ public:
                 : 0xffe0e7ef + tile * 0x020101;
       }
   }
-  const uint8_t *draw(unsigned sequence) {
-    for (int i = 0; i < 10; ++i)
+  const uint8_t *draw(unsigned sequence, int marker) {
+    for (int i = 0; i < 11; ++i)
       for (int y = 10; y < 76; ++y)
         std::fill_n(&image[y * width + 32 + 112 * i], 88,
                     sequence & (1u << i) ? 0xfffafafa : 0xff050505);
+    // Separate from the frame counter. The complement rejects damaged tags.
+    if (marker >= 0)
+      for (int i = 0; i < 16; ++i)
+        for (int y = 80; y < 108; ++y)
+          std::fill_n(&image[y * width + 32 + 112 * i], 88,
+                      ((marker >> (i % 8)) & 1) != (i >= 8) ? 0xfffafafa
+                                                            : 0xff050505);
     // Advancing chart embedded in the same synthetic text page.
     for (int y = 224; y < 864; ++y) {
       auto line = &image[width * y + 300];
@@ -32,24 +39,30 @@ public:
     }
     return reinterpret_cast<const uint8_t *>(image.data());
   }
-  static int read(const Frame &frame) {
+  static int read(const Frame &frame, bool marker = false) {
     if (frame.width != width || frame.height != height ||
         frame.bgra.size() != width * height * 4)
       return -1;
     int value = 0;
-    for (int i = 0; i < 10; ++i) {
-      auto b = frame.bgra[4 * (42 * width + 72 + 112 * i)];
+    for (int i = 0; i < (marker ? 16 : 11); ++i) {
+      auto b = frame.bgra[4 * ((marker ? 94 : 42) * width + 72 + 112 * i)];
       if (b > 85 && b < 170)
         return -1;
       if (b >= 170)
         value |= 1 << i;
     }
-    return value;
+    if (!marker)
+      return value;
+    return ((value & 255) ^ (value >> 8)) == 255 ? value & 255 : -1;
   }
 };
-// Host sends the same 900 frames in both runs. Viewer waits for a zero marker
-// to arm the measurement, then a fresh marker per submitted frame.
-int compare(bool host, const std::string &address, bool hardware) try {
+// Active runs use the same content hint as a controlling viewer. A synthetic
+// command changes the next chart. Measure both the echo and that first changed
+// image with the viewer's clock, without capturing a desktop or injecting
+// input.
+int compare(bool host, const std::string &address, bool hardware, bool active,
+            int hz) try {
+  const int frames = hz * 30;
   Peer p(host, address);
   const uint64_t track = 9603;
   const auto format = hardware ? VideoCodec::HardwareAvc : VideoCodec::VP8;
@@ -71,8 +84,13 @@ int compare(bool host, const std::string &address, bool hardware) try {
   long long high = 0;
   StreamStats current{}, baseline{};
   std::vector<double> spacing;
+  std::vector<Clock::time_point> requested;
+  std::vector<double> echoes, responses;
+  int marker = active ? 0 : -1, observed = 0, damaged = 0;
+  auto probeAt = begin;
   auto launch = [&] {
     first = prev = Clock::now();
+    probeAt = first + 250ms;
     cpu = cpuSeconds();
     running = true;
     baseline = current;
@@ -102,7 +120,27 @@ int compare(bool host, const std::string &address, bool hardware) try {
               << " frame_p95_ms="
               << (spacing.empty() ? 0. : spacing[spacing.size() * 95 / 100])
               << " longest_ms=" << (spacing.empty() ? 0. : spacing.back())
-              << std::endl;
+              << " hz=" << hz << " active=" << active << std::endl;
+    if (active && !host) {
+      auto summarize = [&](const char *which, std::vector<double> &samples) {
+        std::sort(samples.begin(), samples.end());
+        auto pctl = [&](int percent) {
+          return samples.empty() ? 0. : samples[samples.size() * percent / 100];
+        };
+        std::cout << "response kind=" << which << " issued=" << requested.size()
+                  << " seen=" << samples.size() << " p50_ms=" << pctl(50)
+                  << " p95_ms=" << pctl(95) << " p99_ms=" << pctl(99)
+                  << " damaged=" << damaged << " rtt_ms=" << current.rttMs
+                  << " buffer_ms=" << current.bufferMs
+                  << " processing_ms=" << current.processingMs
+                  << " lost=" << current.lost << std::endl;
+      };
+      summarize("echo", echoes);
+      summarize("decode", responses);
+      if (requested.size() < 60 || echoes.size() != requested.size() ||
+          responses.size() * 10 < requested.size() * 9 || damaged)
+        fail("probe coverage");
+    }
     if (count < frames / 2 || invalid || backwards || last < frames - 12 ||
         (host && count != frames))
       fail("frame sequence");
@@ -120,7 +158,7 @@ int compare(bool host, const std::string &address, bool hardware) try {
       if (e.kind == Event::Route)
         std::cout << "ice=" << e.text.substr(0, e.text.find(' ')) << std::endl;
       if (e.kind == Event::Open && host) {
-        if (!p.publish(track, format))
+        if (!p.publish(track, format, active))
           fail("publish");
         opened = true;
         warmup = Clock::now();
@@ -128,6 +166,14 @@ int compare(bool host, const std::string &address, bool hardware) try {
       if (e.kind == Event::Control) {
         if (host && e.text == "{go}" && !running) {
           launch();
+        } else if (active && running && host && marker < 255 &&
+                   e.text == "{probe-" + std::to_string(marker + 1) + "}") {
+          send("{echo-" + std::to_string(++marker) + "}");
+        } else if (active && running && !host &&
+                   echoes.size() < requested.size() &&
+                   e.text ==
+                       "{echo-" + std::to_string(echoes.size() + 1) + "}") {
+          echoes.push_back(ms(Clock::now() - requested[echoes.size()]));
         } else if (host && e.text == "{done}" && stopped) {
           send("{ok}");
           std::this_thread::sleep_for(250ms);
@@ -161,7 +207,7 @@ int compare(bool host, const std::string &address, bool hardware) try {
       if (now - warmup > 12s)
         fail("no negotiated keyframe");
       if (now >= next) {
-        p.push(track, width, height, chart->draw(0), width * 4);
+        p.push(track, width, height, chart->draw(0, marker), width * 4);
         next = now + 66ms;
       }
     }
@@ -170,7 +216,7 @@ int compare(bool host, const std::string &address, bool hardware) try {
         fail("encoding parameters");
       if (count < frames && ms(now - first) >= 1000. * count / hz) {
         last = ++count;
-        p.push(track, width, height, chart->draw(count), width * 4);
+        p.push(track, width, height, chart->draw(count, marker), width * 4);
       }
       if (count == frames && now >= first + 30s) {
         stopped = true;
@@ -179,6 +225,12 @@ int compare(bool host, const std::string &address, bool hardware) try {
       }
     }
     if (!host) {
+      if (active && running && !stopped && now >= probeAt &&
+          now < first + 28s) {
+        requested.push_back(Clock::now());
+        send("{probe-" + std::to_string(requested.size()) + "}");
+        probeAt = now + 397ms;
+      }
       for (auto &frame : p.frames()) {
         if (frame.track != track)
           fail("track");
@@ -200,6 +252,15 @@ int compare(bool host, const std::string &address, bool hardware) try {
           continue;
         if (!running)
           launch();
+        if (active) {
+          int visible = Chart::read(frame, true);
+          if (visible < observed || visible > int(requested.size()))
+            ++damaged;
+          else if (visible > observed) {
+            observed = visible;
+            responses.push_back(ms(Clock::now() - requested[visible - 1]));
+          }
+        }
         if (count)
           spacing.push_back(ms(now - prev));
         ++count;
