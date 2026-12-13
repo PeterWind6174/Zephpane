@@ -6,6 +6,7 @@
 #include "exchange.h"
 #include "key-input.h"
 #include "layout.h"
+#include "mouse-input.h"
 #include "peer.h"
 #include "service.h"
 #include "session.h"
@@ -1046,6 +1047,10 @@ class Host {
           localGesture = h;
           auto local = message(L"local");
           num(local, L"id", l.id);
+          num(local, L"gesture", number(j, L"gesture"));
+          num(local, L"track", l.track);
+          num(local, L"geometry", l.geometry);
+          num(local, L"inputVersion", number(j, L"inputVersion"));
           str(local, L"kind",
               hitCode == HTMINBUTTON
                   ? L"minimize"
@@ -1056,7 +1061,24 @@ class Host {
           return true;
         }
       }
-      if (!SetCursorPos(point.x, point.y))
+      if (dragging && (action == L"move" || action == L"up")) {
+        // Keep a held move in the same input queue as the button events.
+        // SetCursorPos can skip all intermediate WM_MOUSEMOVE messages
+        // when a sparse drag and mouse-up reach us together.
+        const LONG left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        const LONG top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        RECT desktop{left, top, left + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                     top + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+        INPUT move{};
+        POINT now{};
+        if (!zeph::dragMove(point, desktop, move) ||
+            ((action == L"move" || !GetCursorPos(&now) || now.x != point.x ||
+              now.y != point.y) &&
+             sendRemoteInput(1, &move) != 1)) {
+          release("drag-failed");
+          return false;
+        }
+      } else if (!SetCursorPos(point.x, point.y))
         return false;
       if (action == L"down" && (!h || IsWindowEnabled(h)))
         l.closePending = false;

@@ -90,7 +90,11 @@ enum class DeskKey : NSInteger {
 @property(nonatomic) BOOL ready, applying, localDrag, pendingFocus;
 @property(nonatomic) NSPoint lastMouse, pan, caret;
 @property(nonatomic) CGFloat zoom, scale, wheelX, wheelY, pinch;
-@property(nonatomic) BOOL pointerHeld, panning;
+@property(nonatomic) BOOL panning;
+@property(nonatomic) NSUInteger pressedButtons, gesture;
+@property(nonatomic) NSPoint dragPoint;
+- (BOOL)pointerHeld;
+- (void)captionMove:(NSDictionary *)reply;
 @property(nonatomic) NSUInteger resizeToken;
 @property(nonatomic) CFTimeInterval lastHover;
 @property(nonatomic, strong) NSPopUpButton *screenChoice;
@@ -527,7 +531,8 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   [self.held removeAllObjects];
   self.marked = nil;
   self.pendingFocus = NO;
-  self.pointerHeld = NO;
+  self.pressedButtons = 0;
+  ++_gesture;
   self.localDrag = NO;
   self.panning = NO;
   self.edges = 0;
@@ -833,6 +838,9 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   [self action:@"close" extras:@{}];
   return NO;
 }
+- (BOOL)pointerHeld {
+  return self.pressedButtons != 0;
+}
 - (void)pointer:(NSEvent *)e action:(NSString *)name right:(BOOL)right {
   auto frame = [self viewport];
   CGFloat rw = [self.meta[@"width"] doubleValue],
@@ -845,12 +853,23 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     return;
   CGFloat x = (p.x - frame.x) / frame.width;
   CGFloat y = 1. - (p.y - frame.y) / frame.height;
-  if ([name isEqual:@"down"]) {
-    self.pointerHeld = YES;
+  const bool click = [name isEqual:@"down"], up = [name isEqual:@"up"];
+  const NSInteger button = right ? 1 : (click || up ? e.buttonNumber : 0);
+  if (button < 0 || button > 4)
+    return;
+  const NSUInteger mask = 1U << button;
+  if (click) {
+    if ((self.pressedButtons & mask) || [self.config[@"paused"] boolValue] ||
+        ![self.config[@"canControl"] boolValue])
+      return;
+    self.pressedButtons |= mask;
     self.caret = p;
   }
-  if ([name isEqual:@"up"])
-    self.pointerHeld = NO;
+  if (up) {
+    if (!(self.pressedButtons & mask))
+      return;
+    self.pressedButtons &= ~mask;
+  }
   if ([name isEqual:@"wheel"]) {
     if (e.momentumPhase != NSEventPhaseNone &&
         ![self.config[@"momentum"] boolValue])
@@ -879,15 +898,13 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     }
     return;
   }
-  const bool click = [name isEqual:@"down"];
-  const NSInteger button =
-      right ? 1 : (click || [name isEqual:@"up"] ? e.buttonNumber : 0);
   [self action:name
         extras:@{
           @"x" : @(x),
           @"y" : @(y),
           @"button" : @(button),
-          @"count" : @(click ? e.clickCount : 0)
+          @"count" : @(click ? e.clickCount : 0),
+          @"gesture" : @(click && !button ? self.gesture : 0)
         }];
 }
 - (void)mouseMoved:(NSEvent *)e {
@@ -912,10 +929,9 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   [self pointer:e action:@"up" right:NO];
 }
 - (void)otherMouseDragged:(NSEvent *)e {
-  [self pointer:e action:@"move" right:NO];
-}
-- (void)rightMouseDragged:(NSEvent *)e {
-  [self pointer:e action:@"move" right:YES];
+  if (e.buttonNumber >= 2 && e.buttonNumber <= 4 &&
+      (self.pressedButtons & (1U << e.buttonNumber)))
+    [self pointer:e action:@"move" right:NO];
 }
 - (void)magnifyWithEvent:(NSEvent *)e {
   if (e.modifierFlags & NSEventModifierFlagOption) {
@@ -950,7 +966,10 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   self.pinch = 0.;
 }
 - (void)mouseDown:(NSEvent *)e {
-  self.lastMouse = NSEvent.mouseLocation;
+  ++_gesture;
+  self.dragStart = self.window.frame;
+  self.lastMouse = self.dragPoint =
+      [self.window convertPointToScreen:e.locationInWindow];
   if ((e.modifierFlags & NSEventModifierFlagOption) && [self isDesktop] &&
       self.zoom > 1.) {
     self.panning = YES;
@@ -968,12 +987,30 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   if (![self isDesktop]) {
     self.edges = (p.x < 5 ? 1 : 0) | (p.x > NSWidth(self.bounds) - 5 ? 2 : 0) |
                  (p.y < 5 ? 4 : 0) | (p.y > NSHeight(self.bounds) - 5 ? 8 : 0);
-    if (self.edges) {
-      self.dragStart = self.window.frame;
+    if (self.edges)
       return;
-    }
   }
   [self pointer:e action:@"down" right:NO];
+}
+- (void)moveFromStart {
+  NSPoint origin = self.dragStart.origin;
+  [self.window
+      setFrameOrigin:NSMakePoint(origin.x + self.dragPoint.x - self.lastMouse.x,
+                                 origin.y + self.dragPoint.y -
+                                     self.lastMouse.y)];
+}
+- (void)captionMove:(NSDictionary *)reply {
+  // WM_NCHITTEST may finish after the next mouseDown or after a handover.
+  // Only the matching, still held press can become a local window drag.
+  if (!(self.pressedButtons & 1) || self.edges || [self isDesktop] ||
+      ![reply[@"gesture"] isEqual:@(self.gesture)] ||
+      ![reply[@"inputVersion"] isEqual:self.config[@"inputVersion"]] ||
+      ![reply[@"epoch"] isEqual:self.meta[@"epoch"]] ||
+      ![reply[@"track"] isEqual:self.meta[@"track"]] ||
+      ![reply[@"geometry"] isEqual:self.meta[@"geometry"]])
+    return;
+  self.localDrag = YES;
+  [self moveFromStart];
 }
 - (void)mouseDragged:(NSEvent *)e {
   if (self.panning) {
@@ -984,9 +1021,10 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     self.needsLayout = YES;
     return;
   }
+  self.dragPoint = [self.window convertPointToScreen:e.locationInWindow];
   if (self.edges) {
     NSRect r = self.dragStart;
-    NSPoint now = NSEvent.mouseLocation;
+    NSPoint now = self.dragPoint;
     CGFloat dx = now.x - self.lastMouse.x, dy = now.y - self.lastMouse.y;
     if (self.edges & 1) {
       dx = MIN(dx, NSWidth(r) - 64);
@@ -1006,36 +1044,37 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     return;
   }
   if (self.localDrag) {
-    NSPoint now = NSEvent.mouseLocation, origin = self.window.frame.origin;
-    [self.window
-        setFrameOrigin:NSMakePoint(origin.x + now.x - self.lastMouse.x,
-                                   origin.y + now.y - self.lastMouse.y)];
-    self.lastMouse = now;
+    [self moveFromStart];
     return;
   }
-  [self pointer:e action:@"move" right:NO];
+  if (self.pressedButtons & 1)
+    [self pointer:e action:@"move" right:NO];
 }
 - (void)mouseUp:(NSEvent *)e {
   if (self.panning) {
     self.panning = NO;
     return;
   }
+  // Coalesced events may carry the last point only in mouseUp.
+  if (self.edges || self.localDrag)
+    [self mouseDragged:e];
   if (self.edges) {
     self.edges = 0;
     self.desired = self.bounds.size;
     [self requestSize];
     return;
   }
-  if (self.localDrag) {
-    self.localDrag = NO;
+  self.localDrag = NO;
+  // Option-drag never sent a remote button-down.
+  if (self.pressedButtons & 1)
     [self pointer:e action:@"up" right:NO];
-    self.pointerHeld = NO;
-    return;
-  }
-  [self pointer:e action:@"up" right:NO];
 }
 - (void)rightMouseDown:(NSEvent *)e {
   [self pointer:e action:@"down" right:YES];
+}
+- (void)rightMouseDragged:(NSEvent *)e {
+  if (self.pressedButtons & 2)
+    [self pointer:e action:@"move" right:YES];
 }
 - (void)rightMouseUp:(NSEvent *)e {
   [self pointer:e action:@"up" right:YES];
@@ -1932,8 +1971,8 @@ static zk::Chord chord(NSEvent *e) {
       [(Surface *)w.contentView actualPixels:nil];
     if ([j[@"kind"] isEqual:@"reset"])
       [(Surface *)w.contentView resetZoom:nil];
-    if ([j[@"kind"] isEqual:@"move"] && (NSEvent.pressedMouseButtons & 1))
-      ((Surface *)w.contentView).localDrag = YES;
+    if ([j[@"kind"] isEqual:@"move"])
+      [(Surface *)w.contentView captionMove:j];
     if ([j[@"kind"] isEqual:@"minimize"])
       [w miniaturize:nil];
     if ([j[@"kind"] isEqual:@"reveal"] && w) {

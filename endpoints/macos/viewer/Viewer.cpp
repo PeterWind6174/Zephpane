@@ -978,7 +978,17 @@ void Viewer::receive(QJsonObject j) {
     else
       note = "Windows 尚未返回可用窗口";
   } else if (t == "local") {
-    auto it = agents.find(sources.value(j["id"].toInt())["app"].toString());
+    // Native title-bar replies originate in a remote hit-test. Never let a
+    // late drag, fit or minimize affect a replacement window or handover.
+    const auto row = sources.value(j["id"].toInt());
+    const auto kind = j["kind"].toString();
+    if (!isFusion || suspended || !(rights & zeph::Input) ||
+        (kind != "move" && kind != "fit" && kind != "minimize") ||
+        row.isEmpty() || row["track"] != j["track"] ||
+        row["geometry"] != j["geometry"] ||
+        j["inputVersion"].toInteger(-1) != inputVersion)
+      return;
+    auto it = agents.find(row["app"].toString());
     if (it != agents.end())
       write(*it->second, wire(j));
   } else if (t == "ack") {

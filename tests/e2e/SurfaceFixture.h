@@ -93,5 +93,95 @@ static int surfaceProbe() {
   [s invalidateAX];
   if (s.axTimer || s.axPending)
     return 11;
+
+  // Keep the window off screen. Test events carry their own locations and
+  // must not depend on the global cursor position or pressed button state.
+  NSWindow *w =
+      [[NSWindow alloc] initWithContentRect:NSMakeRect(220, 160, 640, 400)
+                                  styleMask:NSWindowStyleMaskBorderless
+                                    backing:NSBackingStoreBuffered
+                                      defer:NO];
+  w.contentView = s;
+  w.releasedWhenClosed = NO;
+  const NSRect before = w.frame;
+  auto event =
+      ^NSEvent *(NSEventType type, int x, int y, NSEventModifierFlags flags) {
+        return [NSEvent mouseEventWithType:type
+                                  location:NSMakePoint(x, y)
+                             modifierFlags:flags
+                                 timestamp:1
+                              windowNumber:w.windowNumber
+                                   context:nil
+                               eventNumber:1
+                                clickCount:1
+                                  pressure:1];
+      };
+  constexpr auto down = NSEventTypeLeftMouseDown,
+                 drag = NSEventTypeLeftMouseDragged,
+                 up = NSEventTypeLeftMouseUp;
+  [s mouseDown:event(down, 638, 170, 0)];
+  [s mouseDragged:event(drag, 662, 170, 0)];
+  [s mouseDragged:event(drag, 574, 170, 0)];
+  [s mouseUp:event(up, 510, 170, 0)];
+  if (NSWidth(w.frame) != 512 || NSHeight(w.frame) != 400 ||
+      ![s.sent.lastObject[@"action"] isEqual:@"resize"] || s.sent.count != 1 ||
+      [s.sent.lastObject[@"args"][@"width"] intValue] != 512)
+    return 12;
+  [s.sent removeAllObjects];
+  s.desired = s.issued = NSZeroSize;
+  [w setFrame:before display:NO];
+  [s mouseDown:event(down, 638, 170, 0)];
+  [s mouseUp:event(up, 678, 170, 0)];
+  if (NSWidth(w.frame) != 680 || s.sent.count != 1 ||
+      [s.sent.lastObject[@"args"][@"width"] intValue] != 680)
+    return 13;
+  [s.sent removeAllObjects];
+  s.desired = s.issued = NSZeroSize;
+  [w setFrame:before display:NO];
+  [s mouseDown:event(down, 60, 370, NSEventModifierFlagOption)];
+  [s mouseUp:event(up, 93, 354, NSEventModifierFlagOption)];
+  if (s.sent.count || s.pointerHeld ||
+      !NSEqualRects(w.frame, NSOffsetRect(before, 33, -16)))
+    return 14;
+  [w setFrame:before display:NO];
+  [s mouseDown:event(down, 60, 370, 0)];
+  NSMutableDictionary *caption = [s.meta mutableCopy];
+  caption[@"gesture"] = @(s.gesture);
+  caption[@"inputVersion"] = @4;
+  [s mouseUp:event(up, 60, 370, 0)];
+  [s mouseDown:event(down, 60, 370, 0)];
+  [s captionMove:caption];
+  if (s.localDrag || !s.pointerHeld)
+    return 15;
+  caption[@"gesture"] = @(s.gesture);
+  caption[@"inputVersion"] = @3;
+  [s captionMove:caption];
+  if (s.localDrag)
+    return 16;
+  caption[@"inputVersion"] = @4;
+  [s mouseDragged:event(drag, 104, 356, 0)];
+  [s captionMove:caption];
+  if (!s.localDrag || !NSEqualRects(w.frame, NSOffsetRect(before, 44, -14)))
+    return 17;
+  [s mouseUp:event(up, 64, 371, 0)];
+  if (s.localDrag || s.pointerHeld ||
+      ![s.sent.lastObject[@"action"] isEqual:@"up"] ||
+      !NSEqualRects(w.frame, NSOffsetRect(before, 48, -13)))
+    return 18;
+  [s captionMove:caption];
+  if (s.localDrag)
+    return 19;
+  [s.sent removeAllObjects];
+  [s mouseDown:event(down, 44, 100, 0)];
+  [s rightMouseDown:event(NSEventTypeRightMouseDown, 44, 100, 0)];
+  [s rightMouseDragged:event(NSEventTypeRightMouseDragged, 66, 88, 0)];
+  [s rightMouseUp:event(NSEventTypeRightMouseUp, 66, 88, 0)];
+  if (!s.pointerHeld || s.pressedButtons != 1 || s.sent.count != 4)
+    return 20;
+  [s clearInteraction];
+  [s mouseUp:event(up, 60, 105, 0)];
+  if (s.pointerHeld || s.sent.count != 4)
+    return 21;
+  [w close];
   return 0;
 }

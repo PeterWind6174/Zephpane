@@ -1,5 +1,6 @@
 #include "../../endpoints/windows/host/catalog.h"
 #include "../../endpoints/windows/host/key-input.h"
+#include "../../endpoints/windows/host/mouse-input.h"
 #include "../../endpoints/windows/host/trust-store.h"
 #include "../../endpoints/windows/host/workspace.h"
 #include "session.h"
@@ -69,6 +70,28 @@ static bool localPreferences() {
 }
 int main() {
   // Build the actual events without sending input to any live desktop.
+  INPUT move{};
+  for (LONG span :
+       {1, 1440, 1890, 2560, 3024, 3330, 32767, 32768, 35999, 65536}) {
+    RECT screens{-2560, -1890, -2560 + span, -1890 + span};
+    for (LONG i = 0; i < span; ++i) {
+      if (!zeph::dragMove({screens.left + i, screens.bottom - 1 - i}, screens,
+                          move) ||
+          move.type != INPUT_MOUSE ||
+          move.mi.dwFlags != (MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE |
+                              MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK) ||
+          int64_t(move.mi.dx) * span / 65536 != i ||
+          int64_t(move.mi.dy) * span / 65536 != span - 1 - i)
+        return 21;
+    }
+    if (zeph::dragMove({screens.right, screens.top}, screens, move) ||
+        zeph::dragMove({screens.left, screens.bottom}, screens, move) ||
+        zeph::dragMove({screens.left - 1, screens.top}, screens, move))
+      return 22;
+  }
+  if (zeph::dragMove({0, 0}, {}, move) ||
+      zeph::dragMove({0, 0}, {0, 0, 65537, 1}, move))
+    return 23;
   for (bool down : {false, true}) {
     DWORD flags = down ? 0 : KEYEVENTF_KEYUP;
     for (WORD vk : {VK_LEFT, VK_RIGHT, VK_END, VK_HOME, VK_PRIOR, VK_NEXT,
