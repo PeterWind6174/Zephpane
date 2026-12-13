@@ -3,6 +3,7 @@
 #include "route-selection.h"
 #include <chrono>
 #include <iostream>
+#include <sstream>
 #include <thread>
 using namespace std::chrono_literals;
 using namespace zeph;
@@ -57,10 +58,12 @@ static void selection() {
   auto lan = path(false, true, false, "udp");
   auto v6 = path(false, false, true, "udp");
   auto v4 = path(false, false, false, "udp");
+  auto directTcp = path(false, true, false, "tcp");
   auto udp = path(true, true, false, "udp");
   auto tcp = path(true, false, true, "tcp");
   auto tls = path(true, true, true, "tls");
-  require(lan < v6 && v6 < v4 && v4 < udp && udp < tcp && tcp < tls,
+  require(lan < v6 && v6 < v4 && v4 < directTcp && directTcp < udp &&
+              udp < tcp && tcp < tls && !relayed(directTcp),
           "ICE preference order");
   require(!relayed(lan) && relayed(udp) &&
               relayed(path(true, true, true, "")) &&
@@ -84,11 +87,34 @@ static Bytes32 publicBytes(const DeviceKey &device) {
   require(unhex(device.publicId(), key.data(), key.size()), "device");
   return key;
 }
+// This in-process fixture withholds UDP for initial pairing without touching
+// interface configuration or the firewall. Preserve the signed session's
+// fingerprint and the original TCP candidate attributes.
+static std::string tcpLoopback(const std::string &sdp) {
+  std::istringstream input(sdp);
+  std::string line, result;
+  bool found = false;
+  while (std::getline(input, line)) {
+    if (line.starts_with("a=candidate:")) {
+      std::istringstream candidate(line);
+      std::string foundation, component, protocol, priority, address;
+      candidate >> foundation >> component >> protocol >> priority >> address;
+      if ((protocol != "TCP" && protocol != "tcp") ||
+          (address != "127.0.0.1" && address != "::1"))
+        continue;
+      found = true;
+    }
+    result += line + '\n';
+  }
+  require(found, "loopback TCP candidates unavailable");
+  return result;
+}
 // No signaling socket is used. A production service adapter only forwards the
 // two SDP blobs after verifying the signed grant and encrypted signaling.
 static void transfer(const std::string &url, const std::string &user,
                      const std::string &password, bool badKey = false,
-                     bool fallback = false, bool batch = false) {
+                     bool fallback = false, bool batch = false,
+                     bool tcpStart = false) {
   DeviceKey first, second;
   ServiceRoute a, b;
   a.remoteDevice = publicBytes(second);
@@ -99,6 +125,8 @@ static void transfer(const std::string &url, const std::string &user,
     b.remoteDevice[0] ^= 1;
   for (auto *options : {&a, &b}) {
     options->allowLoopback = true;
+    if (tcpStart)
+      options->mode = RouteMode::Automatic;
     options->realm.fill(17);
     if (!url.empty()) {
       options->mode = RouteMode::Relay;
@@ -115,6 +143,7 @@ static void transfer(const std::string &url, const std::string &user,
   Peer host(true, first, a), viewer(false, second, b);
   std::string codes[2], path[2];
   bool published = false, delivered = false, ack = false;
+  bool probeSent = false, probeReply = false;
   unsigned receipt = 0;
   std::vector<uint8_t> pixels(192 * 108 * 4, 0);
   for (size_t i = 2; i < pixels.size(); i += 4)
@@ -134,11 +163,18 @@ static void transfer(const std::string &url, const std::string &user,
         }
         if (e.kind == Event::Signal) {
           ++receipt;
-          require(dest.acceptSignal(e.text), "signal denied");
-          require(!dest.acceptSignal(e.text), "duplicate signal accepted");
+          auto signal = tcpStart ? tcpLoopback(e.text) : e.text;
+          require(dest.acceptSignal(signal), "signal denied");
+          require(!dest.acceptSignal(signal), "duplicate signal accepted");
         }
         if (e.kind == Event::Route)
           path[sending] = e.text.substr(0, e.text.find(' '));
+        if (tcpStart && e.kind == Event::Control) {
+          if (sending && e.text == R"({"tcp":"ping"})")
+            require(host.send(R"({"tcp":"pong"})"), "TCP reply");
+          if (!sending && e.text == R"({"tcp":"pong"})")
+            probeReply = true;
+        }
         if (e.kind == Event::Pair)
           codes[sending] = e.text;
         if (e.kind == Event::Control && sending && e.text == "{\"video\":887}")
@@ -150,6 +186,23 @@ static void transfer(const std::string &url, const std::string &user,
     if (!published && !codes[0].empty() && !codes[1].empty()) {
       require(!badKey && codes[0] == codes[1] && receipt == 2,
               "identity validation");
+      // Publishing renegotiates SDP over SCTP and makes UDP available
+      // again. First prove encrypted traffic works over TCP alone.
+      if (tcpStart) {
+        if (!probeSent) {
+          require(viewer.send(R"({"tcp":"ping"})"), "TCP request");
+          probeSent = true;
+        }
+        if (!probeReply) {
+          std::this_thread::sleep_for(6ms);
+          continue;
+        }
+        for (const auto &route : path)
+          require(route.ends_with("/tcp") && route.find("relay") == route.npos,
+                  "TCP fallback did not carry data");
+        std::cout << "initial=" << path[1] << "," << path[0] << " tcp_ack=ok"
+                  << std::endl;
+      }
       require(host.publish(887), "publish");
       published = true;
     }
@@ -166,10 +219,18 @@ static void transfer(const std::string &url, const std::string &user,
       delivered = true;
     }
     if (delivered && ack) {
-      for (auto &route : path)
-        require(fallback ? route.find("relay") != std::string::npos
-                         : route.starts_with(url.empty() ? "host/" : "relay/"),
-                "wrong route");
+      for (auto &route : path) {
+        if (tcpStart)
+          require((route.ends_with("/tcp") || route.ends_with("/udp")) &&
+                      route.find("relay") == route.npos,
+                  "wrong direct media path");
+        else
+          require(fallback
+                      ? route.find("relay") != std::string::npos
+                      : route.starts_with(url.empty() ? "host/" : "relay/"),
+                  "wrong route");
+      }
+      require(host.finish(R"({"goodbye":true})"), "finish");
       std::cout << "route=" << path[1] << "," << path[0]
                 << " video=192x108 digest=red dtls_ack=ok" << std::endl;
       return;
@@ -183,6 +244,10 @@ static void transfer(const std::string &url, const std::string &user,
 int main(int argc, char **argv) try {
   gathering();
   selection();
+  if (argc == 2 && std::string(argv[1]) == "--tcp-start") {
+    transfer("", "", "", false, false, false, true);
+    return 0;
+  }
   const bool batch = argc == 2 && std::string(argv[1]) == "--turn-batched";
   if (batch || (argc == 2 && std::string(argv[1]) == "--turn")) {
     std::string url, user, password;

@@ -91,6 +91,8 @@ python3 -B tests/e2e/check_workspace_account.py \
 
 可选 `--scenario interrupt` 会暂时挂起本次创建的回环服务进程。Windows 工作区离线期间隐藏协助码和操作按钮，恢复后只接受新的确认。Mac 本机用 `python3 -B tests/e2e/check_service_idle.py build/server-qa/dist-target/release/zephpane-server build/mac/service_test` 验证待机时一至两次请求超时、断网期间撤销设备、旧指令失效、持续断网和写操作不重试。测试不改变系统网络，要求驱动脚本运行在支持进程暂停和恢复信号的系统上。
 
+局域网空闲选路检查只在 UDP 可达的双机上显式运行。Mac 先运行 `build/mac/peer_test listen@<Mac局域网IP>:48731 viewer --idle-udp`，Windows 运行 `peer_test.exe dial@<Mac局域网IP>:48731 host --idle-udp`。配对后 15 秒没有画面或应用层消息，其后才发测试色块。两端须仅报告 `host/udp`，地址和端口互为反向，Windows 显示等待时长，两端收到加密确认。网络切换或 TCP 回退会令这项专项失败。另有 CTest `automatic_tcp_fallback`，以回环 TCP 候选完成初始验证和双向消息，再按正常协商验证直连画面。两项都不会采集桌面。
+
 本机安装了测试用 coturn 时，可运行 `python3 -B tests/e2e/check_relay.py build/qa/turn-4.19.2/obj/bin/turnserver build/mac/relay_test --batched`。它让多条本地候选通知在首次处理前排队，核对 UDP 和 TCP 的强制中继、自动回退与直连优先。省略 `--batched` 可对照常规轮询。
 
 单击诊断的离线自检为 `python3 tests/e2e/check_pointer.py --self-test build/mac/pointer_test`，使用合成记录，不会发送鼠标事件。需要现场诊断时，仅在该次 Zephpane 和 ZephpaneHost 进程设置 `ZP_TRACE_POINTER=1`，两端各自重定向标准错误到专用私有日志。Mac 代理继承主程序的环境，标准输出保留给窗口通信。取同一会话的一段，按顺序做一次左键单击和一次标题栏拖动后，可用以下命令核对。省略 `--expect` 时列出各次手势结果。

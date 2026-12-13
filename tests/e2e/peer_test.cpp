@@ -41,6 +41,10 @@ int main(int argc, char **argv) {
     return 11;
   if (host && host->publish(719))
     return 12;
+  // Explicit test for an otherwise idle, stable LAN with UDP available.
+  const bool idle = argc == 4 && std::string(argv[3]) == "--idle-udp";
+  auto publishAt = std::chrono::steady_clock::time_point::max();
+  bool udp[2]{};
   bool uiFixture = argc > 3 && std::string(argv[3]) == "--viewer-fixture";
   bool wgc = uiFixture || (argc > 3 && std::string(argv[3]) == "--wgc");
   bool confirmed = false;
@@ -72,9 +76,19 @@ int main(int argc, char **argv) {
         }
         if (e.kind == zeph::Event::Pair)
           (peer == host.get() ? a : b) = e.text;
-        if (e.kind == zeph::Event::Route)
+        if (e.kind == zeph::Event::Route) {
           std::cout << e.text << "\n";
+          if (idle && !e.text.starts_with("host/udp ")) {
+            std::cerr << "unexpected idle route\n";
+            return 13;
+          }
+          udp[peer == host.get()] = e.text.starts_with("host/udp ");
+        }
         if (e.kind == zeph::Event::Open && peer == host.get()) {
+          if (idle) {
+            publishAt = std::chrono::steady_clock::now() + 15s;
+            continue;
+          }
           published = peer->publish(outgoingTrack);
           if (uiFixture) {
             peer->send(
@@ -106,12 +120,24 @@ int main(int argc, char **argv) {
 #endif
         if (e.kind == zeph::Event::Control && peer == host.get() &&
             e.text == "{\"received\":719}") {
-          ack = peer->send("{\"ack\":719}");
+          if (idle) {
+            if (ack || !peer->finish("{\"ack\":719}"))
+              return 16;
+            ack = true;
+          } else
+            ack = peer->send("{\"ack\":719}");
         }
         if (e.kind == zeph::Event::Control && peer == viewer.get() &&
             e.text == "{\"ack\":719}")
           frame = true;
       }
+    }
+    if (idle && host && !published &&
+        std::chrono::steady_clock::now() >= publishAt) {
+      std::cout << "idle-before-publication=15s\n";
+      if (!udp[1] || !host->publish(outgoingTrack))
+        return 14;
+      published = true;
     }
 #ifdef _WIN32
     if (published && capture)
@@ -144,9 +170,16 @@ int main(int argc, char **argv) {
         } else if (f.width != 96 || f.height != 64 || f.bgra[2] < 200 ||
                    f.bgra[0] > 50)
           return 3;
-        viewer->send("{\"received\":719}");
+        if (idle && !redSeen) {
+          if (!viewer->finish("{\"received\":719}"))
+            return 17;
+          redSeen = true;
+        } else if (!idle)
+          viewer->send("{\"received\":719}");
       }
     if ((!host || ack) && (!viewer || frame)) {
+      if (idle && ((host && !udp[1]) || (viewer && !udp[0])))
+        return 15;
       if (host && viewer &&
           (a.size() != 49 || a != b ||
            host->remoteKey() != localViewerKey.publicId() ||
