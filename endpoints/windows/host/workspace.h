@@ -44,6 +44,16 @@ struct HostOptions {
   static HostOptions load(const std::filesystem::path &state);
   bool store(const std::filesystem::path &state) const;
   bool allowsView(const App &app) const { return !app.listedIn(hide); }
+  // Resolve through the same identity as the app list, including old
+  // executable-based exclusions. Desktop and Agent grants are independent.
+  bool allowsFusionWindow(const Source &source,
+                          const std::map<std::wstring, App> &catalog,
+                          const std::set<std::wstring> &rules) const {
+    auto row = catalog.find(source.app);
+    return source.window && !source.app.empty() && row != catalog.end() &&
+           row->second.id == source.app && allowsView(row->second) &&
+           !blocked(row->second, rules);
+  }
   bool allowsLaunch(const App &app) const {
     return allowsView(app) && !app.listedIn(noLaunch) && !app.launch.empty();
   }

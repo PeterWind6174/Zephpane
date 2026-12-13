@@ -217,9 +217,7 @@ class Host {
                 !destroyed.contains(s.window) &&
                 GetWindowThreadProcessId(s.window, &pid) && pid == s.pid &&
                 IsWindowVisible(s.window) && !IsIconic(s.window) &&
-                apps.contains(s.app) && !options.hide.contains(s.app) &&
-                !blocked(apps.at(s.app), rules) &&
-                options.allowsView(apps.at(s.app));
+                options.allowsFusionWindow(s, apps, rules);
     }
     return !gate.explicitPause() && !background &&
            zeph::audioAllowed(rights, fusion, system, id, visible);
@@ -866,11 +864,12 @@ class Host {
     flush();
     for (auto &[id, l] : live) {
       auto &s = l.source;
-      bool visible = s.window
-                         ? (fusion && (rights & zeph::Fusion) &&
-                            !options.hide.contains(s.app))
-                         : ((!fusion || preview) && (rights & zeph::Desktop) &&
-                            (allScreens || s.display == display));
+      const bool shareable = s.window && (rights & zeph::Fusion) &&
+                             options.allowsFusionWindow(s, apps, rules);
+      const bool visible =
+          s.window ? (fusion && shareable)
+                   : ((!fusion || preview) && (rights & zeph::Desktop) &&
+                      (allScreens || s.display == display));
       if (!s.window && (rights & (zeph::Desktop | zeph::Layout))) {
         auto j = message(L"display");
         str(j, L"display", s.display);
@@ -886,8 +885,7 @@ class Host {
         delta(L"d" + s.display, j, seen);
       }
       if (!visible || background) {
-        if (background || fusion || !(rights & zeph::Fusion) ||
-            options.hide.contains(s.app))
+        if (background || fusion || !shareable)
           l.previous.reset();
         stopTrack(l);
         continue;
@@ -1974,9 +1972,7 @@ class Host {
         continue;
       if (s.window) {
         if (!fusion || !(rights & zeph::Fusion) || hit != s.window ||
-            !current(s) || !apps.contains(s.app) ||
-            !options.allowsView(apps.at(s.app)) ||
-            blocked(apps.at(s.app), rules))
+            !current(s) || !options.allowsFusionWindow(s, apps, rules))
           continue;
       } else if ((fusion && !preview) || !(rights & zeph::Desktop) ||
                  (!allScreens && display != s.display)) {

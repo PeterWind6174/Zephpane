@@ -6,6 +6,7 @@
 #include "session.h"
 #include <fstream>
 #include <iostream>
+#include <string_view>
 #include <winrt/base.h>
 static bool pointerPlan() {
   using namespace zeph;
@@ -90,12 +91,21 @@ static bool localPreferences() {
       prefs.delay != 3000)
     return false;
   prefs.noLaunch.insert(L"one");
+  prefs.hide.insert(L"C:\\Windows\\Explorer.EXE");
   prefs.agentAllow.insert(L"c:\\test\\样例.exe");
   prefs.delay = 5000;
   prefs.tr.value = 2;
   if (!prefs.store(state) || !prefs.store(state))
     return false;
   auto second = HostOptions::load(state);
+  const App explorer{L"shell",    L"Files", {},
+                     L"explorer", {},       L"c:\\windows\\explorer.exe"};
+  Source folder;
+  folder.app = explorer.id;
+  folder.window = reinterpret_cast<HWND>(uintptr_t{1});
+  if (second.allowsView(explorer) || second.allowsLaunch(explorer) ||
+      second.allowsFusionWindow(folder, {{explorer.id, explorer}}, {}))
+    return false;
   if (second.allowsLaunch(app) || !second.allowsView(app) ||
       second.agentAllow != prefs.agentAllow || second.delay != 5000 ||
       second.tr.value != 2)
@@ -147,7 +157,49 @@ static bool lateIcons() {
     interrupted.request(entry);
   return true;
 }
-int main() {
+// Explicitly opt in on a logged-in test desktop with File Explorer open.
+// Examine live shell associations without changing preferences, publishing
+// a track or writing any window titles or application paths to the log.
+static int explorerScope() {
+  winrt::init_apartment(winrt::apartment_type::multi_threaded);
+  wchar_t dir[MAX_PATH]{};
+  auto n = GetWindowsDirectoryW(dir, MAX_PATH);
+  if (!n || n >= MAX_PATH)
+    return 108;
+  auto old = lower(std::wstring(dir, n) + L"\\explorer.exe");
+  auto catalog = applications();
+  const auto rows = windows(catalog, {});
+  HostOptions policy;
+  unsigned checked = 0, remapped = 0;
+  for (const auto &source : rows) {
+    wchar_t cls[256]{};
+    if (source.owner || !GetClassNameW(source.window, cls, 256) ||
+        wcscmp(cls, L"CabinetWClass"))
+      continue;
+    if (!policy.allowsFusionWindow(source, catalog, {}))
+      return 109;
+    const auto &app = catalog.at(source.app);
+    policy.hide.insert(old);
+    if (policy.allowsView(app) ||
+        policy.allowsFusionWindow(source, catalog, {}) ||
+        policy.allowsLaunch(app))
+      return 110;
+    policy.hide.clear();
+    if (!policy.allowsFusionWindow(source, catalog, {}))
+      return 111;
+    if (source.app != old)
+      ++remapped;
+    ++checked;
+  }
+  std::cout << "explorer_windows=" << checked << " remapped=" << remapped
+            << " excluded_and_restored=" << checked << "\n";
+  return checked ? 0 : 112;
+}
+int main(int argc, char **argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--explorer-scope")
+    return explorerScope();
+  if (argc != 1)
+    return 2;
   // Build the actual events without sending input to any live desktop.
   if (!passivePopupStyle(WS_POPUP, WS_EX_NOACTIVATE) ||
       passivePopupStyle(WS_POPUP, 0) ||
@@ -282,6 +334,35 @@ int main() {
   if (shellPolicy.allowsView(files) ||
       shellPolicy.allowsView(catalog.at(shell)))
     return 26;
+  // Explorer used to be identified by its executable. A host may still
+  // have that preference while discovery now returns the shell namespace.
+  Source explorer;
+  explorer.window = reinterpret_cast<HWND>(uintptr_t{77});
+  explorer.app = files.id;
+  auto dialog = explorer;
+  dialog.owner = explorer.window;
+  dialog.window = reinterpret_cast<HWND>(uintptr_t{78});
+  if (shellPolicy.allowsFusionWindow(explorer, catalog, {}) ||
+      shellPolicy.allowsFusionWindow(dialog, catalog, {}))
+    return 103;
+  shellPolicy.hide.clear();
+  if (!shellPolicy.allowsFusionWindow(explorer, catalog, {}) ||
+      !shellPolicy.allowsFusionWindow(dialog, catalog, {}) ||
+      shellPolicy.allowsLaunch(files) ||
+      shellPolicy.allowsFusionWindow(explorer, catalog, {L"explorer.exe"}) ||
+      shellPolicy.allowsFusionWindow(explorer, {}, {}))
+    return 104;
+  shellPolicy.hide.insert(files.id);
+  if (shellPolicy.allowsFusionWindow(dialog, catalog, {}))
+    return 105;
+  shellPolicy.hide.clear();
+  auto bad = catalog;
+  bad.at(files.id).id = shell;
+  if (shellPolicy.allowsFusionWindow(explorer, bad, {}))
+    return 106;
+  explorer.window = nullptr;
+  if (shellPolicy.allowsFusionWindow(explorer, catalog, {}))
+    return 107;
   auto s = zp_session();
   Source win;
   win.window = reinterpret_cast<HWND>(uintptr_t{1});
