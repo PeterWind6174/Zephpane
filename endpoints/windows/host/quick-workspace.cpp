@@ -6,6 +6,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QTemporaryDir>
+#include <QUuid>
 #include <chrono>
 #include <iostream>
 #include <winrt/base.h>
@@ -96,6 +97,7 @@ void HostWorkspaceModel::refresh() {
             {"inspect", int(p.agentAllow.size())},
             {"screenshots", int(p.agentCapture.size())}};
   rows.clear();
+  deviceChoices.clear();
   try {
     const auto trusts = loadTrust(home.state);
     const auto now = zeph::utcSeconds();
@@ -105,12 +107,19 @@ void HostWorkspaceModel::refresh() {
               ? int((grant.since + zeph::LocalGrant::lifetime - now + 86399) /
                     86400)
               : 0;
+      const auto ticket = QUuid::createUuid().toString(QUuid::WithoutBraces);
+      deviceChoices.insert(ticket, SavedDevice{key, grant.rights, grant.since});
       rows.push_back(QVariantMap{
-          {"name", "Mac  ·  " + QString::fromStdString(key.substr(0, 16))},
+          {"ticket", ticket},
+          {"name", "Mac  ·  " + QString::fromStdString(key.substr(0, 16)) +
+                       QStringLiteral("…") +
+                       QString::fromStdString(key.substr(58))},
           {"days", days},
           {"grants", days ? grant.rights : 0u}});
     }
   } catch (...) {
+    rows.clear();
+    deviceChoices.clear();
     config["trustFailed"] = true;
   }
   Q_EMIT settingsChanged();
@@ -162,6 +171,28 @@ bool HostWorkspaceModel::saveMac(const QString &address) {
   }
   return persist(std::move(options));
 }
+bool HostWorkspaceModel::revokeTrust(const QString &ticket) {
+  // QML only sees an opaque reference into this exact list. A stale
+  // confirmation must not revoke a newer pairing or a similar prefix.
+  if (!editable() || !deviceChoices.contains(ticket))
+    return false;
+  const auto choice = deviceChoices.value(ticket);
+  bool saved = false;
+  try {
+    auto current = loadTrust(home.state);
+    auto it = current.entries.find(choice.key);
+    if (it != current.entries.end() && it->second.rights == choice.rights &&
+        it->second.since == choice.since) {
+      current.revoke(choice.key);
+      saved = saveTrust(home.state, current);
+    }
+  } catch (...) {
+    saved = false;
+  }
+  refresh();
+  Q_EMIT notice(saved ? "revoked" : "trust");
+  return saved;
+}
 bool HostWorkspaceModel::share(bool listen, const QString &address) {
   if (!editable() || !run)
     return false;
@@ -197,9 +228,6 @@ void HostWorkspaceModel::openLocal(const QString &which) {
         result = "saved";
       else if (r < 0)
         result = "settings";
-    } else if (which == "trust") {
-      if (home.editTrust(parent) < 0)
-        result = "trust";
     } else if (which == "folder") {
       if (home.folder.choose(parent, home.prefs.tr, home.state) ==
           SessionFolder::Result::Invalid)
@@ -374,5 +402,12 @@ int smokeQuickWorkspace() {
   qputenv("QT_QPA_PLATFORM", "offscreen");
   qputenv("QT_QUICK_BACKEND", "software");
   qputenv("QML_DISABLE_DISK_CACHE", "1");
+  // The offscreen plugin doesn't resolve fonts via the Windows platform
+  // plugin. Use the installed fonts only for this smoke process.
+  wchar_t directory[MAX_PATH]{};
+  const auto n = GetWindowsDirectoryW(directory, MAX_PATH);
+  if (n && n < MAX_PATH)
+    qputenv("QT_QPA_FONTDIR",
+            (QString::fromWCharArray(directory) + "/Fonts").toLocal8Bit());
   return enter(nullptr, {});
 }

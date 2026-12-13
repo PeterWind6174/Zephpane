@@ -111,6 +111,130 @@ private Q_SLOTS:
     QVERIFY(HostOptions::load(home.state).mac.empty());
     QVERIFY(!session.busy() && !home.account && !home.folder);
   }
+  void trustReview() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    const std::string mac(64, 'A');
+    zeph::LocalTrust trust;
+    QVERIFY(trust.remember(mac, zeph::Desktop | zeph::Input | zeph::Audio,
+                           zeph::utcSeconds()));
+    QVERIFY(saveTrust(home.state, trust));
+    HostWorkspaceModel session(home, {});
+    QVERIFY(session.setPreference("language", "en"));
+    QQmlApplicationEngine engine;
+    QStringList warnings;
+    connect(&engine, &QQmlEngine::warnings, &engine,
+            [&](const QList<QQmlError> &messages) {
+              for (auto &m : messages)
+                warnings << m.toString();
+            });
+    QVERIFY(session.load(engine));
+    auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(w);
+    QTRY_VERIFY(w->isExposed());
+    auto *popup = w->findChild<QObject *>("trustDialog");
+    QVERIFY(popup);
+    auto item = [w](const QString &key) {
+      auto find = [&](auto &&self, QQuickItem *node) -> QQuickItem * {
+        if (node->objectName() == key)
+          return node;
+        for (auto *child : node->childItems())
+          if (auto *result = self(self, child))
+            return result;
+        return nullptr;
+      };
+      return find(find, w->contentItem());
+    };
+    auto click = [&](const QString &id) {
+      // Visibility changes synchronously. A modal's position and layout
+      // settle on the following offscreen frame.
+      QSignalSpy presented(w, &QQuickWindow::frameSwapped);
+      w->update();
+      QTRY_VERIFY_WITH_TIMEOUT(!presented.isEmpty(), 1800);
+      QTRY_VERIFY(item(id) && item(id)->isVisible() && item(id)->isEnabled());
+      auto *button = item(id);
+      QSignalSpy fired(button, SIGNAL(clicked()));
+      QVERIFY(fired.isValid());
+      QVERIFY(button->width() > 1 && button->height() > 1);
+      auto p = button->mapToScene(button->boundingRect().center()).toPoint();
+      QVERIFY(p.x() >= 0 && p.x() < w->width() && p.y() >= 0 &&
+              p.y() < w->height());
+      QTest::mouseClick(w, Qt::LeftButton, {}, p);
+      QCOMPARE(fired.count(), 1);
+    };
+    for (bool revoke : {false, true}) {
+      click("trustDetails0");
+      QTRY_VERIFY(popup->property("visible").toBool());
+      QCOMPARE(popup->property("rights").toUInt(),
+               uint32_t(zeph::Desktop | zeph::Input));
+      const auto text = popup->property("permissions").toString();
+      QVERIFY(text.contains("Desktop") && text.contains("Keyboard") &&
+              !text.contains("Fusion") && !text.contains("Audio"));
+      QTRY_VERIFY(item("trustRevoke") && item("trustRevoke")->isVisible());
+      const auto pos =
+          item("trustRevoke")
+              ->mapToScene(item("trustRevoke")->boundingRect().center());
+      click("trustRevoke");
+      QTRY_VERIFY(popup->property("confirming").toBool());
+      QTRY_VERIFY(item("trustConfirm") && item("trustConfirm")->isVisible());
+      QTRY_VERIFY(!item("trustConfirm")
+                       ->contains(item("trustConfirm")->mapFromScene(pos)));
+      QCOMPARE(loadTrust(home.state).entries.size(), size_t(1));
+      click(revoke ? "trustConfirm" : "trustCancel");
+      QTRY_VERIFY(!popup->property("visible").toBool());
+      QCOMPARE(loadTrust(home.state).entries.size(), size_t(!revoke));
+    }
+    QVERIFY(!session.busy() && !session.announcing() &&
+            session.devices().isEmpty());
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+  }
+  void trustRevalidation() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    const std::string first(64, 'A'), second = first.substr(0, 63) + "B";
+    auto now = zeph::utcSeconds();
+    zeph::LocalTrust trust;
+    QVERIFY(trust.remember(first, zeph::Desktop, now - 60));
+    QVERIFY(trust.remember(second, zeph::Fusion, now - 30));
+    QVERIFY(saveTrust(home.state, trust));
+    HostWorkspaceModel session(home, [&] {
+      while (!home.cancel.load())
+        std::this_thread::sleep_for(5ms);
+      return 0;
+    });
+    auto ticket = [&] {
+      return session.devices().first().toMap()["ticket"].toString();
+    };
+    QCOMPARE(session.devices().size(), 2);
+    auto old = ticket();
+    QVERIFY(!old.isEmpty());
+    session.refresh();
+    QVERIFY(!session.revokeTrust(old));
+    QVERIFY(!session.revokeTrust(QString::fromStdString(first)));
+    QVERIFY(trust.remember(first, zeph::Desktop | zeph::Fusion, now));
+    QVERIFY(saveTrust(home.state, trust));
+    QVERIFY(
+        !session.revokeTrust(ticket())); // changed under an open confirmation
+    QCOMPARE(loadTrust(home.state).entries.size(), size_t(2));
+    auto fresh = ticket();
+    QVERIFY(session.share(true, "10.9.8.7:48730"));
+    QVERIFY(!session.revokeTrust(fresh));
+    session.stop();
+    QTRY_VERIFY(!session.busy());
+    QVERIFY(!session.revokeTrust(fresh));
+    QVERIFY(session.revokeTrust(ticket()));
+    auto live = loadTrust(home.state);
+    QVERIFY(!live.entries.contains(first) && live.entries.contains(second));
+    live.entries.at(second).since = now - zeph::LocalGrant::lifetime;
+    QVERIFY(saveTrust(home.state, live));
+    session.refresh();
+    QCOMPARE(session.devices().first().toMap()["days"].toInt(), 0);
+    QCOMPARE(session.devices().first().toMap()["grants"].toUInt(), 0u);
+    QVERIFY(session.revokeTrust(ticket()));
+    QVERIFY(loadTrust(home.state).entries.empty());
+  }
   void workerLifecycle() {
     QTemporaryDir folder;
     QVERIFY(folder.isValid());

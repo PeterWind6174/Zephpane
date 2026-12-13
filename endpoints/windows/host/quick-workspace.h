@@ -1,6 +1,7 @@
 #pragma once
 #include "quick-entry.h"
 #include "workspace.h"
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
@@ -36,6 +37,7 @@ public:
   bool announcing() const { return announceTimer.isActive(); }
   Q_INVOKABLE bool setPreference(const QString &key, const QVariant &value);
   Q_INVOKABLE bool saveMac(const QString &address);
+  Q_INVOKABLE bool revokeTrust(const QString &ticket);
   Q_INVOKABLE bool share(bool listen, const QString &address);
   Q_INVOKABLE void openLocal(const QString &which);
   Q_INVOKABLE void discover(bool enabled);
@@ -57,6 +59,12 @@ private:
   QPointer<QWindow> window;
   QVariantMap appearance, config;
   QVariantList rows;
+  struct SavedDevice {
+    std::string key;
+    uint32_t rights;
+    int64_t since;
+  };
+  QHash<QString, SavedDevice> deviceChoices;
   bool dialog{};
   bool editable() const { return !busy() && !dialog; }
   bool persist(HostOptions options);

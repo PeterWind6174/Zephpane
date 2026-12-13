@@ -38,6 +38,7 @@ ApplicationWindow {
         case "address": return design.t("请输入有效的局域网 IPv4 地址和端口。","請輸入有效的區域網路 IPv4 位址與連接埠。","Enter a valid LAN IPv4 address and port.")
         case "settings": return design.t("未能保存本机设置，请检查本地目录。","無法儲存本機設定，請檢查本機目錄。","Could not save settings. Check your local folder.")
         case "trust": return design.t("无法读取或更新配对记录。","無法讀取或更新配對記錄。","Could not read or update device trust.")
+        case "revoked": return design.t("已撤销信任，下次连接需重新配对。","已撤銷信任，下次連線需重新配對。","Trust revoked. Pair again next time.")
         case "folder": return design.t("目录未更改。请选择本地普通文件夹，避开系统、用户根目录和链接。","目錄未變更。請選擇本機一般資料夾，避開系統、使用者根目錄與連結。","Folder unchanged. Choose a local folder outside the system and profile roots, without links.")
         case "discovery": return design.t("附近发现不可用，请在 Mac 手动输入地址。","附近探索無法使用，請在 Mac 手動輸入位址。","Discovery unavailable. Enter the address on the Mac.")
         case "copied": return design.t("已复制地址","已複製位址","Address copied")
@@ -49,7 +50,11 @@ ApplicationWindow {
     Connections {
         target: root.session
         function onNotice(code: string) { notification.showMessage(root.explain(code)) }
-        function onActivityChanged() { if (root.quitting && !root.session.busy) Qt.callLater(root.close) }
+        function onSettingsChanged() { if (trusted.visible) trusted.close() }
+        function onActivityChanged() {
+            if (root.session.busy) trusted.close()
+            if (root.quitting && !root.session.busy) Qt.callLater(root.close)
+        }
     }
     onClosing: close => {
         if (session.busy) {
@@ -108,9 +113,9 @@ ApplicationWindow {
                         text: d.t("受信任的设备","受信任的裝置","Trusted devices")
                         hint: String(root.session.devices.length)
                         ZButton {
-                            d: design; small: true; glyph: "prefs"; enabled: !root.session.busy
-                            text: d.t("管理","管理","Manage")
-                            onClicked: root.session.openLocal("trust")
+                            d: design; small: true; enabled: !root.session.busy
+                            text: d.t("刷新","重新整理","Refresh")
+                            onClicked: root.session.refresh()
                         }
                     }
                     Box {
@@ -130,12 +135,19 @@ ApplicationWindow {
                         Box {
                             id: device
                             required property var modelData
+                            required property int index
                             d: design
                             inset: d.pref.listMode ? 10 : 16
                             DeviceRow {
                                 d: design; title: device.modelData.name
                                 subtitle: device.modelData.days ? d.t("信任剩余 %1 天","信任剩餘 %1 天","Trust expires in %1 days").arg(device.modelData.days)
                                                               : d.t("信任已过期","信任已到期","Trust expired")
+                                ZButton {
+                                    objectName: "trustDetails" + device.index
+                                    d: design; enabled: !root.session.busy
+                                    text: d.t("权限","權限","Permissions"); detail: device.modelData.name
+                                    onClicked: trusted.review(device.modelData)
+                                }
                                 ZButton {
                                     d: design; glyph: "pc"; text: d.t("控制","控制","Control")
                                     onClicked: notification.showMessage(design.comingSoon)
@@ -153,6 +165,7 @@ ApplicationWindow {
         }
     }
     CommandPalette { id: commands; d: design; pages: design.pages; onGo: value => root.navigate(value) }
+    HostTrust { id: trusted; objectName: "trustDialog"; d: design }
     WorkspaceNotice { id: notification; objectName: "workspaceNotice"; d: design }
     Popup {
         id: confirmQuit
