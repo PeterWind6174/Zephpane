@@ -5,13 +5,20 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <thread>
+#ifdef _WIN32
+#include <share.h>
+#else
+#include <sys/file.h>
+#endif
 using namespace zeph;
 using namespace std::chrono_literals;
 
@@ -84,6 +91,8 @@ struct Fixture {
   bool asHost, asViewer;
   uint64_t size;
   Scratch windows, mac;
+  std::unique_ptr<std::FILE, decltype(&std::fclose)> locked{nullptr,
+                                                            std::fclose};
   DeviceKey hostKey, viewerKey;
   std::string firstMac, firstWin;
   fs::path unicode = fs::path(u8"sheet/工程/说明.txt");
@@ -94,6 +103,16 @@ struct Fixture {
     if (asHost) {
       pattern(windows.root / "sample.bin", size, false);
       std::ofstream(windows.root / "kept.txt") << "original";
+      auto inUse = windows.root / "in-use.txt";
+      std::ofstream(inUse) << "original";
+#ifdef _WIN32
+      locked.reset(_wfsopen(inUse.c_str(), L"rb", _SH_DENYRW));
+      require(locked != nullptr, "exclusive sharing");
+#else
+      locked.reset(std::fopen(inUse.c_str(), "rb"));
+      require(locked && flock(fileno(locked.get()), LOCK_EX | LOCK_NB) == 0,
+              "exclusive lock");
+#endif
     }
     if (asViewer) {
       fs::create_directories((mac.root / unicode).parent_path());
@@ -159,6 +178,12 @@ struct Fixture {
                 else {
                   require(e.text == finish, "unexpected control");
                   shared->revoke();
+                  if (pass) {
+                    locked.reset();
+                    require(readFile(windows.root / "in-use.txt") == "original",
+                            "locked file changed");
+                    std::cout << "in-use-original=preserved\n";
+                  }
                   require(host->send(done), "done");
                   serverDone = true;
                 }
@@ -267,7 +292,7 @@ struct Fixture {
             break;
           }
           case 1:
-            require(!r.status && r.entries.size() == 2, "remote list");
+            require(!r.status && r.entries.size() == 3, "remote list");
             submit({FileOp::Upload, "sheet", "sheet", true});
             break;
           case 2:
@@ -500,6 +525,25 @@ struct Fixture {
             require(r.status == ZP_FILE_MISSING, "stale parent");
             std::cout
                 << "mkdir=verified duplicate=blocked missing-parent=blocked\n";
+            submit({FileOp::Download, "in-use.txt", "unavailable.txt"});
+            break;
+          case 34:
+            require(r.status == ZP_FILE_BUSY &&
+                        !fs::exists(mac.root / "unavailable.txt"),
+                    "locked download");
+            submit({FileOp::Upload, "edit.txt", "in-use.txt", false, original});
+            break;
+          case 35:
+            require(!r.status && r.conflict && !r.actual.empty() &&
+                        r.actual != "in-use.txt" && r.backup.empty(),
+                    "locked writeback");
+            submit({FileOp::Download, r.actual, "separate.txt"});
+            break;
+          case 36:
+            require(!r.status &&
+                        readFile(mac.root / "separate.txt") == "update",
+                    "wrong separate copy");
+            std::cout << "in-use-read=blocked writeback=separate verified=1\n";
             closing = true;
             break;
           default:

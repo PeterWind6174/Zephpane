@@ -33,7 +33,14 @@ fn target(dir: &Directory, name: &str) -> Result<Option<Stamp>> {
     match dir.info(name) {
         Err(Error::Missing) => Ok(None),
         Ok((true, _)) => Err(Error::Unsafe),
-        Ok((false, _)) => Stamp::read(&dir.open(name, Open::Read)?).map(Some),
+        Ok((false, _)) => match dir.open(name, Open::Read) {
+            Ok(file) => Stamp::read(&file).map(Some),
+            // A Windows editor can deny data access while the directory
+            // still verifies a regular file. No original identity means
+            // writeback can only create a separate copy, even if unlocked.
+            Err(Error::Busy) => Ok(None),
+            Err(e) => Err(e),
+        },
         Err(e) => Err(e),
     }
 }
@@ -229,6 +236,9 @@ impl Receiver {
             return Ok(None);
         };
         grant.check(CREATE | WRITEBACK)?;
+        if self.original == Hash::default() {
+            return Ok(None);
+        }
         let mut file = match dir.open(name, Open::Read) {
             Ok(file) => file,
             Err(Error::Missing | Error::Busy) => return Ok(None),

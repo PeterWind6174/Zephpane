@@ -489,6 +489,63 @@ fn simultaneous_same_target_tasks_keep_all_versions_and_exclude_duplicate_writer
     assert_eq!(dir.file(two.path.to_str().unwrap()), b"two");
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_exclusive_handles_keep_the_original_and_a_separate_writeback_copy() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for timing in [
+        "before",
+        "before_then_release",
+        "during",
+        "resuming",
+        "deny_delete",
+    ] {
+        let dir = Sandbox::new();
+        let name = "报告.txt";
+        let grant = dir.grant(READ | CREATE | WRITEBACK);
+        dir.put(name, b"local");
+        let open = |mode| {
+            File::options()
+                .read(true)
+                .share_mode(mode)
+                .open(dir.0.join(name))
+                .unwrap()
+        };
+        let receive = || incoming(&grant, name, b"received", Some(digest(b"local")));
+        let mut held = None;
+        if timing.starts_with("before") {
+            held = Some(open(0));
+            assert!(matches!(
+                ZpTransfer::send(grant.clone(), name),
+                Err(Error::Busy)
+            ));
+        }
+        let mut task = receive();
+        write_all(&mut task, b"rece");
+        match timing {
+            "before_then_release" => held = None,
+            "during" => held = Some(open(0)),
+            "resuming" => {
+                drop(task);
+                held = Some(open(0));
+                task = receive();
+                assert_eq!(task.offset, 4);
+            }
+            "deny_delete" => held = Some(open(1)), // FILE_SHARE_READ only
+            _ => (),
+        }
+        write_all(&mut task, b"ived");
+        task.finish().unwrap();
+        drop(held);
+        assert!(task.conflict, "{timing}");
+        assert!(task.backup.is_empty());
+        assert_ne!(task.path.to_str().unwrap(), name);
+        assert_eq!(dir.file(name), b"local");
+        assert_eq!(dir.file(task.path.to_str().unwrap()), b"received");
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+}
+
 #[test]
 fn changed_source_is_not_approved_for_commit() {
     let dir = Sandbox::new();
@@ -631,11 +688,11 @@ fn substituting_link_at_commit_or_cancel_preserves_foreign_data() {
 
 #[test]
 fn full_disk_in_data_or_journal_restarts_at_last_acknowledged_byte() {
-    struct Quota(File, usize);
+    struct Quota(File, usize, io::ErrorKind);
     impl Write for Quota {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             if self.1 == 0 {
-                return Err(io::ErrorKind::StorageFull.into());
+                return Err(self.2.into());
             }
             let n = self.0.write(&bytes[..self.1.min(bytes.len())])?;
             self.1 -= n;
@@ -646,7 +703,9 @@ fn full_disk_in_data_or_journal_restarts_at_last_acknowledged_byte() {
         }
     }
 
-    for (data_limit, record_limit) in [(2, 40), (5, 11)] {
+    // Every possible short write, including no progress and a journal
+    // missing only its final byte. Never fill the host filesystem.
+    for (data_limit, record_limit) in (0..5).map(|n| (n, 40)).chain((0..40).map(|n| (5, n))) {
         let dir = Sandbox::new();
         dir.put("file", b"original");
         let grant = dir.grant(CREATE);
@@ -654,10 +713,15 @@ fn full_disk_in_data_or_journal_restarts_at_last_acknowledged_byte() {
         write_all(&mut first, b"new");
         drop(first);
         let (part, log) = dir.stages();
-        let mut body = Quota(File::options().append(true).open(part).unwrap(), data_limit);
+        let mut body = Quota(
+            File::options().append(true).open(part).unwrap(),
+            data_limit,
+            io::ErrorKind::StorageFull,
+        );
         let mut records = Quota(
             File::options().append(true).open(log).unwrap(),
             record_limit,
+            io::ErrorKind::QuotaExceeded,
         );
         assert_eq!(
             receive::append_record(&mut body, &mut records, b" data", &[0; 40]),
