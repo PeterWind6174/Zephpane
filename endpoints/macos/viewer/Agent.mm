@@ -230,6 +230,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   zeph::CaptionGesture captionRequest;
   NSPoint lastDragInWindow;
   bool hadDrag;
+  bool pendingPanel, restorePanelShadow;
   uint64_t otherGestures[5];
   zeph::PointerTrace nextLayer;
   DeskKey deskKey;
@@ -711,6 +712,13 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     self.layer.backgroundColor = NSColor.blackColor.CGColor;
     return;
   }
+  if (pendingPanel && !self.ready) {
+    // Briefly reserve an owned flyout's actual hit region. An empty or
+    // ordered-out window could pass a click through to the editor beneath.
+    self.layer.backgroundColor =
+        [NSColor.windowBackgroundColor colorWithAlphaComponent:.12].CGColor;
+    return;
+  }
   // Keep the last frame proportional while an edge is moving. Fill any
   // exposed strip without stretching pixels or showing a black placeholder.
   if (!self.ready || self.edges || self.inLiveResize || self.desired.width ||
@@ -839,6 +847,30 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     [CATransaction commit];
   }
 }
+- (void)endPanelWait {
+  if (!pendingPanel)
+    return;
+  pendingPanel = false;
+  if (restorePanelShadow)
+    self.window.hasShadow = YES;
+  self.waiting.hidden = self.ready;
+  self.needsLayout = YES;
+}
+- (void)beginPanelWait {
+  // One chance per new owned surface. A repeated metadata notification
+  // cannot postpone the loading or capture-paused indication indefinitely.
+  pendingPanel = true;
+  restorePanelShadow = self.window.hasShadow;
+  self.window.hasShadow = NO;
+  self.waiting.hidden = YES;
+  self.needsLayout = YES;
+  [self layoutSubtreeIfNeeded];
+  __weak Surface *weak = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC),
+                 dispatch_get_main_queue(), ^{
+                   [weak endPanelWait];
+                 });
+}
 - (void)refreshNotice {
   if (!self.ready)
     return;
@@ -885,6 +917,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       (![self.config[@"scaleMode"] isEqual:options[@"scaleMode"]] ||
        ![self.config[@"zoom"] isEqual:options[@"zoom"]]);
   if (reset) {
+    [self endPanelWait];
     if (self.desired.width || self.issued.width || self.edges)
       [self recoverSize];
     [self clearPointer];
@@ -1034,6 +1067,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   }
 }
 - (void)update:(NSDictionary *)row {
+  const bool fresh = !self.meta;
   auto version = [](NSDictionary *r) -> zeph::SurfaceVersion {
     return {[r[@"id"] longLongValue],    [r[@"epoch"] longLongValue],
             [r[@"track"] longLongValue], [r[@"geometry"] longLongValue],
@@ -1059,6 +1093,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
                  ![self.meta[@"epoch"] isEqual:row[@"epoch"]] ||
                  ![self.meta[@"id"] isEqual:row[@"id"]] ||
                  ![self.meta[@"app"] isEqual:row[@"app"]];
+  if (changed || !allowed || !sameContext || [row[@"activeDialog"] boolValue])
+    [self endPanelWait];
   if (changed || accessChanged || !sameContext ||
       ![row[@"inspectable"] boolValue])
     [self discardNodes];
@@ -1130,6 +1166,10 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
           ? word(self.config, @"等待远端画面", @"等待遠端畫面",
                  @"Waiting for video")
           : word(self.config, @"采集暂停", @"擷取暫停", @"Capture paused");
+  if (fresh && allowed && [row[@"owner"] longLongValue] &&
+      [row[@"track"] longLongValue] && ![self isDesktop] &&
+      ![row[@"activeDialog"] boolValue])
+    [self beginPanelWait];
   if (!self.inLiveResize && !self.edges && self.desired.width == 0) {
     if (resizing) {
       double w = [row[@"width"] doubleValue], h = [row[@"height"] doubleValue];
@@ -1175,6 +1215,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.ready = YES;
   ++_holdToken;
   if (firstFrame) {
+    [self endPanelWait];
     self.needsLayout = YES;
     [self.window invalidateShadow];
     [self refreshNotice];

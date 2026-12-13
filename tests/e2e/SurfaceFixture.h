@@ -265,7 +265,82 @@ static int dialogProbe() {
   return 0;
 }
 
+static int panelProbe() {
+  NSDictionary *panel = @{
+    @"id" : @2,
+    @"owner" : @1,
+    @"epoch" : @4,
+    @"track" : @3,
+    @"geometry" : @1,
+    @"app" : @"fixture",
+    @"width" : @288,
+    @"height" : @72,
+    @"dpi" : @96,
+    @"display" : @"fixture"
+  };
+  for (int i = 0; i < 9; ++i) {
+    RemoteWindow *w = makeRemoteWindow(NO, NSMakeRect(0, 0, 288, 72));
+    auto s = [[SurfaceProbe alloc] initWithFrame:w.contentView.bounds];
+    w.contentView = s;
+    s.sent = [NSMutableArray array];
+    s.config = @{@"inputVersion" : @4, @"canControl" : @(i != 8)};
+    NSMutableDictionary *row = [panel mutableCopy];
+    if (i == 4)
+      row[@"owner"] = @0;
+    if (i == 5)
+      row[@"track"] = @0;
+    if (i == 6)
+      row[@"activeDialog"] = @YES;
+    if (i == 7)
+      row[@"restricted"] = @YES;
+    [s update:[row copy]];
+    [s layoutSubtreeIfNeeded];
+    if (i >= 4) {
+      if (s.waiting.hidden || !w.hasShadow)
+        return 112;
+    } else {
+      [s update:[row copy]];
+      const CGFloat opacity = CGColorGetAlpha(s.layer.backgroundColor);
+      NSPoint center = NSMakePoint(NSMidX(s.bounds), NSMidY(s.bounds));
+      if (!s.waiting.hidden || w.hasShadow || s.ready || s.pixels.contents ||
+          !(opacity > 0 && opacity < .25) || w.ignoresMouseEvents ||
+          [s hitTest:[s convertPoint:center toView:s.superview]] != s)
+        return 113;
+      if (i == 0) {
+        if ([s frameData:NSData.data width:288 height:72] ||
+            !s.waiting.hidden || w.hasShadow ||
+            ![s frameData:[NSMutableData dataWithLength:288 * 72 * 4]
+                    width:288
+                   height:72] ||
+            !s.ready || !s.waiting.hidden || !w.hasShadow)
+          return 114;
+        [s endPanelWait];
+        if (!s.waiting.hidden || !s.pixels.contents)
+          return 115;
+      } else {
+        if (i == 1) {
+          const auto deadline = CACurrentMediaTime() + 1;
+          while (s.waiting.hidden && CACurrentMediaTime() < deadline)
+            [NSRunLoop.currentRunLoop
+                runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.015]];
+        } else {
+          row[i == 2 ? @"activeDialog" : @"restricted"] = @YES;
+          [s update:[row copy]];
+        }
+        [s layoutSubtreeIfNeeded];
+        if (s.waiting.hidden || s.ready || s.pixels.contents || !w.hasShadow ||
+            CGColorGetAlpha(s.layer.backgroundColor) < .99)
+          return 116;
+      }
+    }
+    [w close];
+  }
+  return 0;
+}
+
 static int surfaceProbe() {
+  if (int error = panelProbe())
+    return error;
   SurfaceProbe *s =
       [[SurfaceProbe alloc] initWithFrame:NSMakeRect(0, 0, 640, 400)];
   s.meta = @{
