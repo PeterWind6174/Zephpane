@@ -1326,6 +1326,15 @@ void Viewer::receive(QJsonObject j) {
     }
     if (!j["ok"].toBool() && launchOp == quint64(j["op"].toInteger()))
       launchOp = 0;
+    // A direct command or superseded resize still has a receipt. Account
+    // for it even when it must not reach the current window or its status.
+    if (j.value("action") != "move" || !j.value("ok").toBool())
+      qInfo() << "op" << j.value("op").toInteger()
+              << j.value("action").toString() << j.value("ok").toBool()
+              << "source" << j.value("id").toInt() << "target"
+              << j.value("target").toInt() << "gesture"
+              << j.value("gesture").toInteger() << "reason"
+              << j.value("reason").toString().left(40);
     if (j["action"] == "resize") {
       const int id = j["id"].toInt();
       const auto row = sources.value(id);
@@ -1342,11 +1351,6 @@ void Viewer::receive(QJsonObject j) {
       response["resizeToken"] = it->second->resizes.take(id).token;
       write(*it->second, wire(response));
     }
-    if (j["action"] != "move" || !j["ok"].toBool())
-      qInfo() << "op" << j["op"].toInteger() << j["action"].toString()
-              << j["ok"].toBool() << "source" << j["id"].toInt() << "target"
-              << j["target"].toInt() << "gesture" << j["gesture"].toInteger()
-              << "reason" << j["reason"].toString().left(40);
     const auto action = j["action"].toString();
     const auto op = j["op"].toInteger();
     const bool ok = j["ok"].toBool();

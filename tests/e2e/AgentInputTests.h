@@ -374,6 +374,7 @@ void ViewerTests::agentInput() {
     QTRY_VERIFY(pipe.bytesAvailable() >= bytes.size());
     v.readAgent(*agent);
   }
+  QSignalSpy receipts(&v, &Viewer::operationFinished);
   auto ack = [&](int id, int delta, bool ok, int token) {
     J j{{"type", "ack"},
         {"epoch", 1},
@@ -391,6 +392,12 @@ void ViewerTests::agentInput() {
   const auto siblingResize = ack(9, 2, false, 1);
   const auto currentResize = ack(8, 3, true, 4);
   ack(8, 3, false, 4);
+  QCOMPARE(receipts.size(), 5);
+  QCOMPARE(receipts.at(0).first().toJsonObject()["op"].toInteger(),
+           previous + 1);
+  QCOMPARE(receipts.at(2).first().toJsonObject()["id"].toInt(), 9);
+  QVERIFY(receipts.at(3).first().toJsonObject()["ok"].toBool());
+  QVERIFY(!receipts.last().first().toJsonObject()["ok"].toBool());
   const auto responses = siblingResize + currentResize;
   QTRY_VERIFY(pipe.bytesAvailable() >= responses.size());
   QCOMPARE(pipe.readAllStandardOutput(), responses);
