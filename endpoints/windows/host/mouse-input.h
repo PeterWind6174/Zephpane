@@ -118,6 +118,20 @@ inline bool outsideDragThreshold(POINT start, POINT point) {
   const int64_t y = GetSystemMetrics(SM_CYDRAG);
   return x > 0 && y > 0 && (dx >= x || dx <= -x || dy >= y || dy <= -y);
 }
+// Only for an already completed, coalesced long gesture. Choose a point
+// on the supplied line just past the system threshold. The caller checks
+// the same child window at the start, this point, and the destination.
+inline bool dragThresholdPoint(POINT from, POINT to, POINT &result) {
+  const int64_t dx = int64_t(to.x) - from.x, dy = int64_t(to.y) - from.y;
+  const int64_t ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+  const int64_t span = ax > ay ? ax : ay;
+  const int64_t threshold = GetSystemMetrics(ax > ay ? SM_CXDRAG : SM_CYDRAG);
+  if (threshold <= 0 || threshold > 16 || span < 64)
+    return false;
+  const int64_t step = threshold + 6;
+  result = {LONG(from.x + dx * step / span), LONG(from.y + dy * step / span)};
+  return outsideDragThreshold(from, result);
+}
 inline bool buttonInput(bool down, unsigned which, INPUT &i) {
   constexpr DWORD flags[][2] = {{MOUSEEVENTF_LEFTUP, MOUSEEVENTF_LEFTDOWN},
                                 {MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_RIGHTDOWN},

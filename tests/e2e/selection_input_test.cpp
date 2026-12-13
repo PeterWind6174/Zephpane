@@ -138,6 +138,60 @@ int main() {
       q.sample(up + 48ms, true, 11, false) != Step::Dispatch ||
       q.take().size() != 1)
     return 22;
+  if (Queue::rapidStart({}, up) || Queue::rapidStart(up, up - 1ms) ||
+      Queue::rapidStart(up, up + 24ms))
+    return 23;
+  for (int gap = 0; gap < 24; ++gap) {
+    const auto received = up + std::chrono::milliseconds(gap);
+    if (!Queue::rapidStart(up, received))
+      return 24;
+    q.startDrag(up, received, 103);
+    q.append(104);
+    q.append(105);
+    if (!q.starting() || q.dropping() || q.gapMs() != gap ||
+        q.sample(up + 23ms, true, 0, true) != Step::Wait ||
+        q.sample(up + 24ms, true, 0, true) != Step::Dispatch ||
+        q.take() != std::deque<int>{103, 104, 105} || q.starting())
+      return 25;
+    q.startDrop(up + 24ms, up + 24ms, 104);
+    q.append(105);
+    if (q.starting() || !q.dropping() ||
+        q.sample(up + 59ms, true, 0, true) != Step::Wait ||
+        q.sample(up + 60ms, true, 0, true) != Step::Dispatch ||
+        q.take() != std::deque<int>{104, 105})
+      return 26;
+  }
+  for (bool valid : {false, true}) {
+    q.startDrag(up, up + 2ms, 200);
+    if (q.sample(up + (valid ? 44ms : 5ms), valid, 0, false) != Step::Cancel ||
+        q.take().size() != 1)
+      return 27;
+  }
+  for (bool extra : {false, true}) {
+    q.startDrag(up, up + 1ms, 301);
+    q.append(302);
+    if (extra)
+      q.append(303);
+    q.append(304);
+    if (!q.following() || *q.following() != 302 || !q.following(2) ||
+        q.following(4) || q.staged())
+      return 28;
+    q.crossed(up + 26ms);
+    if (q.front() != 302 || !q.staged() || !q.targeting() || q.starting() ||
+        q.sample(up + 89ms, true, 0, true) != Step::Wait ||
+        q.sample(up + 90ms, true, 0, true) != Step::Dispatch ||
+        q.sample(up + 130ms, true, 0, true) != Step::Cancel ||
+        q.sample(up + 90ms, false, 0, true) != Step::Cancel)
+      return 29;
+    q.arrived(up + 94ms, extra);
+    if (!q.dropping() || q.targeting() ||
+        q.sample(up + 174ms, true, 0, true) != Step::Wait ||
+        q.sample(up + 175ms, true, 0, true) != Step::Dispatch ||
+        q.sample(up + 175ms, false, 0, true) != Step::Cancel ||
+        q.sample(up + 215ms, true, 0, true) != Step::Cancel ||
+        q.take() != std::deque<int>{extra ? 303 : 302, 304} || q.staged())
+      return 30;
+  }
   std::cout << "selection timing, focus changes, timeout, local input and "
                "ordered keys OK\n";
 }

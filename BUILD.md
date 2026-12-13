@@ -127,6 +127,8 @@ python3 -B tests/e2e/analyze_windows.py viewer.log host.log --probe load-probe.l
 
 每轮换一个随机串，流畅档用 `ZP_TEST_QUALITY=smooth`。可选编码为 `auto`、`vp8` 或 `avc`，实际编码以统计中每个窗口的值为准。`--isolated` 要求每个采样点的总订阅数恰好等于该组测试窗数量。测额外窗口同时存在的情况时省略此选项，保留统计中的 streams 和额外负载说明。估算实操延迟时不要直接使用含固定 220 毫秒观察时间的 activatedWithWaitMs。额外的 `ZP_TEST_BURST=1` 会在采样前做八次模式往返。在分析命令末尾加 `--burst` 要求八次全部有记录。加 `--continuous` 要求整轮没有心跳超时或等待控制回复，三个阶段里每个滚动窗口的连续两次图层确认间隔不超过 500 毫秒，计入采样边界。发生过停顿的场次另行保留不带此开关的报告。测试程序不进用户包。
 
+排查本机停顿时，可以只在该次 Windows 被控进程设 `ZP_TRACE_TIMING=1`。标准错误中的 `slow_host` 标记相邻检查点间大于等于 80 毫秒的区段，包含本机计时器读数和间隔。`wait` 包含调度等待，`publish` 包含建轨和界面信息发布。长间隔不能单独证明具体函数或硬件发生故障。与 `ZP_TRACE_POINTER` 一样默认关闭，测试后退出该进程即可。
+
 对照编码与响应时间时，在下表 load_test 两端命令最后追加同一个参数。使用 `--vp8` 或 `--avc` 发送 30 秒 1080p 合成画面。使用 `--vp8-active30`、`--avc-active30`、`--vp8-active60` 或 `--avc-active60` 加入控制路径和图内标记。echo 统计指令往返，decode 从 Mac 发出指令计到第一张携带新标记的解码画面。均用 Mac 单调时钟，未涉及 WGC、实际输入注入或屏幕显示。无这些参数的 load_test 会打开真实测试窗口。
 
 将 `active` 改为 `paced` 会在画面持续积压时反馈给发送端，临时降低提交频率。日志的 submitted 是发送端真实提交帧数，missed 是没有单独看到的操作标记数，backlog 是基于 RTP 时钟的相对积压估计。缺少任何标记会在正常结束握手后报告失败。没有触发反馈的试次不能用于判断限帧是否有效。

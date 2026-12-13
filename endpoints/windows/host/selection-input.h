@@ -18,7 +18,9 @@ template <class Record> class SelectionInput {
   using Ms = std::chrono::milliseconds;
   Time anchor{}, first{}, quiet{};
   uintptr_t child{};
-  bool clicked{}, sampled{}, drop{};
+  enum class Kind { Letter, FirstMove, Target, Drop };
+  Kind kind{};
+  bool clicked{}, sampled{}, extended{};
   std::deque<Record> records;
 
 public:
@@ -37,14 +39,29 @@ public:
     return candidate(now) && down && unmodified && key >= 'A' && key <= 'Z';
   }
   void start(Time now, Record record) {
-    drop = false;
+    kind = Kind::Letter;
+    extended = false;
     first = now;
     sampled = false;
     child = 0;
     records.push_back(std::move(record));
   }
   bool waiting() const { return !records.empty(); }
-  bool dropping() const { return waiting() && drop; }
+  bool starting() const { return waiting() && kind == Kind::FirstMove; }
+  bool targeting() const { return waiting() && kind == Kind::Target; }
+  bool dropping() const { return waiting() && kind == Kind::Drop; }
+  bool staged() const { return waiting() && extended; }
+  // Coalesced remote input can put a long drag into the same queue turn
+  // as its down. Give PowerPoint time to handle the down at the origin.
+  static bool rapidStart(Time press, Time now) {
+    return press != Time{} && now >= press && now - press < Ms(24);
+  }
+  void startDrag(Time press, Time now, Record record) {
+    clicked = false;
+    anchor = press;
+    start(now, std::move(record));
+    kind = Kind::FirstMove;
+  }
   // Only the initial threshold crossing matters. Do not pad normal drags,
   // or restart the wait on each new position.
   static bool rapidDrag(Time press, Time crossing, Time now) {
@@ -55,16 +72,45 @@ public:
     clicked = false;
     anchor = crossing;
     start(now, std::move(record));
-    drop = true;
+    kind = Kind::Drop;
+  }
+  // A complete burst either has a single move (the first leg was
+  // interpolated) or two moves (keep the real second move for the target).
+  // Advance only after sending the preceding leg. Delay the release from
+  // the actual target, not its scheduled time, even if a poll was late.
+  void crossed(Time now) {
+    records.pop_front();
+    anchor = first = now;
+    kind = Kind::Target;
+    extended = true;
+  }
+  void arrived(Time now, bool consumedMove) {
+    if (consumedMove)
+      records.pop_front();
+    anchor = first = now;
+    kind = Kind::Drop;
   }
   bool room(std::size_t bytes) const {
     return records.size() < 48 && bytes <= 4096;
   }
   void append(Record record) { records.push_back(std::move(record)); }
   Step sample(Time now, bool allowed, uintptr_t focus, bool captured) {
-    if (!allowed || now < first || now - anchor >= Ms(80))
+    if (!allowed || now < first)
       return Step::Cancel;
-    if (drop)
+    if (extended) {
+      const auto hold = targeting() ? Ms(64) : Ms(81);
+      if (now - anchor >= hold + Ms(40))
+        return Step::Cancel;
+      return now - anchor >= hold ? Step::Dispatch : Step::Wait;
+    }
+    if (now - anchor >= Ms(80))
+      return Step::Cancel;
+    if (starting()) {
+      if (now - anchor >= Ms(44))
+        return Step::Cancel;
+      return now - anchor >= Ms(24) ? Step::Dispatch : Step::Wait;
+    }
+    if (dropping())
       return now - anchor >= Ms(36) ? Step::Dispatch : Step::Wait;
     // Enter only for a just-released click and the first unmodified
     // physical letter. Ignore transitions with no usable focus. A move
@@ -91,6 +137,9 @@ public:
     return std::chrono::duration_cast<Ms>(now - first).count();
   }
   const Record &front() const { return records.front(); }
+  const Record *following(std::size_t index = 1) const {
+    return records.size() > index ? &records[index] : nullptr;
+  }
   std::deque<Record> take() {
     std::deque<Record> batch;
     batch.swap(records);

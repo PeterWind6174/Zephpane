@@ -22,6 +22,7 @@
 #include "video-policy.h"
 #include "win-clipboard.h"
 #include "win-sound.h"
+#include "window-change.h"
 #include "window-corners.h"
 #include "workspace.h"
 #ifdef ZP_WINDOWS_QUICK
@@ -47,6 +48,33 @@ using namespace Windows::Data::Json;
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using J = JsonObject;
+// Optional local diagnostics. A delayed heartbeat can also mean the host
+// was busy, even if packets reached both machines normally. Keep names
+// constant and omit window handles, message contents and device identity.
+class LoopTrace {
+  bool enabled{};
+  Clock::time_point last{};
+
+public:
+  LoopTrace() {
+    wchar_t value[2]{};
+    enabled = GetEnvironmentVariableW(L"ZP_TRACE_TIMING", value, 2) == 1 &&
+              value[0] == L'1';
+    if (enabled)
+      last = Clock::now();
+  }
+  void completed(const char *part) {
+    if (!enabled)
+      return;
+    const auto now = Clock::now();
+    auto span =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - last);
+    last = now;
+    if (span >= 80ms)
+      std::cerr << "slow_host=" << part << " elapsed_ms=" << span.count()
+                << " tick_ms=" << GetTickCount64() << "\n";
+  }
+};
 static void str(J &j, const wchar_t *k, std::wstring_view v) {
   j.Insert(k, JsonValue::CreateStringValue(v));
 }
@@ -131,6 +159,7 @@ static bool textInput(const std::wstring &text) {
   return sendRemoteInput(UINT(batch.size()), batch.data()) == batch.size();
 }
 class Host {
+  LoopTrace timing;
   std::shared_ptr<zeph::ServiceClient> account;
   std::unique_ptr<zeph::Peer> connection;
   zeph::Peer &peer;
@@ -499,6 +528,9 @@ class Host {
     HWND pressedLeaf{};
     POINT origin{};
     Clock::time_point crossing{};
+    POINT last{};
+    bool single{};
+    std::optional<POINT> destination;
   } drag;
   struct Launch {
     uint64_t operation;
@@ -508,6 +540,7 @@ class Host {
   };
   std::vector<Launch> launches;
   Clock::time_point scan{};
+  zeph::WindowChange windowChange;
   void send(J j) {
     num(j, L"revision", ++revision);
     num(j, L"epoch", epoch);
@@ -577,6 +610,7 @@ class Host {
     l.presented = false;
   }
   void reset() {
+    windowChange = {};
     lastPointer = {};
     pollPointer = {};
     resetAudio();
@@ -682,6 +716,7 @@ class Host {
     }
   }
   void refresh() {
+    timing.completed("before-refresh");
     updateAutomationPolicy();
     auto fresh = readRules();
     if (fresh != rules)
@@ -695,6 +730,7 @@ class Host {
       reset();
     }
     auto rows = windows(apps, rules);
+    timing.completed("catalog");
     if (layout.active()) {
       std::set<std::wstring> excluded;
       for (auto &[id, a] : apps)
@@ -745,6 +781,7 @@ class Host {
     }
     if (focus && destroyed.contains(focus))
       release("target-destroyed");
+    timing.completed("remap");
     destroyed.clear();
     for (auto it = live.begin(); it != live.end();) {
       if (!alive.contains(it->first)) {
@@ -929,6 +966,7 @@ class Host {
       it = launches.erase(it);
     }
     scan = Clock::now() + 200ms;
+    timing.completed("publish");
   }
   static bool current(const Source &s) {
     DWORD pid{};
@@ -1107,19 +1145,25 @@ class Host {
         updateAccess();
         return ok;
       }
+      auto changing = [&](bool queued) {
+        if (queued)
+          windowChange.arm(l.id, l.geometry, Clock::now());
+        return queued;
+      };
       if (action == L"close") {
         if ((l.closePending && Clock::now() - l.closeIssued < 1500ms) ||
             !IsWindowEnabled(h))
           return false;
         l.closeIssued = Clock::now();
         l.closePending = PostMessageW(h, WM_CLOSE, 0, 0);
-        return l.closePending;
+        return changing(l.closePending);
       }
       if (action == L"maximize") {
         return IsWindowEnabled(h) &&
                (GetWindowLongPtrW(h, GWL_STYLE) & WS_MAXIMIZEBOX) &&
-               PostMessageW(h, WM_SYSCOMMAND,
-                            IsZoomed(h) ? SC_RESTORE : SC_MAXIMIZE, 0);
+               changing(PostMessageW(h, WM_SYSCOMMAND,
+                                     IsZoomed(h) ? SC_RESTORE : SC_MAXIMIZE,
+                                     0));
       }
       if (action == L"resize") {
         auto w = number(j, L"width"), height = number(j, L"height");
@@ -1128,7 +1172,7 @@ class Host {
             !(GetWindowLongPtrW(h, GWL_STYLE) & WS_THICKFRAME))
           return false;
         if (IsZoomed(h)) {
-          ShowWindowAsync(h, SW_RESTORE);
+          changing(ShowWindowAsync(h, SW_RESTORE));
           return false;
         }
         RECT outer{};
@@ -1137,12 +1181,12 @@ class Host {
         std::cout << "resize=" << l.id << " requested=" << w << "x" << height
                   << " prior=" << (s.rect.right - s.rect.left) << "x"
                   << (s.rect.bottom - s.rect.top) << "\n";
-        return SetWindowPos(
+        return changing(SetWindowPos(
             h, nullptr, 0, 0,
             int(w) + (outer.right - outer.left) - (s.rect.right - s.rect.left),
             int(height) + (outer.bottom - outer.top) -
                 (s.rect.bottom - s.rect.top),
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS));
       }
     }
     if (action == L"down" || action == L"wheel" || action == L"zoom" ||
@@ -1254,6 +1298,15 @@ class Host {
       }
       POINT now{};
       INPUT move{};
+      if (action == L"move" && drag.single && dragging) {
+        POINT step{};
+        if (leaf == drag.pressedLeaf &&
+            zeph::dragThresholdPoint(drag.origin, point, step) &&
+            WindowFromPoint(step) == leaf && zeph::pointerMove(point, move)) {
+          drag.destination = point;
+          point = step;
+        }
+      }
       const bool moveFirst =
           !GetCursorPos(&now) || now.x != point.x || now.y != point.y;
       if (moveFirst && !zeph::pointerMove(point, move)) {
@@ -1272,6 +1325,7 @@ class Host {
       if (action == L"move") {
         if (moveFirst && dragging && buttons.contains(0)) {
           ++drag.moves;
+          drag.last = point;
           if (drag.crossing == Clock::time_point{} &&
               zeph::outsideDragThreshold(drag.origin, point))
             drag.crossing = Clock::now();
@@ -1388,6 +1442,19 @@ class Host {
           trace.record(leaf == drag.pressedLeaf ? "same-child" : "other-child");
           l.nextPush = trace;
           auto now = Clock::now();
+          if (drag.moves && zeph::PointerTrace::enabled())
+            std::cout
+                << "drag-end same_position="
+                << (point.x == drag.last.x && point.y == drag.last.y)
+                << " at_release=" << !moveFirst
+                << " same_leaf=" << (leaf == drag.pressedLeaf)
+                << " crossing_ms="
+                << (drag.crossing == Clock::time_point{}
+                        ? -1
+                        : std::chrono::duration_cast<std::chrono::milliseconds>(
+                              drag.crossing - drag.start)
+                              .count())
+                << "\n";
           if (drag.moves)
             std::cout << "drag moves=" << drag.moves << " ms="
                       << std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1934,6 +2001,7 @@ class Host {
         preferred = it;
     }
     const bool crowded = visible > 4;
+    timing.completed("before-video");
     auto submit = [&](auto &entry) {
       auto &[id, l] = entry;
       auto now = Clock::now();
@@ -1961,6 +2029,7 @@ class Host {
       try {
         bool updated = false, resumed = false;
         l.capture->frame(width, height, [&](auto pixels, int stride) {
+          timing.completed("readback");
           ++l.captures;
           // Polling an empty pool must not spend a frame interval.
           l.cadence.captured(now, fps);
@@ -1982,6 +2051,7 @@ class Host {
             l.operated = {};
           }
           peer.push(l.track, width, height, pixels, stride);
+          timing.completed("submit");
           if (l.nextPush.gesture) {
             if (l.nextPush.geometry == l.geometry &&
                 l.nextPush.track == l.track)
@@ -1991,6 +2061,7 @@ class Host {
           updated = true;
           ++l.pushed;
         });
+        timing.completed("frame");
         if (updated) {
           if (paced && !l.presented)
             nextBackgroundStart = Clock::now() + 80ms;
@@ -2018,7 +2089,81 @@ class Host {
       }
     };
     zeph::captureFirst(live.begin(), live.end(), preferred, submit);
+    timing.completed("capture");
     reportMedia();
+    timing.completed("stats");
+  }
+
+  bool startsAtDistance(const J &j, bool longOnly = false) const {
+    auto it = live.find(inputSource);
+    const auto x = j.GetNamedNumber(L"x", -1), y = j.GetNamedNumber(L"y", -1);
+    if (it == live.end() || !(x >= 0 && x < 1 && y >= 0 && y < 1))
+      return false;
+    const auto &r = it->second.source.rect;
+    POINT to{r.left + LONG(x * (r.right - r.left)),
+             r.top + LONG(y * (r.bottom - r.top))};
+    POINT step{};
+    if (longOnly && !zeph::dragThresholdPoint(drag.origin, to, step))
+      return false;
+    return zeph::outsideDragThreshold(drag.origin, to) && drag.pressedLeaf &&
+           WindowFromPoint(to) == drag.pressedLeaf;
+  }
+
+  bool stillAt(const Source &s, POINT expected) {
+    POINT pos{};
+    return (!s.window || (s.window == focus && current(s))) &&
+           GetCursorPos(&pos) && pos.x == expected.x && pos.y == expected.y &&
+           !destroyed.contains(drag.pressedLeaf) &&
+           WindowFromPoint(pos) == drag.pressedLeaf &&
+           GetAncestor(drag.pressedLeaf, GA_ROOT) == focus;
+  }
+  bool ownsDrag() const {
+    GUITHREADINFO ui{sizeof(ui)};
+    DWORD pid{};
+    const auto thread = GetWindowThreadProcessId(focus, nullptr);
+    return thread && GetGUIThreadInfo(thread, &ui) && ui.hwndActive == focus &&
+           !ui.hwndMenuOwner && !ui.hwndMoveSize && ui.hwndCapture &&
+           GetWindowThreadProcessId(ui.hwndCapture, &pid) && pid == focusPid;
+  }
+  bool sameDrag(const J &first, const J &next) const {
+    if (number(next, L"op") <= number(first, L"op") ||
+        !buttons.matches(pointerEdge(next)))
+      return false;
+    for (auto field : {L"epoch", L"track", L"geometry", L"inputVersion"})
+      if (number(next, field) != number(first, field))
+        return false;
+    return true;
+  }
+  // Wait for a drop target only for an already completed burst, never
+  // during continuous physical dragging. Preserve a real intermediate
+  // move when present. No key, command or pulse may be overtaken.
+  int dragBurst(const J &first) const {
+    const J *last = &first, *up = selection.following();
+    if (up && up->GetNamedString(L"action", L"") == L"move") {
+      if (!sameDrag(first, *up))
+        return 0;
+      last = up;
+      up = selection.following(2);
+    }
+    if (!up || up->GetNamedString(L"action", L"") != L"up" ||
+        !sameDrag(*last, *up) ||
+        last->GetNamedNumber(L"x", -1) != up->GetNamedNumber(L"x", -1) ||
+        last->GetNamedNumber(L"y", -1) != up->GetNamedNumber(L"y", -1) ||
+        !startsAtDistance(*last, true) || !ownsDrag())
+      return 0;
+    return last == &first ? 1 : 2;
+  }
+  bool finishMotion(const Source &s, const J &up) {
+    const auto point = *drag.destination;
+    drag.destination.reset();
+    INPUT move{};
+    if (!interactiveDesktop() || !stillAt(s, drag.last) ||
+        WindowFromPoint(point) != drag.pressedLeaf ||
+        !zeph::pointerMove(point, move) || !beforeInjection(up) || !focused() ||
+        sendRemoteInput(1, &move) != 1)
+      return false;
+    drag.last = point;
+    return true;
   }
 
   // Preserve control sequence order (including pulses) during the brief
@@ -2031,42 +2176,100 @@ class Host {
     const auto &head = selection.front();
     const auto version = number(head, L"inputVersion");
     auto it = live.find(inputSource);
-    const bool drop = selection.dropping();
-    const bool owned = drop ? buttons.size() == 1 && !buttons.local() &&
-                                  buttons.matches(pointerEdge(head))
-                            : buttons.empty();
+    const bool starting = selection.starting();
+    const bool pointer =
+        starting || selection.targeting() || selection.dropping();
+    const bool owned = pointer ? buttons.size() == 1 && !buttons.local() &&
+                                     buttons.matches(pointerEdge(head))
+                               : buttons.empty();
     const bool same = !cancel && focused() && it != live.end() &&
                       inputSource == number(head, L"id") &&
                       epoch == number(head, L"epoch") && it->second.presented &&
+                      !it->second.restricted.value_or(false) &&
                       it->second.track == number(head, L"track") &&
                       it->second.geometry == number(head, L"geometry") &&
                       keys.empty() && !pointerKeys.any() && owned &&
                       (rights & zeph::Input) && beforeInjection(head);
     GUITHREADINFO info{sizeof(info)};
     const auto thread =
-        same && !drop ? GetWindowThreadProcessId(focus, nullptr) : 0;
+        same && !pointer ? GetWindowThreadProcessId(focus, nullptr) : 0;
     bool known = thread && GetGUIThreadInfo(thread, &info) &&
                  info.hwndActive == focus && info.hwndFocus &&
                  GetAncestor(info.hwndFocus, GA_ROOT) == focus;
     const auto now = Clock::now();
-    const auto step = selection.sample(
+    auto step = selection.sample(
         now, same, known ? reinterpret_cast<uintptr_t>(info.hwndFocus) : 0,
         info.hwndCapture || info.hwndMenuOwner || info.hwndMoveSize);
     if (step == Step::Wait)
       return;
-    std::cout << (drop ? "drop=" : "selection=")
+    bool consumed = false;
+    if (step == Step::Dispatch && (starting || selection.staged())) {
+      auto &source = it->second.source;
+      if (!stillAt(source, starting ? drag.origin : drag.last) ||
+          (selection.staged() && !ownsDrag())) {
+        step = Step::Cancel;
+      } else if (starting) {
+        const auto burst = dragBurst(head);
+        if (zeph::PointerTrace::enabled())
+          std::cout << "drag-burst moves=" << burst
+                    << " wait_ms=" << selection.heldMs(now) << "\n";
+        if (burst) {
+          drag.single = burst == 1;
+          control(head);
+          drag.single = false;
+          consumed = true;
+          if (drag.moves && (drag.destination || burst == 2)) {
+            selection.crossed(Clock::now());
+            return;
+          }
+        }
+      } else if (selection.targeting()) {
+        const bool realMove = !drag.destination;
+        bool arrived = false;
+        if (realMove) {
+          if (startsAtDistance(head, true)) {
+            control(head);
+            consumed = true;
+            arrived = drag.moves == 2;
+          }
+        } else {
+          arrived = finishMotion(source, head);
+        }
+        if (arrived) {
+          if (zeph::PointerTrace::enabled())
+            std::cout << "drag-target real=" << realMove
+                      << " wait_ms=" << selection.heldMs(now) << "\n";
+          selection.arrived(Clock::now(), realMove);
+          return;
+        }
+        step = Step::Cancel;
+      }
+    }
+    std::cout << (starting  ? "drag-start="
+                  : pointer ? "drop="
+                            : "selection=")
               << (step == Step::Dispatch ? "ready" : "cancelled")
               << " gap_ms=" << selection.gapMs()
               << " wait_ms=" << selection.heldMs(now) << "\n";
     auto batch = selection.take();
+    if (consumed)
+      batch.pop_front();
     // Invalidate the entire old generation on cancellation. An old key-up
     // or the rest of the same burst must never reach a different text box.
     if (step == Step::Cancel && gate.accepts(version)) {
       gate.invalidate();
-      updateAccess(drop ? "drop-cancelled" : "selection-cancelled");
+      updateAccess(pointer ? "drop-cancelled" : "selection-cancelled");
     }
-    for (const auto &record : batch) {
-      control(record);
+    // Only the first record was deferred for the press. Pass subsequent
+    // bounded records through the usual ordering checks so a queued up
+    // still follows the crossing. Never issue an additional press or up.
+    bool first = !consumed;
+    for (auto &record : batch) {
+      if (first || !starting || step != Step::Dispatch)
+        control(record);
+      else
+        receiveControl(std::move(record), 4096);
+      first = false;
       if (closing)
         break;
     }
@@ -2089,18 +2292,24 @@ class Host {
         action == L"key" && selection.letter(now, number(j, L"vk"),
                                              j.GetNamedBoolean(L"down", false),
                                              buttons.empty() && keys.empty());
+    const bool starting = action == L"move" && !drag.moves &&
+                          selection.rapidStart(drag.start, now) &&
+                          number(j, L"gesture") && startsAtDistance(j);
     const bool drop = action == L"up" && drag.moves &&
-                      selection.rapidDrag(drag.start, drag.crossing, now) &&
-                      buttons.size() == 1 && buttons.contains(0) &&
-                      buttons.matches(pointerEdge(j)) && !buttons.local() &&
-                      keys.empty() && !pointerKeys.any();
-    if ((letter || drop) && number(j, L"op") > lastControl &&
+                      selection.rapidDrag(drag.start, drag.crossing, now);
+    const bool pointer = (starting || drop) && buttons.size() == 1 &&
+                         buttons.contains(0) &&
+                         buttons.matches(pointerEdge(j)) && !buttons.local() &&
+                         keys.empty() && !pointerKeys.any();
+    if ((letter || pointer) && number(j, L"op") > lastControl &&
         selection.room(bytes) && number(j, L"epoch") == epoch &&
         inputSource == number(j, L"id") && (rights & zeph::Input) &&
         gate.accepts(number(j, L"inputVersion")) && focused() &&
-        (drop ? focusedExecutable(L"powerpnt.exe")
-              : focusedExecutable(L"winword.exe", true))) {
-      if (drop)
+        (pointer ? focusedExecutable(L"powerpnt.exe")
+                 : focusedExecutable(L"winword.exe", true))) {
+      if (starting)
+        selection.startDrag(drag.start, now, std::move(j));
+      else if (drop)
         selection.startDrop(drag.crossing, now, std::move(j));
       else
         selection.start(now, std::move(j));
@@ -2398,6 +2607,7 @@ public:
     if (workspace && !account)
       workspace->waitForPair();
     for (;;) {
+      timing.completed("wait");
       MSG msg;
       while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
         if (approval.dispatchKey(msg) ||
@@ -2406,6 +2616,7 @@ public:
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
       }
+      timing.completed("local-messages");
       if (panel.requested()) {
         std::cout << "stop=local-button\n";
         return 0;
@@ -2462,8 +2673,17 @@ public:
       // than the first-letter deadline. Keep servicing local input, link
       // state, rule changes and the ordered control channel. Defer only
       // routine discovery and frame creation while the handoff is pending.
+      timing.completed("access");
       if (approved && !selection.waiting() &&
-          (Clock::now() >= scan || !destroyed.empty()))
+          (Clock::now() >= scan || !destroyed.empty() ||
+           windowChange.poll(Clock::now(), [&](uint64_t id, uint64_t geometry) {
+             auto i = live.find(id);
+             if (i == live.end() || i->second.geometry != geometry)
+               return false;
+             const auto &l = i->second;
+             return !current(l.source) ||
+                    (l.closePending && !IsWindowEnabled(l.source.window));
+           })))
         refresh();
       for (auto &e : account ? account->pump(peer) : peer.poll()) {
         if (e.kind == zeph::Event::Fault) {
@@ -2535,6 +2755,7 @@ public:
           }
         }
       }
+      timing.completed("control");
       if (approved && selection.waiting()) {
         if (readRules() != rules)
           refresh();
@@ -2598,10 +2819,13 @@ public:
         automation.poll(target ? &*target : nullptr,
                         [this](J value) { send(value); });
       }
-      if (approved && !selection.waiting()) {
+      // After crossing the drag threshold the active drop and its feedback
+      // must remain visible. Discovery is still deferred until release.
+      if (approved && (!selection.waiting() || selection.staged())) {
         feedVideo();
         sendPointer();
       }
+      timing.completed("poll");
       if (!approved || background) {
         std::this_thread::sleep_for(15ms);
       } else {

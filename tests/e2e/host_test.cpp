@@ -125,6 +125,27 @@ int main() {
       !zeph::outsideDragThreshold({-10, -12}, {-10, -12 + dragY}) ||
       !zeph::outsideDragThreshold({LONG_MIN, LONG_MAX}, {LONG_MAX, LONG_MIN}))
     return 97;
+  POINT step{};
+  if (zeph::dragThresholdPoint({12, 16}, {12, 16}, step) ||
+      zeph::dragThresholdPoint({-5, 9}, {58, -54}, step))
+    return 98;
+  if (dragX <= 16 && dragY <= 16) {
+    for (LONG dx : {-350, -64, 0, 64, 375})
+      for (LONG dy : {-410, -64, 0, 64, 406}) {
+        if (!dx && !dy)
+          continue;
+        if (!zeph::dragThresholdPoint({-110, 250}, {-110 + dx, 250 + dy},
+                                      step) ||
+            !zeph::outsideDragThreshold({-110, 250}, step) ||
+            (step.x + 110) * dx < 0 || (step.y - 250) * dy < 0 ||
+            abs(step.x + 110) >= 32 || abs(step.y - 250) >= 32)
+          return 99;
+      }
+    if (!zeph::dragThresholdPoint({LONG_MAX, LONG_MIN}, {LONG_MIN, LONG_MAX},
+                                  step) ||
+        step.x >= LONG_MAX || step.y <= LONG_MIN)
+      return 100;
+  }
   auto both = zeph::clickModifiers(0, true, true, false, false);
   if (!both.shift || !both.ctrl ||
       zeph::clickModifiers(0, true, true, true, true).any() ||
