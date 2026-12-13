@@ -148,6 +148,10 @@ void Viewer::updateInterest(const QJsonObject &row, int level) {
   }
   if (!level) {
     retiredForWake.insert(track);
+    if (pointerTarget && pointerTarget == row["id"].toInt()) {
+      localAction("clearPointer", pointerTarget);
+      pointerTarget = 0;
+    }
     auto agent = agents.find(row["app"].toString());
     if (agent != agents.end()) {
       agent->second->resizes.remove(row["id"].toInt());

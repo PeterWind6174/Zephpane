@@ -349,9 +349,74 @@ void ViewerTests::agentInput() {
   const auto siblingResize = ack(9, 2, false, 1);
   const auto currentResize = ack(8, 3, true, 4);
   ack(8, 3, false, 4);
+  const auto responses = siblingResize + currentResize;
+  QTRY_VERIFY(pipe.bytesAvailable() >= responses.size());
+  QCOMPARE(pipe.readAllStandardOutput(), responses);
+  verify(sent);
+
+  // Two surfaces in one process. The host may keep the same stationary
+  // pointer for a second, so also clear it on a local visibility change.
+  v.separatePointer = true;
+  auto cursor = [&](int id, bool observe) {
+    auto p = v.sources.value(id);
+    p["type"] = "pointer";
+    p["shape"] = 1;
+    p["inputVersion"] = int(v.inputVersion);
+    p["observing"] = observe;
+    if (observe) {
+      p["x"] = .25;
+      p["y"] = .75;
+    }
+    v.pointerUpdate(p);
+    return packet(p);
+  };
+  const auto clear = [&](int id) {
+    return packet(J{{"type", "local"}, {"id", id}, {"kind", "clearPointer"}});
+  };
+  const auto onFirst = cursor(8, false);
+  QCOMPARE(v.pointerTarget, 8);
+  v.updateInterest(v.sources[9], 0);
+  QCOMPARE(v.pointerTarget, 8);
+  v.updateInterest(v.sources[8], 0);
+  QCOMPARE(v.pointerTarget, 0);
+  cursor(8, false);
+  QCOMPARE(v.pointerTarget, 0);
+  auto level = [&](int id, int value) {
+    const auto row = v.sources.value(id);
+    return J{{"action", "visibility"},
+             {"id", id},
+             {"track", row["track"]},
+             {"geometry", row["geometry"]},
+             {"level", value}};
+  };
+  verify({level(9, 0), level(8, 0)});
+  // A new track wakes each surface. Model an observing-only permission
+  // change without waiting for a later pointer sample to clean up.
+  v.sources[8]["track"] = 308;
+  v.sources[9]["track"] = 309;
+  auto row = v.sources[8];
+  row["type"] = "source";
+  const auto onSecond = cursor(9, false);
+  const auto back = cursor(8, false);
+  QCOMPARE(v.pointerTarget, 8);
+  auto limited = row;
+  limited["restricted"] = true;
+  v.source(limited);
+  QCOMPARE(v.pointerTarget, 0);
+  cursor(8, false);
+  QCOMPARE(v.pointerTarget, 0);
+  const auto observing = cursor(8, true);
+  QCOMPARE(v.pointerTarget, 8);
+  v.source(row);
+  QCOMPARE(v.pointerTarget, 0);
+  cursor(8, true);
+  QCOMPARE(v.pointerTarget, 0);
+  const auto finalCursor = cursor(8, false);
   pipe.closeWriteChannel();
   QVERIFY(pipe.waitForFinished(2000));
-  QCOMPARE(pipe.readAllStandardOutput(), siblingResize + currentResize);
-  verify(sent);
+  QCOMPARE(pipe.readAllStandardOutput(),
+           onFirst + clear(8) + onSecond + clear(9) + back + clear(8) +
+               packet(limited) + observing + clear(8) + packet(row) +
+               finalCursor);
   v.agents.clear();
 }

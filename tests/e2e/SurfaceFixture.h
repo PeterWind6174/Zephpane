@@ -406,6 +406,22 @@ static int surfaceProbe() {
     return 37;
   s.config = @{@"inputVersion" : @6, @"canControl" : @YES};
   [s.sent removeAllObjects];
+  [s mouseDown:event(down, 90, 85, 0)];
+  if (!s.pointerHeld || s.sent.count != 1)
+    return 81;
+  [s update:restricted];
+  [s mouseUp:event(up, 90, 85, 0)];
+  if (s.pointerHeld || s.sent.count != 2 ||
+      ![s.sent.lastObject[@"action"] isEqual:@"blur"] || !s.ready)
+    return 82;
+  pointer[@"inputVersion"] = @6;
+  [s receivePointer:pointer];
+  if (s.remoteMarker.hidden)
+    return 83;
+  [s update:prior];
+  if (!s.remoteMarker.hidden || !s.ready)
+    return 84;
+  [s.sent removeAllObjects];
   NSMutableData *frame = [NSMutableData dataWithLength:640 * 400 * 4];
   [s frameData:frame width:640 height:400];
   id previous = s.pixels.contents;

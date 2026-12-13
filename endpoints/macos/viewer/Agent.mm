@@ -985,11 +985,25 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
                  ![self.meta[@"geometry"] isEqual:row[@"geometry"]] ||
                  ![self.meta[@"epoch"] isEqual:row[@"epoch"]] ||
                  ![self.meta[@"app"] isEqual:row[@"app"]];
-  if (changed || ![row[@"inspectable"] boolValue])
+  const bool accessChanged =
+      [self.meta[@"restricted"] boolValue] != [row[@"restricted"] boolValue];
+  if (changed || accessChanged || ![row[@"inspectable"] boolValue])
     [self discardNodes];
+  if (accessChanged && !changed) {
+    // A view-only transition can keep the same pixels. Retire the old
+    // pointer and press state even if the mouse has not moved.
+    if (self.pointerHeld || self.held.count)
+      [self action:@"blur" extras:@{}];
+    if (self.desired.width || self.issued.width || self.edges)
+      [self recoverSize];
+    [self clearPointer];
+    [self clearInteraction];
+  }
   BOOL shapeChanged = ![(self.meta[@"cornerInsets"]
                              ?: @"") isEqual:(row[@"cornerInsets"] ?: @"")];
   self.meta = row;
+  if (accessChanged)
+    [self.window invalidateCursorRectsForView:self];
   if (shapeChanged) {
     self.needsLayout = YES;
     [self.window invalidateShadow];
@@ -1165,6 +1179,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   if (level == self.sentInterest)
     return;
   self.sentInterest = level;
+  if (!level)
+    [self clearPointer];
   emitJSON(@{
     @"type" : @"visibility",
     @"id" : self.meta[@"id"],

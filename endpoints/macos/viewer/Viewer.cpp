@@ -120,6 +120,8 @@ void Viewer::stopAgent(const QString &key) {
   auto it = agents.find(key);
   if (it == agents.end())
     return;
+  if (pointerTarget && sources.value(pointerTarget)["app"].toString() == key)
+    pointerTarget = 0;
   auto &p = it->second->process;
   p.disconnect(this);
   p.closeWriteChannel();
@@ -759,9 +761,11 @@ void Viewer::source(const QJsonObject &j) {
   if (!id || j["epoch"].toInteger() != qint64(epoch))
     return;
   const auto prior = sources.value(id);
+  const bool accessChanged =
+      prior["restricted"].toBool() != j["restricted"].toBool();
   if (pointerTarget == id &&
       (prior["geometry"] != j["geometry"] || prior["track"] != j["track"] ||
-       prior["app"] != j["app"]))
+       prior["app"] != j["app"] || accessChanged))
     localAction("clearPointer", std::exchange(pointerTarget, 0));
   // The selected minimized view wakes on a fresh track. Only carry the
   // unsent request over that exact replacement. Never replay a sent op.
@@ -800,6 +804,8 @@ void Viewer::source(const QJsonObject &j) {
   auto a = ensureAgent(j["app"].toString());
   if (!a)
     return;
+  if (accessChanged)
+    a->resizes.remove(id);
   const auto version = [](const QJsonObject &r) -> zeph::SurfaceVersion {
     return {r["id"].toInteger(),    r["epoch"].toInteger(),
             r["track"].toInteger(), r["geometry"].toInteger(),
