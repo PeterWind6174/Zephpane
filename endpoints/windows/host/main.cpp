@@ -5,6 +5,7 @@
 #include "detail.h"
 #include "documents.h"
 #include "exchange.h"
+#include "frame-pacing.h"
 #include "input-pulse.h"
 #include "key-input.h"
 #include "layout.h"
@@ -76,6 +77,8 @@ struct Live {
   bool configured{}, avc{}, softwareFallback{}, videoConfirmed{};
   Clock::time_point videoDeadline{}, operated{}, responsiveUntil{};
   double inputToFrame{-1};
+  zeph::CapturePacing pacing;
+  uint64_t delayReports{};
   uint64_t captures{}, pushed{}, repeated{};
 };
 static bool button(bool down, unsigned which) {
@@ -530,6 +533,8 @@ class Host {
     l.operated = {};
     l.responsiveUntil = {};
     l.inputToFrame = -1;
+    l.pacing = {};
+    l.delayReports = 0;
     l.target = 0;
     l.captures = l.pushed = l.repeated = 0;
     l.capture.reset();
@@ -552,6 +557,7 @@ class Host {
     num(j, L"pointerVersion", separatePointer ? 1 : 0);
     num(j, L"protocol", 2);
     num(j, L"mediaVersion", 2);
+    num(j, L"delayVersion", 1);
     // A closed desktop keeps files and port listeners only. Independent
     // background-Agent access still needs its own explicit command/grant.
     num(j, L"rights",
@@ -1522,6 +1528,23 @@ class Host {
       }
       return true;
     }
+    if (action == L"videoDelay") {
+      auto it = live.find(number(j, L"id"));
+      auto lag = number(j, L"extraMs");
+      if (!videoClient || it == live.end() || !peer.localNetwork() ||
+          gate.waitingForLink() ||
+          gate.version() != number(j, L"inputVersion") || lag < 95 ||
+          lag > 5000)
+        return true;
+      auto &l = it->second;
+      if (l.interest >= 2 && l.presented && l.track &&
+          l.track == number(j, L"track") &&
+          l.geometry == number(j, L"geometry")) {
+        l.pacing.feedback(unsigned(lag), Clock::now());
+        ++l.delayReports;
+      }
+      return true;
+    }
     if (action == L"videoSeen" || action == L"videoFallback") {
       auto it = live.find(number(j, L"id"));
       if (!videoClient || it == live.end())
@@ -1550,6 +1573,8 @@ class Host {
       const auto before = l.interest;
       l.interest = unsigned(level);
       l.nextFrame = {};
+      if (level < 2)
+        l.pacing = {};
       if (!level) {
         if (inputSource == l.id)
           release("hidden");
@@ -1627,6 +1652,7 @@ class Host {
       num(row, L"track", l.track);
       num(row, L"captured", l.captures);
       num(row, L"inputToFrame", l.inputToFrame);
+      num(row, L"delayReports", l.delayReports);
       num(row, L"pushed", l.pushed);
       num(row, L"repeat", l.repeated);
       num(row, L"detailBytes", s.bytes);
@@ -1754,7 +1780,8 @@ class Host {
                          ? policy.hz
                          : policy.foreground(l.interest, front);
       if (starting && !paced)
-        fps = std::max(24u, fps);
+        fps = std::max(std::min(policy.hz, 24u), fps);
+      fps = l.pacing.limit(fps, now);
       l.target = fps;
       // A poll that had no fresh image must not spend a frame interval.
       const auto delay = std::chrono::microseconds(1000000 / fps);
@@ -1972,12 +1999,16 @@ class Host {
           ok = operate(it->second, j, action);
           if (ok && (action == L"down" || action == L"key" ||
                      action == L"text" || action == L"wheel")) {
-            it->second.operated = Clock::now();
-            it->second.responsiveUntil = it->second.operated + 450ms;
-            // Poll again for the next compositor update, including an input
-            // which landed immediately after an unchanged capture.
-            if (it->second.interest && policy.hz >= 30)
-              it->second.nextFrame = {};
+            auto &l = it->second;
+            const auto now = Clock::now();
+            // Wake once at the start of a burst. Continual wheels and key
+            // repeats must not bypass either the user's cap or backpressure.
+            if (l.interest && now >= l.responsiveUntil && policy.hz >= 30 &&
+                l.pacing.limit(policy.hz, now) == policy.hz)
+              l.nextFrame = {};
+            if (l.operated == Clock::time_point{} || now >= l.responsiveUntil)
+              l.operated = now;
+            l.responsiveUntil = now + 450ms;
           }
         }
         if (!ok && action == L"activate" && buttons.empty())

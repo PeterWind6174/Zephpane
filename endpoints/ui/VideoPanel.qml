@@ -174,6 +174,12 @@ Box {
                            panel.num(stream.row.inputToFrame,1) + " ms  ·  " +
                            d.t("平均缓冲 ","平均緩衝 ","Avg. jitter buffer ") + panel.num(stream.row.bufferMs,1) + " ms  ·  " +
                            d.t("累计丢包 ","累計遺失 ","Lost packets ") + panel.num(stream.row.lost,0) }
+                    ZText { d: panel.d; Layout.fillWidth: true; px: 12; muted: true; wrap: true
+                        visible: stream.row.excessPeakMs !== undefined
+                        text: d.t("本次采样积压峰值 ","本次取樣積壓峰值 ","Peak excess delay this interval ") +
+                            panel.num(stream.row.excessPeakMs,0) + " ms  ·  " +
+                            d.t("当前目标 ","目前目標 ","Current target ") + panel.num(stream.row.target,0) + " fps  ·  " +
+                            d.t("累计反馈 ","累計回報 ","Total reports ") + panel.num(stream.row.delayReports,0) }
                 }
             }
         }

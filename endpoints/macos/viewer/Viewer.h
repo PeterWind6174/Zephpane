@@ -7,6 +7,7 @@
 #include "SoundCenter.h"
 #include "TransferCenter.h"
 #include "detail.h"
+#include "frame-pacing.h"
 #include "peer.h"
 #include "service.h"
 #include <QDeadlineTimer>
@@ -243,7 +244,12 @@ private:
   QSet<qint64> retiredForWake, videoSeen;
   QMap<qint64, int> stalledVideo;
   QMap<qint64, quint64> shown;
-  bool supportsMedia{};
+  struct DelaySample {
+    zeph::BacklogReport report;
+    int peak{-1};
+  };
+  QMap<qint64, DelaySample> delays;
+  bool supportsMedia{}, supportsDelay{};
   QElapsedTimer reportTime, controlTime, powerTime;
   qint64 lastControlMs{-1}, lastCpu{}, lastHostTime{}, lastReport{};
   double lastHostCpu{-1};
@@ -252,7 +258,7 @@ private:
   QVariantMap videoView;
   QMap<qint64, QVariantMap> previousStats;
   int codecChoice() const;
-  void receivedVideo(qint64 track);
+  void receivedVideo(qint64 track, unsigned backlogMs);
   void configureVideo();
   bool permitsStill(uint64_t, int, int) const;
   void clearVideo(bool all);

@@ -46,7 +46,8 @@ void Viewer::clearVideo(bool all) {
   videoView.clear();
   controlProbe = 0;
   lastControlMs = -1;
-  supportsMedia = false;
+  supportsMedia = supportsDelay = false;
+  delays.clear();
   if (detail)
     detail->clear();
   if (all) {
@@ -65,6 +66,7 @@ void Viewer::retireVideo(qint64 track) {
   retiredForWake.remove(track);
   videoSeen.remove(track);
   stalledVideo.remove(track);
+  delays.remove(track);
   if (detail)
     detail->forget(track);
 }
@@ -72,12 +74,31 @@ int Viewer::codecChoice() const {
   const auto selected = prefs.value("codec").toString();
   return selected == "avc" ? 2 : selected == "auto" ? 1 : 0;
 }
-void Viewer::receivedVideo(qint64 track) {
-  if (!supportsMedia || !track || videoSeen.contains(track))
+void Viewer::receivedVideo(qint64 track, unsigned backlogMs) {
+  if (!supportsMedia || !track)
+    return;
+  const bool seen = videoSeen.contains(track);
+  bool alert = false;
+  if (seen && supportsDelay && !hiddenView && !held.contains(track) &&
+      !retiredForWake.contains(track) && interest.value(track, 2) >= 2) {
+    auto &sample = delays[track];
+    sample.peak = std::max(sample.peak, int(backlogMs));
+    alert = peer && peer->localNetwork() && !linkPaused() &&
+            sample.report.due(backlogMs, zeph::FrameClock::now());
+  }
+  if (seen && !alert)
     return;
   for (const auto &row : std::as_const(sources)) {
     if (row["track"].toInteger() != track)
       continue;
+    if (alert) {
+      send({{"action", "videoDelay"},
+            {"id", row["id"]},
+            {"track", track},
+            {"geometry", row["geometry"]},
+            {"extraMs", int(backlogMs)}});
+      break;
+    }
     if (!row["avc"].toBool() || send({{"action", "videoSeen"},
                                       {"id", row["id"]},
                                       {"geometry", row["geometry"]},
@@ -118,6 +139,8 @@ void Viewer::updateInterest(const QJsonObject &row, int level) {
     return;
   auto old = interest.value(track, 2);
   interest[track] = level;
+  if (level < 2)
+    delays.remove(track);
   if (!level || (old == 1 && level > 1)) {
     held.remove(track);
     if (detail)
@@ -192,6 +215,7 @@ void Viewer::mediaEvent(const QJsonObject &j) {
         [this](auto t, int w, int h) { return permitsStill(t, w, h); });
     if (f.track) {
       held[track] = serial;
+      delays.remove(track);
       frame(std::move(f));
     }
   } else if (type == "resumeVideo") {
@@ -254,9 +278,15 @@ void Viewer::mediaEvent(const QJsonObject &j) {
            {"inputToFrame", "captured",  "pushed",      "repeat",   "encoded",
             "sent",         "bytes",     "detailBytes", "exact",    "interest",
             "target",       "width",     "height",      "encodeMs", "rtt",
-            "lost",         "efficient", "configured",  "avc",      "fallback"})
+            "lost",         "efficient", "configured",  "avc",      "fallback",
+            "delayReports"})
         if (raw[k].isDouble() || raw[k].isBool())
           row[k] = raw[k].toVariant();
+      auto delay = delays.find(id);
+      if (delay != delays.end() && delay->peak >= 0) {
+        row["excessPeakMs"] = delay->peak;
+        delay->peak = -1;
+      }
       auto safe = [](QString key) {
         key.truncate(64);
         static QRegularExpression permitted("^[a-zA-Z0-9 .,()/+_-]{0,64}$");

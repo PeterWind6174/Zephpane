@@ -220,6 +220,40 @@ private slots:
     QVERIFY(v.agents.empty());
     QVERIFY(v.sources.isEmpty());
   }
+  void delaySampling() {
+    Viewer v;
+    v.timer.stop();
+    v.sources[3] = {{"id", 3}, {"track", 17}, {"geometry", 4}};
+    v.receivedVideo(17, 0);
+    QVERIFY(v.videoSeen.isEmpty());
+    v.supportsMedia = true;
+    v.receivedVideo(17, 200);
+    v.receivedVideo(17, 400);
+    QVERIFY(v.videoSeen.contains(17) && v.delays.isEmpty());
+    v.supportsDelay = true;
+    v.receivedVideo(18, 600);
+    v.receivedVideo(17, 11);
+    v.receivedVideo(17, 97);
+    v.receivedVideo(17, 4);
+    QCOMPARE(v.delays.size(), 1);
+    QCOMPARE(v.delays[17].peak, 97);
+    v.interest[17] = 1;
+    v.receivedVideo(17, 250);
+    v.interest[17] = 3;
+    v.held[17] = 91;
+    v.receivedVideo(17, 260);
+    v.held.clear();
+    v.hiddenView = true;
+    v.receivedVideo(17, 270);
+    v.hiddenView = false;
+    v.retiredForWake.insert(17);
+    v.receivedVideo(17, 280);
+    QCOMPARE(v.delays[17].peak, 97);
+    v.retireVideo(17);
+    QVERIFY(v.videoSeen.isEmpty() && v.delays.isEmpty());
+    v.clearVideo(false);
+    QVERIFY(!v.supportsMedia && !v.supportsDelay);
+  }
   void cursorOwnership() {
     Viewer v;
     v.timer.stop();

@@ -987,6 +987,7 @@ void Viewer::receive(QJsonObject j) {
     note = isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
     supportsMedia = j["mediaVersion"].toInt() == 2;
+    supportsDelay = supportsMedia && j["delayVersion"].toInt() == 1;
     configureVideo();
     if (first && prefs.value("rememberDevices").toBool())
       saveDevice({}, {});
@@ -1232,7 +1233,7 @@ void Viewer::tick() {
     if (simulateNoDecoder)
       continue;
 #endif
-    receivedVideo(f.track);
+    receivedVideo(f.track, f.backlogMs);
     if (!held.contains(f.track))
       frame(std::move(f));
   }
