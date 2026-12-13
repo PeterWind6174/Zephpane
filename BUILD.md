@@ -103,6 +103,19 @@ python3 tests/e2e/check_pointer.py viewer.log host.log --expect click,local-move
 
 Windows 的 `win_hittest_test.exe` 只建消息窗口，自测嵌套标题、标签、负坐标、越界、目标变化、命中错误和无响应。不会显示窗口或移动指针。
 
+另有双机辅助功能专项，仅在专门测试目录和已交接的桌面上运行。Windows 在同一个已登录会话分别启动本轮的 `uia_test.exe --fixture-clear` 和 `uia_test.exe --fixture`，各重定向输出。两种测试窗口分别是公开样本和带模拟密码栏的样本，三分钟自行退出。保持测试目录默认的 3 秒人工优先。仅在测试目录把实际 `uia_test.exe` 的完整路径写入 UTF-8 的 `agent-allow.txt` 和 `agent-capture.txt`，每个文件只写这一行。不要修改日常使用目录。Windows 用 `ZephpaneHost.exe dial@<Mac局域网IP>:48732 <测试目录>\blacklist.txt` 连接。确认两端代码后，本次只选默认四项及 Agent 查询、窗口截图和 Agent 操作。
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ZP_TEST_MEMORY_BOARD=1 \
+  ZP_TEST_PREP_ADDRESS="listen@${MAC_LAN}:48732" ZP_TEST_CASE=agent \
+  ZP_TEST_TOKEN="$TOKEN" ZP_TEST_AX_REFRESH=1 \
+  build/mac/viewer_test livePreparation >viewer.log 2>&1
+python3 -B tests/e2e/check_trial.py agent viewer.log host.log clear.log \
+  --masked masked.log --ax-refresh
+```
+
+Mac 先运行第一条命令等待连接。TOKEN 与下方 clicks 的格式相同。待两端完成后运行第二条核对。刷新专项用测试专用代理检查六次操作，使用普通点击与辅助功能按下各三次，并在两次点击后确认人工优先期结束会自动重新获取可用操作。每次旧控件立即失效，读取第一份非空结果并用 Windows 控件状态交叉确认。不会向系统全局发送模拟事件，产品代理不支持此类测试命令。旧版没有六次读取的记录时省略 `--ax-refresh`，仅复查原有项目。
+
 另有需要接管双端桌面的 `clicks` 专项，不随 CTest 自动运行。Windows 启动 `click_probe.exe <本次随机的 6～24 位小写十六进制串>` 并单独保存标准输出。只用测试账号和空白文档，无须打开或保存真实文件。两端仅本次进程设置 `ZP_TRACE_POINTER=1` 并分别保存诊断输出。Mac 运行下方命令，Windows 端连接并核对本次配对，只授权默认整屏、融合、键鼠和应用启动。结束前不要干预测试窗口。需要提前停止时在测试进程工作目录创建 `stop-<本次串>.txt`。日志需保存在专用测试目录，切勿外传配对码。
 
 ```sh

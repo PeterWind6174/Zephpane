@@ -58,6 +58,15 @@ public:
     refreshAfter_ = now + 2.;
     retries_ = 0;
   }
+  // The host may omit actions on an otherwise usable snapshot while a
+  // person has priority. A timer only brings forward a fresh read, never
+  // an action. A newer query, user input or revocation cancels the hint.
+  bool refreshActions(uint64_t token, double now) {
+    if (token != serial_ || pending_ || !published_ || !observed(now))
+      return false;
+    refreshAfter_ = now;
+    return true;
+  }
   // The single remote UIA worker can still be finishing a retired
   // request. Retry only reads on a recently observed surface, twice.
   double readFailure(bool busy, double now) {

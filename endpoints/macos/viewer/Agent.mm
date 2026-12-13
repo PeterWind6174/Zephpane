@@ -691,6 +691,23 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.controls = nodes;
   self.controlRoots = roots;
   ax.publish(CACurrentMediaTime());
+  auto hint = result[@"refreshActionsMs"];
+  if ([hint isKindOfClass:NSNumber.class] && [hint integerValue] > 0 &&
+      [hint integerValue] <= 30000 && [self.config[@"axInput"] boolValue] &&
+      ![self.config[@"paused"] boolValue]) {
+    const auto query = self.axSerial;
+    const auto delay = MAX(250, [hint integerValue] + 30);
+    __weak Surface *weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+                     Surface *s = weak;
+                     if (![s offersAX] || ![s.config[@"axInput"] boolValue] ||
+                         [s.config[@"paused"] boolValue])
+                       return;
+                     if (s->ax.refreshActions(query, CACurrentMediaTime()))
+                       [s refreshAX];
+                   });
+  }
   NSAccessibilityPostNotification(self,
                                   NSAccessibilityLayoutChangedNotification);
 }
@@ -2535,7 +2552,9 @@ static zk::Chord chord(NSEvent *e) {
   if ([t isEqual:@"fixtureAX"] &&
       [w.title isEqual:@"Zephpane UIA synthetic clear"]) {
     Surface *s = (Surface *)w.contentView;
-    if ([j[@"read"] boolValue]) {
+    if (j[@"checkTurn"]) {
+      exerciseCheckFixture(w, j);
+    } else if ([j[@"read"] boolValue]) {
       (void)[s accessibilityChildren];
     } else {
       for (RemoteElement *e in s.controls.allValues)

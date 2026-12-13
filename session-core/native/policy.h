@@ -131,8 +131,16 @@ public:
       ++generation;
   }
   void human(uint64_t now) { lastHuman = now; }
+  // A hint for a future *read* of available control actions. Never queue
+  // a write and never promise a resume while a pause or a link hold exists.
+  unsigned humanDelayLeft(uint64_t now) const {
+    if (frozen || !lastHuman)
+      return 0;
+    auto age = now >= lastHuman ? now - lastHuman : 0;
+    return age < delay ? delay - unsigned(age) : 0;
+  }
   bool agentMayWrite(uint64_t now) const {
-    return !frozen && (!lastHuman || now - lastHuman >= delay);
+    return !frozen && humanDelayLeft(now) == 0;
   }
 };
 } // namespace zeph

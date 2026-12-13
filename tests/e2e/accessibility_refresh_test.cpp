@@ -68,6 +68,26 @@ int main() {
   if (!a.start(Kind::Tree, 33.1) || !a.published() || !a.invalidate(33.2) ||
       a.published())
     return 16;
+  a.observe(35.);
+  auto read = a.start(Kind::Tree, 35.);
+  if (!read || a.refreshActions(read, 35.1) ||
+      !a.accept(read, Kind::Tree, 35.2))
+    return 17;
+  a.publish(35.2);
+  if (a.shouldRead(35.3) || a.refreshActions(read - 1, 35.3) ||
+      !a.refreshActions(read, 35.4) || !a.shouldRead(35.4))
+    return 18;
+  auto next = a.start(Kind::Tree, 35.4);
+  if (!next || a.refreshActions(read, 35.5) ||
+      !a.accept(next, Kind::Tree, 35.6))
+    return 19;
+  a.publish(35.6);
+  if (a.refreshActions(next, 51.))
+    return 20;
+  a.revoke();
+  a.observe(52.);
+  if (a.refreshActions(next, 52.1) || a.refreshActions(a.serial(), 52.1))
+    return 21;
   std::cout << "AX retirement, late replies, bounded busy retries, expiry and "
                "revocation OK\n";
 }

@@ -1286,6 +1286,56 @@ void ViewerTests::livePreparation() {
         qInfo() << "AppKit Press" << v.audit.filter("AX   invoke").first();
         QCOMPARE(v.audit.filter("AX   invoke   OK").size(), 1);
         QTRY_VERIFY_WITH_TIMEOUT(!v.pending.op, 8500);
+        if (qEnvironmentVariable("ZP_TEST_AX_REFRESH") == "1") {
+          // One tree before the press and another after the action reply.
+          QTRY_VERIFY_WITH_TIMEOUT(v.audit.filter("AX   tree   OK").size() >= 2,
+                                   8500);
+          const auto pid = instance.process.processId();
+          int turn = 0;
+          for (bool press : {false, false, true, true, false, true}) {
+            const int before = turn % 2;
+            ++turn;
+            QVERIFY(v.agents.contains(app));
+            auto &agent = *v.agents.at(app);
+            QCOMPARE(agent.process.processId(), pid);
+            const auto row = v.sources.value(id);
+            auto command = J{{"type", "fixtureAX"},
+                             {"checkTurn", turn},
+                             {"checkResume", turn == 2 || turn == 5},
+                             {"before", before},
+                             {"press", press},
+                             {"viewerGeneration", v.viewerGeneration},
+                             {"inputVersion", qint64(v.inputVersion)}};
+            for (auto k : {"id", "track", "geometry", "epoch"})
+              command[k] = row[k];
+            agent.checkReadback = {};
+            v.write(agent,
+                    QJsonDocument(command).toJson(QJsonDocument::Compact));
+            QTRY_VERIFY_WITH_TIMEOUT(
+                v.agents.contains(app) &&
+                    !v.agents.at(app)->checkReadback.isEmpty(),
+                8000);
+            const auto result = v.agents.at(app)->checkReadback;
+            QCOMPARE(result["turn"].toInt(), turn);
+            if (result.contains("error"))
+              qInfo() << "check-not-ready" << result << v.audit.mid(0, 5);
+            QVERIFY(result["retired"].toBool());
+            QCOMPARE(result["value"].toInt(-1), 1 - before);
+            QCOMPARE(result["pressable"].toBool(), press);
+            if (turn == 2 || turn == 5) {
+              const auto elapsed = qRound(result["availableMs"].toDouble());
+              qInfo() << "ax-actions-return" << turn << elapsed;
+              QVERIFY(elapsed >= 2950 && elapsed < 6000);
+              QCOMPARE(result["after"].toInt(-1), 1 - before);
+            }
+            QCOMPARE(state(box)["toggleState"].toInt(-1), 1 - before);
+            qInfo() << "first-ax-value" << turn << press << 1 - before
+                    << qRound(result["ms"].toDouble());
+          }
+          QCOMPARE(v.audit.filter("AX   toggle   OK").size(), 3);
+          QVERIFY(v.agents.contains(app));
+          QCOMPARE(v.agents.at(app)->process.processId(), pid);
+        }
         v.prefs["axInput"] = false;
         v.configure(instance);
         exercise(false);

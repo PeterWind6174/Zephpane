@@ -148,6 +148,13 @@ struct Automation::Task {
         else {
           num(value, L"id", double(window.id));
           num(value, L"geometry", double(window.geometry));
+          if (window.refreshActionsAt && value.GetNamedBoolean(L"ok", false)) {
+            const auto now = GetTickCount64();
+            num(value, L"refreshActionsMs",
+                window.refreshActionsAt > now
+                    ? double(window.refreshActionsAt - now)
+                    : 1.);
+          }
           reply(result(op, value));
         }
         return true;

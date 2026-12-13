@@ -89,8 +89,18 @@ int main() {
       !g.paused() || !g.pause(false, 1000000))
     return 4;
   g.human(1000001);
-  if (g.agentMayWrite(1003000) || !g.agentMayWrite(1003001))
+  if (g.agentMayWrite(1003000) || !g.agentMayWrite(1003001) ||
+      g.humanDelayLeft(1000001) != 3000 || g.humanDelayLeft(1003000) != 1 ||
+      g.humanDelayLeft(1003001))
     return 5;
+  ControlGate recent(500);
+  recent.human(100);
+  recent.human(300);
+  if (recent.humanDelayLeft(601) != 199 || recent.agentMayWrite(601) ||
+      !recent.pause(true, 650) || recent.humanDelayLeft(660) ||
+      recent.agentMayWrite(900) || !recent.pause(false, 901) ||
+      !recent.agentMayWrite(901))
+    return 59;
   for (bool lan : {true, false}) {
     ControlGate gate;
     InputPulse pulse;

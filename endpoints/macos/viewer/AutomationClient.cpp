@@ -144,6 +144,9 @@ void Viewer::automationReply(const J &j) {
     return;
   }
   auto result = j.value("result").toObject();
+  if (pending.action != "tree" || !pending.key.startsWith("AX:") ||
+      !(rights & zeph::Automate) || !prefs.value("axInput").toBool())
+    result.remove("refreshActionsMs");
   if (result["ok"].toBool() && pending.action == "screenshot") {
     auto png = QByteArray::fromBase64(pending.image,
                                       QByteArray::AbortOnBase64DecodingErrors);

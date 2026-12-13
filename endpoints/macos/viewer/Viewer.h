@@ -215,6 +215,7 @@ private:
     bool busy = false, fairTurn = false;
 #ifdef ZP_FIXTURE_BINARY
     int probe = -1;
+    QJsonObject checkReadback;
 #endif
   };
 #ifdef ZP_FIXTURE_BINARY

@@ -1625,6 +1625,13 @@ class Host {
         return deny(L"denied-or-stale-window");
       if (!gate.accepts(number(j, L"inputVersion")))
         target->canWrite = false;
+      else if (action == L"tree" && !target->canWrite &&
+               (rights & zeph::Automate) && keys.empty() && buttons.empty() &&
+               IsWindowEnabled(target->source.window)) {
+        const auto now = GetTickCount64();
+        if (auto left = gate.humanDelayLeft(now))
+          target->refreshActionsAt = now + left;
+      }
       if (action == L"activate") {
         if (!target->canWrite || !foreground(target->source.window) ||
             !current(target->source))

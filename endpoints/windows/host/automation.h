@@ -18,6 +18,7 @@ public:
     uint64_t id{}, geometry{}, epoch{};
     bool capture{}, canWrite{};
     zeph::uia::Content content{};
+    uint64_t refreshActionsAt{};
   };
   Automation();
   ~Automation();

@@ -895,6 +895,13 @@ void Viewer::readAgent(Agent &a) {
         packet.take("viewerGeneration").toInteger(-1) == viewerGeneration;
     const auto resizeToken = packet.take("resizeToken").toInteger();
     const auto &j = packet;
+#ifdef ZP_FIXTURE_BINARY
+    if (j["type"] == "fixtureCheckReadback") {
+      if (fresh)
+        a.checkReadback = j;
+      continue;
+    }
+#endif
     if (j["type"] == "accessibility") {
       if (fresh)
         readAX(a, j);

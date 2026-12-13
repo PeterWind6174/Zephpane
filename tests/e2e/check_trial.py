@@ -49,7 +49,8 @@ def verify_load_sample(sample, ids, quality=None):
         require(all("label" not in row for row in rows), "unexpected window label")
 
 
-def check(mac, host, probe, case, masked=""):
+def check(mac, host, probe, case, masked="", ax_refresh=False):
+    require(not ax_refresh or case == "agent", "AX refresh belongs to agent")
     require("0 failed, 0 skipped" in mac and "FAIL!" not in mac, "QtTest incomplete")
     require("PASS   : ViewerTests::livePreparation()" in mac, "missing live test")
     require("consent=pending" in host, "missing consent request")
@@ -95,6 +96,24 @@ def check(mac, host, probe, case, masked=""):
             require(re.search(r"AppKit Press .*AX   invoke   OK", mac), "AX invocation failed")
             expected.append(("3", "2"))
             result["ax_invokes"] = 1
+        if ax_refresh or "first-ax-value" in mac:
+            readings = re.findall(r"first-ax-value (\d+) (true|false) ([01]) (\d+)", mac)
+            require(result.get("ax_invokes") == 1 and len(readings) == 6,
+                    "incomplete AX refresh evidence")
+            for i, ((turn, press, value, ms), kind) in enumerate(zip(
+                    readings, ("false", "false", "true", "true", "false", "true")), 1):
+                require((int(turn), press, int(value)) == (i, kind, i % 2)
+                        and 0 < int(ms) < 4000, "wrong first AX value")
+            resume = re.findall(r"ax-actions-return (\d+) (\d+)", mac)
+            require([turn for turn, _ in resume] == ["2", "5"]
+                    and all(2950 <= int(ms) < 6000 for _, ms in resume),
+                    "actions did not return after human priority")
+            result["actions_restored_ms"] = [int(ms) for _, ms in resume]
+            clicks = [(e[2], e[3]) for e in handled if e[2] in ("down", "up")]
+            require(clicks == [("down", "1"), ("up", "1")] * 3,
+                    "pointer and AX actions not distinct")
+            result.update(first_ax_ms=[int(r[3]) for r in readings],
+                          pointer_toggles=3, ax_toggles=3)
         require(counters == expected, "unexpected invocations or edits")
         results = re.findall(r"agent-verified ([01]) 2 QSize\((\d+), (\d+)\)", mac)
         require([r[0] for r in results] == ["0", "1"] and
@@ -291,12 +310,13 @@ def main():
     p.add_argument("host", type=Path)
     p.add_argument("probe", nargs="?", type=Path)
     p.add_argument("--masked", type=Path)
+    p.add_argument("--ax-refresh", action="store_true")
     args = p.parse_args()
     try:
         texts = [path.read_text(encoding="utf-8-sig", errors="replace") if path else ""
                  for path in (args.mac, args.host, args.probe)]
         masked = args.masked.read_text(encoding="utf-8-sig") if args.masked else ""
-        print(json.dumps(check(*texts, args.case, masked), sort_keys=True))
+        print(json.dumps(check(*texts, args.case, masked, args.ax_refresh), sort_keys=True))
     except (ValueError, OSError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
