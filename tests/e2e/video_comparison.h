@@ -1,5 +1,6 @@
 #pragma once
 #include "video_transfer.h"
+#include <cstdlib>
 // Included by load_test.cpp to reuse monotonic and per-process counters.
 namespace video_test {
 using namespace zeph;
@@ -56,6 +57,32 @@ public:
       return value;
     return ((value & 255) ^ (value >> 8)) == 255 ? value & 255 : -1;
   }
+  // This strip of the chart never changes. Include both sides of a
+  // one-pixel line and distribute the remaining points over text and paper.
+  // Sample after measuring each response, before any display scaling.
+  struct Errors {
+    uint64_t pixels{}, absolute{}, squared{}, over15{};
+  };
+  void compareStrip(const Frame &frame, Errors &sum) const {
+    auto original = reinterpret_cast<const uint8_t *>(image.data());
+    for (int row = 0; row < 64; ++row) {
+      const int y = 112 + 14 * row;
+      for (int column = 0; column < 24; ++column) {
+        const int x = column < 3 ? 127 + column : (17 * column + 7 * row) % 296;
+        const auto offset = 4 * (width * y + x);
+        int peak = 0;
+        for (int c = 0; c < 3; ++c) {
+          const int d =
+              std::abs(int(original[offset + c]) - frame.bgra[offset + c]);
+          peak = std::max(peak, d);
+          sum.absolute += d;
+          sum.squared += d * d;
+        }
+        ++sum.pixels;
+        sum.over15 += peak > 15;
+      }
+    }
+  }
 };
 // Active runs use the same content hint as a controlling viewer. A synthetic
 // command changes the next chart. Measure both the echo and that first changed
@@ -75,8 +102,9 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
       fail("control");
   };
   std::unique_ptr<Chart> chart;
-  if (host)
+  if (host || paced)
     chart = std::make_unique<Chart>();
+  Chart::Errors errors{};
   auto begin = Clock::now(), deadline = begin + 60s;
   auto warmup = begin, first = begin, prev = begin, next = begin,
        statsAt = begin;
@@ -146,6 +174,11 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
               << " longest_ms=" << (spacing.empty() ? 0. : spacing.back())
               << " hz=" << hz << " active=" << active << std::endl;
     std::sort(backlog.begin(), backlog.end());
+    if (!host && paced)
+      std::cout << "quality=strip pixels=" << errors.pixels
+                << " absolute=" << errors.absolute
+                << " squared=" << errors.squared << " over15=" << errors.over15
+                << '\n';
     std::cout << "pacing active=" << paced << " messages=" << messages
               << " submitted=" << submitted << " backlog_p95="
               << (backlog.empty() ? 0 : backlog[backlog.size() * 95 / 100])
@@ -371,6 +404,8 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
               windowDecode.push_back(responses.back());
           }
         }
+        if (paced)
+          chart->compareStrip(frame, errors);
         if (count)
           spacing.push_back(ms(now - prev));
         ++count;

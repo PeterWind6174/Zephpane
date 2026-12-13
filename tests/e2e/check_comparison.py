@@ -85,7 +85,25 @@ def timings(host, viewer, stats, hz, required):
         slowest_in_interval={k: v for k, v in slow.items() if k != "measured"})
 
 
-def compare(viewer, host, mode, require_timing=False):
+def strip_quality(viewer, host, frames, required):
+    require(not rows(host.splitlines(), "quality="), "unexpected host quality")
+    entries = rows(viewer.splitlines(), "quality=")
+    if not required and not entries:
+        return None
+    require(len(entries) == 1 and entries[0]["quality"] == "strip", "strip quality")
+    count, absolute, squared, over = (
+        int(entries[0][k]) for k in ("pixels", "absolute", "squared", "over15"))
+    require(count == frames * 24 * 64 and count > 0 and 0 <= over <= count,
+            "strip coverage")
+    channels = count * 3
+    require(16 * over <= absolute <= 3 * (15 * (count - over) + 255 * over) and
+            max(256 * over, absolute) <= squared <= 255 * absolute and
+            absolute * absolute <= channels * squared, "inconsistent pixel errors")
+    return dict(pixels=count, mae=absolute / channels, rmse=math.sqrt(squared / channels),
+                over15=over / count)
+
+
+def compare(viewer, host, mode, require_timing=False, require_quality=False):
     arguments = re.fullmatch(r"(vp8|avc)-paced(30|60)(?:-(upload|download)(?:-(512|2048))?)?", mode)
     require(arguments, "expected vp8-paced30, avc-paced60-upload, etc.")
     codec, hz, direction, preset = arguments.groups()
@@ -160,6 +178,9 @@ def compare(viewer, host, mode, require_timing=False):
     for field in ("total", "probes"):
         require(stats["echo"][field] == stats["decode"][field], "sample count mismatch")
     timings(host, viewer, stats, hz, require_timing)
+    quality = strip_quality(viewer, host, stats["viewer"]["frames"], require_quality)
+    if quality:
+        stats["quality"] = quality
     return stats
 
 
@@ -170,11 +191,14 @@ if __name__ == "__main__":
     parser.add_argument("host", type=Path)
     parser.add_argument("--require-timing", action="store_true",
                         help="require both per-probe logs in addition to the summaries")
+    parser.add_argument("--require-quality", action="store_true",
+                        help="require pixel error totals for the decoded chart")
     args = parser.parse_args()
     try:
         print(json.dumps(compare(args.viewer.read_text(encoding="utf-8-sig"),
                                  args.host.read_text(encoding="utf-8-sig"), args.mode,
-                                 require_timing=args.require_timing)))
+                                 require_timing=args.require_timing,
+                                 require_quality=args.require_quality)))
     except (KeyError, ValueError, OSError) as exc:
         print("Invalid video comparison:", exc, file=sys.stderr)
         sys.exit(1)
