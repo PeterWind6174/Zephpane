@@ -420,6 +420,21 @@ void ViewerTests::testTransfer(FileTest test) {
     QTest::qWait(70);
     if (!captures.isEmpty())
       QVERIFY(w->grabWindow().save(captures + "/sound-en.png"));
+    auto slider = [](auto &&find, QQuickItem *item) -> QQuickItem * {
+      if (item->objectName() == "streamLevel" && item->isVisible())
+        return item;
+      for (auto child : item->childItems())
+        if (auto hit = find(find, child))
+          return hit;
+      return nullptr;
+    };
+    auto levelItem = slider(slider, page);
+    QVERIFY(levelItem);
+    QCOMPARE(levelItem->property("value").toInt(), 39);
+    QVERIFY(levelItem->setProperty("value", 27.0));
+    QTRY_COMPARE(channel()["level"].toInt(), 27);
+    speaker.volume(0, 40);
+    QTRY_COMPARE(levelItem->property("value").toInt(), 40);
     speaker.stop(0);
     QVERIFY(sound.push(token, {}));
     QVERIFY(!channel()["active"].toBool());

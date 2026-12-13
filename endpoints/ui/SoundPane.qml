@@ -71,7 +71,12 @@ PageFlow {
                 Slider {
                     Layout.fillWidth: true; from: 0; to: 100; stepSize: 1
                     Accessible.name: line.ch.title || "Windows"; value: line.ch.level ?? 0
-                    onMoved: page.engine.volume(line.ch.source,Math.round(value))
+                    objectName: "streamLevel"
+                    // AX value setters do not emit moved(). Ignore the reverse
+                    // binding from the model, including delegate replacement.
+                    onValueChanged: if (line.ch.level !== undefined && line.ch.source !== undefined &&
+                                        Math.round(value) !== line.ch.level)
+                        page.engine.volume(line.ch.source, Math.round(value))
                     palette.highlight: page.d.accent
                 }
                 ZText { d: page.d; text: (line.ch.level ?? 0) + "%"; Layout.preferredWidth: 41; horizontalAlignment: Text.AlignRight }
