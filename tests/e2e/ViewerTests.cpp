@@ -171,6 +171,29 @@ private slots:
     v.endpoint = "listen@127.0.0.1:48730";
     v.saveDevice("Lab PC", "Design");
     QCOMPARE(v.devices().size(), 1);
+    auto *route = item("connectionRoute");
+    QVERIFY(route);
+    for (const auto &candidate :
+         {"host", "prflx", "relay", "srflx", "host+prflx", "prflx+host",
+          "srflx+relay", "relay+host"}) {
+      for (const auto &transport : {"tcp", "udp", "tls"}) {
+        const auto code = QString(candidate) + "/" + transport;
+        v.path = code + " 10.0.0.1:123 -> redacted-ip.invalid:9876";
+        Q_EMIT v.changed();
+        QCOMPARE(v.routeKind(), code);
+        const auto title = route->property("text").toString();
+        QVERIFY(title.contains(code.contains("relay") ? "中继" : "直连"));
+        QVERIFY(title.contains(QString(transport).toUpper()));
+        QVERIFY(!title.contains("10.0.") && !title.contains("redacted"));
+      }
+    }
+    for (auto invalid : {"", "host+prflx+relay/tcp", "host+/tcp", "host/udp\n",
+                         "injected/udp", "relay/tcp/x", "host/udp:1234"}) {
+      v.path = invalid;
+      Q_EMIT v.changed();
+      QCOMPARE(v.routeKind(), QString("unknown"));
+      QVERIFY(route->property("text").toString().contains("待确认"));
+    }
     v.epoch = 0;
     Q_EMIT v.changed();
     QTRY_VERIFY(!item("pairAddress")->isVisible());
@@ -181,19 +204,45 @@ private slots:
     QVERIFY(!v.busy());
     click("nav3");
     auto *video = item("videoPanel"), *timeouts = item("controlTimeouts");
-    QVERIFY(video && timeouts);
+    auto *summary = item("controlSummary");
+    QVERIFY(video && timeouts && summary);
     video->setProperty("expanded", true);
-    v.videoView = {{"fps", 30}};
+    v.videoView = {{"fps", 30},
+                   {"route", "host+prflx/tcp"},
+                   {"controlMs", 11},
+                   {"mbps", 2.25}};
     v.checkPulse(1, 1, 0, 1500);
     Q_EMIT v.videoChanged();
     QVERIFY(!timeouts->isVisible());
+    for (auto *line : {summary, route})
+      QTRY_VERIFY(line->property("text").toString().contains("11 ms"));
     v.checkPulse(1601);
     QTRY_VERIFY(timeouts->isVisible());
     QTRY_VERIFY(timeouts->property("text").toString().contains("正在等待恢复"));
+    QVERIFY(!timeouts->property("text").toString().contains("最长心跳间隔"));
+    for (auto *line : {summary, route}) {
+      QTRY_VERIFY(
+          line->property("text").toString().contains("正在等待控制回复"));
+      QVERIFY(!line->property("text").toString().contains("11 ms"));
+    }
     v.checkPulse(3001, 2, 1, 1500);
     v.checkPulse(3301, 3, 2, 1500);
+    QCOMPARE(v.video()["controlMs"].toInt(), -1);
+    v.videoView["controlMs"] = 24;
+    Q_EMIT v.videoChanged();
+    for (auto *line : {summary, route}) {
+      QTRY_VERIFY(line->property("text").toString().contains("24 ms"));
+      QVERIFY(line->property("text").toString().contains("2.25 Mbps"));
+    }
     for (auto language : {"en", "zh-Hant", "zh-Hans"}) {
       v.setPreference("language", language);
+      auto *hint = item("videoRoute");
+      QVERIFY(hint);
+      const auto direct = QString(language) == "en"        ? "Direct"
+                          : QString(language) == "zh-Hant" ? "直連"
+                                                           : "直连";
+      QTRY_VERIFY(hint->property("hint").toString().contains(direct));
+      QVERIFY(hint->property("hint").toString().contains("TCP"));
       const auto phrase = QString(language) == "en" ? "Longest heartbeat gap"
                           : QString(language) == "zh-Hant" ? "最長心跳間隔"
                                                            : "最长心跳间隔";
@@ -711,9 +760,10 @@ private slots:
     const QHash<QString, QString> causes{
         {"modal-owner", "弹窗"},         {"restricted", "仅查看"},
         {"foreground", "切换"},          {"source-changed", "画面更新"},
-        {"mapping-changed", "画面更新"}, {"hit-unavailable", "点击位置"},
-        {"hit-timeout", "暂未响应"},     {"hit-changed", "鼠标下"},
-        {"position", "无法到达"},        {"button", "鼠标操作"}};
+        {"modifier-focus", "组合点击"},  {"mapping-changed", "画面更新"},
+        {"hit-unavailable", "点击位置"}, {"hit-timeout", "暂未响应"},
+        {"hit-changed", "鼠标下"},       {"position", "无法到达"},
+        {"button", "鼠标操作"}};
     for (const auto &[why, clue] : causes.asKeyValueRange()) {
       v.receive({{"type", "ack"},
                  {"op", ++pointerOp},

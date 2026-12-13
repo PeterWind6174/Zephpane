@@ -188,6 +188,10 @@ void ViewerTests::testTransfer(FileTest test) {
     QCOMPARE(hostCpu(5001, 900), -1.);
     QCOMPARE(hostCpu(5001, 920), -1.);
     for (int i = 0; i < 94; ++i) {
+      if (i == 91)
+        v.path = "PrivateName/udp 10.88.16.13:4777";
+      if (i == 92)
+        v.path = "host+prflx/tcp 10.88.16.13:4777 -> redacted-ip.invalid:2333";
       v.lastReport -= 1000;
       v.mediaEvent({{"type", "videoStats"},
                     {"time", i * 1000},
@@ -198,6 +202,9 @@ void ViewerTests::testTransfer(FileTest test) {
              QString("PrivateWindow42"));
     auto preview = v.diagnostics();
     QVERIFY(preview.contains("host/udp") && preview.contains("video/VP8"));
+    QCOMPARE(v.video()["route"].toString(), "host+prflx/tcp");
+    QVERIFY(preview.contains("host+prflx/tcp") &&
+            !preview.contains("redacted-ip.invalid"));
     QVERIFY(!preview.contains("Private") && !preview.contains("10.88.") &&
             !preview.contains(v.endpoint));
     QVERIFY(v.exportStats());

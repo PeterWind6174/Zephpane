@@ -117,6 +117,14 @@ int main() {
       passivePopupStyle(WS_OVERLAPPEDWINDOW, WS_EX_NOACTIVATE) ||
       ownsForegroundPopup({}))
     return 28;
+  const LONG dragX = GetSystemMetrics(SM_CXDRAG);
+  const LONG dragY = GetSystemMetrics(SM_CYDRAG);
+  if (dragX <= 0 || dragY <= 0 ||
+      zeph::outsideDragThreshold({0, 0}, {dragX - 1, 1 - dragY}) ||
+      !zeph::outsideDragThreshold({0, 0}, {-dragX, 0}) ||
+      !zeph::outsideDragThreshold({-10, -12}, {-10, -12 + dragY}) ||
+      !zeph::outsideDragThreshold({LONG_MIN, LONG_MAX}, {LONG_MAX, LONG_MIN}))
+    return 97;
   auto both = zeph::clickModifiers(0, true, true, false, false);
   if (!both.shift || !both.ctrl ||
       zeph::clickModifiers(0, true, true, true, true).any() ||

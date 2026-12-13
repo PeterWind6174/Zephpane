@@ -31,6 +31,15 @@ qint64 resident() {
   return qint64(info.resident_size);
 }
 } // namespace
+QString Viewer::routeKind() const {
+  // The endpoints can have different ICE candidate types. Only allow the
+  // exact type pair and transport in the UI, history and diagnostic export.
+  // In particular, don't turn a reflexive candidate into a LAN assertion.
+  static const QRegularExpression valid(
+      R"(\A(?:host|srflx|prflx|relay)(?:\+(?:host|srflx|prflx|relay))?/(?:tcp|udp|tls)\z)");
+  const auto kind = path.section(' ', 0, 0);
+  return valid.match(kind).hasMatch() ? kind : QStringLiteral("unknown");
+}
 void Viewer::clearVideo(bool all) {
   presentation.reset();
   held.clear();
@@ -355,11 +364,6 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       rows.append(row);
     }
     // No device names, titles, addresses, user content or key data in history.
-    auto route = path.section(' ', 0, 0);
-    static const QRegularExpression routeType(
-        "^(host|srflx|prflx|relay)/(tcp|udp|tls)$");
-    if (!routeType.match(route).hasMatch())
-      route = QStringLiteral("unknown");
     QVariantMap sample{{"hostCpu", remoteCpu},
                        {"macCpu", localCpu},
                        {"hostMB", j["resident"].toDouble() / 1048576.},
@@ -367,7 +371,7 @@ void Viewer::mediaEvent(const QJsonObject &j) {
                        {"controlMs", lastControlMs},
                        {"mbps", total * 8 / 1e6},
                        {"streams", rows.size()},
-                       {"route", route},
+                       {"route", routeKind()},
                        {"span", now}};
     series.append(sample);
     while (series.size() > 90)

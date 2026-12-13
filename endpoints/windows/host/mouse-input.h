@@ -111,6 +111,13 @@ inline bool pointerMove(POINT point, INPUT &move) {
                    y + GetSystemMetrics(SM_CYVIRTUALSCREEN)},
                   move);
 }
+inline bool outsideDragThreshold(POINT start, POINT point) {
+  const int64_t dx = int64_t(point.x) - start.x;
+  const int64_t dy = int64_t(point.y) - start.y;
+  const int64_t x = GetSystemMetrics(SM_CXDRAG);
+  const int64_t y = GetSystemMetrics(SM_CYDRAG);
+  return x > 0 && y > 0 && (dx >= x || dx <= -x || dy >= y || dy <= -y);
+}
 inline bool buttonInput(bool down, unsigned which, INPUT &i) {
   constexpr DWORD flags[][2] = {{MOUSEEVENTF_LEFTUP, MOUSEEVENTF_LEFTDOWN},
                                 {MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_RIGHTDOWN},

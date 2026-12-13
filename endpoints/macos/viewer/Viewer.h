@@ -42,6 +42,7 @@ class Viewer : public QObject {
   Q_PROPERTY(bool selfHosted READ selfHosted NOTIFY changed)
   Q_PROPERTY(QVariantMap account READ account NOTIFY accountChanged)
   Q_PROPERTY(QString route READ route NOTIFY changed)
+  Q_PROPERTY(QString routeKind READ routeKind NOTIFY changed)
   Q_PROPERTY(bool connected READ connected NOTIFY changed)
   Q_PROPERTY(bool busy READ busy NOTIFY changed)
   Q_PROPERTY(bool checkCodes READ checkCodes NOTIFY changed)
@@ -106,6 +107,7 @@ public:
     return note;
   }
   QString route() const { return path; }
+  QString routeKind() const;
   bool connected() const { return epoch != 0; }
   bool busy() const { return bool(peer) || loadingKey || service; }
   bool selfHosted() const { return !accountDomain.isEmpty(); }

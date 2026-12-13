@@ -71,7 +71,7 @@ void ViewerTests::workspace() {
   v.saveDevice("Lab PC", "Design");
   QCOMPARE(v.deviceGroup(), "Design");
   v.displayedScreen = "HP";
-  v.path = "ICE  ·  host ↔ host  ·  UDP";
+  v.path = "host/udp";
   v.note = "融合视图";
   v.displays = {"HP", "HD"};
   v.displayInfo["HP"] = {{"display", "HP"},

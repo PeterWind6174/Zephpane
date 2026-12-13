@@ -32,6 +32,22 @@ QtObject {
     readonly property color end: dark ? "#1e343c" : "#e3f8f7"
     function t(c: string, tw: string, en: string): string { return lang === "en" ? en : lang === "zh-Hant" ? tw : c }
     function allowed(bits: int): bool { return !hostSide && session.connected && (session.grants & bits) === bits }
+    function routeSummary(kind: string): string {
+        if (!kind || kind === "unknown") return t("连接路径待确认","連線路徑待確認","Checking connection path")
+        const [candidates, transport] = kind.split("/")
+        if (!transport) return t("连接路径待确认","連線路徑待確認","Checking connection path")
+        const via = candidates.split("+").includes("relay") ? t("中继","中繼","Relay") : t("直连","直連","Direct")
+        return via + "  ·  " + transport.toUpperCase()
+    }
+    function controlSummary(stats, compact: bool): string {
+        if (stats.waitingForReply) return t("正在等待控制回复","正在等候控制回覆","Waiting for a control reply")
+        const measured = stats.controlMs >= 0
+        if (compact && !measured) return ""
+        const rtt = measured ? stats.controlMs + " ms" : "—"
+        const rate = stats.mbps >= 0 ? stats.mbps.toFixed(2) + " Mbps" : "—"
+        return (compact ? "RTT " : t("控制往返 ","控制往返 ","Control RTT  ")) + rtt +
+            (compact ? "   ·    " : "     ") + rate
+    }
     readonly property string windowsFolder: (hostSide ? session.local.folderSelected : session.transfers.state.selectedFolder) ? t("本次共享目录","本次共享目錄","Shared folder") : "Exchange"
     readonly property string comingSoon: t("正在开发中","開發中","In development")
     readonly property var pages: [
@@ -100,6 +116,7 @@ QtObject {
         case "请先处理这个窗口的 Windows 弹窗": return t(s,"請先處理這個視窗的 Windows 對話框","Respond to the Windows dialog first.")
         case "仅查看，目标窗口的 Windows 权限较高": return t(s,"僅檢視，目標視窗的 Windows 權限較高","View only. This window has higher Windows privileges.")
         case "Windows 未切换到目标窗口，点击未发送": return t(s,"Windows 未切換到目標視窗，未傳送點按","Windows could not focus the window. Click withheld.")
+        case "组合点击未发送，请先在 Windows 确认目标窗口": return t(s,"未傳送組合點按，請先在 Windows 確認目標視窗","Modified click withheld. Check the target window in Windows.")
         case "Windows 窗口状态已变化，请等待画面更新": return t(s,"Windows 視窗狀態已變更，請等候畫面更新","The remote window changed. Wait for the next frame.")
         case "无法确认点击位置，请等待窗口更新": return t(s,"無法確認點按位置，請等候視窗更新","Could not verify the click target. Wait for the window to update.")
         case "Windows 窗口暂未响应，点击未发送": return t(s,"Windows 視窗暫未回應，未傳送點按","The Windows app did not respond. Click withheld.")

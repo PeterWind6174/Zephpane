@@ -24,7 +24,8 @@ Box {
     }
     PanelTitle {
         d: panel.d; glyph: "pc"; text: d.t("画质与性能","畫質與效能","Picture & performance")
-        hint: panel.live ? (panel.stats.route ?? "") : ""
+        objectName: "videoRoute"
+        hint: panel.live ? d.routeSummary(panel.stats.route ?? "") : ""
     }
     Flow {
         id: modes
@@ -97,8 +98,8 @@ Box {
     RowLayout {
         visible: panel.live; Layout.fillWidth: true
         ZText { d: panel.d; strong: true; Layout.fillWidth: true; wrap: true
-            text: d.t("控制往返 ","控制往返 ","Control RTT  ") + panel.num(panel.stats.controlMs,0) + " ms     " +
-                panel.num(panel.stats.mbps,2) + " Mbps    " + d.t("目标 ","目標 ","Target  ") + panel.num(panel.stats.fps,0) + " fps" }
+            objectName: "controlSummary"
+            text: d.controlSummary(panel.stats, false) + "    " + d.t("目标 ","目標 ","Target  ") + panel.num(panel.stats.fps,0) + " fps" }
         ZButton { d: panel.d; text: panel.expanded ? d.t("收起","收合","Collapse") : d.t("详细诊断","詳細診斷","Diagnostics")
             onClicked: panel.expanded = !panel.expanded }
     }
@@ -111,8 +112,8 @@ Box {
             visible: panel.stats.controlTimeouts > 0
             color: panel.stats.waitingForReply ? d.warning : d.quiet
             text: d.t("本次连接控制超时 %1 次","本次連線控制逾時 %1 次","Control timeouts this session  %1").arg(panel.num(panel.stats.controlTimeouts,0)) +
-                  "  ·  " + d.t("最长心跳间隔 ","最長心跳間隔 ","Longest heartbeat gap ") + panel.num(panel.stats.maxProbeGapMs,0) + " ms  ·  " +
-                  (panel.stats.waitingForReply ? d.t("正在等待恢复","正在等候恢復","Waiting for a reply") :
+                  "  ·  " + (panel.stats.waitingForReply ? d.t("正在等待恢复","正在等候恢復","Waiting for a reply") :
+                  d.t("最长心跳间隔 ","最長心跳間隔 ","Longest heartbeat gap ") + panel.num(panel.stats.maxProbeGapMs,0) + " ms  ·  " +
                   d.t("上次暂停时长 ","上次暫停時間 ","Last input hold ") + panel.num(panel.stats.lastControlHoldMs,0) + " ms")
         }
         ZText { d: panel.d; Layout.fillWidth: true; wrap: true; px: 12; muted: true

@@ -497,6 +497,8 @@ class Host {
     unsigned moves{};
     bool captured{};
     HWND pressedLeaf{};
+    POINT origin{};
+    Clock::time_point crossing{};
   } drag;
   struct Launch {
     uint64_t operation;
@@ -621,13 +623,13 @@ class Host {
     str(j, L"layoutDisplay", layout.display());
     str(j, L"display", display);
   }
-  void updateAccess() {
+  void updateAccess(const char *cause = "local-priority") {
     if (!approved)
       return;
     gate.tick(GetTickCount64());
     if (lastVersion == gate.version())
       return;
-    release(gate.waitingForLink() ? "link-stalled" : "local-priority");
+    release(gate.waitingForLink() ? "link-stalled" : cause);
     launches.clear();
     if (automation.writing())
       automation.cancel();
@@ -1020,12 +1022,12 @@ class Host {
     return gate.accepts(number(j, L"inputVersion")) && !panel.requested() &&
            (!workspace || (!workspace->cancel && workspace->pauseRequest != 1));
   }
-  bool wordWithChineseLayout() const {
+  bool focusedExecutable(std::wstring_view name, bool chinese = false) const {
     DWORD pid{};
     const DWORD thread = GetWindowThreadProcessId(focus, &pid);
     if (!thread || !pid || pid != focusPid ||
-        PRIMARYLANGID(LOWORD(reinterpret_cast<uintptr_t>(
-            GetKeyboardLayout(thread)))) != LANG_CHINESE)
+        (chinese && PRIMARYLANGID(LOWORD(reinterpret_cast<uintptr_t>(
+                        GetKeyboardLayout(thread)))) != LANG_CHINESE))
       return false;
     winrt::handle process(
         OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
@@ -1033,8 +1035,7 @@ class Host {
     DWORD length = DWORD(std::size(path));
     return process &&
            QueryFullProcessImageNameW(process.get(), 0, path, &length) &&
-           lower(std::filesystem::path(path).filename().wstring()) ==
-               L"winword.exe";
+           lower(std::filesystem::path(path).filename().wstring()) == name;
   }
   bool operate(Live &l, const J &j, std::wstring action) {
     auto &s = l.source;
@@ -1253,6 +1254,9 @@ class Host {
       if (action == L"move") {
         if (moveFirst && dragging && buttons.contains(0)) {
           ++drag.moves;
+          if (drag.crossing == Clock::time_point{} &&
+              zeph::outsideDragThreshold(drag.origin, point))
+            drag.crossing = Clock::now();
           if (!drag.captured) {
             GUITHREADINFO info{sizeof(info)};
             const DWORD thread = GetWindowThreadProcessId(focus, nullptr);
@@ -1300,21 +1304,48 @@ class Host {
             unsigned(which), j.GetNamedBoolean(L"shift", false),
             j.GetNamedBoolean(L"ctrl", false), keys.contains(VK_SHIFT),
             keys.contains(VK_CONTROL));
-        // Never send a modifier to another foreground application on an
-        // initial desktop click. Recheck after activating the target.
-        if (mods.any() && (GetForegroundWindow() != target ||
-                           GetAncestor(WindowFromPoint(point), GA_ROOT) != hit))
-          return false;
+        // A modified desktop click can target another display. Never send
+        // the modifier to the previous foreground app. Confirm the same
+        // child under this point again after activation, not just its root.
+        if (mods.any()) {
+          if (zeph::PointerTrace::enabled())
+            std::cout << "pointer-modifiers shift=" << mods.shift
+                      << " ctrl=" << mods.ctrl << " op=" << number(j, L"op")
+                      << "\n";
+          if (!h && previous != target) {
+            DWORD pid{};
+            const auto thread = GetWindowThreadProcessId(target, &pid);
+            if (!thread || !pid || pid == GetCurrentProcessId() ||
+                !keys.empty() || !buttons.empty() || !IsWindowVisible(target) ||
+                IsIconic(target) || !IsWindowEnabled(target) ||
+                (GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_NOACTIVATE) ||
+                zeph::uia::higherIntegrity(pid) || !foreground(target))
+              return refuse(L"modifier-focus");
+            DWORD after{};
+            if (GetWindowThreadProcessId(target, &after) != thread ||
+                after != pid || destroyed.contains(target) ||
+                destroyed.contains(leaf) || !interactiveDesktop())
+              return refuse(L"hit-changed");
+            if (zeph::PointerTrace::enabled())
+              std::cout << "activation=modifier confirmed=1 op="
+                        << number(j, L"op") << "\n";
+          }
+          if (!beforeInjection(j) || GetForegroundWindow() != target)
+            return refuse(L"modifier-focus");
+          if (WindowFromPoint(point) != leaf ||
+              GetAncestor(leaf, GA_ROOT) != hit)
+            return refuse(L"hit-changed");
+        }
         arm(l.id, target);
         if (mods.shift) {
           if (!keyEvent(VK_SHIFT, true))
-            return false;
+            return refuse(L"modifier-focus");
           pointerKeys.shift = true;
         }
         if (mods.ctrl) {
           if (!keyEvent(VK_CONTROL, true)) {
             releasePointerKeys();
-            return false;
+            return refuse(L"modifier-focus");
           }
           pointerKeys.ctrl = true;
         }
@@ -1332,7 +1363,7 @@ class Host {
       if (down) {
         buttons.press(edge);
         if (!which)
-          drag = {Clock::now(), 0, false, leaf};
+          drag = {Clock::now(), 0, false, leaf, point};
       } else {
         buttons.lift(edge);
         if (!which) {
@@ -1345,7 +1376,10 @@ class Host {
                              now - drag.start)
                              .count()
                       << " capture=" << drag.captured
-                      << " same_root=" << (hit == focus) << "\n";
+                      << " same_root=" << (hit == focus)
+                      << " modified=" << (pointerKeys.any() || !keys.empty())
+                      << " crossed=" << (drag.crossing != Clock::time_point{})
+                      << "\n";
           if (buttons.empty() && keys.empty() && !pointerKeys.any() &&
               hit == focus)
             selection.released(now);
@@ -1969,9 +2003,9 @@ class Host {
     reportMedia();
   }
 
-  // Only hold a rapid physical first letter in the reproduced Word case.
-  // Command shortcuts, Mac IME text, other apps and ordinary typing don't
-  // wait. Control sequence numbers remain in wire order, including pulses.
+  // Preserve control sequence order (including pulses) during the brief
+  // Word selection or PowerPoint drop handoff. Check ownership again
+  // before dispatch. Normal clicks and drags never enter this queue.
   void flushSelection(bool cancel = false) {
     if (!selection.waiting())
       return;
@@ -1979,14 +2013,20 @@ class Host {
     const auto &head = selection.front();
     const auto version = number(head, L"inputVersion");
     auto it = live.find(inputSource);
+    const bool drop = selection.dropping();
+    const bool owned = drop ? buttons.size() == 1 && !buttons.local() &&
+                                  buttons.matches(pointerEdge(head))
+                            : buttons.empty();
     const bool same = !cancel && focused() && it != live.end() &&
                       inputSource == number(head, L"id") &&
                       epoch == number(head, L"epoch") && it->second.presented &&
                       it->second.track == number(head, L"track") &&
                       it->second.geometry == number(head, L"geometry") &&
-                      keys.empty() && buttons.empty() && beforeInjection(head);
+                      keys.empty() && !pointerKeys.any() && owned &&
+                      (rights & zeph::Input) && beforeInjection(head);
     GUITHREADINFO info{sizeof(info)};
-    const auto thread = same ? GetWindowThreadProcessId(focus, nullptr) : 0;
+    const auto thread =
+        same && !drop ? GetWindowThreadProcessId(focus, nullptr) : 0;
     bool known = thread && GetGUIThreadInfo(thread, &info) &&
                  info.hwndActive == focus && info.hwndFocus &&
                  GetAncestor(info.hwndFocus, GA_ROOT) == focus;
@@ -1996,7 +2036,7 @@ class Host {
         info.hwndCapture || info.hwndMenuOwner || info.hwndMoveSize);
     if (step == Step::Wait)
       return;
-    std::cout << "selection="
+    std::cout << (drop ? "drop=" : "selection=")
               << (step == Step::Dispatch ? "ready" : "cancelled")
               << " gap_ms=" << selection.gapMs()
               << " wait_ms=" << selection.heldMs(now) << "\n";
@@ -2005,7 +2045,7 @@ class Host {
     // or the rest of the same burst must never reach a different text box.
     if (step == Step::Cancel && gate.accepts(version)) {
       gate.invalidate();
-      updateAccess();
+      updateAccess(drop ? "drop-cancelled" : "selection-cancelled");
     }
     for (const auto &record : batch) {
       control(record);
@@ -2027,15 +2067,25 @@ class Host {
       flushSelection(true);
     }
     const auto now = Clock::now();
-    if (action == L"key" &&
-        selection.letter(now, number(j, L"vk"),
-                         j.GetNamedBoolean(L"down", false),
-                         buttons.empty() && keys.empty()) &&
-        number(j, L"op") > lastControl && selection.room(bytes) &&
-        number(j, L"epoch") == epoch && inputSource == number(j, L"id") &&
-        (rights & zeph::Input) && gate.accepts(number(j, L"inputVersion")) &&
-        focused() && wordWithChineseLayout()) {
-      selection.start(now, std::move(j));
+    const bool letter =
+        action == L"key" && selection.letter(now, number(j, L"vk"),
+                                             j.GetNamedBoolean(L"down", false),
+                                             buttons.empty() && keys.empty());
+    const bool drop = action == L"up" && drag.moves &&
+                      selection.rapidDrag(drag.start, drag.crossing, now) &&
+                      buttons.size() == 1 && buttons.contains(0) &&
+                      buttons.matches(pointerEdge(j)) && !buttons.local() &&
+                      keys.empty() && !pointerKeys.any();
+    if ((letter || drop) && number(j, L"op") > lastControl &&
+        selection.room(bytes) && number(j, L"epoch") == epoch &&
+        inputSource == number(j, L"id") && (rights & zeph::Input) &&
+        gate.accepts(number(j, L"inputVersion")) && focused() &&
+        (drop ? focusedExecutable(L"powerpnt.exe")
+              : focusedExecutable(L"winword.exe", true))) {
+      if (drop)
+        selection.startDrop(drag.crossing, now, std::move(j));
+      else
+        selection.start(now, std::move(j));
       flushSelection();
       return;
     }
@@ -2389,7 +2439,12 @@ public:
         if (workspace->stage.load() != state)
           workspace->stage = state;
       }
-      if (approved && (Clock::now() >= scan || !destroyed.empty()))
+      // Creating a new stream for an Office toolbar can take longer
+      // than the first-letter deadline. Keep servicing local input, link
+      // state, rule changes and the ordered control channel. Defer only
+      // routine discovery and frame creation while the handoff is pending.
+      if (approved && !selection.waiting() &&
+          (Clock::now() >= scan || !destroyed.empty()))
         refresh();
       for (auto &e : account ? account->pump(peer) : peer.poll()) {
         if (e.kind == zeph::Event::Fault) {
@@ -2524,7 +2579,7 @@ public:
         automation.poll(target ? &*target : nullptr,
                         [this](J value) { send(value); });
       }
-      if (approved) {
+      if (approved && !selection.waiting()) {
         feedVideo();
         sendPointer();
       }

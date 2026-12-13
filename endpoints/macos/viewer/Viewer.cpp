@@ -465,6 +465,13 @@ void Viewer::checkPulse(uint64_t now, uint64_t token, uint64_t confirmed,
     viewerPulse.poll(now);
   if (waiting == viewerPulse.waiting())
     return;
+  // No new media report may arrive during a control outage. Keep the chart
+  // history but don't present the previous RTT as a current measurement.
+  if (viewerPulse.waiting()) {
+    lastControlMs = -1;
+    if (videoView.contains("controlMs"))
+      videoView["controlMs"] = -1;
+  }
   const bool wasSuspended = suspended;
   suspended = hostPaused || viewerPulse.waiting();
   if (suspended && pending.writing)
@@ -1367,6 +1374,7 @@ void Viewer::receive(QJsonObject j) {
           {"modal-owner", "请先处理这个窗口的 Windows 弹窗"},
           {"restricted", "仅查看，目标窗口的 Windows 权限较高"},
           {"foreground", "Windows 未切换到目标窗口，点击未发送"},
+          {"modifier-focus", "组合点击未发送，请先在 Windows 确认目标窗口"},
           {"source-changed", "Windows 窗口状态已变化，请等待画面更新"},
           {"mapping-changed", "Windows 窗口状态已变化，请等待画面更新"},
           {"hit-unavailable", "无法确认点击位置，请等待窗口更新"},

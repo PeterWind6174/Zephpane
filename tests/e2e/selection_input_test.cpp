@@ -105,6 +105,39 @@ int main() {
   if (q.sample(up, true, 33, true) != Step::Wait ||
       q.sample(up + 10ms, true, 34, false) != Step::Cancel)
     return 17;
+  q.take();
+  if (Queue::rapidDrag(up, {}, up + 1ms) ||
+      Queue::rapidDrag(up, up + 5ms, up + 4ms) ||
+      Queue::rapidDrag(up, up + 6ms, up + 42ms) ||
+      Queue::rapidDrag(up, up + 63ms, up + 64ms))
+    return 18;
+  for (int gap = 0; gap < 36; ++gap) {
+    const auto moved = up + 4ms;
+    const auto received = moved + std::chrono::milliseconds(gap);
+    if (!Queue::rapidDrag(up, moved, received))
+      return 19;
+    q.startDrop(moved, received, 101);
+    q.append(102);
+    if (!q.dropping() || q.sample(received, true, 0, true) != Step::Wait ||
+        q.sample(moved + 35ms, true, 0, true) != Step::Wait ||
+        q.sample(moved + 36ms, true, 0, true) != Step::Dispatch ||
+        q.take() != std::deque<int>{101, 102} || q.dropping() || q.waiting() ||
+        q.candidate(moved + 38ms))
+      return 20;
+  }
+  for (auto lost : {true, false}) {
+    q.startDrop(up, up + 2ms, 70);
+    if (q.sample(up + (lost ? 9ms : 80ms), !lost, 0, false) != Step::Cancel ||
+        q.take().size() != 1)
+      return 21;
+  }
+  q.released(up);
+  q.start(up + 3ms, 100);
+  if (q.dropping() || q.sample(up + 40ms, true, 11, true) != Step::Wait ||
+      q.sample(up + 43ms, true, 11, false) != Step::Wait ||
+      q.sample(up + 48ms, true, 11, false) != Step::Dispatch ||
+      q.take().size() != 1)
+    return 22;
   std::cout << "selection timing, focus changes, timeout, local input and "
                "ordered keys OK\n";
 }

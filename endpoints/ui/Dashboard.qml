@@ -222,7 +222,10 @@ PageFlow {
             ZButton { d: home.ui; primary: true; text: d.t("保存","儲存","Save"); enabled: !!deviceName.text.trim(); onClicked: { home.s.saveDevice(deviceName.text, group.text); home.editing = false } }
         }
         ZText {
-            d: home.ui; text: home.s.route + (home.s.video.controlMs >= 0 ? "    ·    RTT " + home.s.video.controlMs + " ms   ·    " + home.s.video.mbps.toFixed(2) + " Mbps" : ""); visible: !!text; wrap: true; muted: true; px: 12; Layout.fillWidth: true
+            objectName: "connectionRoute"
+            readonly property string summary: d.controlSummary(home.s.video, true)
+            d: home.ui; text: d.routeSummary(home.s.routeKind) + (summary ? "    ·    " + summary : "")
+            wrap: true; muted: true; px: 12; Layout.fillWidth: true
         }
         ZText {
             d: home.ui; text: d.notice; visible: !!text; wrap: true; color: d.warning; Layout.fillWidth: true
