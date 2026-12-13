@@ -1,4 +1,4 @@
-"""Validate both Edge logs, then report anonymous per-window measurements."""
+"""Validate Edge or Win32 fixture logs, then report per-window measurements."""
 import argparse
 import csv
 import json
@@ -25,12 +25,16 @@ def stats(values):
                 peak=round(max(good), 2))
 
 
-def summarize(mac, host):
-    result = check(mac, host, "", "browserload")
+def summarize(mac, host, probe="", isolated=False):
+    case = "windowload" if "load-fixture" in mac or probe else "browserload"
+    result = check(mac, host, probe, case)
     raw = [json.loads(line) for line in re.findall(r"load-sample (\{.+\})", mac)]
     for count in (9, 3, 1):
         section = result[str(count)]
         samples = [s for s in raw if s["count"] == count]
+        if isolated:
+            require(all(s["streams"] == count for s in samples),
+                    "extra subscriptions in isolated measurement")
         ms = section["elapsed_ms"]
         for metric in ("controlMs", "hostCpu", "macCpu", "hostMB", "macMB", "mbps", "streams"):
             section[metric] = stats([s.get(metric) for s in samples])
@@ -73,10 +77,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mac", type=Path)
     parser.add_argument("host", type=Path)
+    parser.add_argument("--probe", type=Path, help="required for window_load_probe")
+    parser.add_argument("--isolated", action="store_true",
+                        help="reject samples with other windows subscribed")
     parser.add_argument("--gpu", type=Path)
     args = parser.parse_args()
-    result = summarize(*(p.read_text(encoding="utf-8-sig", errors="replace")
-                         for p in (args.mac, args.host)))
+    result = summarize(*(p.read_text(encoding="utf-8-sig", errors="replace") if p else ""
+                         for p in (args.mac, args.host, args.probe)), isolated=args.isolated)
     if args.gpu:
         with args.gpu.open(encoding="ascii", newline="") as handle:
             readings = list(csv.DictReader(handle))

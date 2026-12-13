@@ -918,7 +918,7 @@ void ViewerTests::livePreparation() {
                    "rejected",    "drop",         "views",        "cycles",
                    "media",       "browserload",  "browserclose", "priority",
                    "readonly",    "agent",        "ax",           "layout",
-                   "layout-drop", "layout-crash", "clicks"})
+                   "layout-drop", "layout-crash", "clicks",       "windowload"})
           .contains(which));
   const auto title = "Zephpane QA " + token;
   const auto previousFixture = qgetenv("ZP_AX_TEST");
@@ -930,7 +930,15 @@ void ViewerTests::livePreparation() {
   });
   Viewer v;
   const auto videoCodec = qEnvironmentVariable("ZP_TEST_VIDEO", "auto");
-  if (which == "media")
+  const bool nativeLoad = which == "windowload";
+  if (nativeLoad) {
+    const auto quality = qEnvironmentVariable("ZP_TEST_QUALITY", "balanced");
+    QVERIFY(quality == "balanced" || quality == "smooth");
+    QVERIFY(videoCodec == "auto" || videoCodec == "vp8" || videoCodec == "avc");
+    v.setPreference("quality", quality);
+    qInfo().noquote() << "load-fixture" << token << quality << videoCodec;
+  }
+  if (which == "media" || nativeLoad)
     v.setPreference("codec", videoCodec);
   if (which == "clicks")
     qputenv("ZP_AX_TEST", "1");
@@ -940,7 +948,7 @@ void ViewerTests::livePreparation() {
   bool paired = false;
   QElapsedTimer consent;
   connect(&v, &Viewer::changed, this, [&] {
-    if (paired && !v.peer && which == "browserload")
+    if (paired && !v.peer && (nativeLoad || which == "browserload"))
       qInfo() << "load-disconnect" << consent.elapsed() << v.status();
     if (!paired && v.status().contains('\n')) {
       paired = true;
@@ -1445,14 +1453,15 @@ void ViewerTests::livePreparation() {
     QVERIFY(!v.peer && v.agents.empty());
     return;
   }
-  if (which == "browserload" || which == "browserclose") {
+  if (nativeLoad || which == "browserload" || which == "browserclose") {
     QCOMPARE(v.grants(), int(zeph::standard));
     const auto prefix = "ZP-Load-" + token + "-";
     auto tag = [&](int n) { return prefix + QChar('A' + n) + "-"; };
     auto matching = [&](int n, int id) {
       auto row = v.sources.value(id);
+      const auto name = row["title"].toString();
       return id && !row["owner"].toInt() &&
-             row["title"].toString().startsWith(tag(n));
+             (nativeLoad ? name == tag(n) + "Win32" : name.startsWith(tag(n)));
     };
     auto stopPage = [&](int n, int id) {
       if (!matching(n, id) || !ready(id))
@@ -1607,8 +1616,10 @@ void ViewerTests::livePreparation() {
         QVERIFY(matching(i, pages[i]));
         QVERIFY(sizeIs(pages[i], width(i), height(i)));
       }
-      for (int i = 0; i < moving; ++i)
+      for (int i = 0; i < moving; ++i) {
+        QVERIFY(matching(i, pages[i]));
         QVERIFY(choose(pages[i], pages[i]));
+      }
       QTest::qWait(2400);
       QElapsedTimer duration;
       duration.start();

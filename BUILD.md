@@ -114,6 +114,19 @@ python3 -B tests/e2e/check_pointer.py viewer.log host.log --probe click-probe.lo
 
 测试专用 Mac 代理只在指定的 `click_probe.exe` 和匹配的标题、轨道、代际上生成固定手势。经实际输入链路送达 Windows 原生按钮，依次验证刚输入后的关闭及取消、切窗后的关闭及保存、拖动 Mac 标题后的关闭及不保存。成功需六组按下、抬起和按钮通知各一次，标题拖动仅改变 Mac 位置，Windows 原窗口的矩形与视频轨保持不变。这个用例不能代替真实记事本或资源管理器操作。测试代理和测试窗口程序不进发行包。
 
+双端桌面可用于测试时，可将上面的 `clicks` 换成 `windowload`。Windows 另开控制台，运行 `window_load_probe.exe <本次串> > load-probe.log`，等日志显示 9 个窗口就绪再连接。测试仅使用本次串命名的 9 个 Win32 窗口，独立绘制三份持续滚动的表格与六份静态表格。窗口数量从九减至三、一，测完关闭自己的窗口。中途可用相同的停止文件或等待 10 分钟上限。测独立订阅时先用专用的测试状态目录把其他已打开的应用加入排除列表，不要关闭用户应用。整屏本身仍显示完整桌面，应在无敏感内容的已登录环境运行。
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ZP_TEST_MEMORY_BOARD=1 \
+  ZP_TEST_PREP_ADDRESS="listen@${MAC_LAN}:48732" ZP_TEST_CASE=windowload \
+  ZP_TEST_TOKEN="$TOKEN" ZP_TEST_QUALITY=balanced ZP_TEST_VIDEO=auto \
+  build/mac/viewer_test livePreparation >viewer.log 2>&1
+python3 -B tests/e2e/check_trial.py windowload viewer.log host.log load-probe.log
+python3 -B tests/e2e/analyze_windows.py viewer.log host.log --probe load-probe.log --isolated
+```
+
+每轮换一个随机串，流畅档用 `ZP_TEST_QUALITY=smooth`。可选编码为 `auto`、`vp8` 或 `avc`，实际编码以统计中每个窗口的值为准。`--isolated` 要求每个采样点的总订阅数恰好等于该组测试窗数量。测额外窗口同时存在的情况时省略此选项，保留统计中的 streams 和额外负载说明。估算实操延迟时不要直接使用含固定 220 毫秒观察时间的 activatedWithWaitMs。额外的 `ZP_TEST_BURST=1` 会在采样前做八次模式往返。测试程序不进用户包。
+
 对照编码与响应时间时，在下表 load_test 两端命令最后追加同一个参数。使用 `--vp8` 或 `--avc` 发送 30 秒 1080p 合成画面。使用 `--vp8-active30`、`--avc-active30`、`--vp8-active60` 或 `--avc-active60` 加入控制路径和图内标记。echo 统计指令往返，decode 从 Mac 发出指令计到第一张携带新标记的解码画面。均用 Mac 单调时钟，未涉及 WGC、实际输入注入或屏幕显示。无这些参数的 load_test 会打开真实测试窗口。
 
 将 `active` 改为 `paced` 会在画面持续积压时反馈给发送端，临时降低提交频率。日志的 submitted 是发送端真实提交帧数，missed 是没有单独看到的操作标记数，backlog 是基于 RTP 时钟的相对积压估计。缺少任何标记会在正常结束握手后报告失败。没有触发反馈的试次不能用于判断限帧是否有效。

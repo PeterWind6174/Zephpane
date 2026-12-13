@@ -18,6 +18,37 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def native_windows(mac, probe):
+    runs = re.findall(r"load-fixture ([a-f0-9]{6,24}) (balanced|smooth) (auto|vp8|avc)\b", mac)
+    require(len(runs) == 1, "unknown or duplicate window load settings")
+    token, quality, codec = runs[0]
+    lines = probe.splitlines()
+    require(len(lines) == 11 and lines[0] == f"load_fixture=ready windows=9 token={token}"
+            and lines[-1] == "load_fixture=closed", "missing, wrong or interrupted fixture")
+    counts = []
+    for i, line in enumerate(reversed(lines[1:-1])):
+        m = re.fullmatch(rf"sheet={i} painted=(\d+) tick=(\d+)", line)
+        require(m and int(m[1]) > 0, "missing test window paint or wrong close order")
+        painted, tick = int(m[1]), int(m[2])
+        require((tick >= 30 * 60 and painted >= 30) if i < 3 else tick == 0,
+                "animation absent or unexpected scrolling window")
+        counts.append(painted)
+    return dict(quality=quality, codec=codec, paints=counts)
+
+
+def verify_load_sample(sample, ids, quality=None):
+    require(0 <= sample["hostCpu"] and 0 <= sample["macCpu"],
+            "invalid CPU interval")
+    rows = sample["rows"]
+    require(sorted((r["index"], r["source"]) for r in rows) == list(enumerate(ids)),
+            "load report unexpected source")
+    if quality:
+        require(sample["fps"] == {"balanced": 30, "smooth": 60}[quality],
+                "wrong frame-rate profile")
+        require(sample["streams"] >= len(rows), "invalid number of subscriptions")
+        require(all("label" not in row for row in rows), "unexpected window label")
+
+
 def check(mac, host, probe, case, masked=""):
     require("0 failed, 0 skipped" in mac and "FAIL!" not in mac, "QtTest incomplete")
     require("PASS   : ViewerTests::livePreparation()" in mac, "missing live test")
@@ -83,7 +114,11 @@ def check(mac, host, probe, case, masked=""):
                 "a view-only action escaped the gate")
         require("marker=" not in probe and "down=" not in probe, "unexpected input")
         return result
-    if case in ("browserload", "browserclose"):
+    if case in ("browserload", "browserclose", "windowload"):
+        if case == "windowload":
+            result.update(native_windows(mac, probe))
+        else:
+            require("load-fixture" not in mac, "native load requires its independent probe")
         require("grants=15\n" in host, "unexpected grants")
         require("stop=viewer-quit" in host and "delivery failed" not in host,
                 "host did not observe a graceful exit")
@@ -99,7 +134,8 @@ def check(mac, host, probe, case, masked=""):
             return result
         opened = re.findall(r"load-found (\d) (\d+) (\d+) (\d+)", mac)
         ids = [int(row[1]) for row in opened]
-        require(len(set(ids)) == 9 and closed == ids[::-1], "wrong closed page")
+        require([int(row[0]) for row in opened] == list(range(9)) and
+                len(set(ids)) == 9 and closed == ids[::-1], "wrong closed page")
         samples = [json.loads(line) for line in re.findall(r"load-sample (\{.+\})", mac)]
         for total in (9, 3, 1):
             cycles = re.findall(rf"load-cycle {total} (\d) (\d+) (\d+) (\d+) (\d+)", mac)
@@ -111,13 +147,11 @@ def check(mac, host, probe, case, masked=""):
             require(stop and int(stop[1]) >= 30000 and int(stop[2]) == len(subset) >= 20,
                     "insufficient continuous measurement")
             frames = re.findall(rf"load-count {total} (\d) (\d+)", mac)
-            require(len(frames) == total and all(int(f[1]) > 0 for f in frames[:3]),
+            require([int(f[0]) for f in frames] == list(range(total)) and
+                    all(int(f[1]) > 0 for f in frames[:3]),
                     "missing dynamic page")
             for sample in subset:
-                require(0 <= sample["hostCpu"] and 0 <= sample["macCpu"],
-                        "invalid CPU interval")
-                require(sorted(r["source"] for r in sample["rows"]) == sorted(ids[:total]),
-                        "load report unexpected source")
+                verify_load_sample(sample, ids[:total], result.get("quality"))
             result[str(total)] = {"elapsed_ms": int(stop[1]), "samples": len(subset),
                                   "frames": [int(f[1]) for f in frames]}
         require(len(activated) >= 15 and
@@ -251,7 +285,8 @@ def check(mac, host, probe, case, masked=""):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("case", choices=("all views priority readonly edge button q drop expired denied "
-                                    "abandoned ax agent media browserload browserclose cycles layout layout-drop layout-crash").split())
+                                    "abandoned ax agent media browserload browserclose windowload "
+                                    "cycles layout layout-drop layout-crash").split())
     p.add_argument("mac", type=Path)
     p.add_argument("host", type=Path)
     p.add_argument("probe", nargs="?", type=Path)
