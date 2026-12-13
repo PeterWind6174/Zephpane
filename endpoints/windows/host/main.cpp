@@ -6,6 +6,7 @@
 #include "documents.h"
 #include "exchange.h"
 #include "frame-pacing.h"
+#include "input-follow.h"
 #include "input-pulse.h"
 #include "key-input.h"
 #include "layout.h"
@@ -514,15 +515,40 @@ class Host {
   }
   std::set<WORD> keys;
   zeph::ClickModifiers pointerKeys;
-  void releasePointerKeys() {
-    if (pointerKeys.ctrl && !keys.contains(VK_CONTROL))
-      keyEvent(VK_CONTROL, false);
-    if (pointerKeys.shift && !keys.contains(VK_SHIFT))
-      keyEvent(VK_SHIFT, false);
+  bool releasePointerKeys() {
+    const bool ctrl = !pointerKeys.ctrl || keys.contains(VK_CONTROL) ||
+                      keyEvent(VK_CONTROL, false);
+    const bool shift = !pointerKeys.shift || keys.contains(VK_SHIFT) ||
+                       keyEvent(VK_SHIFT, false);
     pointerKeys = {};
+    return ctrl && shift;
   }
   zeph::PointerPresses buttons;
   zeph::RibbonTap ribbonTap;
+  zeph::RibbonFollow ribbonFollow;
+  zeph::ReleaseReceipt released;
+  zeph::InputSurface surface(const Live &l) const {
+    return {epoch, l.id, l.track, l.geometry, gate.version()};
+  }
+  bool followRibbon(const Live &child, bool publish) {
+    auto it = live.find(ribbonFollow.owner.source);
+    if (it == live.end() || !fusion || !(rights & zeph::Input) ||
+        !gate.accepts(ribbonFollow.owner.version))
+      return false;
+    const auto &owner = it->second;
+    const auto parent = surface(owner), menu = surface(child);
+    const auto now = GetTickCount64();
+    if (!ribbonFollow.eligible(parent, menu, now) || !owner.presented ||
+        child.source.owner != owner.source.window ||
+        child.source.pid != owner.source.pid ||
+        child.source.app != owner.source.app ||
+        child.restricted.value_or(true) || owner.restricted.value_or(true) ||
+        !current(owner.source) || !current(child.source) ||
+        !activeRibbonPopup(child.source))
+      return false;
+    return publish ? ribbonFollow.claim(parent, menu, now)
+                   : ribbonFollow.follows(parent, menu, now);
+  }
   zeph::SelectionInput<J> selection;
   struct DragObservation {
     Clock::time_point start{};
@@ -569,26 +595,49 @@ class Host {
     if (h)
       GetWindowThreadProcessId(h, &focusPid);
   }
-  void release(const char *reason) {
+  void release(const char *reason, bool leftForeground = false) {
     selection.forget();
-    drag = {};
     ribbonTap = {};
     if (inputSource || !keys.empty() || !buttons.empty())
       std::cout << "release=" << reason << " source=" << inputSource
                 << " keys=" << keys.size() << " buttons=" << buttons.size()
                 << "\n";
-    buttons.reset([](unsigned which) { button(false, which); });
-    releasePointerKeys();
+    const auto it = live.find(inputSource);
+    const bool cleanup = leftForeground && fusion && it != live.end() &&
+                         (ribbonFollow.owner == surface(it->second) ||
+                          ribbonFollow.menu == surface(it->second));
+    const auto pressed = buttons;
+    bool mouseReleased = false;
+    buttons.reset([&](unsigned which) {
+      if (button(false, which) && cleanup && keys.empty() && !drag.moves &&
+          !which && pressed.size() == 1)
+        mouseReleased = true;
+    });
+    drag = {};
+    const bool modifiersReleased = releasePointerKeys();
+    if (mouseReleased && modifiersReleased)
+      released = {surface(it->second), GetTickCount64(), pressed, false};
     for (auto key : keys)
-      keyEvent(key, false);
+      if (keyEvent(key, false) && cleanup && modifiersReleased &&
+          pressed.empty() && key == VK_ESCAPE && keys.size() == 1)
+        released = {surface(it->second), GetTickCount64(), {}, true};
     keys.clear();
     arm(0, nullptr);
+  }
+  bool releaseLostFocus() {
+    if (!focus || focused())
+      return false;
+    release(destroyed.contains(focus) ? "target-destroyed" : "foreground-lost",
+            true);
+    return true;
   }
   void stopTrack(Live &l) {
     // A desktop click owns the monitor's stream. Its target HWND also
     // appears in the unpublished window directory on every refresh.
-    if (inputSource == l.id)
+    if (inputSource == l.id && !releaseLostFocus())
       release("source-stopped");
+    if (ribbonFollow.owner.source == l.id || ribbonFollow.menu.source == l.id)
+      ribbonFollow = {};
     if (l.track) {
       if (detail)
         detail->forget(l.track);
@@ -620,6 +669,8 @@ class Host {
     resetAudio();
     automation.cancel();
     release("reset");
+    released = {};
+    ribbonFollow = {};
     // Briefly retain only the window identity on a direct trip to the
     // desktop. No frame pools, sessions, tracks or textures survive reset.
     unsigned saved = 0;
@@ -684,6 +735,8 @@ class Host {
     if (lastVersion == gate.version())
       return;
     release(gate.waitingForLink() ? "link-stalled" : cause);
+    released = {};
+    ribbonFollow = {};
     launches.clear();
     if (automation.writing())
       automation.cancel();
@@ -810,7 +863,7 @@ class Host {
       l.source = std::move(s);
     }
     if (focus && destroyed.contains(focus))
-      release("target-destroyed");
+      releaseLostFocus();
     timing.completed("remap");
     destroyed.clear();
     for (auto it = live.begin(); it != live.end();) {
@@ -948,7 +1001,8 @@ class Host {
           owner = oid;
       num(j, L"owner", owner);
       if (owner && !l.restricted.value_or(true) &&
-          live.at(owner).source.app == s.app && activeOwnedDialog(s))
+          live.at(owner).source.app == s.app &&
+          (activeOwnedDialog(s) || followRibbon(l, true)))
         j.Insert(L"activeDialog", JsonValue::CreateBooleanValue(true));
       if (l.restricted.value_or(false))
         j.Insert(L"restricted", JsonValue::CreateBooleanValue(true));
@@ -1175,8 +1229,9 @@ class Host {
       // cancel a press or interrupt a local or accessibility operation.
       if (!h || !fusion || !buttons.empty() || !keys.empty() ||
           pointerKeys.any() || automation.writing() || !current(s) ||
-          (s.owner && !activeOwnedDialog(s)) || !beforeInjection(j) ||
-          GetForegroundWindow() != h || !IsWindowEnabled(h))
+          (s.owner && !activeOwnedDialog(s) && !followRibbon(l, false)) ||
+          !beforeInjection(j) || GetForegroundWindow() != h ||
+          !IsWindowEnabled(h))
         return false;
       if (inputSource != l.id) {
         selection.forget();
@@ -1337,6 +1392,7 @@ class Host {
       HWND target = s.menu || passive ? s.owner : (h ? h : hit);
       if (action == L"down" && (inputSource != l.id || focus != target))
         release("pointer-target");
+      bool ribbonControl = false;
       if (h && action == L"down" && !which && !s.menu && !passive) {
         const auto probe = zeph::captionAt(h, leaf, point);
         const auto hitCode = probe.effective();
@@ -1352,6 +1408,11 @@ class Host {
           return refuse(L"hit-changed");
         if (probe.ribbon && WindowFromPoint(point) != leaf)
           return refuse(L"hit-changed");
+        // Preserve Shift/Ctrl on an actual button. A modified click may
+        // open the same menu, but followFocus still waits for key release.
+        ribbonControl = probe.ribbon && hitCode == HTCLIENT && edge.gesture &&
+                        number(j, L"count") == 1 && keys.empty() &&
+                        buttons.empty();
         if (zeph::captionControl(hitCode)) {
           if (!buttons.press(edge, true))
             return refuse(L"press-in-progress");
@@ -1381,8 +1442,13 @@ class Host {
       }
       if (action == L"up" && inputSource != l.id)
         return refuse(L"unpaired-up");
-      if (!beforeInjection(j) ||
-          ((dragging || action == L"up") && !focused()) ||
+      if (!beforeInjection(j)) {
+        release("handoff");
+        return refuse(L"input-changed");
+      }
+      if ((dragging || action == L"up") && releaseLostFocus())
+        return refuse(L"input-changed");
+      if (((dragging || action == L"up") && !focus) ||
           (h && !passive && !s.menu && GetForegroundWindow() != h)) {
         release("handoff");
         return refuse(L"input-changed");
@@ -1525,6 +1591,8 @@ class Host {
       trace.record("queued");
       if (down) {
         buttons.press(edge);
+        if (ribbonControl)
+          ribbonFollow = {surface(l), serial, GetTickCount64()};
         if (!which)
           drag = {Clock::now(), 0, false, leaf, point};
       } else {
@@ -1579,10 +1647,12 @@ class Host {
     }
     if (inputSource != l.id || (h && focus != (s.menu ? s.owner : h)))
       return false;
-    if (!beforeInjection(j) || !focused()) {
-      release("foreground-lost");
+    if (!beforeInjection(j)) {
+      release("handoff");
       return false;
     }
+    if (!focus || releaseLostFocus())
+      return false;
     if (h && IsWindowEnabled(h))
       l.closePending = false;
     if (action == L"text")
@@ -2428,6 +2498,7 @@ class Host {
     clickTrace(j, action).record("received");
     inputFailure = nullptr;
     bool ok = false;
+    bool alreadyReleased = false;
     if (op > lastControl && e == epoch) {
       lastControl = op;
       if (action == L"pulse") {
@@ -2461,6 +2532,13 @@ class Host {
       }
       const bool mayControl =
           gate.accepts(number(j, L"inputVersion")) && (rights & zeph::Input);
+      const bool keyDown =
+          action == L"key" && j.GetNamedBoolean(L"down", false);
+      if (mayControl && (action == L"down" || keyDown)) {
+        released = {};
+        if (number(j, L"id") != ribbonFollow.menu.source)
+          ribbonFollow = {};
+      }
       if (edge && !mayControl)
         inputFailure = (rights & zeph::Input) ? L"input-changed" : L"view-only";
       if (mayControl && action != L"blur" && action != L"followFocus" &&
@@ -2579,6 +2657,13 @@ class Host {
       } else if (mayControl || action == L"blur") {
         auto id = number(j, L"id");
         auto it = live.find(id);
+        const bool escapeUp =
+            action == L"key" && !keyDown && number(j, L"vk") == VK_ESCAPE;
+        // A menu can take focus inside the same receive batch as its
+        // opening press. Do the same cleanup as the outer event loop
+        // before testing the position or geometry of the old target.
+        if (id == inputSource && (action == L"up" || escapeUp))
+          releaseLostFocus();
         if (it != live.end() && it->second.presented &&
             zp_accept(state.get(), e, id, number(j, L"geometry"),
                       number(j, L"track"), op)) {
@@ -2606,6 +2691,14 @@ class Host {
                              : L"mapping-changed";
         if (!ok && action == L"activate" && buttons.empty())
           release("activation-rejected");
+        if (!ok && mayControl && (action == L"up" || escapeUp) &&
+            buttons.empty() && keys.empty() &&
+            gate.accepts(number(j, L"inputVersion")))
+          alreadyReleased = released.take(
+              {e, id, number(j, L"track"), number(j, L"geometry"),
+               number(j, L"inputVersion")},
+              GetTickCount64(), escapeUp ? zeph::PointerEdge{} : pointerEdge(j),
+              escapeUp);
         if (!ok && id == inputSource &&
             ((action == L"up" && buttons.matches(pointerEdge(j))) ||
              action == L"blur" ||
@@ -2633,6 +2726,8 @@ class Host {
     }
     if (!ok && inputFailure)
       str(ack, L"reason", inputFailure);
+    if (alreadyReleased)
+      ack.Insert(L"released", JsonValue::CreateBooleanValue(true));
     ack.Insert(L"ok", JsonValue::CreateBooleanValue(ok));
     send(ack);
     std::cout << "op=" << op << " source=" << number(j, L"id")
@@ -2641,6 +2736,8 @@ class Host {
               << " target=" << inputSource << " epoch=" << epoch;
     if (inputFailure)
       std::cout << " reason=" << to_string(inputFailure);
+    if (alreadyReleased)
+      std::cout << " released=1";
     std::cout << "\n";
   }
 
@@ -2755,9 +2852,8 @@ public:
           return 0;
         }
       }
-      if (approved && focus && !focused())
-        release(destroyed.contains(focus) ? "target-destroyed"
-                                          : "foreground-lost");
+      if (approved)
+        releaseLostFocus();
       if (approved)
         tickData();
       pollLink();

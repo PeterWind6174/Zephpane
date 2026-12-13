@@ -870,6 +870,27 @@ private slots:
       QCOMPARE(v.status(), "传统桌面");
     }
     QCOMPARE(replies.size(), 17 + 3 * causes.size());
+    const auto cleanup = [&](QString action, bool released) {
+      v.receive({{"type", "ack"},
+                 {"op", ++pointerOp},
+                 {"id", 8},
+                 {"action", action},
+                 {"epoch", 7},
+                 {"revision", ++revision},
+                 {"reason", "source-unavailable"},
+                 {"released", released},
+                 {"ok", false}});
+    };
+    cleanup("up", true);
+    cleanup("key", true);
+    QCOMPARE(v.status(), "传统桌面");
+    cleanup("down", true);
+    QVERIFY(v.status().contains("未执行"));
+    receipt("down", true, ++pointerOp);
+    cleanup("up", false);
+    QVERIFY(v.status().contains("未执行"));
+    QCOMPARE(replies.size(), 22 + 3 * causes.size());
+    receipt("down", true, ++pointerOp);
     // Launch permission can change without another source or icon message.
     // Open windows stay available to a viewer without keyboard access.
     v.isFusion = true;

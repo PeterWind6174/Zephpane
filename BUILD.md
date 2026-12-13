@@ -103,6 +103,19 @@ python3 tests/e2e/check_pointer.py viewer.log host.log --expect click,local-move
 
 脚本按会话代际、来源、轨道、几何版本、输入版本、手势和操作序号配对。单击应恰好入队一次按下和一次抬起，标题拖动应零次入队且 Mac 原点改变。每台设备只比较本机单调时钟。下一个图像提交或图层更新可能是已在传输的帧，同一子窗口也可承载多个控件。是否真正点击目标、Windows 矩形是否未变，仍需对照应用状态。Office 自绘标题栏的工具按钮走常规单击。搜索框和空白都返回标题命中时，只有原地按下、未拖动且原地抬起的单击会在抬起时成组入队，记录为 `ribbon-tap`。诊断不自动重试操作。新增 `pointer_trace` 行不含坐标、标题、正文、路径、句柄或密钥。其他应用日志应留在本机。
 
+### Office 标题菜单专项
+
+Mac 侧另用 `build/mac/ZephpaneFixtureAgent --dialog-probe` 在自己的 AppKit 测试窗口验证弹窗获得焦点、恢复、首帧早于抬起、切换窗口、换轨、拖动和暂停。这个入口需要交互桌面，直接运行会将探针窗口前置。
+
+现场用两份未保存的临时文档，在 Word 与 PowerPoint 各制造可撤消的操作。在 Windows 主机进程启用上述单击诊断。Mac 的标准融合窗口处于前台时，点一次「撤消」旁的小箭头，确认下拉菜单后按一次 Esc，确认菜单关闭。每款软件各测普通、⌘、Shift 和较长的单击。测试期间不操作其他弹窗，完成后核对两侧临时文档内容及选中位置。结束共享后可离线检查一次连接里的全部菜单来回，按实际次数填写参数。
+
+```sh
+python3 -B tests/e2e/check_menu.py host.log --menus 8 --owners 2
+python3 -B -m unittest discover -s tests/e2e -p 'test_*.py'
+```
+
+每次需见到同一手势按下抬起、菜单获焦、一对按键和原窗复焦。日志不记录键值，实际按了什么和画面变化须另外观察。焦点离开时 Windows 可能抢先释放按键或鼠标，之后的网络抬起仍为 `ok=0`，只有完全匹配已清理动作时才另标 `released=1`。校验器要求对应的清理记录存在。它不替代一般单击的双端校验。
+
 Windows 的 `win_hittest_test.exe` 只建消息窗口，自测嵌套标题、标签、负坐标、越界、目标变化、命中错误和无响应。不会显示窗口或移动指针。
 
 另有双机辅助功能专项，仅在专门测试目录和已交接的桌面上运行。Windows 在同一个已登录会话分别启动本轮的 `uia_test.exe --fixture-clear` 和 `uia_test.exe --fixture`，各重定向输出。两种测试窗口分别是公开样本和带模拟密码栏的样本，三分钟自行退出。保持测试目录默认的 3 秒人工优先。仅在测试目录把实际 `uia_test.exe` 的完整路径写入 UTF-8 的 `agent-allow.txt` 和 `agent-capture.txt`，每个文件只写这一行。不要修改日常使用目录。Windows 用 `ZephpaneHost.exe dial@<Mac局域网IP>:48732 <测试目录>\blacklist.txt` 连接。确认两端代码后，本次只选默认四项及 Agent 查询、窗口截图和 Agent 操作。

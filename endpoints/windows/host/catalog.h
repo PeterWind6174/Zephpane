@@ -74,4 +74,10 @@ inline bool passivePopupStyle(LONG_PTR style, LONG_PTR extra) {
 }
 bool ownsForegroundPopup(const Source &source);
 bool activeOwnedDialog(const Source &source);
+inline bool ribbonPopupStyle(LONG_PTR style, LONG_PTR extra) {
+  return (style & WS_POPUP) && !(style & WS_CHILD) &&
+         (style & WS_CAPTION) != WS_CAPTION &&
+         !(extra & (WS_EX_NOACTIVATE | WS_EX_APPWINDOW));
+}
+bool activeRibbonPopup(const Source &source);
 bool launchApp(const App &);

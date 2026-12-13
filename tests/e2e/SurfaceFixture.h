@@ -313,9 +313,62 @@ static int dialogProbe() {
                                                   error:nil]];
   if (!other.keyWindow || agent.windows[@4])
     return 111;
+  // A menu's only frame can arrive before the opening mouse-up. An
+  // unchanged owner may finish its press first, but the deferred action
+  // must not outlive a drag, a replacement frame, a blur or a pause.
+  const auto mouse = ^NSEvent *(NSEventType type, int x) {
+    return [NSEvent mouseEventWithType:type
+                              location:NSMakePoint(x, 110)
+                         modifierFlags:0
+                             timestamp:1
+                          windowNumber:owner.windowNumber
+                               context:nil
+                           eventNumber:1
+                            clickCount:1
+                              pressure:1];
+  };
+  child = make(5, 1);
+  [owner addChildWindow:child ordered:NSWindowAbove];
+  s = (SurfaceProbe *)child.contentView;
+  for (int i = 0; i < 5; ++i) {
+    [owner makeKeyAndOrderFront:nil];
+    agent.options = p.config;
+    [p mouseDown:mouse(NSEventTypeLeftMouseDown, 70)];
+    NSMutableDictionary *row = [s.meta mutableCopy];
+    row[@"activeDialog"] = @YES;
+    s.meta = row;
+    if ([agent followDialog] || !owner.keyWindow || !p.afterPress)
+      return 126;
+    if (i == 0)
+      [p mouseDragged:mouse(NSEventTypeLeftMouseDragged, 85)];
+    if (i == 1) {
+      row[@"track"] = @90;
+      s.meta = row;
+    }
+    if (i == 2)
+      [other makeKeyAndOrderFront:nil];
+    if (i == 3)
+      agent.options = @{@"canControl" : @YES, @"paused" : @YES};
+    [p mouseUp:mouse(NSEventTypeLeftMouseUp, i == 0 ? 85 : 70)];
+    if (p.afterPress || p.pointerHeld || child.keyWindow != (i == 4) ||
+        (i == 2 && !other.keyWindow))
+      return 127;
+  }
+  if (child.dialogOwner != owner || s.sent.count != 1 ||
+      ![s.sent.lastObject[@"action"] isEqual:@"followFocus"])
+    return 128;
+  [agent packet:[NSJSONSerialization dataWithJSONObject:@{
+           @"id" : @5,
+           @"type" : @"remove"
+         }
+                                                options:0
+                                                  error:nil]];
+  if (!owner.keyWindow || agent.windows[@5])
+    return 129;
   [owner close];
   [other close];
-  fprintf(stderr, "dialog open=1 restore=1 switched=1 guards=1\n");
+  fprintf(stderr,
+          "dialog open=1 restore=1 switched=1 guards=1 early-frame=1\n");
   return 0;
 }
 

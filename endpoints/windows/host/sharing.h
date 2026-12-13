@@ -368,8 +368,16 @@ class SharingPanel {
               : unsigned(
                     std::min<int64_t>(64, std::abs(int64_t(mouse.lLastX)) +
                                               std::abs(int64_t(mouse.lLastY))));
-      if (gate.activity(GetTickCount64(), explicitInput, amount))
-        lastOrigin = header.hDevice ? "pointer" : "unknown-pointer";
+      if (gate.activity(GetTickCount64(), explicitInput, amount)) {
+        if (header.hDevice)
+          lastOrigin = "pointer";
+        else if (explicitInput)
+          lastOrigin = "unknown-pointer-button-or-wheel";
+        else
+          lastOrigin = (mouse.usFlags & MOUSE_MOVE_ABSOLUTE)
+                           ? "unknown-pointer-absolute"
+                           : "unknown-pointer-relative";
+      }
     }
   }
   static LRESULT CALLBACK dispatch(HWND h, UINT msg, WPARAM w, LPARAM l) {

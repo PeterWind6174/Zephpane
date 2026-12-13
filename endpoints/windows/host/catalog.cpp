@@ -439,6 +439,23 @@ bool activeOwnedDialog(const Source &s) {
          !IsIconic(s.window) && IsWindowEnabled(s.window) &&
          !(GetWindowLongPtrW(s.window, GWL_EXSTYLE) & WS_EX_NOACTIVATE);
 }
+// The caller also checks a recent click in the actual NetUI control and
+// binds this window to that click. A matching style alone is insufficient.
+bool activeRibbonPopup(const Source &s) {
+  if (s.menu || !s.window || !s.owner || !s.pid ||
+      GetForegroundWindow() != s.window ||
+      GetWindow(s.window, GW_OWNER) != s.owner || !IsWindowEnabled(s.owner) ||
+      !IsWindowEnabled(s.window) || !IsWindowVisible(s.owner) ||
+      IsIconic(s.owner) || !IsWindowVisible(s.window) || IsIconic(s.window))
+    return false;
+  DWORD child{}, owner{};
+  auto thread = GetWindowThreadProcessId(s.window, &child);
+  return thread && child == s.pid &&
+         thread == GetWindowThreadProcessId(s.owner, &owner) &&
+         owner == s.pid &&
+         ribbonPopupStyle(GetWindowLongPtrW(s.window, GWL_STYLE),
+                          GetWindowLongPtrW(s.window, GWL_EXSTYLE));
+}
 bool interactiveDesktop() {
   auto h =
       OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS | DESKTOP_SWITCHDESKTOP);

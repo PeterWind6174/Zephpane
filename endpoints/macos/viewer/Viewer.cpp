@@ -1404,7 +1404,11 @@ void Viewer::receive(QJsonObject j) {
       const auto showingCause = [&] {
         return std::find(causes.cbegin(), causes.cend(), note) != causes.cend();
       };
-      if (!ok) {
+      if (!ok && (action == "up" || action == "key") &&
+          j["released"].toBool()) {
+        // The host already released this exact press as focus changed.
+        // Keep the rejected wire event for diagnostics below.
+      } else if (!ok) {
         const auto reason = j["reason"].toString();
         if (causes.contains(reason))
           note = causes.value(reason);

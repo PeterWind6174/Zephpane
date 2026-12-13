@@ -154,6 +154,7 @@ enum class DeskKey : NSInteger {
 - (void)receivePointer:(NSDictionary *)event;
 @property(nonatomic, strong) NSTextField *waiting;
 @property(nonatomic, strong) NSTimer *resizeTimer;
+@property(nonatomic, copy) void (^afterPress)(void);
 @property(nonatomic) BOOL ready, applying, localDrag, pendingFocus;
 @property(nonatomic) NSPoint lastMouse, pan, caret;
 @property(nonatomic) CGFloat zoom, scale, wheelX, wheelY, pinch;
@@ -850,6 +851,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     [self.inputContext discardMarkedText];
 }
 - (void)clearInteraction {
+  self.afterPress = nil;
   deskKey = DeskKey::Default;
   [self refreshControl];
   [self.held removeAllObjects];
@@ -1530,6 +1532,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
 - (void)mouseDown:(NSEvent *)e {
   if (self.pressedButtons & 1)
     return;
+  self.afterPress = nil;
   ++_gesture;
   hadDrag = false;
   captionRequest = {};
@@ -1693,14 +1696,19 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   }
   if (self.localDrag && (self.pressedButtons & 1))
     [self traceCaptionPosition];
+  const BOOL clicked = !self.localDrag && !hadDrag;
   self.localDrag = NO;
   // Option-drag never sent a remote button-down.
   if (self.pressedButtons & 1) {
+    auto afterPress = self.afterPress;
+    self.afterPress = nil;
     [self clickTrace:NO].record("event");
     [self pointer:e action:@"up" right:NO];
     [self
         applyCaption:captionRequest.release(self.gesture, CACurrentMediaTime(),
                                             self.captionTravel)];
+    if (clicked && afterPress && self.window.keyWindow)
+      afterPress();
   }
 }
 - (void)rightMouseDown:(NSEvent *)e {
@@ -2358,19 +2366,41 @@ static zk::Chord chord(NSEvent *e) {
   [s action:@"followFocus" extras:@{}];
   return YES;
 }
+- (BOOL)followChild:(RemoteWindow *)child owner:(RemoteWindow *)owner {
+  if (!child || !owner.keyWindow || NSApp.keyWindow != owner ||
+      !owner.visible || !owner.onActiveSpace ||
+      ![((Surface *)child.contentView).meta[@"activeDialog"] boolValue] ||
+      ![self canFollow:child owner:owner] || ![self followWindow:child])
+    return NO;
+  child.dialogOwner = owner;
+  return YES;
+}
 - (BOOL)followDialog {
   RemoteWindow *owner = (RemoteWindow *)NSApp.keyWindow;
   if (![owner isKindOfClass:RemoteWindow.class] || !owner.visible ||
       !owner.onActiveSpace || !NSApp.active || NSApp.hidden)
     return NO;
   for (RemoteWindow *child in owner.childWindows) {
-    if (![child isKindOfClass:RemoteWindow.class] ||
-        ![((Surface *)child.contentView).meta[@"activeDialog"] boolValue] ||
-        ![self canFollow:child owner:owner])
+    if (![child isKindOfClass:RemoteWindow.class])
       continue;
-    if ([self followWindow:child]) {
-      child.dialogOwner = owner;
+    if ([self followChild:child owner:owner])
       return YES;
+    Surface *parent = (Surface *)owner.contentView;
+    Surface *popup = (Surface *)child.contentView;
+    if (parent.pressedButtons == 1 && !parent.localDrag && popup.ready &&
+        [popup.meta[@"activeDialog"] boolValue]) {
+      // Some menus display their first (and only) frame while the button
+      // is still held. Finish the press on its owner first. Do not keep a
+      // delayed focus change across a drag, blur, access or source change.
+      __weak Agent *agent = self;
+      __weak RemoteWindow *expected = child;
+      __weak RemoteWindow *original = owner;
+      NSDictionary *row = popup.meta;
+      parent.afterPress = ^{
+        RemoteWindow *target = expected;
+        if (target && ((Surface *)target.contentView).meta == row)
+          [agent followChild:target owner:original];
+      };
     }
   }
   return NO;

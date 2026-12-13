@@ -1,4 +1,5 @@
 #include "../../endpoints/windows/host/catalog.h"
+#include "../../endpoints/windows/host/input-follow.h"
 #include "../../endpoints/windows/host/key-input.h"
 #include "../../endpoints/windows/host/mouse-input.h"
 #include "../../endpoints/windows/host/trust-store.h"
@@ -8,6 +9,63 @@
 #include <iostream>
 #include <string_view>
 #include <winrt/base.h>
+static bool menuPlan() {
+  using namespace zeph;
+  if (!ribbonPopupStyle(WS_POPUP, WS_EX_TOOLWINDOW) ||
+      ribbonPopupStyle(WS_POPUP | WS_CHILD, 0) ||
+      ribbonPopupStyle(WS_POPUP | WS_CAPTION, 0) ||
+      ribbonPopupStyle(WS_POPUP, WS_EX_NOACTIVATE) ||
+      ribbonPopupStyle(WS_POPUP, WS_EX_APPWINDOW) || ribbonPopupStyle(0, 0) ||
+      activeRibbonPopup({}))
+    return false;
+  InputSurface owner{7, 3, 9, 4, 2}, child{7, 13, 14, 2, 2};
+  RibbonFollow permit{owner, 12, 100};
+  if (permit.follows(owner, child, 101) ||
+      permit.claim(owner, {7, 12, 14, 2, 2}, 100) ||
+      permit.claim(owner, {7, 13, 14, 2, 3}, 100) ||
+      permit.claim(owner, {7, 13, 0, 2, 2}, 100) ||
+      permit.claim(owner, child, 99) || permit.claim(owner, child, 1101) ||
+      !permit.claim(owner, child, 101) || !permit.follows(owner, child, 1100) ||
+      permit.follows(owner, child, 1101) ||
+      permit.claim(owner, {7, 14, 15, 2, 2}, 103))
+    return false;
+  PointerPresses pressed;
+  const PointerEdge edge{3, 0, 6};
+  pressed.press(edge);
+  ReleaseReceipt receipt{owner, 55, pressed, false};
+  for (auto field :
+       {&InputSurface::epoch, &InputSurface::source, &InputSurface::track,
+        &InputSurface::geometry, &InputSurface::version}) {
+    auto before = owner, after = child;
+    ++(before.*field);
+    ++(after.*field);
+    if (permit.follows(before, child, 130) ||
+        permit.follows(owner, after, 130) ||
+        receipt.take(before, 56, edge, false))
+      return false;
+  }
+  if (receipt.take(owner, 54, edge, false) ||
+      receipt.take(owner, 1056, edge, false) ||
+      receipt.take(owner, 56, {4, 0, 6}, false) ||
+      receipt.take(owner, 56, {3, 1, 6}, false) ||
+      receipt.take(owner, 56, {3, 0, 7}, false) ||
+      receipt.take(owner, 56, {3, 0, 0}, false) ||
+      receipt.take(owner, 56, {}, true) ||
+      !receipt.take(owner, 56, edge, false) ||
+      receipt.take(owner, 56, edge, false))
+    return false;
+  ReleaseReceipt esc{child, 90, {}, true};
+  PointerPresses local;
+  local.press(edge, true);
+  ReleaseReceipt caption{owner, 90, local, false};
+  pressed.press({3, 1, 7});
+  ReleaseReceipt multi{owner, 90, pressed, false};
+  if (caption.take(owner, 92, edge, false) ||
+      multi.take(owner, 92, edge, false))
+    return false;
+  return !esc.take(owner, 92, {}, true) && !esc.take(child, 92, edge, false) &&
+         esc.take(child, 92, {}, true) && !esc.take(child, 92, {}, true);
+}
 static bool pointerPlan() {
   using namespace zeph;
   for (auto root : {HTCLIENT, HTTRANSPARENT, HTNOWHERE}) {
@@ -260,7 +318,7 @@ int main(int argc, char **argv) {
       zeph::clickModifiers(0, true, true, true, false).shift ||
       !zeph::clickModifiers(0, true, true, true, false).ctrl)
     return 27;
-  if (!pointerPlan())
+  if (!pointerPlan() || !menuPlan())
     return 31;
   INPUT move{};
   for (LONG span :
