@@ -848,6 +848,7 @@ void setApprovalLanguage(HWND h, const Language &tr) {
          L"Additional grants · Files in Exchange only"));
   set(h, 211, tr(L"", L"剪貼簿檔案", L"Clipboard files"));
   set(h, 129, tr(L"", L"允許寫回", L"Allow writeback"));
+  set(h, 132, tr(L"", L"開啟收到的文件", L"Open received files"));
   set(h, 125,
       tr(L"", L"本機操作優先。於主螢幕右上角暫停或結束。",
          L"Local input first. Pause or stop at top right."));
@@ -870,8 +871,7 @@ void setApprovalLanguage(HWND h, const Language &tr) {
       tr(L"", L"本機連接埠（逗號分隔）", L"Local ports (e.g. 3000,4000)"));
   set(h, 214, tr(L"", L"指定連接埠轉送", L"TCP forwarding"));
   set(h, 215, tr(L"", L"聲音（含系統）", L"Audio incl. system"));
-  set(h, 216,
-      tr(L"", L"高畫質融合（允許移動視窗）", L"HD Fusion (move windows)"));
+  set(h, 216, tr(L"", L"高畫質融合（移動視窗）", L"HD (move windows)"));
   set(h, IDYES, tr(L"", L"允許(&Y)", L"Allow (&Y)"));
   set(h, IDNO, tr(L"", L"拒絕(&N)", L"Deny (&N)"));
 }

@@ -48,6 +48,7 @@ void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
 }
 void TransferCenter::close() {
   tick.stop();
+  emit closed();
   if (exchange)
     exchange->revoke();
   exchange.reset();
@@ -56,6 +57,7 @@ void TransferCenter::close() {
   allowed = 0;
   canEdit = canCompare = canRestore = false;
   backups.clear();
+  documentRoots.clear();
   clearReview();
   cap = lastError = 0;
   originals.clear();
@@ -202,13 +204,16 @@ bool TransferCenter::restore(QString ticket) {
   if (p.id || p.pending || p.paused || panes[0].request || panes[1].request)
     return false;
   auto job = backups.value(ticket);
-  if (!exchange->submit(job))
+  const auto id = exchange->submit(job);
+  if (!id)
     return false;
   dismissSync();
   backups.remove(ticket);
   for (auto &event : recent) {
     auto r = event.toMap();
     if (r.value("restore") == ticket) {
+      if (job.selection)
+        documentRoots.insert(id, r["directory"].toString());
       r.remove("restore");
       event = r;
       break;
@@ -311,17 +316,19 @@ void TransferCenter::process() {
     }
     if (r.job.op == FileOp::Compare)
       continue;
+    const auto selectedRoot = documentRoots.take(r.id);
+    emit completed(r);
     bool restoring =
         r.job.op == FileOp::RestoreLocal || r.job.op == FileOp::RestoreRemote;
-    auto down = r.job.op == FileOp::Download ||
-                r.job.op == FileOp::LocalFolder ||
-                r.job.op == FileOp::RestoreLocal;
+    auto down =
+        r.job.op == FileOp::Download || r.job.op == FileOp::LocalFolder ||
+        r.job.op == FileOp::RestoreLocal || r.job.op == FileOp::PublishLocal;
     if (!r.status) {
       if (!syncJob) {
         lastError = 0;
         refresh[!down] = true;
       }
-      if (restoring && !r.conflict) {
+      if (!r.job.selection && restoring && !r.conflict) {
         if (down)
           originals.remove(str(r.actual));
         else
@@ -329,7 +336,8 @@ void TransferCenter::process() {
             return i.value().remote == r.actual;
           });
         refresh[0] = true;
-      } else if (!restoring && !r.job.directory && canEdit) {
+      } else if (!r.job.selection && !restoring && !r.job.directory &&
+                 canEdit) {
         if (down)
           originals[str(r.actual)] = {r.job.source, r.digest};
         else if (!r.job.base.empty()) {
@@ -349,15 +357,18 @@ void TransferCenter::process() {
                    r.actual,
                    false,
                    r.digest,
-                   r.job.base};
+                   r.job.base,
+                   down ? r.job.selection : nullptr};
       if (validRestore(undo)) {
         ticket = QUuid::createUuid().toString(QUuid::Id128);
         backups.insert(ticket, std::move(undo));
       }
     }
     recent.prepend(QVariantMap{{"name", str(r.job.source)},
+                               {"directory", selectedRoot},
                                {"restore", ticket},
                                {"restored", restoring},
+                               {"localEdit", r.job.op == FileOp::PublishLocal},
                                {"target", str(r.actual)},
                                {"down", down},
                                {"bytes", qint64(r.progress.bytes)},

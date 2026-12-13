@@ -1,6 +1,7 @@
 #pragma once
 #include "AgentBridge.h"
 #include "DataControls.h"
+#include "DocumentCenter.h"
 #include "FrameMemory.h"
 #include "SoundCenter.h"
 #include "TransferCenter.h"
@@ -22,11 +23,13 @@
 #include <map>
 class Viewer : public QObject {
   friend class ViewerTests;
+  friend class DocumentCenter;
   Q_OBJECT
   Q_PROPERTY(QVariantMap video READ video NOTIFY videoChanged)
   Q_PROPERTY(QString diagnostics READ diagnostics NOTIFY videoChanged)
   Q_PROPERTY(QObject *sharing READ sharing CONSTANT)
   Q_PROPERTY(QObject *transfers READ transfers CONSTANT)
+  Q_PROPERTY(QObject *documents READ documents CONSTANT)
   Q_PROPERTY(QString localAddress READ localAddress CONSTANT)
   Q_PROPERTY(QStringList nearby READ nearby NOTIFY changed)
   Q_PROPERTY(bool finding READ finding NOTIFY changed)
@@ -72,6 +75,10 @@ public:
   Q_INVOKABLE bool exportStats();
   QObject *sharing() { return &dataControls; }
   QObject *transfers() { return &fileCenter; }
+  QObject *documents() { return &documentCenter; }
+  void receiveFiles(QList<QUrl> urls) {
+    documentCenter.receiveFiles(std::move(urls));
+  }
   QString localAddress() const;
   QStringList nearby() const { return addresses; }
   bool finding() const { return discovery != nullptr; }
@@ -109,7 +116,7 @@ public:
   Q_INVOKABLE QString createShortcut(QString app);
   Q_INVOKABLE bool removeShortcut(QString key);
   Q_INVOKABLE QString openShortcut(QString key);
-  void requestShortcut(QString file);
+  bool requestShortcut(QString file, QList<QUrl> documents = {});
   Q_INVOKABLE void setBackground(bool enabled);
   Q_INVOKABLE void appPreference(QString app, QString key, QVariant value);
   Q_INVOKABLE QVariantMap appPreferences(QString app) const;
@@ -204,6 +211,7 @@ private:
   QTemporaryDir bundles;
   std::unique_ptr<zeph::Peer> peer;
   TransferCenter fileCenter;
+  DocumentCenter documentCenter{*this};
   DataControls dataControls{fileCenter};
   SoundCenter soundCenter;
   std::unique_ptr<zeph::StillReceiver> detail;

@@ -1,5 +1,6 @@
 #pragma once
 #include "port.h"
+#include "transfer.h"
 #include <memory>
 #include <string>
 
@@ -19,7 +20,8 @@ enum class FileOp {
   LocalFolder,
   RemoteFolder,
   RestoreLocal,
-  RestoreRemote
+  RestoreRemote,
+  PublishLocal
 };
 struct FileJob {
   FileOp op{};
@@ -29,6 +31,9 @@ struct FileJob {
   std::string base;
   // For previewed operations, bind the sender to the reviewed source bytes.
   std::string expected;
+  // A local selection is never decoded from the wire. Only the sender of
+  // an approved Finder upload or the local publisher can use this handle.
+  std::shared_ptr<ZpFiles> selection;
 };
 struct FileProgress {
   uint64_t id{}, bytes{}, total{}, resumed{}, files{};
@@ -57,6 +62,8 @@ public:
   Exchange(const Exchange &) = delete;
   Exchange &operator=(const Exchange &) = delete;
   uint64_t submit(FileJob job);
+  // One-shot host proof that this session just uploaded the named document.
+  bool claimUpload(const std::string &path, const std::string &sha256);
   void pause(bool);
   void cancel(uint64_t id);
   void limit(unsigned kibPerSecond);

@@ -267,6 +267,7 @@ void Viewer::configure(Agent &a) {
   j["inputVersion"] = qint64(inputVersion);
   j["paused"] = suspended;
   j["canControl"] = bool(rights & zeph::Input);
+  j["canReceiveFiles"] = bool(rights & zeph::FileReceive);
   j["preview"] = isPreview;
   j["screens"] = QJsonArray::fromStringList(displays);
   j["display"] = displayedScreen;
@@ -332,6 +333,8 @@ void Viewer::applyAccess(const QJsonObject &j) {
 #endif
   fileCenter.bind(peer.get(), rights, j["writeback"].toBool(), folder,
                   j["fileVersion"].toInt());
+  documentCenter.supportsOpen =
+      j["fileVersion"].toInt() >= 4 && j["openDocuments"].toBool();
   dataControls.bind(peer.get(), rights, folder, &settings,
                     peerKey.isEmpty() ? QString{} : deviceKey());
   suspended = j["paused"].toBool();
@@ -699,6 +702,19 @@ void Viewer::readAgent(Agent &a) {
       emit changed();
       continue;
     }
+    if (j["type"] == "dropFiles") {
+      const auto row = sources.value(j["id"].toInt());
+      const auto urls = j["urls"].toArray();
+      if (!row.isEmpty() && row["app"].toString() == a.app &&
+          row["epoch"] == j["epoch"] && row["geometry"] == j["geometry"] &&
+          row["track"] == j["track"] && !urls.isEmpty() && urls.size() <= 32) {
+        QList<QUrl> list;
+        for (auto url : urls)
+          list << QUrl(url.toString(), QUrl::StrictMode);
+        documentCenter.inspect(list, a.app);
+      }
+      continue;
+    }
     if (j["type"] == "visibility") {
       auto row = sources.value(j["id"].toInt());
       if (!row.isEmpty() && row["app"].toString() == a.app &&
@@ -948,6 +964,7 @@ void Viewer::receive(QJsonObject j) {
     if (it != agents.end())
       write(*it->second, wire(j));
   } else if (t == "ack") {
+    documentCenter.reply(j);
     if (layoutOp && layoutOp == quint64(j["op"].toInteger())) {
       layoutOp = 0;
       layoutDue = QDeadlineTimer(350);

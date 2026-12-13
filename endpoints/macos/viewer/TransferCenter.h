@@ -8,6 +8,7 @@
 
 class TransferCenter final : public QObject {
   Q_OBJECT
+  friend class DocumentCenter;
   Q_PROPERTY(QVariantMap state READ state NOTIFY changed)
   Q_PROPERTY(QVariantList local READ local NOTIFY listsChanged)
   Q_PROPERTY(QVariantList remote READ remote NOTIFY listsChanged)
@@ -43,6 +44,8 @@ signals:
   void changed();
   void listsChanged();
   void syncChanged();
+  void closed();
+  void completed(const zeph::FileResult &result);
 
 private:
   struct Pane {
@@ -58,6 +61,8 @@ private:
   uint32_t allowed{};
   bool canEdit{}, canCompare{}, canRestore{};
   QHash<QString, zeph::FileJob> backups;
+  // Local-only display paths. Never attach them to a wire request.
+  QHash<quint64, QString> documentRoots;
   FolderDiff diff;
   QVariantMap review;
   uint64_t syncId{};

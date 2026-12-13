@@ -101,6 +101,12 @@ struct Exchange::Impl {
   std::condition_variable wake;
   std::deque<std::pair<uint64_t, FileJob>> pending;
   std::vector<FileResult> finished;
+  std::shared_ptr<ZpFiles> usingSelection;
+  struct Receipt {
+    std::string name, digest;
+    Time::time_point expires;
+  };
+  std::deque<Receipt> receipts;
   FileProgress report;
   uint64_t next = 0;
   std::atomic<bool> stopped{}, paused{}, cancelled{};
@@ -142,6 +148,14 @@ struct Exchange::Impl {
       wire.end();
       wake.notify_all();
       zp_files_revoke(root.get());
+      std::shared_ptr<ZpFiles> other;
+      {
+        std::lock_guard guard(lock);
+        other = usingSelection;
+        receipts.clear();
+      }
+      if (other)
+        zp_files_revoke(other.get());
     }
   }
   void checkpoint() {
@@ -254,9 +268,12 @@ struct Exchange::Impl {
     }
     inTransaction = false;
   }
+  ZpFiles *selectedOrRoot() const {
+    return current.job.selection ? current.job.selection.get() : root.get();
+  }
   std::vector<FileEntry> scan(const std::string &path, bool recursive) {
     Listing list;
-    auto result = zp_files_list(root.get(), path.c_str(), recursive,
+    auto result = zp_files_list(selectedOrRoot(), path.c_str(), recursive,
                                 Listing::visit, &list);
     check(list.full ? ZP_FILE_LIMIT : result);
     return std::move(list.entries);
@@ -342,7 +359,7 @@ struct Exchange::Impl {
 
   void sender(const std::string &path) {
     ZpTransfer *opened = nullptr;
-    check(zp_file_send(root.get(), path.c_str(), &opened));
+    check(zp_file_send(selectedOrRoot(), path.c_str(), &opened));
     File file(opened, zp_file_free);
     auto size = zp_file_size(opened);
     if (size > maxSize)
@@ -457,6 +474,12 @@ struct Exchange::Impl {
     current.actual = zp_file_path(opened);
     current.backup = zp_file_backup(opened);
     current.conflict = zp_file_conflict(opened);
+    if (host && !stopped && base.empty()) {
+      std::lock_guard guard(lock);
+      if (receipts.size() >= 128)
+        receipts.pop_front();
+      receipts.push_back({current.actual, current.digest, Time::now() + 5min});
+    }
     send(packet(Complete)
              .text(current.actual)
              .text(current.backup)
@@ -472,7 +495,7 @@ struct Exchange::Impl {
       throw Problem{ZP_FILE_INVALID};
     uint64_t notified = 0;
     check(copyVersion(
-        root.get(), root.get(), current,
+        selectedOrRoot(), selectedOrRoot(), current,
         [&](const FileProgress &p, bool ready) {
           checkpoint();
           if (host && (ready || p.bytes - notified >= 2 * 1024 * 1024)) {
@@ -591,6 +614,18 @@ struct Exchange::Impl {
   }
   void request() {
     const auto &job = current.job;
+    if (job.op == FileOp::PublishLocal) {
+      requireRight(rights, fileRights);
+      if (!writeback || !job.selection)
+        throw Problem{ZP_FILE_DENIED};
+      check(copyVersion(root.get(), job.selection.get(), current,
+                        [&](const FileProgress &, bool) {
+                          checkpoint();
+                          publish();
+                          return true;
+                        }));
+      return;
+    }
     if (job.op == FileOp::RestoreRemote)
       return restoreRemote();
     if (job.op == FileOp::RestoreLocal)
@@ -644,6 +679,7 @@ struct Exchange::Impl {
       return false;
     current.id = pending.front().first;
     current.job = std::move(pending.front().second);
+    usingSelection = current.job.selection;
     pending.pop_front();
     current.progress.id = current.id;
     current.progress.name = current.job.source;
@@ -678,6 +714,7 @@ struct Exchange::Impl {
         if (!host) {
           std::lock_guard guard(lock);
           report = {};
+          usingSelection.reset();
           finished.emplace_back(std::move(current));
         }
       }
@@ -692,6 +729,21 @@ Exchange::Exchange(DataPort &wire, bool host, uint32_t rights,
 Exchange::~Exchange() = default;
 uint64_t Exchange::submit(FileJob job) {
   if (p->host || p->stopped)
+    return 0;
+  if (job.selection) {
+    const bool upload = job.op == FileOp::Upload &&
+                        job.source.find('/') == job.source.npos &&
+                        job.base.empty();
+    const bool local =
+        (job.op == FileOp::PublishLocal || job.op == FileOp::RestoreLocal) &&
+        job.target.find('/') == job.target.npos;
+    if (!upload && !local)
+      return 0;
+  }
+  if (job.op == FileOp::PublishLocal &&
+      (!job.selection || job.directory || !p->writeback ||
+       !granted(p->rights, fileRights) || !digest(job.base) ||
+       !digest(job.expected)))
     return 0;
   if ((job.op == FileOp::RestoreLocal || job.op == FileOp::RestoreRemote) &&
       (!p->writeback || !granted(p->rights, fileRights) || !validRestore(job)))
@@ -730,6 +782,20 @@ uint64_t Exchange::submit(FileJob job) {
   p->pending.emplace_back(++p->next, std::move(job));
   p->wake.notify_all();
   return p->next;
+}
+bool Exchange::claimUpload(const std::string &path, const std::string &sha256) {
+  if (!p->host || !digest(sha256) || !valid(path))
+    return false;
+  std::lock_guard guard(p->lock);
+  if (p->stopped)
+    return false;
+  auto it = std::ranges::find_if(p->receipts, [&](const auto &r) {
+    return r.name == path && r.digest == sha256 && r.expires > Time::now();
+  });
+  if (it == p->receipts.end())
+    return false;
+  p->receipts.erase(it);
+  return true;
 }
 void Exchange::pause(bool value) {
   if (p->host)

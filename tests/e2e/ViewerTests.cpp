@@ -16,6 +16,9 @@
 class ViewerTests : public QObject {
   Q_OBJECT
   void testTransfer(bool live);
+  void checkDocuments(TransferCenter &model, Viewer &v, QQuickWindow *w,
+                      QString root, QString remote, QString captures,
+                      zeph::Exchange &host, zeph::Peer &control);
 private slots:
   void livePreparation();
   void workspace();

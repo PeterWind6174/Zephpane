@@ -117,8 +117,48 @@ static void workspace(NSInteger section) {
     _waiting.textColor = NSColor.whiteColor;
     [self addSubview:_waiting];
     _held = [NSMutableSet set];
+    [self registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
   }
   return self;
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+  if (!self.ready || !self.meta || [self.config[@"paused"] boolValue] ||
+      ![self.config[@"canReceiveFiles"] boolValue] ||
+      !(sender.draggingSourceOperationMask & NSDragOperationCopy))
+    return NSDragOperationNone;
+  return [sender.draggingPasteboard
+             availableTypeFromArray:@[ NSPasteboardTypeFileURL ]]
+             ? NSDragOperationCopy
+             : NSDragOperationNone;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+  if ([self draggingEntered:sender] != NSDragOperationCopy)
+    return NO;
+  NSArray<NSURL *> *urls = [sender.draggingPasteboard
+      readObjectsForClasses:@[ NSURL.class ]
+                    options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+  if (!urls.count || urls.count > 32)
+    return NO;
+  NSMutableArray *values = [NSMutableArray array];
+  NSUInteger total = 0;
+  for (NSURL *url in urls) {
+    NSString *value = url.absoluteString;
+    if (!url.fileURL || !value.length || value.length > 12288)
+      return NO;
+    total += value.length;
+    if (total > 128 * 1024)
+      return NO;
+    [values addObject:value];
+  }
+  emitJSON(@{
+    @"type" : @"dropFiles",
+    @"urls" : values,
+    @"id" : self.meta[@"id"],
+    @"epoch" : self.meta[@"epoch"],
+    @"geometry" : self.meta[@"geometry"],
+    @"track" : self.meta[@"track"]
+  });
+  return YES;
 }
 - (BOOL)acceptsFirstResponder {
   return YES;

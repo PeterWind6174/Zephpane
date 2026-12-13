@@ -10,6 +10,10 @@ Item {
     readonly property var f: d.session.transfers
     readonly property var info: f.state
     property int tab: 0
+    Connections {
+        target: dataPage.d.session.documents
+        function onShowDocuments() { dataPage.tab = 6 }
+    }
     signal toast(string text)
     function bytes(n: real): string {
         let i = 0
@@ -42,7 +46,9 @@ Item {
             ZText { d: dataPage.d; px: 16; strong: true
                 text: d.t("恢复备份？","回復備份？","Restore backup?") }
             ZText { d: dataPage.d; Layout.fillWidth: true; wrap: true; maximumLineCount: 3
-                text: (restore.record.down ? "Mac   /   " : "Windows   /   ") + (restore.record.target ?? "") }
+                text: (restore.record.down ? "Mac   " : "Windows   ") + (restore.record.directory ? restore.record.directory + "/" : "Exchange/") + (restore.record.target ?? "")
+                HoverHandler { id: hoverRestore }
+                ToolTip.visible: hoverRestore.hovered && truncated; ToolTip.text: text }
             ZText { d: dataPage.d; Layout.fillWidth: true; muted: true; wrap: true; maximumLineCount: 3; text: restore.record.backup ?? "" }
             ZText { d: dataPage.d; Layout.fillWidth: true; wrap: true
                 text: d.t("先备份当前版本，再恢复。若目标已改动，恢复到新副本。","先備份目前版本再回復。若目標已變更，回復至新副本。","Back up the current version first. If the destination changed, restore to a separate copy.") }
@@ -86,6 +92,9 @@ Item {
                 objectName: "foldersButton"
                 text: d.t("同步","同步","Sync")
                 onClicked: dataPage.tab = 5 }
+            ZButton { d: dataPage.d; visible: dataPage.tab === 0 && dataPage.info.upload
+                text: d.t("文档","文件","Documents"); small: true; glyph: "doc"
+                onClicked: dataPage.tab = 6 }
             ZButton { d: dataPage.d; visible: dataPage.tab === 1; enabled: dataPage.f.history.length > 0
                 text: d.t("清空记录","清除記錄","Clear list"); onClicked: dataPage.f.clearHistory() }
         }
@@ -132,7 +141,7 @@ Item {
                     id: details
                     x: 14; y: 13; width: parent.width - 28; spacing: 5
                     RowLayout {
-                        ZText { d: dataPage.d; Layout.fillWidth: true; strong: true; text: (record.modelData.restored ? (record.modelData.down ? "Mac   " : "Windows   ") + d.t("恢复  ","回復  ","Restore  ")
+                        ZText { d: dataPage.d; Layout.fillWidth: true; strong: true; text: (record.modelData.localEdit ? d.t("Mac 写回   ","Mac 寫回   ","Mac update   ") : record.modelData.restored ? (record.modelData.down ? "Mac   " : "Windows   ") + d.t("恢复  ","回復  ","Restore  ")
                               : (record.modelData.down ? "Windows → Mac   " : "Mac → Windows   ")) + record.modelData.name }
                         ZText { d: dataPage.d; muted: true; text: dataPage.bytes(record.modelData.bytes) }
                         ZButton { d: dataPage.d; visible: !!record.modelData.restore; small: true
@@ -144,12 +153,14 @@ Item {
                     ZText { d: dataPage.d; Layout.fillWidth: true; wrap: true
                         color: record.modelData.status ? d.danger : record.modelData.conflict ? d.warning : d.success
                         text: record.modelData.status ? dataPage.reason(record.modelData.status)
-                          : (record.modelData.conflict ? d.t("冲突，另存为 ","衝突，另存為 ","Conflict copy  ") : d.t("已完成  ","已完成  ","Completed  ")) + record.modelData.target
+                          : (record.modelData.conflict ? d.t("冲突，另存为 ","衝突，另存為 ","Conflict copy  ") : d.t("已完成  ","已完成  ","Completed  ")) + (record.modelData.directory ? record.modelData.directory + "/" : "") + record.modelData.target
                             + (record.modelData.backup ? d.t("   备份  ","   備份  ","   Backup  ") + record.modelData.backup : "") }
                     ZText { d: dataPage.d; Layout.fillWidth: true; visible: !record.modelData.status && !!record.modelData.sha; text: "SHA-256  " + record.modelData.sha; px: 11; font.family: "Menlo"; muted: true }
                 }
             }
         }
+        DocumentsPane { d: dataPage.d; center: dataPage; visible: dataPage.tab === 6
+            Layout.fillWidth: true; Layout.fillHeight: true }
         SyncPane { d: dataPage.d; center: dataPage; visible: dataPage.tab === 5
             Layout.fillWidth: true; Layout.fillHeight: true }
         SoundPane { d: dataPage.d; visible: dataPage.tab === 4

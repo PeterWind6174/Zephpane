@@ -17,7 +17,8 @@ BEGIN
     AUTOCHECKBOX "应用融合", 201, 118, 74, 90, 15
     AUTOCHECKBOX "键盘和鼠标", 202, 219, 74, 97, 15
     AUTOCHECKBOX "启动应用", 203, 22, 96, 85, 15
-    AUTOCHECKBOX "高清融合（允许移动窗口）", 216, 118, 96, 210, 15
+    AUTOCHECKBOX "高清融合（移动窗口）", 216, 118, 96, 122, 15
+    AUTOCHECKBOX "打开收到的文档", 132, 242, 96, 96, 15
     GROUPBOX "额外权限 · 文件仅限 Exchange 目录", 123, 10, 127, 335, 99
     AUTOCHECKBOX "Agent 查询", 204, 22, 142, 90, 15
     AUTOCHECKBOX "窗口截图", 205, 118, 142, 90, 15

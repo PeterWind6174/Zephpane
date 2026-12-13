@@ -138,6 +138,21 @@ ApplicationWindow {
         }
     }
     FusionChoice { d: design }
+    DocumentReview { d: design }
+    DropArea {
+        id: incomingFiles
+        anchors.fill: parent
+        onEntered: drag => { drag.accepted = drag.hasUrls && !!(drag.supportedActions & Qt.CopyAction) }
+        onDropped: drop => {
+            if (drop.hasUrls && (drop.supportedActions & Qt.CopyAction) && root.session.documents.preview(drop.urls))
+                drop.accept(Qt.CopyAction)
+            else drop.accepted = false
+        }
+        Rectangle {
+            visible: incomingFiles.containsDrag; anchors.fill: parent; anchors.margins: 7
+            radius: 13; color: "transparent"; border.color: design.focus; border.width: 3
+        }
+    }
     ShortcutShelf { id: shelf; d: design }
     CommandPalette { id: commands; d: design; pages: root.pages; onGo: value => root.navigate(value) }
     Rectangle {

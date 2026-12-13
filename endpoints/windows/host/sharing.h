@@ -70,6 +70,13 @@ class LocalApproval {
           CheckDlgButton(h, 200 + i, BST_UNCHECKED);
       }
     }
+    const bool documents =
+        self && zeph::granted(selected & self->maximum,
+                              zeph::Fusion | zeph::Launch | zeph::Input |
+                                  zeph::FileReceive);
+    EnableWindow(GetDlgItem(h, 132), documents);
+    if (!documents)
+      CheckDlgButton(h, 132, BST_UNCHECKED);
     bool canEdit =
         self && zeph::granted(selected & self->maximum, zeph::fileRights);
     EnableWindow(GetDlgItem(h, 129), canEdit);
@@ -199,6 +206,11 @@ public:
   zeph::Targets targets() const {
     return dialog && (rights() & zeph::Forward) ? readPorts(dialog)
                                                 : zeph::Targets{};
+  }
+  bool openDocuments() const {
+    return dialog && IsDlgButtonChecked(dialog, 132) == BST_CHECKED &&
+           zeph::granted(rights(), zeph::Fusion | zeph::Launch | zeph::Input |
+                                       zeph::FileReceive);
   }
   bool writeback() const {
     return dialog && IsDlgButtonChecked(dialog, 129) == BST_CHECKED &&

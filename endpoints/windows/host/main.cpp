@@ -2,6 +2,7 @@
 #include "capture.h"
 #include "catalog.h"
 #include "detail.h"
+#include "documents.h"
 #include "exchange.h"
 #include "layout.h"
 #include "peer.h"
@@ -251,6 +252,70 @@ class Host {
   }
   std::filesystem::path exchangeFolder;
   bool allowWriteback = false;
+  bool allowDocuments{};
+  struct Opening {
+    uint64_t op{}, epoch{}, version{};
+    std::wstring app;
+    std::unique_ptr<DocumentOpening> task;
+  };
+  std::optional<Opening> pendingDocument;
+  bool documentAllowed(const std::wstring &id, uint64_t version) const {
+    auto a = apps.find(id);
+    return approved && !closing && !background && fusion && !preview &&
+           allowDocuments && files && files->active() &&
+           gate.accepts(version) &&
+           zeph::granted(rights, zeph::Input | zeph::Launch | zeph::Fusion |
+                                     zeph::FileReceive) &&
+           a != apps.end() && options.allowsLaunch(a->second) &&
+           !blocked(a->second, rules) && supportsDocument(a->second);
+  }
+  bool beginOpen(const J &j, uint64_t op) {
+    auto version = number(j, L"inputVersion");
+    auto id = std::wstring(j.GetNamedString(L"app", L""));
+    if (pendingDocument || !documentAllowed(id, version))
+      return false;
+    auto name = to_string(j.GetNamedString(L"file", L""));
+    auto digest = to_string(j.GetNamedString(L"sha256", L""));
+    if (!files->claimUpload(name, digest))
+      return false;
+    try {
+      pendingDocument.emplace(
+          Opening{op, epoch, version, id,
+                  std::make_unique<DocumentOpening>(apps.at(id), exchangeFolder,
+                                                    name, digest)});
+      return true;
+    } catch (...) {
+      return false;
+    }
+  }
+  void tickDocument() {
+    if (!pendingDocument)
+      return;
+    auto &job = *pendingDocument;
+    if (job.epoch != epoch || !documentAllowed(job.app, job.version)) {
+      job.task->cancel();
+    } else if (job.task->awaitingApproval()) {
+      if (interactiveDesktop() && job.task->approve())
+        gate.human(GetTickCount64());
+      else
+        job.task->cancel();
+    }
+    auto result = job.task->result();
+    if (!result)
+      return;
+    auto pending = std::move(*pendingDocument);
+    pendingDocument.reset();
+    if (pending.epoch != epoch)
+      return;
+    const bool ok = *result;
+    if (ok)
+      scan = {};
+    auto ack = message(L"ack");
+    num(ack, L"op", pending.op);
+    str(ack, L"action", L"openDocument");
+    ack.Insert(L"ok", JsonValue::CreateBooleanValue(ok));
+    send(ack);
+  }
   void dataPanel() {
     std::wstring notice;
     if (rights & zeph::dataRights)
@@ -311,6 +376,9 @@ class Host {
     dataPanel();
   }
   void endData() {
+    if (pendingDocument)
+      pendingDocument->task->cancel();
+    allowDocuments = false;
     voices.clear();
     sound.reset();
     if (tcp)
@@ -456,7 +524,10 @@ class Host {
     num(j, L"mediaVersion", 2);
     num(j, L"rights", rights);
     j.Insert(L"writeback", JsonValue::CreateBooleanValue(allowWriteback));
-    num(j, L"fileVersion", 3);
+    num(j, L"fileVersion", 4);
+    j.Insert(L"openDocuments",
+             JsonValue::CreateBooleanValue(allowDocuments &&
+                                           (rights & zeph::FileReceive)));
     num(j, L"inputVersion", gate.version());
     j.Insert(L"paused", JsonValue::CreateBooleanValue(gate.paused()));
     j.Insert(L"manual", JsonValue::CreateBooleanValue(gate.explicitPause()));
@@ -609,6 +680,9 @@ class Host {
       str(j, L"icon", a.icon);
       j.Insert(L"launchable",
                JsonValue::CreateBooleanValue(options.allowsLaunch(a)));
+      j.Insert(L"documents", JsonValue::CreateBooleanValue(
+                                 allowDocuments && options.allowsLaunch(a) &&
+                                 supportsDocument(a)));
       auto key = L"a" + id;
       seen.insert(key);
       auto value = std::wstring(j.Stringify());
@@ -1610,6 +1684,9 @@ class Host {
           refresh();
           ok = true;
         }
+      } else if (action == L"openDocument") {
+        if (mayControl && beginOpen(j, op))
+          return;
       } else if (action == L"launch" && fusion && mayControl &&
                  (rights & zeph::Launch)) {
         gate.human(GetTickCount64());
@@ -1868,6 +1945,7 @@ public:
           }
           fusion = !(rights & zeph::Desktop);
           allowWriteback = !fastEntry && approval.writeback();
+          allowDocuments = !fastEntry && approval.openDocuments();
           auto targets = fastEntry ? zeph::Targets{} : approval.targets();
           approval.close();
           panel.show();
@@ -1881,8 +1959,10 @@ public:
           refresh();
         }
       }
-      if (approved)
+      if (approved) {
+        tickDocument();
         tickSound();
+      }
       if (approved && automation.sourceId()) {
         auto target = agentTarget(automation.sourceId());
         automation.poll(target ? &*target : nullptr,

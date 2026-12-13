@@ -95,7 +95,21 @@ QByteArray info(const QVariantMap &row, bool icon) {
   field("CFBundleName", label(row["title"].toString()));
   field("CFBundleDisplayName", label(row["title"].toString()));
   field("CFBundlePackageType", "APPL");
-  field("CFBundleVersion", "1");
+  field("CFBundleVersion", "2");
+  // Only accept intentional drops. Never become the default application.
+  xml.writeTextElement("key", "CFBundleDocumentTypes");
+  xml.writeStartElement("array");
+  xml.writeStartElement("dict");
+  field("CFBundleTypeName", "Send to Windows");
+  field("CFBundleTypeRole", "Viewer");
+  field("LSHandlerRank", "None");
+  xml.writeTextElement("key", "LSItemContentTypes");
+  xml.writeStartElement("array");
+  xml.writeTextElement("string", "public.data");
+  xml.writeTextElement("string", "public.folder");
+  xml.writeEndElement();
+  xml.writeEndElement();
+  xml.writeEndElement();
   if (icon)
     field("CFBundleIconFile", "App.icns");
   xml.writeTextElement("key", "LSUIElement");
@@ -186,12 +200,17 @@ QString Viewer::createShortcut(QString app) {
   auto bundle = staging.filePath("Zephpane.app");
   auto contents = bundle + "/Contents";
   auto launcher = QCoreApplication::applicationDirPath() + "/ZephpaneShortcut";
+  QFile viewer(QCoreApplication::applicationFilePath());
+  QCryptographicHash sha(QCryptographicHash::Sha256);
+  if (!viewer.open(QIODevice::ReadOnly) || !sha.addData(&viewer))
+    return {};
   auto icon = iconFor(icons.value(app));
   if (!QDir().mkpath(contents + "/MacOS") ||
       !QDir().mkpath(contents + "/Resources") ||
       !QFile::copy(launcher, contents + "/MacOS/ZephpaneShortcut") ||
       !store(contents + "/Info.plist", info(row, !icon.isEmpty())) ||
       !store(bundle + target, content(row)) ||
+      !store(contents + "/Resources/Viewer.sha256", sha.result()) ||
       (!icon.isEmpty() && !store(contents + "/Resources/App.icns", icon)) ||
       QProcess::execute("/usr/bin/codesign",
                         {"--force", "--sign", "-", bundle}) != 0 ||
@@ -233,27 +252,41 @@ bool Viewer::removeShortcut(QString key) {
   emit shortcutsChanged();
   return true;
 }
-void Viewer::requestShortcut(QString file) {
+bool Viewer::requestShortcut(QString file, QList<QUrl> documents) {
   // A file-open event is untrusted. No reading the supplied path. Resolve
   // existing local records first, then ask before any network or app action.
   for (auto record : shortcuts()) {
     auto row = record.toMap();
     auto key = row["key"].toString();
     auto path = shortcutFile(key);
-    if (!row["exists"].toBool() || file != path)
+    if (!row["exists"].toBool())
       continue;
-    if (QFileInfo(path).canonicalFilePath() !=
-        QFileInfo(shortcutRoot()).canonicalFilePath() + "/" + filename(row) +
-            target)
-      return;
+    // Launch Services resolves system aliases such as /var -> /private/var.
+    // Derive the other exact spelling only from our trusted enclosing root.
+    // Never canonicalize or read a file suggested by a third party.
+    const auto root = QFileInfo(shortcutRoot()).canonicalFilePath();
+    const auto expected = root + "/" + filename(row) + target;
+    if (root.isEmpty() || (file != path && file != expected))
+      continue;
+    const QFileInfo marker(path);
+    if (!marker.isFile() || marker.size() > 256 ||
+        marker.canonicalFilePath() != expected)
+      return false;
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly) ||
         f.read(256) != content(settings.value("shortcuts/" + key).toMap()))
-      return;
+      return false;
+    if (!documents.isEmpty()) {
+      const auto saved = settings.value("shortcuts/" + key).toMap();
+      const QString app = saved["app"].toString();
+      return documentCenter.inspect(std::move(documents), app,
+                                    saved["device"].toString());
+    }
     emit showWorkspace(0);
     emit shortcutRequested(key);
-    return;
+    return true;
   }
+  return false;
 }
 QString Viewer::openShortcut(QString key) {
   auto file = shortcutFile(key);

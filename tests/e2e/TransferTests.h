@@ -1,4 +1,5 @@
 #pragma once
+#include "DocumentTests.h"
 #include "SyncTests.h"
 // Directory, writeback, cancel and revoke with a genuine Viewer and DTLS
 // connection. For liveFiles the only allowed target is a fresh test folder.
@@ -80,7 +81,7 @@ void ViewerTests::testTransfer(bool live) {
         host->port(Stream::Files), true, grant,
         QDir(files.path()).canonicalPath().toStdString(), true);
     QVERIFY(host->send(
-        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":61455,"writeback":true,"fileVersion":3})"));
+        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":61455,"writeback":true,"fileVersion":4,"openDocuments":true})"));
   }
   QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.peer; }, 108000));
   QVERIFY2(v.connected(), qPrintable(v.status()));
@@ -316,14 +317,21 @@ void ViewerTests::testTransfer(bool live) {
     original.close();
     shell.show(4);
     QTRY_VERIFY(w->findChild<QQuickItem *>("dataPage")->isVisible());
+    checkDocuments(model, v, w, root, QDir(files.path()).canonicalPath(),
+                   captures, *exchange, *host);
+    if (QTest::currentTestFailed())
+      return;
     checkSync(model, v, w, root, QDir(files.path()).canonicalPath(), captures);
     auto stale = model.syncState()["token"].toString();
     v.applyAccess({{"rights", int(standard)}});
     QVERIFY(model.syncState().isEmpty() && !model.applySync(stale, true));
+    QVERIFY(v.documentCenter.items().isEmpty() &&
+            v.documentCenter.offer().isEmpty());
     QVERIFY(!firstRule()["on"].toBool());
     QVERIFY(!data.changePort(testLocal, "start"));
     QVERIFY(localSlot.listen(QHostAddress::LocalHost, quint16(testLocal)));
     v.forget(v.deviceKey());
+    QVERIFY(!v.settings.contains("documents/" + v.deviceKey() + "/txt"));
     QVERIFY(!v.settings.contains("tcp/" + v.deviceKey()));
     QVERIFY(rules().isEmpty());
     QVERIFY(model.remote().isEmpty() && !model.start());
