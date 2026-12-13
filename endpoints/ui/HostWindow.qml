@@ -13,8 +13,8 @@ ApplicationWindow {
     property bool quitting: false
     readonly property bool compact: design.pref.compact || width < 920
     readonly property string phase: session.phase
-    readonly property bool sharing: ["sharing", "local", "paused"].includes(phase)
-    readonly property bool held: phase === "paused" || phase === "local"
+    readonly property bool sharing: ["sharing", "local", "link", "paused"].includes(phase)
+    readonly property bool held: phase === "paused" || phase === "local" || phase === "link"
     readonly property string stateText: {
         switch (phase) {
         case "connecting": return design.t("正在连接","正在連線","Connecting")
@@ -22,6 +22,7 @@ ApplicationWindow {
         case "verify": return design.t("等待确认","等候確認","Check codes")
         case "sharing": return design.t("正在共享","正在共享","Sharing")
         case "local": return design.t("本机操作中","本機操作中","Local control")
+        case "link": return design.t("网络延迟","網路延遲","Slow connection")
         case "paused": return design.t("操作已暂停","操作已暫停","Input paused")
         case "stopping": return design.t("正在结束","正在結束","Stopping")
         default: return design.t("未连接","未連線","Disconnected")

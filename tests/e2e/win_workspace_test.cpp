@@ -143,6 +143,12 @@ private Q_SLOTS:
       QTRY_COMPARE(session.phase(), QString("sharing"));
       session.pause(true);
       QCOMPARE(home.pauseRequest.exchange(-1), 1);
+      home.stage = Stage::Link;
+      QTRY_COMPARE(session.phase(), QString("link"));
+      session.pause(false);
+      QCOMPARE(home.pauseRequest.load(), -1);
+      session.pause(true);
+      QCOMPARE(home.pauseRequest.exchange(-1), 1);
       home.stage = Stage::Paused;
       QTRY_COMPARE(session.phase(), QString("paused"));
       session.pause(false);

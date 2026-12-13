@@ -1470,7 +1470,11 @@ static zk::Chord chord(NSEvent *e) {
   auto tr = [&](NSString *zh, NSString *tw, NSString *en) {
     return word(self.config, zh, tw, en);
   };
-  if ([self.config[@"paused"] boolValue])
+  if ([self.config[@"linkPaused"] boolValue])
+    self.controlState.stringValue = tr(@"网络延迟", @"網路延遲", @"Link slow");
+  else if ([self.config[@"manual"] boolValue])
+    self.controlState.stringValue = tr(@"已暂停", @"已暫停", @"Paused");
+  else if ([self.config[@"paused"] boolValue])
     self.controlState.stringValue =
         tr(@"本机优先", @"本機優先", @"Local control");
   else if (![self.config[@"canControl"] boolValue])

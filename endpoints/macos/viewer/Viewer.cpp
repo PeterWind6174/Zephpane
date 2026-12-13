@@ -158,7 +158,7 @@ void Viewer::disconnectHost() {
   endpoint.clear();
   isFusion = false;
   fileView = supportsFileView = hiddenView = false;
-  isPreview = suspended = manualPause = multi = false;
+  isPreview = suspended = manualPause = linkPause = multi = false;
   ignoreInputThrough = 0;
   rights = inputVersion = 0;
   displayedScreen.clear();
@@ -305,6 +305,8 @@ void Viewer::configure(Agent &a) {
   j["isDesktop"] = a.app.isEmpty();
   j["inputVersion"] = qint64(inputVersion);
   j["paused"] = suspended;
+  j["linkPaused"] = linkPaused();
+  j["manual"] = manuallyPaused();
   j["canControl"] = bool(rights & zeph::Input);
   j["canReceiveFiles"] = bool(rights & zeph::FileReceive);
   j["dropText"] = bool(dropCenter.formats() & zeph::ClipText);
@@ -381,6 +383,7 @@ void Viewer::applyAccess(const QJsonObject &j) {
                     peerKey.isEmpty() ? QString{} : deviceKey());
   suspended = j["paused"].toBool();
   manualPause = suspended && j["manual"].toBool();
+  linkPause = suspended && j["linkPaused"].toBool();
   if (!(rights & zeph::Inspect)) {
     if (!broker.clients().isEmpty())
       broker.revoke();
@@ -996,6 +999,10 @@ void Viewer::receive(QJsonObject j) {
   } else if (t == "report" || t == "videoStats" || t == "resumeVideo" ||
              t == "still" || t == "detailReset") {
     mediaEvent(j);
+  } else if (t == "pulse") {
+    auto token = j["token"].toInteger();
+    if (token > 0 && confirmedPair && connected())
+      send({{"action", "pulse"}, {"token", token}});
   } else if (t == "pointer") {
     pointerUpdate(j);
   } else if (t == "sound") {
@@ -1210,7 +1217,7 @@ void Viewer::tick() {
     if (e.kind == zeph::Event::Control) {
       const auto j =
           QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
-      if (j["type"] != "pointer" &&
+      if (j["type"] != "pointer" && j["type"] != "pulse" &&
           !(j["type"] == "ack" && j["action"] == "move"))
         update = true;
       receive(j);

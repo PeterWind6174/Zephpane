@@ -5,6 +5,7 @@
 #include "detail.h"
 #include "documents.h"
 #include "exchange.h"
+#include "input-pulse.h"
 #include "key-input.h"
 #include "layout.h"
 #include "mouse-input.h"
@@ -124,6 +125,7 @@ class Host {
   Workspace *workspace{};
   HostOptions options;
   zeph::ControlGate gate;
+  zeph::InputPulse pulse;
   SharingPanel panel{gate};
   std::unique_ptr<zeph::Exchange> files;
   std::unique_ptr<zeph::ClipboardDevice> board;
@@ -568,6 +570,8 @@ class Host {
     num(j, L"inputVersion", gate.version());
     j.Insert(L"paused", JsonValue::CreateBooleanValue(gate.paused()));
     j.Insert(L"manual", JsonValue::CreateBooleanValue(gate.explicitPause()));
+    j.Insert(L"linkPaused",
+             JsonValue::CreateBooleanValue(gate.waitingForLink()));
     j.Insert(L"preview", JsonValue::CreateBooleanValue(preview));
     j.Insert(L"background", JsonValue::CreateBooleanValue(background));
     j.Insert(L"allScreens", JsonValue::CreateBooleanValue(allScreens));
@@ -583,7 +587,8 @@ class Host {
     gate.tick(GetTickCount64());
     if (lastVersion == gate.version())
       return;
-    release("local-priority");
+    release(gate.waitingForLink() ? "link-stalled" : "local-priority");
+    launches.clear();
     if (automation.writing())
       automation.cancel();
     panel.update();
@@ -593,7 +598,18 @@ class Host {
     send(state);
     std::cout << "input-version=" << lastVersion << " paused=" << gate.paused()
               << " manual=" << gate.explicitPause()
+              << " link=" << gate.waitingForLink()
               << " activity=" << panel.activitySource() << "\n";
+  }
+  void pollLink() {
+    if (!approved || !pulse.enabled())
+      return;
+    if (auto token = pulse.poll(gate, GetTickCount64())) {
+      updateAccess();
+      auto request = message(L"pulse");
+      num(request, L"token", token);
+      send(request);
+    }
   }
   std::set<std::wstring> readRules() { return fileset(ruleFile); }
   static std::set<std::wstring> fileset(const std::filesystem::path &file) {
@@ -1796,12 +1812,18 @@ class Host {
   void control(const J &j) {
     if (!approved || !interactiveDesktop())
       return;
+    pollLink();
     auto action = std::wstring(j.GetNamedString(L"action", L""));
     auto op = number(j, L"op"), e = number(j, L"epoch");
     inputFailure = nullptr;
     bool ok = false;
     if (op > lastControl && e == epoch) {
       lastControl = op;
+      if (action == L"pulse") {
+        if (pulse.echo(gate, number(j, L"token"), GetTickCount64()))
+          updateAccess();
+        return;
+      }
       if (mediaCommand(action, j, op))
         return;
       if (action == L"goodbye") {
@@ -1830,7 +1852,14 @@ class Host {
           gate.accepts(number(j, L"inputVersion")) && (rights & zeph::Input);
       if (mayControl && action != L"blur" && automation.writing())
         automation.cancel();
-      if (action == L"transferView") {
+      const bool staleView =
+          pulse.enabled() && (gate.waitingForLink() ||
+                              number(j, L"inputVersion") != gate.version());
+      if (staleView && (action == L"transferView" || action == L"background" ||
+                        action == L"restoreAll" || action == L"mode" ||
+                        action == L"display" || action == L"preview")) {
+        ok = false;
+      } else if (action == L"transferView") {
         bool hide = j.GetNamedBoolean(L"hide", false);
         if (hide ? !background && !fusion &&
                        (rights & (zeph::fileRights | zeph::Forward))
@@ -2040,7 +2069,7 @@ public:
         nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
         TIMER_MODIFY_STATE | SYNCHRONIZE)};
     LocalApproval approval;
-    bool confirmed = false, rememberMac = false;
+    bool confirmed = false, rememberMac = false, supportsPulse = false;
     uint64_t fileVersion = 0;
     uint32_t savedRights = 0;
     auto checkTrust = Clock::now();
@@ -2101,11 +2130,14 @@ public:
                                           : "foreground-lost");
       if (approved)
         tickData();
+      pollLink();
       updateAccess();
       if (approved && workspace && workspace->unified) {
         using Stage = Workspace::Stage;
-        const auto state = gate.explicitPause() ? Stage::Paused
-                           : gate.paused() ? Stage::Local : Stage::Sharing;
+        const auto state = gate.explicitPause()    ? Stage::Paused
+                           : gate.waitingForLink() ? Stage::Link
+                           : gate.paused()         ? Stage::Local
+                                                   : Stage::Sharing;
         if (workspace->stage.load() != state)
           workspace->stage = state;
       }
@@ -2159,6 +2191,7 @@ public:
           confirmed = true;
           fileVersion = number(confirm, L"fileVersion");
           separatePointer = number(confirm, L"pointerVersion") == 1;
+          supportsPulse = number(confirm, L"inputHeartbeat") == 1;
           selectCodec(confirm);
           rememberMac = workspace && !account &&
                         confirm.GetNamedBoolean(L"remember", false);
@@ -2222,9 +2255,14 @@ public:
           apps = applications();
           reset();
           refresh();
+          if (supportsPulse && (rights & zeph::Input)) {
+            pulse.begin(peer.localNetwork(), GetTickCount64());
+            pollLink();
+          }
         }
       }
       if (approved) {
+        pollLink();
         tickDocument();
         tickSound();
       }

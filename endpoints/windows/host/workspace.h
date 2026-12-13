@@ -50,7 +50,16 @@ struct HostOptions {
 struct Workspace {
   // Only these signals cross from the desktop controls to a running host.
   // The Qt thread cannot grant a session or inject an approval response.
-  enum class Stage { Idle, Connecting, Waiting, Verify, Sharing, Local, Paused };
+  enum class Stage {
+    Idle,
+    Connecting,
+    Waiting,
+    Verify,
+    Sharing,
+    Local,
+    Link,
+    Paused
+  };
   std::atomic<Stage> stage{Stage::Idle};
   std::atomic<int> pauseRequest{-1};
   std::atomic<bool> cancel{};

@@ -72,7 +72,7 @@ class ControlGate {
   uint64_t until = 0, lastHuman = 0;
   uint64_t motionStart = 0;
   unsigned motion = 0, delay = 3000;
-  bool manual = false, frozen = false;
+  bool manual = false, linkHeld = false, frozen = false;
   uint32_t generation = 1;
   bool advance(bool blocked) {
     if (frozen == blocked)
@@ -101,19 +101,30 @@ public:
     return advance(true);
   }
   bool pause(bool value, uint64_t now) {
-    if (frozen && value && !manual)
-      invalidate();
+    const bool changed = value != manual;
     manual = value;
-    if (!manual)
+    if (changed && !manual && !linkHeld)
       until = now;
-    return advance(value);
+    if (tick(now))
+      return true;
+    if (changed)
+      invalidate();
+    return false;
   }
-  bool tick(uint64_t now) { return advance(manual || now < until); }
+  void holdForLink(bool value, uint64_t now) {
+    if (linkHeld == value)
+      return;
+    linkHeld = value;
+    if (!tick(now))
+      invalidate(); // still held by the user, but the cause changed
+  }
+  bool tick(uint64_t now) { return advance(manual || linkHeld || now < until); }
   bool accepts(uint64_t version) const {
     return !frozen && generation == version;
   }
   bool paused() const { return frozen; }
   bool explicitPause() const { return manual; }
+  bool waitingForLink() const { return linkHeld; }
   uint32_t version() const { return generation; }
   void invalidate() {
     if (!++generation)

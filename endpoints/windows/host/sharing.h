@@ -457,6 +457,9 @@ public:
         pauseButton,
         gate.explicitPause()
             ? tr(L"已暂停 · 交还操作", L"已暫停 · 交還操作", L"Resume control")
+        : gate.waitingForLink()
+            ? tr(L"网络延迟 · 保持暂停", L"網路延遲 · 保持暫停",
+                 L"Link slow · Pause")
             : (gate.paused()
                    ? tr(L"本机优先 · 保持暂停", L"本機優先 · 保持暫停",
                         L"Keep paused")

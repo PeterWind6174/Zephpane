@@ -300,13 +300,15 @@ private slots:
                  {"id", 8},
                  {"ok", ok}});
     };
-    auto access = [&](int version, bool paused, bool manual) {
+    auto access = [&](int version, bool paused, bool manual,
+                      bool link = false) {
       v.receive({{"type", "access"},
                  {"epoch", 7},
                  {"revision", ++revision},
                  {"rights", int(zeph::standard)},
                  {"inputVersion", version},
                  {"paused", paused},
+                 {"linkPaused", link},
                  {"manual", manual}});
     };
     access(1, false, false);
@@ -336,8 +338,11 @@ private slots:
     QVERIFY(v.paused() && !v.manuallyPaused());
     QCOMPARE(v.status(), "Windows 本机正在操作");
     QVERIFY(!v.activationOp && v.pendingActivation.isEmpty());
-    access(3, true, true);
-    QVERIFY(v.manuallyPaused());
+    access(3, true, false, true);
+    QVERIFY(v.paused() && v.linkPaused() && !v.manuallyPaused());
+    QCOMPARE(v.status(), "网络延迟，已暂停远程操作");
+    access(4, true, true, true);
+    QVERIFY(v.manuallyPaused() && !v.linkPaused());
     v.apps["A"] = {{"app", "A"}, {"launchable", true}};
     v.parked.insert("A");
     v.selectEntry({{"app", "A"}});
@@ -345,8 +350,8 @@ private slots:
     receipt("activate", false, 11);
     v.note = "本地窗口代理已退出，可从列表重新打开";
     QCOMPARE(v.status(), "Windows 已暂停远程操作");
-    access(4, false, false);
-    QVERIFY(!v.manuallyPaused() && !v.paused());
+    access(5, false, false);
+    QVERIFY(!v.manuallyPaused() && !v.paused() && !v.linkPaused());
     receipt("down", true, 12);
     QCOMPARE(v.status(), "已交还操作，请重新点击目标");
     receipt("blur", false, 13);
@@ -385,7 +390,7 @@ private slots:
       QCOMPARE(v.status(), "传统桌面");
     }
     QCOMPARE(replies.size(), 23);
-    access(5, true, true);
+    access(6, true, true);
     v.disconnectHost();
     QCOMPARE(v.status(), "已断开");
     QVERIFY(!v.paused() && !v.manuallyPaused() && !v.ignoreInputThrough);

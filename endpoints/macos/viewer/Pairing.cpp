@@ -117,9 +117,8 @@ void Viewer::confirmPeer() {
   if (!checkCodes() || pairTimeout.hasExpired())
     return;
   const QJsonObject confirm{
-      {"action", "confirm"},       {"version", 2},
-      {"fileVersion", 6},          {"codec", codecChoice()},
-      {"pointerVersion", 1},
+      {"action", "confirm"},       {"version", 2},        {"fileVersion", 6},
+      {"codec", codecChoice()},    {"pointerVersion", 1}, {"inputHeartbeat", 1},
       {"remember", persistentKey}, {"quick", quickPair}};
   if (!peer->send(QJsonDocument(confirm)
                       .toJson(QJsonDocument::Compact)

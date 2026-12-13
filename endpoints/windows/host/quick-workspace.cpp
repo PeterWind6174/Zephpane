@@ -56,6 +56,8 @@ QString HostWorkspaceModel::phase() const {
     return "sharing";
   case Stage::Local:
     return "local";
+  case Stage::Link:
+    return "link";
   case Stage::Paused:
     return "paused";
   default:
@@ -265,7 +267,8 @@ void HostWorkspaceModel::stop() {
 void HostWorkspaceModel::pause(bool value) {
   if (!busy() || home.cancel)
     return;
-  if ((value && (stage == Stage::Sharing || stage == Stage::Local)) ||
+  if ((value && (stage == Stage::Sharing || stage == Stage::Local ||
+                 stage == Stage::Link)) ||
       (!value && stage == Stage::Paused))
     home.pauseRequest = value ? 1 : 0;
 }

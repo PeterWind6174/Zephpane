@@ -20,6 +20,7 @@ PageFlow {
         case "verify": return ui.t("请核对两端显示的代码，在本机的连接请求中选择本次权限。","請核對兩端顯示的代碼，在本機連線要求中選擇本次權限。","Check both codes, then choose permissions in the connection request on this PC.")
         case "paused": return ui.t("远程输入已暂停，画面仍在共享。结束共享可断开连接。","遠端輸入已暫停，畫面仍在共享。結束共享可中斷連線。","Remote input is paused. The screen is still shared. End sharing to disconnect.")
         case "local": return ui.t("本机键鼠优先。停止操作后会自动交还远程控制。","本機鍵鼠優先。停止操作後將自動交回遠端控制。","Local input takes priority. Remote control resumes after you stop.")
+        case "link": return ui.t("连接不稳定，已暂停远程输入。连接恢复后会丢弃之前的操作。","連線不穩定，已暫停遠端輸入。連線恢復後會捨棄之前的操作。","Remote input is on hold while the connection recovers. Older actions will be discarded.")
         case "sharing": return ui.t("Mac 正在使用已授权的功能。本机操作优先，你可以随时暂停或结束共享。","Mac 正在使用已授權的功能。本機操作優先，你可以隨時暫停或結束共享。","The Mac has the access you approved. Use this PC to take over, pause input or end sharing.")
         case "stopping": return ui.t("正在收回本次权限并关闭连接。","正在收回本次權限並關閉連線。","Ending access and closing the connection.")
         default: return ui.t("由 Mac 控制这台 Windows 电脑。两种连接方式都共享当前桌面，本机键鼠优先。","由 Mac 控制這部 Windows 電腦。兩種連線方式皆共享目前桌面，本機鍵鼠優先。","A Mac can control this PC using either connection method. You share the current desktop and local input takes priority.")

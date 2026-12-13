@@ -55,6 +55,7 @@ class Viewer : public QObject {
   Q_PROPERTY(bool preview READ preview NOTIFY changed)
   Q_PROPERTY(bool paused READ paused NOTIFY changed)
   Q_PROPERTY(bool manuallyPaused READ manuallyPaused NOTIFY changed)
+  Q_PROPERTY(bool linkPaused READ linkPaused NOTIFY changed)
   Q_PROPERTY(int grants READ grants NOTIFY changed)
   Q_PROPERTY(bool allScreens READ allScreens NOTIFY changed)
   Q_PROPERTY(QString selectedScreen READ selectedScreen NOTIFY changed)
@@ -95,6 +96,8 @@ public:
                             const QList<QNetworkAddressEntry> &local);
   static bool activeTrust(const QVariantMap &item, qint64 now);
   QString status() const {
+    if (linkPaused())
+      return QStringLiteral("网络延迟，已暂停远程操作");
     if (suspended)
       return manualPause ? QStringLiteral("Windows 已暂停远程操作")
                          : QStringLiteral("Windows 本机正在操作");
@@ -137,6 +140,7 @@ public:
   bool preview() const { return isPreview; }
   bool paused() const { return suspended; }
   bool manuallyPaused() const { return suspended && manualPause; }
+  bool linkPaused() const { return suspended && linkPause && !manualPause; }
   int grants() const { return int(rights); }
   bool allScreens() const { return multi; }
   QString selectedScreen() const { return displayedScreen; }
@@ -261,7 +265,7 @@ private:
   bool fileView = false, supportsFileView = false;
   void closeDesktop();
   bool isPreview = false, suspended = false, multi = false;
-  bool manualPause{};
+  bool manualPause{}, linkPause{};
   quint64 ignoreInputThrough{};
   uint32_t rights{}, inputVersion{};
   bool separatePointer{};

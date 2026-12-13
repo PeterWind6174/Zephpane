@@ -1,3 +1,4 @@
+#include "input-pulse.h"
 #include "policy.h"
 #include "video-policy.h"
 #include <iostream>
@@ -38,6 +39,72 @@ int main() {
   g.human(1000001);
   if (g.agentMayWrite(1003000) || !g.agentMayWrite(1003001))
     return 5;
-  std::cout << "All grant subsets, local priority, stale input, cooldown and "
-               "explicit pause OK\n";
+  for (bool lan : {true, false}) {
+    ControlGate gate;
+    InputPulse pulse;
+    const uint64_t step = lan ? 300 : 500, start = 5000;
+    if (pulse.poll(gate, start) || pulse.echo(gate, 1, start))
+      return 6;
+    pulse.begin(lan, start);
+    const auto a = pulse.poll(gate, start);
+    auto before = gate.version();
+    if (!a || pulse.poll(gate, start + step - 1) ||
+        pulse.echo(gate, a + 1, start + 1) ||
+        !pulse.echo(gate, a, start + 30) || pulse.echo(gate, a, start + 31))
+      return 7;
+    auto late = pulse.poll(gate, start + step);
+    auto valid = pulse.poll(gate, start + 2 * step);
+    if (!pulse.echo(gate, valid, start + 3 * step) ||
+        pulse.echo(gate, late, start + 3 * step))
+      return 8;
+    auto cutoff = start + 7 * step; // measured from the send, never the echo
+    auto stale = pulse.poll(gate, cutoff - step);
+    if (!gate.accepts(before) || pulse.echo(gate, stale, cutoff))
+      return 9;
+    auto slow = pulse.poll(gate, cutoff);
+    auto held = gate.version();
+    if (!gate.waitingForLink() || !gate.paused() || gate.accepts(before) ||
+        gate.accepts(held) || gate.agentMayWrite(cutoff) ||
+        pulse.echo(gate, stale, cutoff + 1) ||
+        pulse.echo(gate, slow, cutoff + 3 * step))
+      return 10;
+    auto recovery = pulse.poll(gate, cutoff + 3 * step);
+    if (!pulse.echo(gate, recovery, cutoff + 3 * step + 30) ||
+        gate.accepts(before) || gate.accepts(held) ||
+        !gate.accepts(gate.version()) || gate.waitingForLink())
+      return 11;
+    // A manual pause survives loss and recovery, including changed reasons
+    // while the gate is already closed. A pulse never overrides local input.
+    gate.pause(true, cutoff + 4 * step);
+    auto manual = gate.version();
+    auto time = cutoff + 8 * step;
+    auto next = pulse.poll(gate, time);
+    if (manual == gate.version() || !gate.waitingForLink() ||
+        !pulse.echo(gate, next, time + 1) || !gate.explicitPause() ||
+        !gate.paused() || gate.waitingForLink())
+      return 12;
+    next = pulse.poll(gate, time += 5 * step);
+    gate.activity(time, true);
+    if (gate.pause(false, time + 1) || !gate.waitingForLink() ||
+        !pulse.echo(gate, next, time + 2) || !gate.paused() ||
+        gate.tick(time + 2999) || !gate.tick(time + 3000))
+      return 13;
+    // Regressed clock, ring wrap, out-of-range token and duplicate replies.
+    auto after = gate.version();
+    next = pulse.poll(gate, start);
+    if (gate.accepts(after) || !gate.waitingForLink() ||
+        pulse.echo(gate, UINT64_MAX, start) ||
+        pulse.echo(gate, next, start - 1))
+      return 14;
+    for (int i = 1; i <= 10000; ++i) {
+      // Resume the monotonic timeline after the local cooldown. Rewinding
+      // the clock must not let network recovery bypass that cooldown.
+      auto n = time + 3000 + i * step, token = pulse.poll(gate, n);
+      if (!token || !pulse.echo(gate, token, n + 10) ||
+          pulse.echo(gate, next, n + 10) || !gate.accepts(gate.version()))
+        return 15;
+    }
+  }
+  std::cout << "All grant subsets, local priority, stale input, cooldown, "
+               "explicit pause and link recovery OK\n";
 }
