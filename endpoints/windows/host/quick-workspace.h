@@ -1,5 +1,6 @@
 #pragma once
 #include "quick-entry.h"
+#include "quick-scope.h"
 #include "workspace.h"
 #include <QHash>
 #include <QObject>
@@ -15,6 +16,7 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(QVariantMap preferences READ preferences NOTIFY settingsChanged)
   Q_PROPERTY(QVariantMap local READ local NOTIFY settingsChanged)
   Q_PROPERTY(QVariantList devices READ devices NOTIFY settingsChanged)
+  Q_PROPERTY(QObject *scope READ scope CONSTANT)
   Q_PROPERTY(QString phase READ phase NOTIFY activityChanged)
   Q_PROPERTY(bool busy READ busy NOTIFY activityChanged)
   Q_PROPERTY(bool announcing READ announcing NOTIFY activityChanged)
@@ -23,12 +25,15 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(bool reduceMotion READ reduceMotion CONSTANT)
 
 public:
-  HostWorkspaceModel(Workspace &home, std::function<int()> start);
+  HostWorkspaceModel(Workspace &home, std::function<int()> start,
+                     QuickScope::Scan provider = {});
   ~HostWorkspaceModel() override;
   bool load(QQmlApplicationEngine &engine);
   QVariantMap preferences() const { return appearance; }
   QVariantMap local() const { return config; }
   QVariantList devices() const { return rows; }
+  QuickScope *scope() { return &appScope; }
+  Q_INVOKABLE bool editApps();
   QString phase() const;
   QString build() const;
   bool contrast() const;
@@ -52,6 +57,7 @@ Q_SIGNALS:
 
 private:
   Workspace &home;
+  QuickScope appScope;
   std::function<int()> run;
   std::future<int> task;
   Workspace::Stage stage{Workspace::Stage::Idle};
@@ -66,7 +72,8 @@ private:
   };
   QHash<QString, SavedDevice> deviceChoices;
   bool dialog{};
-  bool editable() const { return !busy() && !dialog; }
+  bool editable() const { return !busy() && !dialog && !appScope.active(); }
+  bool settingsCurrent();
   bool persist(HostOptions options);
   bool start();
   void tick();

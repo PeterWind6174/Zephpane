@@ -14,6 +14,7 @@ class ServiceClient;
 
 struct Language {
   int value{};
+  bool operator==(const Language &) const = default;
   const wchar_t *operator()(const wchar_t *zh, const wchar_t *tw,
                             const wchar_t *en) const {
     return value == 2 ? en : value == 1 ? tw : zh;
@@ -39,6 +40,7 @@ struct HostOptions {
   bool compact{}, dense{};
   std::wstring mac;
   std::set<std::wstring> hide, noLaunch, agentAllow, agentDeny, agentCapture;
+  bool operator==(const HostOptions &) const = default;
   static HostOptions load(const std::filesystem::path &state);
   bool store(const std::filesystem::path &state) const;
   bool allowsView(const App &app) const { return !app.listedIn(hide); }
@@ -74,6 +76,7 @@ struct Workspace {
     savedDelay = prefs.delay;
     savedLanguage = prefs.tr.value;
   }
+  bool reloadIfChanged();
   std::wstring address;
   SessionFolder folder;
   bool failed = false;
@@ -88,8 +91,6 @@ struct Workspace {
   static std::wstring localEndpoint();
   static bool validateEndpoint(std::wstring &address);
   bool discover() const;
-  INT_PTR editApps(HWND parent);
-  INT_PTR editTrust(HWND parent);
 };
 void setApprovalLanguage(HWND h, const Language &tr);
 bool connectAccount(HWND owner, Workspace &workspace);

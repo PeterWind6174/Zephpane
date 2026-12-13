@@ -142,7 +142,9 @@ if(WIN32)
   option(ZP_WINDOWS_QUICK "Use the shared Qt Quick workspace on Windows" ON)
   if(ZP_WINDOWS_QUICK)
     find_package(Qt6 6.11 REQUIRED COMPONENTS Quick Qml Network Test)
-    add_library(host_workspace OBJECT ${workspace_sources} endpoints/windows/host/quick-workspace.cpp endpoints/windows/host/quick-workspace.h)
+    add_library(host_workspace OBJECT ${workspace_sources}
+      endpoints/windows/host/quick-workspace.cpp endpoints/windows/host/quick-workspace.h
+      endpoints/windows/host/quick-scope.cpp endpoints/windows/host/quick-scope.h)
     set_target_properties(host_workspace PROPERTIES AUTOMOC ON)
     target_compile_options(host_workspace PRIVATE /utf-8 /bigobj)
     target_compile_definitions(host_workspace PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN QT_NO_KEYWORDS ZP_WINDOWS_QUICK ZP_BUILD="${ZP_BUILD}")

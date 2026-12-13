@@ -37,6 +37,7 @@ ApplicationWindow {
         case "saved": return design.t("设置已保存","設定已儲存","Settings saved")
         case "address": return design.t("请输入有效的局域网 IPv4 地址和端口。","請輸入有效的區域網路 IPv4 位址與連接埠。","Enter a valid LAN IPv4 address and port.")
         case "settings": return design.t("未能保存本机设置，请检查本地目录。","無法儲存本機設定，請檢查本機目錄。","Could not save settings. Check your local folder.")
+        case "conflict": return design.t("本机设置已更改，请核对后重试。","本機設定已變更，請核對後重試。","Local settings changed. Review them and try again.")
         case "trust": return design.t("无法读取或更新配对记录。","無法讀取或更新配對記錄。","Could not read or update device trust.")
         case "revoked": return design.t("已撤销信任，下次连接需重新配对。","已撤銷信任，下次連線需重新配對。","Trust revoked. Pair again next time.")
         case "folder": return design.t("目录未更改。请选择本地普通文件夹，避开系统、用户根目录和链接。","目錄未變更。請選擇本機一般資料夾，避開系統、使用者根目錄與連結。","Folder unchanged. Choose a local folder outside the system and profile roots, without links.")
@@ -62,14 +63,17 @@ ApplicationWindow {
             if (!quitting) confirmQuit.open()
         }
     }
-    Shortcut { sequence: "Ctrl+K"; onActivated: commands.open() }
-    Shortcut { sequence: "Ctrl+,"; onActivated: root.navigate(3) }
-    Shortcut { sequence: "Ctrl+1"; onActivated: root.navigate(0) }
-    Shortcut { sequence: "Ctrl+2"; onActivated: root.navigate(1) }
-    Shortcut { sequence: "Ctrl+3"; onActivated: root.navigate(2) }
-    Shortcut { sequence: "Ctrl+4"; onActivated: root.navigate(4) }
-    Shortcut { sequence: "Ctrl+5"; onActivated: root.navigate(5) }
-    Shortcut { sequence: "Ctrl+L"; onActivated: { root.navigate(5); access.focusAddress() } }
+    component NavShortcut: Shortcut {
+        enabled: !commands.visible && !appScope.visible && !trusted.visible && !confirmQuit.visible
+    }
+    NavShortcut { sequence: "Ctrl+K"; onActivated: commands.open() }
+    NavShortcut { sequence: "Ctrl+,"; onActivated: root.navigate(3) }
+    NavShortcut { sequence: "Ctrl+1"; onActivated: root.navigate(0) }
+    NavShortcut { sequence: "Ctrl+2"; onActivated: root.navigate(1) }
+    NavShortcut { sequence: "Ctrl+3"; onActivated: root.navigate(2) }
+    NavShortcut { sequence: "Ctrl+4"; onActivated: root.navigate(4) }
+    NavShortcut { sequence: "Ctrl+5"; onActivated: root.navigate(5) }
+    NavShortcut { sequence: "Ctrl+L"; onActivated: { root.navigate(5); access.focusAddress() } }
     RowLayout {
         anchors.fill: parent; spacing: 0
         WorkspaceSidebar {
@@ -145,7 +149,7 @@ ApplicationWindow {
                                 ZButton {
                                     objectName: "trustDetails" + device.index
                                     d: design; enabled: !root.session.busy
-                                    text: d.t("权限","權限","Permissions"); detail: device.modelData.name
+                                    text: d.t("权限","權限","Permissions"); hint: device.modelData.name
                                     onClicked: trusted.review(device.modelData)
                                 }
                                 ZButton {
@@ -156,16 +160,17 @@ ApplicationWindow {
                         }
                     }
                 }
-                HostOptionsPage { d: design; page: 1 }
-                HostOptionsPage { d: design; page: 2 }
+                HostOptionsPage { d: design; page: 1; onManageApps: appScope.edit(false) }
+                HostOptionsPage { d: design; page: 2; onManageApps: appScope.edit(true) }
                 HostOptionsPage { d: design; page: 3 }
                 HostOptionsPage { d: design; page: 4 }
                 HostAccess { id: access; d: design; sharing: root.sharing; stateText: root.stateText; onPage: value => root.navigate(value) }
             }
         }
     }
-    CommandPalette { id: commands; d: design; pages: design.pages; onGo: value => root.navigate(value) }
+    CommandPalette { id: commands; objectName: "hostCommands"; d: design; pages: design.pages; onGo: value => root.navigate(value) }
     HostTrust { id: trusted; objectName: "trustDialog"; d: design }
+    HostAppScope { id: appScope; objectName: "appScopeDialog"; d: design }
     WorkspaceNotice { id: notification; objectName: "workspaceNotice"; d: design }
     Popup {
         id: confirmQuit

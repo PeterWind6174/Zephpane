@@ -14,9 +14,15 @@
 using namespace std::chrono_literals;
 using Stage = Workspace::Stage;
 
-HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start)
-    : home(w), run(std::move(start)) {
+HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
+                                       QuickScope::Scan provider)
+    : home(w), appScope(w, std::move(provider)), run(std::move(start)) {
   home.unified = true;
+  connect(&appScope, &QuickScope::finished, this, [this](bool saved) {
+    refresh();
+    if (saved)
+      Q_EMIT notice("saved");
+  });
   poll.setInterval(90);
   announceTimer.setInterval(1300);
   connect(&poll, &QTimer::timeout, this, &HostWorkspaceModel::tick);
@@ -124,8 +130,21 @@ void HostWorkspaceModel::refresh() {
   }
   Q_EMIT settingsChanged();
 }
+bool HostWorkspaceModel::settingsCurrent() {
+  // An old window must not restore revoked access when changing an
+  // unrelated option, or start sharing with an obsolete local policy.
+  try {
+    if (!home.reloadIfChanged())
+      return true;
+    refresh();
+    Q_EMIT notice("conflict");
+  } catch (...) {
+    Q_EMIT notice("settings");
+  }
+  return false;
+}
 bool HostWorkspaceModel::persist(HostOptions options) {
-  if (!editable())
+  if (!editable() || !settingsCurrent())
     return false;
   try {
     if (options.store(home.state)) {
@@ -206,6 +225,9 @@ bool HostWorkspaceModel::share(bool listen, const QString &address) {
   home.address = listen ? target : L"dial@" + target;
   return start();
 }
+bool HostWorkspaceModel::editApps() {
+  return editable() && settingsCurrent() && appScope.begin();
+}
 void HostWorkspaceModel::openLocal(const QString &which) {
   if (!editable() || !window || QGuiApplication::platformName() != "windows")
     return;
@@ -222,12 +244,6 @@ void HostWorkspaceModel::openLocal(const QString &which) {
         home.address = L"selfhost";
       else
         home.account.reset();
-    } else if (which == "apps") {
-      auto r = home.editApps(parent);
-      if (r == IDOK)
-        result = "saved";
-      else if (r < 0)
-        result = "settings";
     } else if (which == "folder") {
       if (home.folder.choose(parent, home.prefs.tr, home.state) ==
           SessionFolder::Result::Invalid)
@@ -259,6 +275,11 @@ void HostWorkspaceModel::copyEndpoint(const QString &address) {
   Q_EMIT notice("copied");
 }
 bool HostWorkspaceModel::start() {
+  if (!settingsCurrent()) {
+    home.address.clear();
+    home.account.reset();
+    return false;
+  }
   home.cancel = false;
   home.pauseRequest = -1;
   home.stage = stage = Stage::Connecting;

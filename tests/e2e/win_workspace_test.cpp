@@ -8,6 +8,53 @@
 
 using namespace std::chrono_literals;
 using Stage = Workspace::Stage;
+namespace {
+const std::wstring toolPath = LR"(c:\fixture\tool.exe)";
+const std::wstring framedPath = LR"(c:\fixture\frame.exe)";
+ScopeCatalog syntheticApps(const HostOptions &) {
+  return {{L"tool", L"测试工具", toolPath, true, false, false},
+          {L"calc", L"Calculator", framedPath, true, true, false},
+          {L"offline", L"Offline app", {}, false, false, false},
+          {L"folder", L"Folder", LR"(c:\fixture\explorer.exe)", true, false,
+           true, L"legacy"},
+          {L"legacy", L"Earlier entry", {}, false, false, true}};
+}
+} // namespace
+
+struct Form {
+  QQuickWindow *w;
+  QQuickItem *item(const QString &key) const {
+    auto find = [&](auto &&self, QQuickItem *node) -> QQuickItem * {
+      if (node->objectName() == key)
+        return node;
+      for (auto *child : node->childItems())
+        if (auto *result = self(self, child))
+          return result;
+      return nullptr;
+    };
+    return find(find, w->contentItem());
+  }
+  void settle() const {
+    // Visibility changes synchronously. A modal's position and layout
+    // settle on the following offscreen frame.
+    QSignalSpy presented(w, &QQuickWindow::frameSwapped);
+    w->update();
+    QTRY_VERIFY_WITH_TIMEOUT(!presented.isEmpty(), 1800);
+  }
+  void click(const QString &id) const {
+    settle();
+    QTRY_VERIFY(item(id) && item(id)->isVisible() && item(id)->isEnabled());
+    auto *button = item(id);
+    QSignalSpy fired(button, SIGNAL(clicked()));
+    QVERIFY(fired.isValid());
+    QVERIFY(button->width() > 1 && button->height() > 1);
+    auto p = button->mapToScene(button->boundingRect().center()).toPoint();
+    QVERIFY(p.x() >= 0 && p.x() < w->width() && p.y() >= 0 &&
+            p.y() < w->height());
+    QTest::mouseClick(w, Qt::LeftButton, {}, p);
+    QCOMPARE(fired.count(), 1);
+  }
+};
 
 class HostWorkspaceTest final : public QObject {
   Q_OBJECT
@@ -122,8 +169,8 @@ private Q_SLOTS:
     QVERIFY(saveTrust(home.state, trust));
     HostWorkspaceModel session(home, {});
     QVERIFY(session.setPreference("language", "en"));
-    QQmlApplicationEngine engine;
     QStringList warnings;
+    QQmlApplicationEngine engine;
     connect(&engine, &QQmlEngine::warnings, &engine,
             [&](const QList<QQmlError> &messages) {
               for (auto &m : messages)
@@ -135,53 +182,29 @@ private Q_SLOTS:
     QTRY_VERIFY(w->isExposed());
     auto *popup = w->findChild<QObject *>("trustDialog");
     QVERIFY(popup);
-    auto item = [w](const QString &key) {
-      auto find = [&](auto &&self, QQuickItem *node) -> QQuickItem * {
-        if (node->objectName() == key)
-          return node;
-        for (auto *child : node->childItems())
-          if (auto *result = self(self, child))
-            return result;
-        return nullptr;
-      };
-      return find(find, w->contentItem());
-    };
-    auto click = [&](const QString &id) {
-      // Visibility changes synchronously. A modal's position and layout
-      // settle on the following offscreen frame.
-      QSignalSpy presented(w, &QQuickWindow::frameSwapped);
-      w->update();
-      QTRY_VERIFY_WITH_TIMEOUT(!presented.isEmpty(), 1800);
-      QTRY_VERIFY(item(id) && item(id)->isVisible() && item(id)->isEnabled());
-      auto *button = item(id);
-      QSignalSpy fired(button, SIGNAL(clicked()));
-      QVERIFY(fired.isValid());
-      QVERIFY(button->width() > 1 && button->height() > 1);
-      auto p = button->mapToScene(button->boundingRect().center()).toPoint();
-      QVERIFY(p.x() >= 0 && p.x() < w->width() && p.y() >= 0 &&
-              p.y() < w->height());
-      QTest::mouseClick(w, Qt::LeftButton, {}, p);
-      QCOMPARE(fired.count(), 1);
-    };
+    const Form form{w};
     for (bool revoke : {false, true}) {
-      click("trustDetails0");
+      form.click("trustDetails0");
       QTRY_VERIFY(popup->property("visible").toBool());
       QCOMPARE(popup->property("rights").toUInt(),
                uint32_t(zeph::Desktop | zeph::Input));
       const auto text = popup->property("permissions").toString();
       QVERIFY(text.contains("Desktop") && text.contains("Keyboard") &&
               !text.contains("Fusion") && !text.contains("Audio"));
-      QTRY_VERIFY(item("trustRevoke") && item("trustRevoke")->isVisible());
+      QTRY_VERIFY(form.item("trustRevoke") &&
+                  form.item("trustRevoke")->isVisible());
       const auto pos =
-          item("trustRevoke")
-              ->mapToScene(item("trustRevoke")->boundingRect().center());
-      click("trustRevoke");
+          form.item("trustRevoke")
+              ->mapToScene(form.item("trustRevoke")->boundingRect().center());
+      form.click("trustRevoke");
       QTRY_VERIFY(popup->property("confirming").toBool());
-      QTRY_VERIFY(item("trustConfirm") && item("trustConfirm")->isVisible());
-      QTRY_VERIFY(!item("trustConfirm")
-                       ->contains(item("trustConfirm")->mapFromScene(pos)));
+      QTRY_VERIFY(form.item("trustConfirm") &&
+                  form.item("trustConfirm")->isVisible());
+      QTRY_VERIFY(
+          !form.item("trustConfirm")
+               ->contains(form.item("trustConfirm")->mapFromScene(pos)));
       QCOMPARE(loadTrust(home.state).entries.size(), size_t(1));
-      click(revoke ? "trustConfirm" : "trustCancel");
+      form.click(revoke ? "trustConfirm" : "trustCancel");
       QTRY_VERIFY(!popup->property("visible").toBool());
       QCOMPARE(loadTrust(home.state).entries.size(), size_t(!revoke));
     }
@@ -234,6 +257,268 @@ private Q_SLOTS:
     QCOMPARE(session.devices().first().toMap()["grants"].toUInt(), 0u);
     QVERIFY(session.revokeTrust(ticket()));
     QVERIFY(loadTrust(home.state).entries.empty());
+  }
+  void appPolicy() {
+    HostOptions opts;
+    using App = ScopeApplication;
+    auto apps = syntheticApps(opts);
+    auto &tool = apps.at(0), &framed = apps.at(1), &offline = apps.at(2);
+    QVERIFY(!tool.set(opts, App::Count, true));
+    QVERIFY(!tool.set(opts, App::Capture, true));
+    QVERIFY(!offline.set(opts, App::Inspect, true));
+    QVERIFY(!offline.set(opts, App::Deny, true));
+    QVERIFY(offline.set(opts, App::NoLaunch, true));
+    QVERIFY(tool.set(opts, App::Inspect, true));
+    QVERIFY(tool.set(opts, App::Capture, true));
+    QVERIFY(!scopeVerified({}, opts, {}));
+    QVERIFY(scopeVerified({}, opts, apps));
+    QVERIFY(tool.set(opts, App::Deny, true));
+    QVERIFY(!tool.set(opts, App::Inspect, true));
+    QVERIFY(opts.agentCapture.empty() && opts.agentAllow.empty());
+    QVERIFY(tool.set(opts, App::Deny, false));
+    QVERIFY(!opts.agentAllow.contains(toolPath));
+    QVERIFY(framed.set(opts, App::Inspect, true));
+    QVERIFY(!framed.set(opts, App::Capture, true));
+    auto fake = opts;
+    fake.agentCapture.insert(framedPath);
+    QVERIFY(!scopeVerified(opts, fake, apps));
+    QVERIFY(framed.set(fake, App::Capture, false));
+    opts.hide.insert(L"legacy");
+    opts.noLaunch.insert(L"legacy");
+    QVERIFY(apps[3].access(opts).inherited);
+    QVERIFY(!apps[3].set(opts, App::Hidden, false));
+    QVERIFY(!apps[3].set(opts, App::NoLaunch, false));
+    QVERIFY(apps[4].set(opts, App::Hidden, false));
+    QVERIFY(apps[4].set(opts, App::NoLaunch, false));
+    QVERIFY(!apps[3].access(opts).inherited);
+    const App gone{L"", L"removed", framedPath, false, false, true};
+    QVERIFY(gone.set(opts, App::Inspect, false));
+    QVERIFY(!gone.set(opts, App::Inspect, true));
+    QVERIFY(!gone.set(opts, App::Hidden, true));
+    QVERIFY(scopeVerified(fake, opts, {}));
+    QVERIFY(tool.matches(L"tool.exe") && tool.matches(L"测试"));
+  }
+  void scopeCommit() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    std::atomic<int> scans{};
+    std::atomic<bool> missing{};
+    HostWorkspaceModel session(
+        home, [] { return 0; },
+        [&](const auto &options) {
+          ++scans;
+          auto rows = syntheticApps(options);
+          if (missing)
+            rows[0].live = false;
+          return rows;
+        });
+    auto *scope = session.scope();
+    QCOMPARE(scans.load(), 0);
+    QVERIFY(session.editApps());
+    QVERIFY(!session.editApps() && !session.share(true, "10.0.0.1") &&
+            !session.setPreference("language", "en"));
+    QTRY_VERIFY(!scope->loading());
+    QCOMPARE(scope->apps().size(), 5);
+    QVERIFY(!scope->dirty() && scope->active());
+    auto ticket = [&] { return scope->item()["ticket"].toString(); };
+    const auto old = ticket();
+    scope->search("CALC");
+    QCOMPARE(scope->apps().size(), 1);
+    QVERIFY(!scope->change(old, "deny", true));
+    QVERIFY(scope->change(ticket(), "inspect", true));
+    QVERIFY(!scope->change(ticket(), "capture", true));
+    scope->search("none");
+    QVERIFY(scope->item().isEmpty() && scope->current() < 0);
+    QVERIFY(!scope->choose(0));
+    scope->cancel();
+    QVERIFY(!scope->active() && !scope->dirty());
+    QVERIFY(!std::filesystem::exists(home.state / L"workspace.dat"));
+    QVERIFY(session.editApps());
+    QTRY_VERIFY(!scope->loading());
+    QVERIFY(!scope->change(old, "deny", true));
+    QVERIFY(!scope->change(ticket(), "invalid", true));
+    QVERIFY(scope->change(ticket(), "hidden", true));
+    QVERIFY(scope->change(ticket(), "inspect", true));
+    QVERIFY(scope->change(ticket(), "capture", true));
+    missing = true;
+    scope->save();
+    QVERIFY(scope->saving() && !scope->choose(1));
+    QTRY_COMPARE(scope->error(), QString("changed"));
+    QVERIFY(!std::filesystem::exists(home.state / L"workspace.dat"));
+    missing = false;
+    scope->save();
+    QTRY_VERIFY(!scope->active());
+    auto loaded = HostOptions::load(home.state);
+    QVERIFY(loaded.hide.contains(L"tool") &&
+            loaded.agentAllow.contains(toolPath) &&
+            loaded.agentCapture.contains(toolPath));
+    QVERIFY(loaded == home.prefs);
+    QCOMPARE(scans.load(), 4);
+    QVERIFY(session.editApps());
+    QTRY_VERIFY(!scope->loading());
+    QVERIFY(scope->change(ticket(), "deny", true));
+    loaded.theme = L"dark";
+    QVERIFY(loaded.store(home.state));
+    scope->save();
+    QCOMPARE(scope->error(), QString("conflict"));
+    QVERIFY(HostOptions::load(home.state) == loaded);
+    QVERIFY(home.prefs == loaded);
+    QVERIFY(!scope->change(ticket(), "deny", false));
+    scope->refresh();
+    QVERIFY(!scope->loading());
+    scope->cancel();
+    QVERIFY(session.editApps());
+    QTRY_VERIFY(!scope->loading());
+    QVERIFY(scope->change(ticket(), "capture", false));
+    scope->save();
+    QVERIFY(!scope->active());
+    loaded.agentCapture.clear();
+    QVERIFY(HostOptions::load(home.state) == loaded);
+  }
+  void changedLocalPolicy() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    std::atomic<int> starts{};
+    HostWorkspaceModel session(home, [&] { return ++starts; }, syntheticApps);
+    QSignalSpy notices(&session, &HostWorkspaceModel::notice);
+    auto newer = home.prefs;
+    newer.agentDeny.insert(toolPath);
+    QVERIFY(newer.store(home.state));
+    QVERIFY(!session.setPreference("compact", true));
+    QVERIFY(HostOptions::load(home.state) == newer && home.prefs == newer);
+    newer.hide.insert(L"tool");
+    QVERIFY(newer.store(home.state));
+    QVERIFY(!session.share(true, "10.0.0.1:48730"));
+    QVERIFY(!session.busy() && home.address.empty());
+    QCOMPARE(starts.load(), 0);
+    QVERIFY(home.prefs == newer);
+    QCOMPARE(notices.count(), 2);
+    for (const auto &notice : notices)
+      QCOMPARE(notice.at(0).toString(), QString("conflict"));
+    QVERIFY(session.setPreference("compact", true));
+    newer.compact = true;
+    QVERIFY(HostOptions::load(home.state) == newer);
+  }
+  void cancelledScopeScan() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    std::atomic<int> scans{};
+    HostWorkspaceModel session(home, {},
+                               [&](const HostOptions &prefs) -> ScopeCatalog {
+                                 int ordinal = ++scans;
+                                 if (ordinal == 1)
+                                   return {};
+                                 if (ordinal == 3)
+                                   throw std::runtime_error("unavailable");
+                                 return syntheticApps(prefs);
+                               });
+    QVERIFY(session.editApps());
+    auto *scope = session.scope();
+    scope->cancel();
+    QVERIFY(session.editApps());
+    QTRY_COMPARE(scope->apps().size(), 5);
+    QCOMPARE(scans.load(), 2);
+    scope->refresh();
+    QTRY_COMPARE(scope->error(), QString("load"));
+    scope->refresh();
+    QTRY_VERIFY(!scope->loading());
+    QVERIFY(scope->error().isEmpty());
+    QVERIFY(scope->change(scope->item()["ticket"].toString(), "inspect", true));
+    scope->save();
+    QVERIFY(scope->saving());
+    scope->cancel();
+    QTRY_COMPARE(scans.load(), 5);
+    QVERIFY(!scope->active() && scope->apps().isEmpty());
+    QVERIFY(!std::filesystem::exists(home.state / L"workspace.dat"));
+  }
+  void scopeInteraction() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    HostWorkspaceModel session(home, {}, syntheticApps);
+    auto *scope = session.scope();
+    QStringList warnings;
+    QQmlApplicationEngine engine;
+    connect(&engine, &QQmlEngine::warnings, &engine,
+            [&](const QList<QQmlError> &messages) {
+              for (auto &m : messages)
+                warnings << m.toString();
+            });
+    QVERIFY(session.load(engine));
+    auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(w);
+    QTRY_VERIFY(w->isExposed());
+    const Form form{w};
+    auto *popup = w->findChild<QObject *>("appScopeDialog");
+    QVERIFY(popup);
+    auto *commands = w->findChild<QObject *>("hostCommands");
+    QVERIFY(commands);
+    for (auto language : {"en", "zh-Hant", "zh-Hans"}) {
+      QVERIFY(session.setPreference("language", language));
+      const bool english = QString(language) == "en";
+      w->resize(english ? 812 : 1036, 555);
+      w->setProperty("section", 2);
+      form.click("agentScopeButton");
+      QTRY_VERIFY(popup->property("visible").toBool());
+      QTRY_VERIFY(!scope->loading());
+      QTRY_COMPARE(scope->apps().size(), 5);
+      QTRY_VERIFY(form.item("scope_inspect") && form.item("scope_capture"));
+      QTest::keyClick(w, Qt::Key_K, Qt::ControlModifier);
+      QTest::keyClick(w, Qt::Key_L, Qt::ControlModifier);
+      QVERIFY(!commands->property("visible").toBool());
+      QCOMPARE(w->property("section").toInt(), 2);
+      // When a new result is selected during a press, releasing cannot
+      // grant access to the newly selected program.
+      form.settle();
+      auto *inspect = form.item("scope_inspect");
+      auto point =
+          inspect->mapToScene(inspect->boundingRect().center()).toPoint();
+      QTest::mousePress(w, Qt::LeftButton, {}, point);
+      QVERIFY(inspect->property("pressed").toBool());
+      QVERIFY(scope->choose(1));
+      QTest::mouseRelease(w, Qt::LeftButton, {}, point);
+      QVERIFY(!scope->dirty());
+      QVERIFY(scope->choose(0));
+      QVERIFY(!form.item("scope_capture")->isEnabled());
+      form.click("scope_inspect");
+      QTRY_VERIFY(form.item("scope_capture")->isEnabled());
+      form.click("scope_capture");
+      QVERIFY(scope->item()["capture"].toBool());
+      form.click("scope_deny");
+      QVERIFY(!scope->item()["capture"].toBool() &&
+              !form.item("scope_inspect")->isEnabled());
+      QVERIFY(form.item("scopeQuery"));
+      form.item("scopeQuery")->setProperty("text", "CALC");
+      QTRY_COMPARE(scope->apps().size(), 1);
+      form.click("scope_inspect");
+      QVERIFY(scope->item()["framed"].toBool() &&
+              !form.item("scope_capture")->isEnabled());
+      form.item("scopeQuery")->setProperty("text", "");
+      QTRY_COMPARE(scope->apps().size(), 5);
+      form.click("scopeAppTab");
+      form.click("scope_hidden");
+      QVERIFY(scope->item()["hidden"].toBool());
+      form.click("scopeCancel");
+      QTRY_VERIFY(!scope->active() && !popup->property("visible").toBool());
+      QVERIFY(home.prefs.agentAllow.empty() && home.prefs.hide.empty());
+    }
+    w->setProperty("section", 1);
+    form.click("appScopeButton");
+    QTRY_VERIFY(scope->active() && !scope->loading());
+    form.click("scope_noLaunch");
+    form.click("scopeAgentTab");
+    form.click("scope_inspect");
+    form.click("scopeSave");
+    QTRY_VERIFY(!scope->active() && !popup->property("visible").toBool());
+    auto loaded = HostOptions::load(home.state);
+    QVERIFY(loaded.agentAllow.contains(toolPath) &&
+            loaded.noLaunch.contains(L"tool"));
+    QVERIFY(loaded.agentCapture.empty() && loaded.hide.empty());
+    QVERIFY(!session.busy() && !session.announcing() && home.address.empty());
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
   }
   void workerLifecycle() {
     QTemporaryDir folder;

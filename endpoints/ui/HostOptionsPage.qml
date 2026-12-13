@@ -5,6 +5,7 @@ import QtQuick.Layouts
 PageFlow {
     id: options
     required property int page
+    signal manageApps()
     readonly property Design ui: d
     readonly property var s: ui.session
     readonly property var local: s.local
@@ -46,9 +47,10 @@ PageFlow {
                                     : d.t("已隐藏 %1 项   ·   禁止启动 %2 项","已隱藏 %1 項   ·   禁止啟動 %2 項","Hidden %1   ·   Launch blocked %2").arg(options.local.hidden).arg(options.local.noLaunch)
             }
             ZButton {
+                objectName: options.agent ? "agentScopeButton" : (options.page === 1 ? "appScopeButton" : "")
                 d: options.ui; primary: true; enabled: !options.s.busy; glyph: "prefs"
                 text: d.t("管理应用范围","管理應用程式範圍","Manage apps")
-                onClicked: options.s.openLocal("apps")
+                onClicked: options.manageApps()
             }
         }
     }

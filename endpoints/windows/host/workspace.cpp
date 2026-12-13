@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+#include "application-scope.h"
 #include "trust-store.h"
 #include "workspace.h"
 #include <algorithm>
@@ -125,82 +126,82 @@ bool normalize(std::wstring &text) {
          (b.s_b1 == 169 && b.s_b2 == 254);
 }
 
-struct AppRow {
-  std::wstring key, label, path;
-  bool live{}, framed{}, configured{};
-  std::wstring legacyId{};
-};
+} // namespace
+
+ScopeCatalog scopeApplications(const HostOptions &working) {
+  auto catalog = applications();
+  auto rows = windows(catalog, {});
+  ScopeCatalog apps;
+  std::set<std::wstring> added, keys, paths;
+  auto picked = [&](auto &path) {
+    return working.agentAllow.contains(path) ||
+           working.agentDeny.contains(path) ||
+           working.agentCapture.contains(path);
+  };
+  for (const auto &s : rows) {
+    if (s.owner || s.menu || !catalog.contains(s.app))
+      continue;
+    auto &entry = catalog.at(s.app);
+    auto real = applicationImage(s, entry);
+    if (!real || !added.insert(s.app + L"\n" + real->path).second)
+      continue;
+    keys.insert(s.app);
+    paths.insert(real->path);
+    apps.push_back({s.app, entry.name, real->path, true,
+                    real->content.window != nullptr, picked(real->path),
+                    entry.legacyId});
+  }
+  for (const auto &[id, a] : catalog)
+    if (!a.launch.empty() && keys.insert(id).second)
+      apps.push_back({id,
+                      a.name,
+                      {},
+                      false,
+                      false,
+                      a.listedIn(working.hide) || a.listedIn(working.noLaunch),
+                      a.legacyId});
+  // Keep grants for removed apps visible and revocable, with no ability to
+  // grant new access via arbitrary paths or an unverified old selection.
+  for (auto source :
+       {&working.agentAllow, &working.agentDeny, &working.agentCapture})
+    for (auto &path : *source)
+      if (paths.insert(path).second)
+        apps.push_back({{},
+                        fs::path(path).filename().wstring(),
+                        path,
+                        false,
+                        false,
+                        true});
+  for (auto source : {&working.hide, &working.noLaunch})
+    for (auto &id : *source)
+      if (keys.insert(id).second)
+        apps.push_back({id, id, {}, false, false, true});
+  std::stable_sort(apps.begin(), apps.end(), [](auto &a, auto &b) {
+    if (a.live != b.live)
+      return a.live;
+    if (a.configured != b.configured)
+      return a.configured;
+    return lower(a.label) < lower(b.label);
+  });
+  return apps;
+}
+
+namespace {
 class ApplicationDialog {
   HostOptions working;
-  std::vector<AppRow> apps;
+  std::vector<ScopeApplication> apps;
   std::vector<size_t> visible;
   HWND hwnd{};
   Workspace &owner;
   const Language tr;
-  AppRow *choice() {
+  ScopeApplication *choice() {
     auto i = SendDlgItemMessageW(hwnd, 322, LB_GETCURSEL, 0, 0);
     if (i < 0 || size_t(i) >= visible.size())
       return nullptr;
     return &apps[visible[size_t(i)]];
   }
   void refresh() {
-    auto catalog = applications();
-    auto rows = windows(catalog, {});
-    apps.clear();
-    std::set<std::wstring> added;
-    auto picked = [&](auto &path) {
-      return working.agentAllow.contains(path) ||
-             working.agentDeny.contains(path) ||
-             working.agentCapture.contains(path);
-    };
-    for (const auto &s : rows) {
-      if (s.owner || s.menu || !catalog.contains(s.app))
-        continue;
-      auto &entry = catalog.at(s.app);
-      auto real = applicationImage(s, entry);
-      if (!real || !added.insert(s.app + L"\n" + real->path).second)
-        continue;
-      apps.push_back({s.app, entry.name, real->path, true,
-                      real->content.window != nullptr, picked(real->path),
-                      entry.legacyId});
-    }
-    for (const auto &[id, a] : catalog)
-      if (!a.launch.empty() &&
-          std::none_of(apps.begin(), apps.end(),
-                       [&](auto &item) { return item.key == id; }))
-        apps.push_back(
-            {id,
-             a.name,
-             {},
-             false,
-             false,
-             a.listedIn(working.hide) || a.listedIn(working.noLaunch),
-             a.legacyId});
-    // Keep grants for removed apps visible and revocable, with no ability to
-    // grant new access via arbitrary paths or an unverified old selection.
-    for (auto source :
-         {&working.agentAllow, &working.agentDeny, &working.agentCapture})
-      for (auto &path : *source)
-        if (std::none_of(apps.begin(), apps.end(),
-                         [&](auto &item) { return item.path == path; }))
-          apps.push_back({{},
-                          fs::path(path).filename().wstring(),
-                          path,
-                          false,
-                          false,
-                          true});
-    for (auto source : {&working.hide, &working.noLaunch})
-      for (auto &id : *source)
-        if (std::none_of(apps.begin(), apps.end(),
-                         [&](auto &item) { return item.key == id; }))
-          apps.push_back({id, id, {}, false, false, true});
-    std::stable_sort(apps.begin(), apps.end(), [](auto &a, auto &b) {
-      if (a.live != b.live)
-        return a.live;
-      if (a.configured != b.configured)
-        return a.configured;
-      return lower(a.label) < lower(b.label);
-    });
+    apps = scopeApplications(working);
     filter();
   }
   void filter() {
@@ -209,10 +210,7 @@ class ApplicationDialog {
     auto query = lower(get(hwnd, 321));
     for (size_t index = 0; index < apps.size(); ++index) {
       const auto &app = apps[index];
-      if (!query.empty() && lower(app.label).find(query) == query.npos &&
-          app.path.find(query) == query.npos &&
-          app.key.find(query) == query.npos &&
-          app.legacyId.find(query) == query.npos)
+      if (!app.matches(query))
         continue;
       std::wstring label = app.live         ? L"●  "
                            : app.configured ? L"◇  "
@@ -240,26 +238,12 @@ class ApplicationDialog {
       set(hwnd, 330, L"");
       return;
     }
-    const auto &id = item->key, &path = item->path;
-    const bool denied = working.agentDeny.contains(path);
-    const bool allowed = working.agentAllow.contains(path) && !denied;
-    bool oldHide = !item->legacyId.empty() && item->legacyId != id &&
-                   working.hide.contains(item->legacyId);
-    bool oldLaunch = !item->legacyId.empty() && item->legacyId != id &&
-                     working.noLaunch.contains(item->legacyId);
-    mark(hwnd, 325, working.hide.contains(id) || oldHide);
-    mark(hwnd, 326, working.noLaunch.contains(id) || oldLaunch);
-    mark(hwnd, 327, denied);
-    mark(hwnd, 328, allowed);
-    mark(hwnd, 329, allowed && working.agentCapture.contains(path));
-    EnableWindow(GetDlgItem(hwnd, 325), !id.empty() && !oldHide);
-    EnableWindow(GetDlgItem(hwnd, 326), !id.empty() && !oldLaunch);
-    EnableWindow(GetDlgItem(hwnd, 327), item->live || denied);
-    EnableWindow(GetDlgItem(hwnd, 328), !denied && (item->live || allowed));
-    EnableWindow(GetDlgItem(hwnd, 329),
-                 allowed && !item->framed &&
-                     (item->live || working.agentCapture.contains(path)));
-    if (oldHide || oldLaunch) {
+    const auto state = item->access(working);
+    for (unsigned i = 0; i < ScopeApplication::Count; ++i) {
+      mark(hwnd, 325 + i, state.flags[i].checked);
+      EnableWindow(GetDlgItem(hwnd, 325 + i), state.flags[i].editable);
+    }
+    if (state.inherited) {
       set(hwnd, 330,
           tr(L"旧版限制仍适用。请先在以下路径对应的条目中修改 ",
              L"舊版限制仍適用。請先在以下路徑對應的項目中修改 ",
@@ -289,29 +273,7 @@ class ApplicationDialog {
     auto app = choice();
     if (!app || !IsWindowEnabled(GetDlgItem(hwnd, control)))
       return;
-    bool yes = checked(hwnd, control);
-    auto update = [](auto &items, const auto &value, bool add) {
-      if (value.empty())
-        return;
-      if (add)
-        items.insert(value);
-      else
-        items.erase(value);
-    };
-    if (control == 325)
-      update(working.hide, app->key, yes);
-    if (control == 326)
-      update(working.noLaunch, app->key, yes);
-    if (control == 327)
-      update(working.agentDeny, app->path, yes);
-    if (control == 328)
-      update(working.agentAllow, app->path, yes);
-    if (control == 329)
-      update(working.agentCapture, app->path, yes);
-    if (working.agentDeny.contains(app->path))
-      working.agentAllow.erase(app->path);
-    if (!working.agentAllow.contains(app->path))
-      working.agentCapture.erase(app->path);
+    app->set(working, unsigned(control - 325), checked(hwnd, control));
     populate();
   }
   static INT_PTR CALLBACK proc(HWND h, UINT msg, WPARAM w,
@@ -368,6 +330,10 @@ class ApplicationDialog {
       else if (id == 331)
         self->refresh();
       else if (id == IDOK) {
+        if (!scopeVerified(self->owner.prefs, self->working, {}) &&
+            !scopeVerified(self->owner.prefs, self->working,
+                           scopeApplications(self->working)))
+          throw std::runtime_error("application no longer available");
         if (!self->working.store(self->owner.state))
           throw std::runtime_error("store");
         self->owner.prefs = self->working;
@@ -858,6 +824,14 @@ Workspace::Workspace(const fs::path &directory) : state(directory) {
   saved();
 }
 Workspace::~Workspace() { paired(); }
+bool Workspace::reloadIfChanged() {
+  auto current = HostOptions::load(state);
+  if (current == prefs)
+    return false;
+  prefs = std::move(current);
+  saved();
+  return true;
+}
 std::wstring Workspace::localEndpoint() { return localAddress(); }
 bool Workspace::validateEndpoint(std::wstring &address) {
   return normalize(address);
@@ -865,12 +839,6 @@ bool Workspace::validateEndpoint(std::wstring &address) {
 bool Workspace::discover() const {
   return unified && stage == Stage::Waiting && !cancel &&
          !address.starts_with(L"dial@") && announce(address);
-}
-INT_PTR Workspace::editApps(HWND parent) {
-  return ApplicationDialog(*this).show(parent);
-}
-INT_PTR Workspace::editTrust(HWND parent) {
-  return TrustedDialog(*this).show(parent);
 }
 bool Workspace::show() {
   paired();
