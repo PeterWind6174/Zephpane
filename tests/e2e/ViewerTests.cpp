@@ -206,8 +206,18 @@ private slots:
     click("nav3");
     auto *video = item("videoPanel"), *timeouts = item("controlTimeouts");
     auto *summary = item("controlSummary");
-    QVERIFY(video && timeouts && summary);
+    auto *history = item("routeChanges"), *tcp = item("directTcpHelp");
+    QVERIFY(video && timeouts && summary && history && tcp);
     video->setProperty("expanded", true);
+    // ICE changes before the first media report must survive a mode switch.
+    v.selectedRoute("host/udp 10.0.1.1:123 -> 10.0.1.2:456");
+    v.selectedRoute("host/udp 10.0.1.1:321 -> 10.0.1.2:654");
+    v.selectedRoute("PrivateRoute/tcp 10.0.1.1:321");
+    v.selectedRoute("host+prflx/tcp 10.0.1.1:321 -> redacted-ip.invalid:45");
+    QCOMPARE(v.routeHistory.size(), 2);
+    v.clearVideo(false);
+    QVERIFY(v.video().isEmpty());
+    QVERIFY(!tcp->isVisible() && !history->isVisible());
     v.videoView = {{"fps", 30},
                    {"route", "host+prflx/tcp"},
                    {"controlMs", 11},
@@ -215,6 +225,11 @@ private slots:
     v.checkPulse(1, 1, 0, 1500);
     Q_EMIT v.videoChanged();
     QVERIFY(!timeouts->isVisible());
+    QTRY_VERIFY(tcp->isVisible() && history->isVisible());
+    QCOMPARE(v.video()["routeHistory"].toList().size(), 2);
+    const auto report = v.diagnostics();
+    QVERIFY(!report.contains("PrivateRoute") && !report.contains("10.0.1.") &&
+            !report.contains("redacted-ip.invalid"));
     for (auto *line : {summary, route})
       QTRY_VERIFY(line->property("text").toString().contains("11 ms"));
     v.checkPulse(1601);
@@ -244,6 +259,15 @@ private slots:
                                                            : "直连";
       QTRY_VERIFY(hint->property("hint").toString().contains(direct));
       QVERIFY(hint->property("hint").toString().contains("TCP"));
+      QTRY_VERIFY(history->property("text").toString().contains(direct));
+      const auto recent = history->property("text").toString();
+      QVERIFY(recent.indexOf("UDP") >= 0 &&
+              recent.indexOf("UDP") < recent.indexOf("TCP"));
+      const auto help = tcp->property("text").toString();
+      QVERIFY(help.contains("Zephpane") && help.contains("UDP"));
+      QVERIFY(help.contains(QString(language) == "en"        ? "Local Network"
+                            : QString(language) == "zh-Hant" ? "區域網路"
+                                                             : "本地网络"));
       const auto phrase = QString(language) == "en" ? "Longest heartbeat gap"
                           : QString(language) == "zh-Hant" ? "最長心跳間隔"
                                                            : "最长心跳间隔";
@@ -252,8 +276,28 @@ private slots:
       QTRY_VERIFY(timeouts->property("text").toString().contains("1700 ms"));
       QVERIFY(!timeouts->property("text").toString().contains("undefined"));
     }
+    v.accountDomain = "test";
+    Q_EMIT v.changed();
+    QTRY_VERIFY(!tcp->isVisible());
+    v.accountDomain.clear();
+    Q_EMIT v.changed();
+    QTRY_VERIFY(tcp->isVisible());
+    v.selectedRoute("relay+host/tcp");
+    QTRY_VERIFY(!tcp->isVisible());
+    QTRY_VERIFY(history->property("text").toString().contains("中继"));
+    for (int i = 0; i < 12; ++i)
+      v.selectedRoute(i % 2 ? "host/udp" : "relay/tls");
+    QCOMPARE(v.routeHistory.size(), 8);
+    qint64 prior = -1;
+    for (const auto &entry : std::as_const(v.routeHistory)) {
+      const auto time = entry.toMap().value("elapsedMs").toLongLong();
+      QVERIFY(time >= prior);
+      prior = time;
+    }
     v.disconnectHost();
-    QTRY_VERIFY(!timeouts->isVisible());
+    QVERIFY(v.routeHistory.isEmpty() && !v.routeClock.isValid());
+    QTRY_VERIFY(!timeouts->isVisible() && !history->isVisible() &&
+                !tcp->isVisible());
     QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
   }
   void transferCenter();

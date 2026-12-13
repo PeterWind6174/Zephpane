@@ -1466,7 +1466,7 @@ void Viewer::tick() {
     if (e.kind == zeph::Event::ServiceStatus)
       accountStatus(e.text);
     if (e.kind == zeph::Event::Route) {
-      path = QString::fromStdString(e.text);
+      selectedRoute(QString::fromStdString(e.text));
       qInfo() << "ICE" << path;
     }
     if (e.kind == zeph::Event::Control && !confirmedPair) {

@@ -268,7 +268,9 @@ private:
   qint64 lastControlMs{-1}, lastCpu{}, lastHostTime{}, lastReport{};
   double lastHostCpu{-1};
   quint64 controlProbe{};
-  QVariantList series;
+  QVariantList series, routeHistory;
+  QElapsedTimer routeClock;
+  void selectedRoute(const QString &value);
   QVariantMap videoView;
   QMap<qint64, QVariantMap> previousStats;
   int codecChoice() const;

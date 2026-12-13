@@ -15,6 +15,15 @@ Box {
     readonly property var samples: stats.series ?? []
     readonly property bool live: stats.fps !== undefined
     readonly property string chosen: settings.quality || "balanced"
+    function recentRoutes(history): string {
+        const labels = []
+        for (const entry of history) {
+            const label = d.routeSummary(entry.route)
+            if (labels[labels.length - 1] !== label)
+                labels.push(label)
+        }
+        return labels.length > 1 ? labels.slice(-3).join("  →  ") : ""
+    }
     function change(key: string, value) { d.session.setPreference(key,value) }
     function num(n, precision: int): string {
         return typeof n === "number" && n >= 0 ? n.toFixed(precision) : "—"
@@ -106,6 +115,22 @@ Box {
     ColumnLayout {
         visible: panel.live && panel.expanded
         Layout.fillWidth: true; spacing: 9
+        ZText {
+            objectName: "routeChanges"
+            d: panel.d; Layout.fillWidth: true; wrap: true; px: 12
+            readonly property string recent: panel.recentRoutes(panel.stats.routeHistory ?? [])
+            visible: recent.length > 0
+            text: d.t("最近路径    ","最近路徑    ","Recent paths    ") + recent
+        }
+        ZText {
+            objectName: "directTcpHelp"
+            d: panel.d; Layout.fillWidth: true; wrap: true; muted: true; px: 12
+            visible: !d.hostSide && !d.session.selfHosted &&
+                ["host/tcp","host+prflx/tcp","prflx+host/tcp","prflx/tcp"].includes(panel.stats.route)
+            text: d.t("TCP 直连可继续使用。若局域网操作有延迟，可检查 Mac「系统设置 → 隐私与安全性 → 本地网络」中的 Zephpane 权限，以及两端网络是否支持 UDP。",
+                "TCP 直連可繼續使用。若區域網路操作有延遲，可檢查 Mac「系統設定 → 隱私權與安全性 → 區域網路」中的 Zephpane 權限，以及雙端網路是否支援 UDP。",
+                "You can keep using TCP. For lag on a local network, check Zephpane in System Settings → Privacy & Security → Local Network on your Mac and check whether both networks support UDP.")
+        }
         ZText {
             objectName: "controlTimeouts"
             d: panel.d; Layout.fillWidth: true; wrap: true; px: 12

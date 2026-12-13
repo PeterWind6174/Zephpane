@@ -40,6 +40,27 @@ QString Viewer::routeKind() const {
   const auto kind = path.section(' ', 0, 0);
   return valid.match(kind).hasMatch() ? kind : QStringLiteral("unknown");
 }
+void Viewer::selectedRoute(const QString &value) {
+  path = value;
+  const auto kind = routeKind();
+  // ICE may change while the two codes are still on screen. The periodic
+  // video counters begin later, and are also reset between desktop and fusion.
+  // Store only the validated candidate types, transport and relative time.
+  if (kind != "unknown" &&
+      (routeHistory.isEmpty() ||
+       routeHistory.last().toMap().value("route").toString() != kind)) {
+    if (!routeClock.isValid())
+      routeClock.start();
+    routeHistory.append(
+        QVariantMap{{"route", kind}, {"elapsedMs", routeClock.elapsed()}});
+    if (routeHistory.size() > 8)
+      routeHistory.removeFirst();
+  }
+  if (!videoView.isEmpty() && videoView.value("route").toString() != kind) {
+    videoView["route"] = kind;
+    emit videoChanged();
+  }
+}
 void Viewer::clearVideo(bool all) {
   presentation.reset();
   held.clear();
@@ -62,6 +83,8 @@ void Viewer::clearVideo(bool all) {
   if (all) {
     detail.reset();
     series.clear();
+    routeHistory.clear();
+    routeClock.invalidate();
   }
   emit videoChanged();
 }
@@ -386,6 +409,8 @@ void Viewer::mediaEvent(const QJsonObject &j) {
 }
 QVariantMap Viewer::video() const {
   auto view = videoView;
+  if (!view.isEmpty() && !routeHistory.isEmpty())
+    view["routeHistory"] = routeHistory;
   if (!view.isEmpty() && viewerPulse.enabled()) {
     const auto &stats = viewerPulse.stats();
     view["controlTimeouts"] = qint64(stats.timeouts);
