@@ -24,6 +24,8 @@ static int surfaceProbe() {
     @"width" : @640,
     @"height" : @400,
     @"app" : @"synthetic",
+    @"display" : @"fixture",
+    @"owner" : @0,
     @"dpi" : @96,
     @"inspectable" : @YES
   };
@@ -182,6 +184,38 @@ static int surfaceProbe() {
   [s mouseUp:event(up, 60, 105, 0)];
   if (s.pointerHeld || s.sent.count != 4)
     return 21;
+  [s.sent removeAllObjects];
+  NSMutableData *frame = [NSMutableData dataWithLength:640 * 400 * 4];
+  [s frameData:frame width:640 height:400];
+  id previous = s.pixels.contents;
+  NSMutableDictionary *moved = [s.meta mutableCopy];
+  moved[@"geometry"] = @3;
+  moved[@"x"] = @(-481);
+  [s update:[moved copy]];
+  if (!previous || s.pixels.contents != previous || !s.ready ||
+      !s.waiting.hidden || s.controls)
+    return 22;
+  s.issued = s.desired = NSMakeSize(520, 400);
+  moved[@"geometry"] = @4;
+  moved[@"width"] = @520;
+  moved[@"track"] = @30;
+  [s update:[moved copy]];
+  [s mouseDown:event(down, 40, 40, 0)];
+  [s mouseUp:event(up, 40, 40, 0)];
+  if (s.ready || s.pixels.contents != previous || s.sent.count)
+    return 23;
+  [s expireResizeHold];
+  if (s.pixels.contents || s.waiting.hidden || s.ready)
+    return 24;
+  [s frameData:[NSMutableData dataWithLength:520 * 400 * 4]
+         width:520
+        height:400];
+  if (!s.ready || !s.pixels.contents || !s.waiting.hidden)
+    return 25;
+  moved[@"track"] = @0;
+  [s update:[moved copy]];
+  if (s.pixels.contents || s.ready || s.waiting.hidden)
+    return 26;
   [w close];
   return 0;
 }

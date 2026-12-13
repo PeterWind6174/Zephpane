@@ -158,6 +158,47 @@ int main() {
       shellPolicy.allowsView(catalog.at(shell)))
     return 26;
   auto s = zp_session();
+  Source win;
+  win.window = reinterpret_cast<HWND>(uintptr_t{1});
+  win.pid = 56;
+  win.app = L"fixture";
+  win.display = L"display1";
+  win.rect = {-100, -50, 640, 530};
+  auto moved = win;
+  OffsetRect(&moved.rect, 235, -480);
+  if (!sameWindowGrid(win, moved) || sameWindowGrid({}, {}))
+    return 28;
+  for (int i = 0; i < 8; ++i) {
+    auto next = moved;
+    switch (i) {
+    case 0:
+      ++next.rect.right;
+      break;
+    case 1:
+      --next.rect.top;
+      break;
+    case 2:
+      next.dpi = 144;
+      break;
+    case 3:
+      next.display += L"2";
+      break;
+    case 4:
+      ++next.pid;
+      break;
+    case 5:
+      next.app += L"B";
+      break;
+    case 6:
+      next.window = nullptr;
+      break;
+    case 7:
+      next.menu = true;
+      break;
+    }
+    if (sameWindowGrid(win, next))
+      return 29;
+  }
   auto generation = zp_reset(s, true);
   auto a = zp_bind(s, 1, 1), b = zp_bind(s, 2, 1);
   if (zp_accept(s, generation, 1, 1, b, 1) ||
@@ -170,8 +211,12 @@ int main() {
   auto t = zp_bind(s, 1, 1);
   if (t == a)
     return 5;
+  if (!zp_reposition(s, generation, 1, t, 2) ||
+      zp_accept(s, generation, 1, 1, t, 5) ||
+      !zp_accept(s, generation, 1, 2, t, 6))
+    return 30;
   zp_reset(s, false);
-  if (zp_accept(s, generation, 1, 1, t, 5))
+  if (zp_accept(s, generation, 1, 2, t, 7))
     return 6;
   zp_session_free(s);
   std::cout

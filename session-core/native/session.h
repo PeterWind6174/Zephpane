@@ -8,6 +8,8 @@ Session *zp_session();
 void zp_session_free(Session *);
 uint64_t zp_reset(Session *, bool);
 uint64_t zp_bind(Session *, uint64_t id, uint64_t geometry);
+bool zp_reposition(Session *, uint64_t epoch, uint64_t id, uint64_t track,
+                   uint64_t geometry);
 void zp_remove(Session *, uint64_t id);
 bool zp_accept(Session *, uint64_t epoch, uint64_t id, uint64_t geometry,
                uint64_t track, uint64_t op);

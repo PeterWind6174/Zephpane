@@ -666,9 +666,15 @@ class Host {
       alive.insert(l.id);
       if (!EqualRect(&s.rect, &l.source.rect) || l.source.dpi != s.dpi) {
         l.retry = {};
-        if (l.track)
-          stopTrack(l);
         ++l.geometry;
+        if (l.track && l.capture && sameWindowGrid(l.source, s) &&
+            zp_reposition(state.get(), epoch, l.id, l.track, l.geometry)) {
+          if (inputSource == l.id)
+            release("source-repositioned");
+          l.nextFrame = {};
+        } else if (l.track) {
+          stopTrack(l);
+        }
       }
       l.source = std::move(s);
     }

@@ -49,6 +49,21 @@ impl Session {
         self.sources.insert(id, (geometry, self.serial));
         self.serial
     }
+    // A move within one display changes the screen mapping but not the pixel
+    // grid. Only its current publisher may advance the mapping in place.
+    fn reposition(&mut self, epoch: u64, id: u64, track: u64, geometry: u64) -> bool {
+        if !self.active || epoch != self.epoch || track == 0 || geometry == 0 {
+            return false;
+        }
+        let Some((version, bound)) = self.sources.get_mut(&id) else {
+            return false;
+        };
+        if *bound != track || version.checked_add(1) != Some(geometry) {
+            return false;
+        }
+        *version = geometry;
+        true
+    }
     fn accept(&mut self, epoch: u64, id: u64, geometry: u64, track: u64, operation: u64) -> bool {
         if !self.active || epoch != self.epoch || operation <= self.sequence {
             return false;
@@ -75,6 +90,10 @@ pub extern "C" fn zp_reset(s: &mut Session, active: bool) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn zp_bind(s: &mut Session, id: u64, geometry: u64) -> u64 {
     s.bind(id, geometry)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_reposition(s: &mut Session, e: u64, id: u64, track: u64, g: u64) -> bool {
+    s.reposition(e, id, track, g)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn zp_remove(s: &mut Session, id: u64) {
@@ -360,6 +379,40 @@ mod tests {
         let start = Instant::now();
         zp_signal_free(s);
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+    #[test]
+    fn moving_a_window_retires_the_coordinates_but_not_its_video() {
+        let mut s = Session::default();
+        let e = s.reset(true);
+        let a = s.bind(3, 4);
+        let b = s.bind(5, 1);
+        assert!(s.accept(e, 3, 4, a, 1));
+        for (epoch, id, track, geometry) in [
+            (e - 1, 3, a, 5),
+            (e, 5, a, 2),
+            (e, 3, b, 5),
+            (e, 3, a, 4),
+            (e, 3, a, 6),
+            (e, 3, 0, 5),
+        ] {
+            assert!(!s.reposition(epoch, id, track, geometry));
+        }
+        assert!(zp_reposition(&mut s, e, 3, a, 5));
+        assert_eq!(a, s.bind(3, 5));
+        assert!(!s.accept(e, 3, 5, a, 1));
+        assert!(!s.accept(e, 3, 4, a, 2));
+        assert!(s.accept(e, 3, 5, a, 3));
+        assert!(s.accept(e, 5, 1, b, 4));
+        for g in 6..=256 {
+            assert!(s.reposition(e, 3, a, g));
+        }
+        let resized = s.bind(3, 257);
+        assert_ne!(resized, a);
+        assert!(!s.reposition(e, 3, a, 258));
+        zp_remove(&mut s, 3);
+        assert!(!s.reposition(e, 3, resized, 258));
+        s.reset(false);
+        assert!(!s.reposition(e, 5, b, 2));
     }
     #[test]
     fn revoking_one_source_preserves_its_neighbour() {

@@ -1,8 +1,27 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace zeph {
+// A mapping revision invalidates input even if the frame is reusable.
+// A visual hold while waiting for the resized frame never enables input.
+struct SurfaceVersion {
+  int64_t id, epoch, track, geometry, width, height, dpi;
+};
+enum class FrameChange { Clear, Reposition, AwaitResize };
+inline FrameChange surfaceChange(SurfaceVersion a, SurfaceVersion b,
+                                 bool localResize) {
+  if (a.id <= 0 || a.id != b.id || a.epoch <= 0 || a.epoch != b.epoch ||
+      a.track <= 0 || b.track <= 0 || a.geometry <= 0 ||
+      b.geometry <= a.geometry || a.dpi <= 0 || a.dpi != b.dpi ||
+      a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0)
+    return FrameChange::Clear;
+  if (a.width == b.width && a.height == b.height)
+    return a.track == b.track ? FrameChange::Reposition : FrameChange::Clear;
+  return localResize && b.track > a.track ? FrameChange::AwaitResize
+                                          : FrameChange::Clear;
+}
 inline bool sameAspect(double w, double h, double encodedW, double encodedH) {
   if (!(w > 0 && h > 0 && encodedW > 0 && encodedH > 0))
     return false;

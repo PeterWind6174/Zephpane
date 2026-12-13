@@ -1,4 +1,5 @@
 #include "Viewer.h"
+#include "Viewport.h"
 #include "policy.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -718,15 +719,28 @@ void Viewer::source(const QJsonObject &j) {
   auto a = ensureAgent(j["app"].toString());
   if (!a)
     return;
+  const auto version = [](const QJsonObject &r) -> zeph::SurfaceVersion {
+    return {r["id"].toInteger(),    r["epoch"].toInteger(),
+            r["track"].toInteger(), r["geometry"].toInteger(),
+            r["width"].toInteger(), r["height"].toInteger(),
+            r["dpi"].toInteger()};
+  };
+  const bool moved = !app.isEmpty() && prior["app"] == j["app"] &&
+                     prior["display"] == j["display"] &&
+                     prior["owner"] == j["owner"] &&
+                     zeph::surfaceChange(version(prior), version(j), false) ==
+                         zeph::FrameChange::Reposition;
   if (prior["track"] != j["track"] || prior["geometry"] != j["geometry"]) {
-    a->displayed.remove(prior["track"].toInteger());
-    a->decoded.remove(prior["track"].toInteger());
+    if (!moved) {
+      a->displayed.remove(prior["track"].toInteger());
+      a->decoded.remove(prior["track"].toInteger());
+      a->frames.remove(id);
+    }
     if (pendingActivation.value("id") == j["id"]) {
       pendingActivation = waking ? j : QJsonObject{};
       activationOp = 0;
     }
   }
-  a->frames.remove(id);
   write(*a, wire(j));
 }
 void Viewer::readAgent(Agent &a) {

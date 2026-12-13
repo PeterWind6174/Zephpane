@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <map>
 #include <set>
 #include <string>
@@ -24,6 +25,17 @@ struct Source {
   UINT dpi = 96;
   bool primary = false, menu = false;
 };
+inline bool sameWindowGrid(const Source &before, const Source &after) {
+  return before.window && after.window == before.window &&
+         before.pid == after.pid && before.app == after.app &&
+         before.display == after.display && before.dpi == after.dpi &&
+         before.owner == after.owner && before.menu == after.menu &&
+         !IsRectEmpty(&before.rect) &&
+         (int64_t(before.rect.right) - before.rect.left ==
+          int64_t(after.rect.right) - after.rect.left) &&
+         (int64_t(before.rect.bottom) - before.rect.top ==
+          int64_t(after.rect.bottom) - after.rect.top);
+}
 std::wstring lower(std::wstring);
 std::vector<Source> displays();
 std::map<std::wstring, App> applications();

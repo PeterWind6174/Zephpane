@@ -3,6 +3,31 @@
 #include <iostream>
 int main() {
   using namespace zeph;
+  SurfaceVersion source{9, 8, 7, 6, 1024, 768, 96};
+  auto moved = source;
+  ++moved.geometry;
+  auto resized = moved;
+  ++resized.track;
+  resized.width = 1500;
+  if (surfaceChange(source, moved, false) != FrameChange::Reposition ||
+      surfaceChange(source, resized, true) != FrameChange::AwaitResize ||
+      surfaceChange(source, resized, false) != FrameChange::Clear ||
+      surfaceChange(moved, source, true) != FrameChange::Clear)
+    return 8;
+  for (auto target : {moved, resized}) {
+    for (auto member :
+         {&SurfaceVersion::id, &SurfaceVersion::epoch, &SurfaceVersion::track,
+          &SurfaceVersion::geometry, &SurfaceVersion::width,
+          &SurfaceVersion::height, &SurfaceVersion::dpi}) {
+      auto cleared = target;
+      cleared.*member = 0;
+      if (surfaceChange(source, cleared, true) != FrameChange::Clear)
+        return 9;
+    }
+    target.dpi = 144;
+    if (surfaceChange(source, target, true) != FrameChange::Clear)
+      return 10;
+  }
   if (!sameAspect(1921, 1079, 960, 540) || sameAspect(1920, 1080, 640, 480) ||
       sameAspect(64, 50, 0, 0))
     return 7;

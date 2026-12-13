@@ -96,6 +96,7 @@ enum class DeskKey : NSInteger {
 - (BOOL)pointerHeld;
 - (void)captionMove:(NSDictionary *)reply;
 @property(nonatomic) NSUInteger resizeToken;
+@property(nonatomic) NSUInteger holdToken;
 @property(nonatomic) CFTimeInterval lastHover;
 @property(nonatomic, strong) NSPopUpButton *screenChoice;
 @property(nonatomic, strong) NSTextField *controlState;
@@ -539,6 +540,16 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   self.pinch = self.wheelX = self.wheelY = 0;
   [self.inputContext discardMarkedText];
 }
+- (void)expireResizeHold {
+  ++_holdToken;
+  if (!self.ready && self.pixels.contents) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.pixels.contents = nil;
+    self.waiting.hidden = NO;
+    [CATransaction commit];
+  }
+}
 - (void)configure:(NSDictionary *)options {
   const bool reset =
       self.config &&
@@ -555,6 +566,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
       (![self.config[@"scaleMode"] isEqual:options[@"scaleMode"]] ||
        ![self.config[@"zoom"] isEqual:options[@"zoom"]]);
   if (reset) {
+    [self expireResizeHold];
     [self action:@"blur" extras:@{}];
     [self clearInteraction];
   }
@@ -668,8 +680,25 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   [self resetZoom:nil];
 }
 - (void)update:(NSDictionary *)row {
+  auto version = [](NSDictionary *r) -> zeph::SurfaceVersion {
+    return {[r[@"id"] longLongValue],    [r[@"epoch"] longLongValue],
+            [r[@"track"] longLongValue], [r[@"geometry"] longLongValue],
+            [r[@"width"] longLongValue], [r[@"height"] longLongValue],
+            [r[@"dpi"] longLongValue]};
+  };
+  const auto change =
+      [row[@"app"] length] && [self.meta[@"app"] isEqual:row[@"app"]] &&
+              [self.meta[@"display"] isEqual:row[@"display"]] &&
+              [self.meta[@"owner"] isEqual:row[@"owner"]]
+          ? zeph::surfaceChange(version(self.meta), version(row),
+                                self.ready && self.issued.width > 0 &&
+                                    [self.config[@"canControl"] boolValue] &&
+                                    ![self.config[@"paused"] boolValue])
+          : zeph::FrameChange::Clear;
   BOOL changed = ![self.meta[@"track"] isEqual:row[@"track"]] ||
-                 ![self.meta[@"geometry"] isEqual:row[@"geometry"]];
+                 ![self.meta[@"geometry"] isEqual:row[@"geometry"]] ||
+                 ![self.meta[@"epoch"] isEqual:row[@"epoch"]] ||
+                 ![self.meta[@"app"] isEqual:row[@"app"]];
   if (changed || ![row[@"inspectable"] boolValue])
     [self discardNodes];
   self.meta = row;
@@ -681,6 +710,11 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   [self clearInteraction];
   self.edges = continuingDrag;
   self.caret = NSZeroPoint;
+  if (change == zeph::FrameChange::Reposition) {
+    self.sentInterest = -1;
+    [self reportInterest];
+    return;
+  }
   self.needsLayout = YES;
   ++_resizeToken;
   self.geometryAt = CACurrentMediaTime();
@@ -689,8 +723,18 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     self.desired = NSZeroSize;
   self.issued = NSZeroSize;
   self.ready = NO;
-  self.pixels.contents = nil;
-  self.waiting.hidden = NO;
+  if (change == zeph::FrameChange::AwaitResize && self.pixels.contents) {
+    const auto token = ++_holdToken;
+    __weak Surface *weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+                     if (weak.holdToken == token)
+                       [weak expireResizeHold];
+                   });
+  } else {
+    [self expireResizeHold];
+    self.waiting.hidden = NO;
+  }
   self.waiting.stringValue =
       [row[@"track"] longLongValue]
           ? word(self.config, @"等待远端画面", @"等待遠端畫面",
@@ -733,6 +777,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     self.activationAt = 0;
   }
   self.ready = YES;
+  ++_holdToken;
   self.waiting.hidden = YES;
   [self reportInterest];
   if (self.pendingFocus) {
