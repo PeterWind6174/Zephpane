@@ -1,0 +1,105 @@
+"""Cross-check synthetic stream_session_test logs without printing device keys."""
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def records(lines, name):
+    return [
+        dict(field.split("=", 1) for field in row.split() if "=" in field)
+        for row in lines if row.startswith(name + "=")
+    ]
+
+
+def one(lines, name):
+    rows = records(lines, name)
+    require(len(rows) == 1, f"expected a single {name} record")
+    return rows[0]
+
+
+def check(viewer, host, mode):
+    sides = {"host": host.splitlines(), "viewer": viewer.splitlines()}
+    require("stream check failed" not in host + viewer, "fixture failed")
+    identities = {side: one(rows, "local") for side, rows in sides.items()}
+    a, b = (identities[side]["local"] for side in sides)
+    require(all(re.fullmatch("[A-Fa-f0-9]{64}", k) for k in (a, b)), "invalid key")
+    require(a != b and identities["host"]["accepted"] == b
+            and identities["viewer"]["accepted"] == a, "different sessions")
+    routes = [[r["ice"] for r in records(rows, "ice")] for rows in sides.values()]
+    require(all(routes) and all(re.fullmatch("[a-z0-9-]+/[a-z0-9-]+", route)
+                                for path in routes for route in path), "missing ICE route")
+    result = {"mode": mode, "routes": dict(zip(sides, routes))}
+    if mode in ("lose-host", "lose-viewer"):
+        terminating = mode[5:]
+        for side, rows in sides.items():
+            item = one(rows, "loss")
+            require(item["side"] == side and not records(rows, "done"), "wrong side")
+            if side == terminating:
+                require(item["loss"] == "exit" and int(item["fresh"]) >= 10, "no exit")
+            else:
+                require(item["loss"] == "observed" and item["terminal"] == "1",
+                        "missing terminal event")
+                silent, delay = float(item["silent_ms"]), float(item["hold_ms"])
+                require(0 <= delay <= silent < 55000, "invalid loss timing")
+                require(silent <= 2750 or item["held"] == "1" and delay <= 2750,
+                        "late input hold")
+                result.update(observer=side, terminal_ms=silent,
+                              hold_ms=delay if item["held"] == "1" else None)
+        return result
+    count, period = {"stall": (4, 2.4), "duplex": (3, 6), "matrix": (4, 20),
+                     "soak": (360, 120)}[mode]
+    endings = {}
+    for side, rows in sides.items():
+        end = endings[side] = one(rows, "done")
+        phases = records(rows, "phase")
+        require(end["side"] == side and end["done"] == "1" and
+                int(end["phases"]) == len(phases) == count, "incomplete session")
+        for n, phase in enumerate(phases):
+            require(int(phase["phase"]) == n and
+                    int(phase["windows"]) == (1, 3, 9)[min(n, 2)], "phase order")
+            require(int(phase["min"]) > 0, "track received no frames")
+            require(float(phase["seconds"]) + .1 >= period * (n + 1),
+                    "shorter than requested")
+        require(sum(int(row["count"]) for row in phases) == int(end["total"]),
+                "missing or duplicate frames in totals")
+        result[side] = dict(frames=int(end["total"]), seconds=float(phases[-1]["seconds"]),
+                            rejected=int(phases[-1]["rejected"]), stale=int(phases[-1]["stale"]))
+    local = endings["viewer"]
+    require(int(local["decoded"]) > 0 and int(local["fresh"]) > 0, "no confirmed changes")
+    for field in ("discarded", "fresh"):
+        require(local[field] == endings["host"][field], f"mismatched {field} count")
+    if mode == "matrix":
+        require(int(local["discarded"]) == 0, "unexpected injected delay")
+    else:
+        require(int(local["discarded"]) >= 2 and int(local["after_recovery"]) > 0,
+                "recovery not demonstrated")
+    holds = [r["viewer_hold"] for r in records(sides["viewer"], "viewer_hold")]
+    if mode == "duplex":
+        require(len(holds) >= 4 and holds == ["1", "0"] * (len(holds) // 2),
+                "missing viewer hold and recovery")
+    result.update(fresh=int(local["fresh"]), decoded=int(local["decoded"]),
+                  obsolete=int(local["discarded"]), viewer_holds=holds.count("1"))
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=["stall", "duplex", "soak", "matrix",
+                                         "lose-host", "lose-viewer"])
+    parser.add_argument("viewer", type=Path)
+    parser.add_argument("host", type=Path)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(check(args.viewer.read_text(encoding="utf-8-sig"),
+                               args.host.read_text(encoding="utf-8-sig"), args.mode)))
+    except (KeyError, ValueError, OSError) as exc:
+        print("Incomplete or invalid stream run:", exc, file=sys.stderr)
+        sys.exit(1)

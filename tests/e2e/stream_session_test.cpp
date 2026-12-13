@@ -5,6 +5,7 @@
 #include "process_metrics.h"
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <deque>
 #include <iostream>
 #include <map>
@@ -18,6 +19,7 @@ void check(bool ok, const char *why) {
   if (!ok)
     throw std::runtime_error(why);
 }
+enum class ExitSide { Neither, Host, Viewer };
 struct Profile {
   std::chrono::milliseconds period;
   unsigned phases;
@@ -25,7 +27,15 @@ struct Profile {
   unsigned focusRate, otherRate;
   bool simulate;
   bool bothDirections{};
+  ExitSide abrupt{ExitSide::Neither};
 };
+int64_t utcMilliseconds() {
+  // Only for correlating diagnostics with other processes. All timeouts
+  // and latency measurements use the monotonic clock.
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
 struct Sample {
   std::vector<double> data;
   void add(Time a, Time b) { data.push_back(ms(b - a)); }
@@ -100,10 +110,21 @@ struct Endpoint {
   uint16_t tag{};
   unsigned phase{}, holds{}, recoveries{};
   bool delayedDownlink{};
+  Time lastReturn{}, holdStart{};
+  Time lastTick{}, lastFrame{};
+  unsigned timeoutMs{};
   bool paired{}, opening{true}, closing{}, done{}, retried{};
   double cpu{};
   Endpoint(bool h, Profile p, const std::string &address)
       : host(h), config(p), peer(host, address, key) {}
+  void monitor(Time &previous, Time now, const char *label, unsigned limit) {
+    if (previous != Time{} &&
+        now - previous >= std::chrono::milliseconds(limit))
+      std::cout << "gap=" << label << " span_ms=" << ms(now - previous)
+                << " end_utc_ms=" << utcMilliseconds() << " phase=" << phase
+                << std::endl;
+    previous = now;
+  }
   void send(char code, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0,
             uint64_t confirmed = 0, unsigned ttl = 0) {
     auto payload = std::string("{") + code + " " + std::to_string(a) + " " +
@@ -124,6 +145,7 @@ struct Endpoint {
     }
     frames += count;
     std::cout << "phase=" << phase << " windows=" << windows.size()
+              << " end_utc_ms=" << utcMilliseconds()
               << " seconds=" << ms(now - start) / 1000 << " count=" << count
               << " min=" << minimum << " total=" << frames
               << " stale=" << skipped << " accepted=" << accepted
@@ -164,7 +186,12 @@ struct Endpoint {
       send('T', phase);
   }
   void link(Time now) {
+    bool wasHeld = gate.waitingForLink();
     auto token = pulse.poll(gate, uint64_t(ms(now - start)));
+    if (gate.waitingForLink() && !wasHeld) {
+      holdStart = now;
+      std::cout << "host_hold=1 utc_ms=" << utcMilliseconds() << std::endl;
+    }
     if (!token)
       return;
     sent[token % sent.size()] = now;
@@ -180,12 +207,15 @@ struct Endpoint {
     else
       viewerPulse.poll(stamp);
     if (held != viewerPulse.waiting()) {
+      if (!held)
+        holdStart = now;
       if (held)
         ++recoveries;
       else
         ++holds;
       std::cout << "viewer_hold=" << !held << " elapsed_ms=" << stamp
-                << " remote_token=" << token << std::endl;
+                << " utc_ms=" << utcMilliseconds() << " remote_token=" << token
+                << std::endl;
     }
   }
   void probe(uint64_t token, uint64_t version, bool held, Time now,
@@ -249,8 +279,15 @@ struct Endpoint {
       if (!closing)
         link(now);
       if (kind == 'E') {
-        if (pulse.echo(gate, a, uint64_t(ms(now - start))))
+        bool wasHeld = gate.waitingForLink();
+        if (pulse.echo(gate, a, uint64_t(ms(now - start)))) {
+          if (wasHeld)
+            std::cout << "host_hold=0 utc_ms=" << utcMilliseconds()
+                      << std::endl;
+          monitor(lastReturn, now, "echo", 800);
+          timeoutMs = pulse.timeoutMs();
           echo.add(sent[a % sent.size()], now);
+        }
       } else if (kind == 'C') {
         bool ok = gate.accepts(a);
         check(!c || !ok, "obsolete command crossed gate");
@@ -274,6 +311,8 @@ struct Endpoint {
     } else if (kind == 'T') {
       advance(unsigned(a), now);
     } else if (kind == 'P') {
+      monitor(lastReturn, now, "heartbeat", 800);
+      timeoutMs = ttl;
       probe(a, b, c != 0, now, confirmed, ttl);
     } else if (kind == 'A') {
       if (a)
@@ -317,15 +356,52 @@ struct Endpoint {
       auto w = config.width, h = config.height;
       peer.push(win.track, w, h, win.draw(w, h, slot == front ? tag : 0),
                 w * 4);
+      monitor(lastFrame, now, "publish", 600);
       ++win.count;
       auto rate = slot == front ? config.focusRate : config.otherRate;
       win.next = now + std::chrono::microseconds(1000000 / rate);
     }
   }
   uint64_t decoded{}, afterRecovery{};
+  bool exiting() const {
+    return config.abrupt == (host ? ExitSide::Host : ExitSide::Viewer);
+  }
+  void lost(const std::string &why, Time now) {
+    if (config.abrupt == ExitSide::Neither || exiting() ||
+        (why != "ICE disconnected" && why != "peer closed"))
+      throw std::runtime_error(why);
+    check(accepted >= 5 && (host || decoded) && lastReturn != Time{} &&
+              timeoutMs,
+          "peer failed before exercise");
+    const double silence = ms(now - lastReturn);
+    const bool held = host ? gate.waitingForLink() : viewerPulse.waiting();
+    check(silence <= timeoutMs + 250 ||
+              (held && holdStart != Time{} &&
+               ms(holdStart - lastReturn) <= timeoutMs + 250),
+          "late hold after loss");
+    check(!peer.send("{}") && peer.frames().empty() && peer.poll().empty(),
+          "data available after terminal event");
+    std::cout << "loss=observed side=" << (host ? "host" : "viewer")
+              << " silent_ms=" << silence << " held=" << held
+              << " hold_ms=" << (held ? ms(holdStart - lastReturn) : 0.)
+              << " terminal=1 reason=" << why << std::endl;
+    done = true;
+  }
   void prepare(Time now) {
+    monitor(lastTick, now, "event-loop", 150);
     if (!host)
       watch(now);
+    if (config.abrupt != ExitSide::Neither) {
+      check(now - start < 55s, "missing terminal event");
+      if (exiting() && accepted >= 10 && (host || decoded >= 3)) {
+        // Only this dedicated test process exits. No peer destructor, SCTP
+        // close message, OS networking changes, or external kill command.
+        std::cout << "loss=exit side=" << (host ? "host" : "viewer")
+                  << " fresh=" << accepted << " decoded=" << decoded
+                  << std::endl;
+        std::_Exit(0);
+      }
+    }
     if (config.bothDirections && host && !delayedDownlink &&
         now - start >= 8s) {
       delayedDownlink = true;
@@ -351,6 +427,7 @@ struct Endpoint {
                 frame.bgra.size() == size_t(frame.width * frame.height * 4),
             "frame geometry");
       check(Window::read(frame, 0) == frame.track, "wrong track image");
+      monitor(lastFrame, now, "decode", 600);
       if (match->last != Time{})
         gap.add(match->last, now);
       match->last = now;
@@ -374,8 +451,10 @@ struct Endpoint {
       if (done)
         return;
       auto now = Clock::now();
-      if (event.kind == zeph::Event::Fault)
-        throw std::runtime_error(event.text);
+      if (event.kind == zeph::Event::Fault) {
+        lost(event.text, now);
+        return;
+      }
       if (event.kind == zeph::Event::Route)
         std::cout << "ice=" << event.text.substr(0, event.text.find(' '))
                   << std::endl;
@@ -419,6 +498,16 @@ int main(int argc, char **argv) try {
       p = {20s, 4, 960, 540, 30, 12, false};
     else if (mode == "--soak")
       p = {120s, 360, 320, 180, 8, 2, true};
+    else if (mode == "--lose-host" || mode == "--lose-viewer")
+      p = {60s,
+           1,
+           320,
+           180,
+           12,
+           2,
+           false,
+           false,
+           mode == "--lose-host" ? ExitSide::Host : ExitSide::Viewer};
     else if (mode != "--stall" && mode != "--duplex")
       return 2;
   }
