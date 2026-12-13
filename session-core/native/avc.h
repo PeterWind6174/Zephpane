@@ -20,6 +20,17 @@ struct Avc {
     return mode == w::ScalabilityMode::kL1T1;
   }
 #if defined(_WIN32)
+  // Optional per-session reference. No samples, devices or transforms
+  // survive track removal. Construct and destroy on the same worker.
+  struct Runtime {
+    Runtime();
+    ~Runtime();
+    Runtime(const Runtime &) = delete;
+    Runtime &operator=(const Runtime &) = delete;
+
+  private:
+    bool active{};
+  };
   static std::unique_ptr<w::VideoEncoder>
   CreateEncoder(const w::Environment &, const w::SdpVideoFormat &);
 #elif defined(__APPLE__)

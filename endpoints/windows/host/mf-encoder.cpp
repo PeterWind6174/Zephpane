@@ -422,6 +422,20 @@ public:
   }
 };
 } // namespace
+Avc::Runtime::Runtime() {
+  // Leave encoder initialization independent if this optimization fails.
+  if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)))
+    return;
+  active = SUCCEEDED(MFStartup(MF_VERSION));
+  if (!active)
+    CoUninitialize();
+}
+Avc::Runtime::~Runtime() {
+  if (active) {
+    MFShutdown();
+    CoUninitialize();
+  }
+}
 std::unique_ptr<w::VideoEncoder> Avc::CreateEncoder(const w::Environment &,
                                                     const w::SdpVideoFormat &) {
   return std::make_unique<HardwareEncoder>();

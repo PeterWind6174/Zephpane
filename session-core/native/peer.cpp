@@ -43,6 +43,7 @@
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 
 namespace zeph {
@@ -415,6 +416,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     }
     ~SocketRuntime() { WSACleanup(); }
   } sockets;
+  std::optional<Avc::Runtime> avcRuntime;
 #endif
   std::shared_ptr<Inbox> q = std::make_shared<Inbox>();
   std::unique_ptr<w::Thread> network = w::Thread::CreateWithSocketServer(),
@@ -552,6 +554,10 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     channel = nullptr;
     pc = nullptr;
     factory = nullptr;
+#ifdef _WIN32
+    if (avcRuntime)
+      worker->BlockingCall([this] { avcRuntime.reset(); });
+#endif
   }
   void setLocal() {
     const auto now = Clock::now();
@@ -947,6 +953,12 @@ bool Peer::publish(uint64_t id, VideoCodec codec, bool interactive) {
       transceiver->StopStandard();
       return false;
     }
+#ifdef _WIN32
+    // Keep only the platform runtime warm between two sizes. Use the
+    // existing WebRTC thread, never an MF callback or the UI apartment.
+    if (!p->avcRuntime)
+      p->worker->BlockingCall([this] { p->avcRuntime.emplace(); });
+#endif
   }
   p->publications.emplace(id, Impl::Publication{source, transceiver});
   p->dirty = true;
