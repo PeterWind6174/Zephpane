@@ -23,6 +23,7 @@ QtObject {
     readonly property color focus: pref.useSystemAccent ? palette.highlight : pref.accent
     readonly property color accent: dark ? Qt.lighter(focus, 1.5) : focus
     readonly property color active: dark ? "#213757" : "#dbeaff"
+    readonly property color hoverColor: dark ? "#343e4e" : "#dfe6f1"
     readonly property color success: dark ? "#55dfbf" : "#007968"
     readonly property color danger: dark ? "#ff9d9d" : "#b52537"
     readonly property color warning: dark ? "#ffcd7b" : "#975800"
@@ -30,7 +31,16 @@ QtObject {
     readonly property color end: dark ? "#1e343c" : "#e3f8f7"
     function t(c: string, tw: string, en: string): string { return lang === "en" ? en : lang === "zh-Hant" ? tw : c }
     function allowed(bits: int): bool { return session.connected && (session.grants & bits) === bits }
-    readonly property string windowsFolder: session.transfers.state.selectedFolder ? t("本次共享目录","本次共享目錄","Shared folder") : "Exchange"
+    readonly property string windowsFolder: session.transfers?.state.selectedFolder ? t("本次共享目录","本次共享目錄","Shared folder") : "Exchange"
+    readonly property string comingSoon: t("正在开发中","開發中","In development")
+    readonly property var pages: [
+        {id: 0, icon: "devices", label: t("设备","裝置","Devices"), keys: "shebei lianjie connect network 配对网络"},
+        {id: 1, icon: "grid", label: t("应用","應用程式","Apps"), keys: "yingyong qidongqi windows launcher 窗口启动器"},
+        {id: 2, icon: "agent", label: t("Agent 中心","Agent 中心","Agent center"), keys: "mcp ax access shouquan agent pause 授权"},
+        {id: 3, icon: "prefs", label: t("设置","設定","Settings"), keys: "shezhi pianhao yuyan 显示输入法键盘画质 about language appearance shortcuts"},
+        {id: 4, icon: "transfer", label: t("传输与声音","傳輸與聲音","Transfers & sound"), keys: "chuanshu wenjian jian tie ban yinpin file clipboard sound audio port tcp"},
+        {id: 5, icon: "shield", label: t("允许本机被控","允許控制本機","Allow access"), keys: "beikong host share 共享 被控"}
+    ]
     readonly property string modeTitle: session.fusion ? t("返回整屏", "返回整個桌面", "Return to desktop")
                                                        : t("进入融合", "進入融合", "Enter Fusion")
     readonly property string stopTitle: t("断开", "中斷連線", "Disconnect")

@@ -13,16 +13,19 @@ Button {
     property bool danger: false
     property bool selected: false
     property bool quiet: false
+    property bool showHint: true
     property bool start: false
     property bool small: false
     property int glyphSize: small ? 15 : 17
     readonly property color ink: primary ? "white" : danger ? d.danger : selected ? d.accent : d.ink
     Accessible.name: text || hint
     Accessible.description: detail || (text ? hint : "")
-    ToolTip.visible: hovered && hint.length > 0
+    ToolTip.visible: showHint && hovered && hint.length > 0
     ToolTip.text: hint
     ToolTip.delay: 550
     hoverEnabled: true
+    HoverHandler { id: pointer; blocking: false }
+    readonly property bool hoverActive: enabled && (hovered || pointer.hovered)
     focusPolicy: Qt.StrongFocus
     leftPadding: text ? (small ? 9 : 13) : 0
     rightPadding: leftPadding
@@ -35,8 +38,8 @@ Button {
     Keys.onEnterPressed: click()
     background: Rectangle {
         radius: b.small ? 7 : 9
-        color: b.primary ? (b.down ? Qt.darker(b.d.focus, 1.2) : b.hovered ? Qt.lighter(b.d.focus, 1.07) : b.d.focus)
-            : b.down ? b.d.line : b.selected ? b.d.active : b.hovered ? (b.d.dark ? "#343d4c" : "#e7eef9")
+        color: b.primary ? (b.down ? Qt.darker(b.d.focus, 1.2) : b.hoverActive ? Qt.lighter(b.d.focus, 1.07) : b.d.focus)
+            : b.down ? b.d.line : b.selected ? b.d.active : b.hoverActive ? b.d.hoverColor
             : b.quiet ? "transparent" : b.d.panel
         border.width: b.visualFocus ? 2 : (!b.quiet && !b.primary && !b.selected) || b.d.contrast ? 1 : 0
         border.color: b.visualFocus ? (b.primary ? b.d.ink : b.d.accent) : b.d.line

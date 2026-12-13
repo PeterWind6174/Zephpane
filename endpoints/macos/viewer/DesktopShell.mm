@@ -166,6 +166,9 @@ void DesktopShell::attach(QWindow *window) {
   NSView *view = (__bridge NSView *)reinterpret_cast<void *>(window->winId());
   NSWindow *w = view.window;
   if (w) {
+    // Keep the title for accessibility and the Window menu. The sidebar
+    // already provides a visible name below the window controls.
+    w.titleVisibility = NSWindowTitleHidden;
     w.titlebarAppearsTransparent = YES;
     w.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
     native->effect = [[NSVisualEffectView alloc] initWithFrame:view.bounds];

@@ -1,6 +1,7 @@
 #include "../../endpoints/macos/viewer/DesktopShell.h"
 #include "../../endpoints/macos/viewer/Viewer.h"
 #include "McpTestClient.h"
+#include "WorkspaceNavChecks.h"
 #include "policy.h"
 #include <QAccessible>
 #include <QDateTime>
@@ -27,6 +28,62 @@ class ViewerTests : public QObject {
 private slots:
   void livePreparation();
   void workspace();
+  void navigation() {
+    QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
+    Viewer v;
+    v.timer.stop();
+    DesktopShell shell(v);
+    QStringList warnings;
+    QQmlApplicationEngine engine;
+    connect(&engine, &QQmlEngine::warnings, &engine,
+            [&](const QList<QQmlError> &items) {
+              for (const auto &item : items)
+                warnings << item.toString();
+            });
+    engine.setInitialProperties({{"session", QVariant::fromValue(&v)},
+                                 {"shell", QVariant::fromValue(&shell)}});
+    engine.load(QUrl("qrc:/ui/Main.qml"));
+    QVERIFY2(!engine.rootObjects().isEmpty(), qPrintable(warnings.join("\n")));
+    auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().front());
+    QVERIFY(w);
+    QCOMPARE(w->title(), QString("Zephpane"));
+    checkWorkspaceNavigation(w);
+    if (QTest::currentTestFailed())
+      return;
+    auto item = [&](const char *name) {
+      return w->findChild<QQuickItem *>(name);
+    };
+    auto click = [&](const char *name) {
+      auto *target = item(name);
+      QVERIFY(target);
+      QTRY_VERIFY(target->isVisible() && target->width() > 1);
+      QTest::mouseClick(
+          w, Qt::LeftButton, {},
+          target->mapToScene(target->boundingRect().center()).toPoint());
+    };
+    click("nav5");
+    click("hostPreview");
+    QVERIFY(item("workspaceNotice"));
+    QTRY_VERIFY(item("workspaceNotice")->isVisible());
+    QVERIFY(!v.busy() && !v.connected());
+    click("nav0");
+    QVERIFY(item("pairAddress") && item("togglePairing"));
+    QTRY_VERIFY(item("pairAddress")->isVisible());
+    v.epoch = 7;
+    v.device = "fixture";
+    v.endpoint = "listen@127.0.0.1:48730";
+    v.saveDevice("Lab PC", "Design");
+    QCOMPARE(v.devices().size(), 1);
+    v.epoch = 0;
+    Q_EMIT v.changed();
+    QTRY_VERIFY(!item("pairAddress")->isVisible());
+    click("togglePairing");
+    QTRY_VERIFY(item("pairAddress")->isVisible());
+    click("togglePairing");
+    QTRY_VERIFY(!item("pairAddress")->isVisible());
+    QVERIFY(!v.busy());
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+  }
   void transferCenter();
   void silentOutput() {
     if (qEnvironmentVariableIsSet("ZP_TEST_AUDIO_DEVICE"))

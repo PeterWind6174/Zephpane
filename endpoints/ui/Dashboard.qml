@@ -11,6 +11,9 @@ PageFlow {
     property bool accountMode: false
     readonly property bool useService: s.selfHosted || (accountMode && !s.busy)
     property bool editing: false
+    property bool adding: false
+    readonly property bool showPairing: !s.connected && (adding || s.busy || useService || !s.devices.length)
+    onShowPairingChanged: { if (showPairing) contentY = 0 }
     property string removeKey: ""
     property string groupFilter: ""
     property string search: ""
@@ -25,74 +28,65 @@ PageFlow {
         ui.shell.copyText(address.text)
         toast(ui.t("已复制地址","已複製位址","Address copied"))
     }
-    function focusAddress() { if (!s.busy) { accountMode = false; address.forceActiveFocus(); address.selectAll() } }
+    function focusAddress() {
+        if (s.busy || s.connected) return
+        adding = true
+        accountMode = false
+        contentY = 0
+        address.forceActiveFocus()
+        address.selectAll()
+    }
     Connections {
         target: home.s
         function onChanged() {
             if (!home.s.connected) home.editing = false
+            else home.adding = false
         }
     }
 
-    Rectangle {
-        Layout.fillWidth: true
-        implicitHeight: Math.max(149, hero.implicitHeight + 42)
-        radius: 17
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0; color: home.ui.lead }
-            GradientStop { position: 1; color: home.ui.end }
-        }
-        border.width: home.ui.contrast ? 1 : 0
-        border.color: home.ui.line
-        ColumnLayout {
-            id: hero
-            x: 23; anchors.verticalCenter: parent.verticalCenter
-            width: parent.width - (art.visible ? 228 : 46)
-            spacing: 9
-            RowLayout {
-                spacing: 6
-                Glyph { name: home.s.connected ? "link" : "devices"; ink: home.ui.accent; size: 16 }
-                ZText {
-                    d: home.ui; strong: true; px: 12; color: d.accent
-                    text: home.s.connected ? d.state() : home.useService ? d.t("自建服务  /  账号","自建服務  /  帳號","SELF-HOSTED  /  ACCOUNT") : d.t("附近设备  /  局域网","附近裝置  /  區域網路","NEARBY  /  LOCAL NETWORK")
-                }
-            }
-            ZText {
-                d: home.ui; px: 24; strong: true; Layout.fillWidth: true
-                text: home.s.connected ? home.s.deviceName : home.s.busy ? d.t("建立安全连接","建立安全連線","Pair your devices")
+    DeviceBanner {
+        d: home.ui
+        glyph: home.s.connected ? "link" : "devices"
+        wideActions: home.s.connected && d.lang === "en"
+        eyebrow: home.s.connected ? d.state() : home.useService ? d.t("自建服务  /  账号","自建服務  /  帳號","SELF-HOSTED  /  ACCOUNT") : d.t("附近设备  /  局域网","附近裝置  /  區域網路","NEARBY  /  LOCAL NETWORK")
+        title: home.s.connected ? home.s.deviceName : home.s.busy ? d.t("建立安全连接","建立安全連線","Pair your devices")
                     : d.t("在 Mac 上使用 Windows","在 Mac 上使用 Windows","Use Windows on your Mac")
-            }
-            ZText {
-                d: home.ui; muted: true; wrap: true; Layout.fillWidth: true
-                text: home.s.connected ?
+        summary: home.s.connected ?
                     (home.s.transfersOnly ? d.t("画面已收起。仅保留获准的文件传输和端口转发。","畫面已收起。僅保留獲准的檔案傳輸和連接埠轉送。","The desktop is hidden. Only authorized file transfers and ports remain available.")
                     : home.s.inBackground ? d.t("画面已收起。获得授权的 Agent 仍可工作。","畫面已收起。已授權的 Agent 仍能工作。","Video is off. Authorized agents can still work.")
                     : (d.allowed(4) ? d.t("共享当前桌面，本机键鼠优先","共享目前桌面，本機鍵盤和滑鼠優先","Shared session · Local input takes priority")
                                    : d.t("仅查看 · Windows 未授权输入","僅檢視 · Windows 未授權輸入","View only · Input is disabled")))
                     : home.useService ? d.t("选择信任的服务，连接自己的 Windows，或用一次性协助码临时访问。","選擇信任的服務，連接自己的 Windows，或以單次協助碼暫時存取。","Choose your own server to connect to your devices or offer one-time assistance.")
                     : d.t("两台设备接入同一网络。查看整个桌面，或让两个系统的应用并排工作。","兩部裝置連上同一網路。檢視整個桌面，或讓兩個系統的應用程式並排工作。","Join the same network. Use the full desktop or work with individual windows side by side.")
-            }
-            RowLayout {
-                visible: home.s.connected
-                spacing: 8; Layout.topMargin: 4
-                ZButton { d: home.ui; visible: home.s.inBackground; text: home.s.transfersOnly ? d.t("重新显示桌面","重新顯示桌面","Show desktop") : d.t("接管并显示","接管並顯示","Take over"); primary: true; glyph: "play"; onClicked: home.s.setBackground(false) }
-                ZButton { d: home.ui; visible: d.allowed(3) && !home.s.inBackground; text: d.modeTitle; glyph: home.s.fusion ? "pc" : "fusion"; primary: true; onClicked: home.s.switchMode() }
-                ZButton { d: home.ui; visible: home.s.fusion && !home.s.inBackground; text: d.t("应用","應用程式","Apps"); glyph: "grid"; onClicked: home.page(1) }
-                ZButton { d: home.ui; text: d.stopTitle; danger: true; glyph: "off"; onClicked: home.s.disconnectHost() }
-            }
+        RowLayout {
+            visible: home.s.connected
+            spacing: 8
+            ZButton { d: home.ui; visible: home.s.inBackground; text: home.s.transfersOnly ? d.t("重新显示桌面","重新顯示桌面","Show desktop") : d.t("接管并显示","接管並顯示","Take over"); primary: true; glyph: "play"; onClicked: home.s.setBackground(false) }
+            ZButton { d: home.ui; visible: d.allowed(3) && !home.s.inBackground; text: d.modeTitle; glyph: home.s.fusion ? "pc" : "fusion"; primary: true; onClicked: home.s.switchMode() }
+            ZButton { d: home.ui; visible: home.s.fusion && !home.s.inBackground; text: d.t("应用","應用程式","Apps"); glyph: "grid"; onClicked: home.page(1) }
+            ZButton { d: home.ui; text: d.stopTitle; danger: true; glyph: "off"; onClicked: home.s.disconnectHost() }
         }
-        ScreenArt {
-            id: art
-            d: home.ui
-            visible: parent.width >= (home.s.connected && home.ui.lang === "en" ? 640 : 525)
-            anchors.right: parent.right; anchors.rightMargin: 22
-            anchors.verticalCenter: parent.verticalCenter
+        ZButton {
+            objectName: "togglePairing"; d: home.ui; small: true
+            visible: !home.s.busy && !home.s.connected && home.s.devices.length > 0 && !home.s.selfHosted
+            primary: !home.showPairing
+            glyph: home.showPairing ? "back" : "plus"
+            text: home.showPairing ? d.t("返回设备","返回裝置","Back to devices") : d.t("添加设备","新增裝置","Add device")
+            onClicked: {
+                if (home.showPairing) {
+                    home.s.findHosts(false)
+                    home.adding = home.accountMode = false
+                } else home.focusAddress()
+            }
         }
     }
-
+    ZText {
+        d: home.ui; visible: !home.s.connected && !home.showPairing && !!text
+        Layout.fillWidth: true; wrap: true; text: d.notice; color: d.warning
+    }
     Box {
         d: home.ui
-        visible: !home.s.connected
+        visible: home.showPairing
         RowLayout {
             PanelTitle { d: home.ui; text: d.t("连接设备","連接裝置","Connect a device") }
             ZChoice {
@@ -313,17 +307,10 @@ PageFlow {
             required property var modelData
             d: home.ui
             inset: d.pref.listMode ? 10 : 16
-            RowLayout {
-                spacing: 10
-                EntryIcon { d: home.ui; glyph: "pc"; size: d.pref.listMode ? 29 : 39 }
-                ColumnLayout {
-                    Layout.fillWidth: true; spacing: 4
-                    ZText { d: home.ui; text: device.modelData.name + (device.modelData.trusted ? d.t(" · 已配对"," · 已配對"," · Paired") : ""); strong: true; Layout.fillWidth: true }
-                    ZText {
-                        d: home.ui; text: (device.modelData.group ? device.modelData.group + "   ·   " : "") + Qt.formatDateTime(new Date(device.modelData.last), "MM/dd hh:mm")
-                        muted: true; px: 12; Layout.fillWidth: true
-                    }
-                }
+            DeviceRow {
+                d: home.ui
+                title: device.modelData.name + (device.modelData.trusted ? d.t(" · 已配对"," · 已配對"," · Paired") : "")
+                subtitle: (device.modelData.group ? device.modelData.group + "   ·   " : "") + Qt.formatDateTime(new Date(device.modelData.last), "MM/dd hh:mm")
                 ZButton {
                     d: home.ui; glyph: "pin"; small: true; selected: !!device.modelData.pinned; quiet: true
                     hint: selected ? d.t("取消固定","取消釘選","Unpin") : d.t("固定设备","釘選裝置","Pin device")
