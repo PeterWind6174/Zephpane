@@ -5,11 +5,17 @@
 #include "SyncTests.h"
 // Directory, writeback, cancel and revoke with a genuine Viewer and DTLS
 // connection. For liveFiles the only allowed target is a fresh test folder.
-void ViewerTests::transferCenter() { testTransfer(false); }
-void ViewerTests::liveFiles() { testTransfer(true); }
-void ViewerTests::testTransfer(bool live) {
+#include "WritebackTests.h"
+void ViewerTests::transferCenter() { testTransfer(FileTest::Local); }
+void ViewerTests::liveFiles() { testTransfer(FileTest::LiveRead); }
+void ViewerTests::scopedWriteback() { testTransfer(FileTest::LocalEdit); }
+void ViewerTests::liveWriteback() { testTransfer(FileTest::LiveEdit); }
+void ViewerTests::testTransfer(FileTest test) {
   using namespace zeph;
-  auto address = qEnvironmentVariable("ZP_TEST_FILES");
+  const bool live = test == FileTest::LiveRead || test == FileTest::LiveEdit;
+  const bool edit = test == FileTest::LocalEdit || test == FileTest::LiveEdit;
+  auto address =
+      qEnvironmentVariable(edit ? "ZP_TEST_WRITE_ADDRESS" : "ZP_TEST_FILES");
   if (live && address.isEmpty())
     QSKIP("Requires a separate approved Windows Exchange fixture");
   std::unique_ptr<Peer> host;
@@ -25,6 +31,14 @@ void ViewerTests::testTransfer(bool live) {
            file.write(bytes) == bytes.size();
   };
   QByteArray sample("Zephpane exchange\n");
+  if (edit) {
+    const auto token = live ? qEnvironmentVariable("ZP_TEST_WRITEBACK")
+                            : QUuid::createUuid().toString(QUuid::Id128);
+    QVERIFY(QRegularExpression(R"(\A[0-9a-f]{32}\z)").match(token).hasMatch());
+    if (live)
+      QVERIFY(address.startsWith("listen@"));
+    sample = "Zephpane exchange " + token.toLatin1() + "\n";
+  }
   if (!live) {
     QVERIFY(files.isValid());
     auto dir = QDir(files.path()).canonicalPath();
@@ -54,6 +68,20 @@ void ViewerTests::testTransfer(bool live) {
   v.confirmPeer();
   auto grant =
       uint32_t(standard | fileRights | Forward | Audio | ClipText | ClipImage);
+  if (edit) {
+    if (host) {
+      exchange = std::make_unique<Exchange>(
+          host->port(Stream::Files), true, Desktop | fileRights,
+          QDir(files.path()).canonicalPath().toStdString(), true);
+      QVERIFY(host->send(
+          R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":12289,"writeback":true,"fileVersion":6})"));
+    }
+    QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.peer; }, 108000));
+    QVERIFY2(v.connected(), qPrintable(v.status()));
+    verifyWriteback(v, host.get(), sample);
+    v.disconnectHost();
+    return;
+  }
   std::unique_ptr<PortSharing> testPorts;
   QTimer tcpPoll;
   QTcpServer localSlot, destination;

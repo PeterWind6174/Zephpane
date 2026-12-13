@@ -15,7 +15,9 @@
 #include <QtTest>
 class ViewerTests : public QObject {
   Q_OBJECT
-  void testTransfer(bool live);
+  enum class FileTest { Local, LiveRead, LocalEdit, LiveEdit };
+  void testTransfer(FileTest test);
+  void verifyWriteback(Viewer &v, zeph::Peer *host, const QByteArray &sample);
   void checkDrops(Viewer &v, QQuickWindow *w, QString root, QString captures,
                   zeph::Peer &peer);
   void checkDocuments(TransferCenter &model, Viewer &v, QQuickWindow *w,
@@ -38,6 +40,8 @@ private slots:
     QVERIFY(!v.dataControls.pasteFiles());
   }
   void liveFiles();
+  void scopedWriteback();
+  void liveWriteback();
   void lanPairing();
   void discovery();
   void mcpScopeAndRevocation() {
