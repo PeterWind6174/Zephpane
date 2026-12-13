@@ -351,6 +351,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
       @"epoch" : self.meta[@"epoch"],
       @"geometry" : self.meta[@"geometry"],
       @"track" : self.meta[@"track"],
+      @"viewerGeneration" : self.config[@"viewerGeneration"] ?: @0,
       @"inputVersion" : self.config[@"inputVersion"] ?: @0
     });
     return YES;
@@ -378,6 +379,8 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     @"id" : self.meta[@"id"],
     @"epoch" : self.meta[@"epoch"],
     @"geometry" : self.meta[@"geometry"],
+    @"viewerGeneration" : self.config[@"viewerGeneration"] ?: @0,
+    @"inputVersion" : self.config[@"inputVersion"] ?: @0,
     @"track" : self.meta[@"track"]
   });
   return YES;
@@ -469,6 +472,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     @"geometry" : self.meta[@"geometry"],
     @"track" : self.meta[@"track"],
     @"epoch" : self.meta[@"epoch"],
+    @"viewerGeneration" : self.config[@"viewerGeneration"] ?: @0,
     @"inputVersion" : self.config[@"inputVersion"] ?: @0
   });
   return YES;
@@ -726,6 +730,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     @"epoch" : self.meta[@"epoch"]
   } mutableCopy];
   j[@"inputVersion"] = self.config[@"inputVersion"] ?: @0;
+  j[@"viewerGeneration"] = self.config[@"viewerGeneration"] ?: @0;
   [j addEntriesFromDictionary:extras];
   if (([name isEqual:@"down"] || [name isEqual:@"up"]) &&
       ![extras[@"button"] unsignedIntValue] &&
@@ -796,6 +801,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   const bool reset =
       self.config &&
       (![self.config[@"inputVersion"] isEqual:options[@"inputVersion"]] ||
+       [self.config[@"viewerGeneration"] longLongValue] !=
+           [options[@"viewerGeneration"] longLongValue] ||
        [self.config[@"paused"] boolValue] != [options[@"paused"] boolValue] ||
        [self.config[@"canControl"] boolValue] !=
            [options[@"canControl"] boolValue] ||

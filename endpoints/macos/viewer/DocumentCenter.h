@@ -42,6 +42,7 @@ private:
     std::shared_ptr<ZpFiles> grant;
     uint64_t job{}, op{}, epoch{};
     uint32_t inputVersion{};
+    qint64 viewerGeneration{};
     int error{};
     bool folder{};
   };

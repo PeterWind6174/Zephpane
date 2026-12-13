@@ -277,6 +277,7 @@ private:
   bool isPreview = false, suspended = false, multi = false;
   bool hostPaused{}, manualPause{}, linkPause{};
   zeph::ViewerPulse viewerPulse;
+  qint64 viewerGeneration{};
   quint64 ignoreInputThrough{};
   uint32_t rights{}, inputVersion{};
   bool separatePointer{};

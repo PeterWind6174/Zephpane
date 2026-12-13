@@ -167,7 +167,7 @@ void Viewer::readAX(Agent &a, J packet) {
   auto app = a.app;
   auto id = packet["id"].toInt();
   auto row = sources.value(id);
-  if (!isFusion || app.isEmpty() || row.isEmpty() ||
+  if (!isFusion || app.isEmpty() || !visibleSource(row) ||
       app != row["app"].toString() || packet["geometry"] != row["geometry"] ||
       packet["epoch"] != row["epoch"] || packet["track"] != row["track"] ||
       packet["inputVersion"].toInteger() != inputVersion ||
@@ -187,12 +187,14 @@ void Viewer::readAX(Agent &a, J packet) {
   automationCall(
       "AX:" + QString::number(id), request,
       [this, app, id, row, action, query, version = inputVersion,
+       generation = viewerGeneration,
        owner = QPointer<QProcess>(&a.process)](J value) {
         auto it = agents.find(app);
         auto actual = sources.value(id);
         // A replacement agent can start its local query counter at 1 for
         // the very same window, geometry and session. Bind to its lifetime.
-        if (!owner || it == agents.end() ||
+        if (!owner || it == agents.end() || generation != viewerGeneration ||
+            !visibleSource(actual) || actual["app"] != row["app"] ||
             &it->second->process != owner.data() || version != inputVersion ||
             actual["geometry"] != row["geometry"] ||
             actual["track"] != row["track"] || actual["epoch"] != row["epoch"])

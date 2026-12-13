@@ -200,6 +200,7 @@ bool DocumentCenter::inspect(QList<QUrl> urls, QString app,
             {"deviceKey", v.deviceKey()},
             {"remote", dir},
             {"epoch", qulonglong(v.epoch)},
+            {"viewerGeneration", v.viewerGeneration},
             {"inputVersion", v.inputVersion}};
   emit offerChanged();
   emit v.showWorkspace(4);
@@ -264,6 +265,7 @@ bool DocumentCenter::accept(QString token, QString mode, QString app,
       if (a.toMap().value("id") == app)
         listed = true;
     if (!listed || !canOpen(app) ||
+        review.value("viewerGeneration").toLongLong() != v.viewerGeneration ||
         review.value("inputVersion").toUInt() != v.inputVersion)
       return false;
   }
@@ -300,6 +302,7 @@ bool DocumentCenter::accept(QString token, QString mode, QString app,
     d.state = "sending";
     d.epoch = v.epoch;
     d.inputVersion = v.inputVersion;
+    d.viewerGeneration = v.viewerGeneration;
     ready.push_back(std::move(d));
   }
   if (!x.start())
@@ -335,8 +338,11 @@ void DocumentCenter::open(Document &d) {
   if (d.app.isEmpty())
     return;
   d.opening = "unavailable";
+  // File delivery may continue with an independent data grant. Launching
+  // the selected app still belongs to the original control interval.
   if (d.epoch != v.epoch || d.inputVersion != v.inputVersion ||
-      !canOpen(d.app) || d.folder || d.original.isEmpty())
+      d.viewerGeneration != v.viewerGeneration || !canOpen(d.app) || d.folder ||
+      d.original.isEmpty())
     return;
   d.op = v.send({{"action", "openDocument"},
                  {"app", d.app},

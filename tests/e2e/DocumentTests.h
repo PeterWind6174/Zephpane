@@ -265,6 +265,10 @@ void ViewerTests::checkDocuments(TransferCenter &model, Viewer &v,
   ++v.inputVersion;
   QVERIFY(!api.accept(ticket(), "copy", handler, false, false));
   api.dismiss();
+  QVERIFY(api.preview({url}));
+  ++v.viewerGeneration;
+  QVERIFY(!api.accept(ticket(), "copy", handler, false, false));
+  api.dismiss();
   v.receiveFiles({url, linkUrl});
   QTRY_VERIFY(!ticket().isEmpty());
   QVERIFY(prompt->setProperty("remember", true));
@@ -323,6 +327,17 @@ void ViewerTests::checkDocuments(TransferCenter &model, Viewer &v,
   ++v.inputVersion;
   QTRY_COMPARE(item()["opening"].toString(), "unavailable");
   QTRY_VERIFY(idle());
+  QVERIFY(!pollOpen());
+  // The data transfer may finish across a local-only pause. The separate
+  // instruction to launch a Windows app must not be replayed afterwards.
+  QVERIFY(api.preview({url}));
+  QVERIFY(api.accept(ticket(), "copy", handler, true, false));
+  ++v.viewerGeneration;
+  QTRY_COMPARE(item()["opening"].toString(), "unavailable");
+  QTRY_VERIFY(idle());
+  QCOMPARE(phase(), "sent");
+  QCOMPARE(read(remote + "/" + item()["target"].toString()),
+           "new local changes");
   QVERIFY(!pollOpen());
   catalog(handler, "Writing pad", false);
   v.receiveFiles({linkUrl, url});

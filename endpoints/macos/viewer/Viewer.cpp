@@ -342,6 +342,7 @@ void Viewer::configure(Agent &a) {
   j["label"] = deviceName();
   j["isDesktop"] = a.app.isEmpty();
   j["inputVersion"] = qint64(inputVersion);
+  j["viewerGeneration"] = viewerGeneration;
   j["paused"] = suspended;
   j["linkPaused"] = linkPaused();
   j["manual"] = manuallyPaused();
@@ -472,6 +473,11 @@ void Viewer::checkPulse(uint64_t now, uint64_t token, uint64_t confirmed,
   emit changed();
 }
 void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
+  // A local heartbeat timeout may never change the host input version.
+  // Stamp both sides of that pause, including a partial IPC record that
+  // will only be decoded once control has returned.
+  if (suspended != wasSuspended)
+    ++viewerGeneration;
   if (wasSuspended && !suspended)
     layoutDue = QDeadlineTimer(900);
   scheduling = true;
@@ -818,9 +824,15 @@ void Viewer::source(const QJsonObject &j) {
 }
 void Viewer::readAgent(Agent &a) {
   while (a.process.canReadLine()) {
-    const auto j = QJsonDocument::fromJson(a.process.readLine()).object();
+    auto packet = QJsonDocument::fromJson(a.process.readLine()).object();
+    // Private pipe metadata. Never rewrite the Windows input version or
+    // add the viewer's local generation to the network protocol.
+    const bool fresh =
+        packet.take("viewerGeneration").toInteger(-1) == viewerGeneration;
+    const auto &j = packet;
     if (j["type"] == "accessibility") {
-      readAX(a, j);
+      if (fresh)
+        readAX(a, j);
       continue;
     }
     if (j["type"] == "modalNotice") {
@@ -828,21 +840,19 @@ void Viewer::readAgent(Agent &a) {
       emit changed();
       continue;
     }
-    if (j["type"] == "dropContent") {
+    if (j["type"] == "dropContent" || j["type"] == "dropFiles") {
       const auto row = sources.value(j["id"].toInt());
-      if (!row.isEmpty() && row["app"].toString() == a.app &&
-          row["epoch"] == j["epoch"] && row["geometry"] == j["geometry"] &&
-          row["track"] == j["track"] &&
-          j["inputVersion"].toInteger() == inputVersion)
+      if (!fresh || suspended || !visibleSource(row) ||
+          row["app"].toString() != a.app || row["epoch"] != j["epoch"] ||
+          row["geometry"] != j["geometry"] || row["track"] != j["track"] ||
+          j["inputVersion"].toInteger(-1) != inputVersion)
+        continue;
+      if (j["type"] == "dropContent") {
         dropCenter.fromSurface(j, a.app);
-      continue;
-    }
-    if (j["type"] == "dropFiles") {
-      const auto row = sources.value(j["id"].toInt());
+        continue;
+      }
       const auto urls = j["urls"].toArray();
-      if (!row.isEmpty() && row["app"].toString() == a.app &&
-          row["epoch"] == j["epoch"] && row["geometry"] == j["geometry"] &&
-          row["track"] == j["track"] && !urls.isEmpty() && urls.size() <= 32) {
+      if (!urls.isEmpty() && urls.size() <= 32) {
         QList<QUrl> list;
         for (auto url : urls)
           list << QUrl(url.toString(), QUrl::StrictMode);
@@ -915,7 +925,7 @@ void Viewer::readAgent(Agent &a) {
         row["track"] != j["track"] || row["geometry"] != j["geometry"] ||
         row["epoch"] != j["epoch"] ||
         j["inputVersion"].toInteger(-1) != inputVersion || action.isEmpty() ||
-        (action != "blur" && !canControlSource(row))) {
+        (action != "blur" && (!fresh || !canControlSource(row)))) {
       trace.record("discarded");
       continue;
     }

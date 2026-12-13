@@ -79,6 +79,7 @@ void ViewerTests::agentInput() {
              {"track", row["track"]},
              {"geometry", row["geometry"]},
              {"inputVersion", int(v.inputVersion)},
+             {"viewerGeneration", v.viewerGeneration},
              {"action", action},
              {"gesture", gesture},
              {"button", 0},
@@ -103,6 +104,7 @@ void ViewerTests::agentInput() {
     QCOMPARE(actual.size(), expected.size());
     qint64 op = last - expected.size();
     for (auto &row : expected) {
+      row.remove("viewerGeneration");
       row["op"] = ++op;
       row["epoch"] = 1;
       row["inputVersion"] = int(v.inputVersion);
@@ -208,6 +210,63 @@ void ViewerTests::agentInput() {
   post(encode(down) + encode(up) + encode(next) + encode(release));
   verify({next, release});
 
+  // A viewer-only timeout can come and go while the host is still in the
+  // same generation. Complete a partially delivered pre-pause click after
+  // recovery. Only a new click should reach the ordered channel.
+  auto queued = encode(event(8, "down", 21));
+  auto queuedUp = encode(event(8, "up", 21));
+  post(queued.chopped(1));
+  using namespace std::chrono;
+  const auto now =
+      duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
+          .count();
+  v.checkPulse(now - 2400, 1, 0, 1500);
+  v.checkPulse(now - 900);
+  QVERIFY(v.linkPaused());
+  const auto paused = event(8, "key", 21);
+  v.checkPulse(now - 300, 2, 1, 1500);
+  QVERIFY(v.linkPaused());
+  v.checkPulse(now, 3, 2, 1500);
+  QVERIFY(!v.paused());
+  QCOMPARE(v.inputVersion, 6u);
+  const auto again = event(8, "down", 22), lifted = event(8, "up", 22);
+  post("\n" + queuedUp + encode(paused) + encode(again) + encode(lifted));
+  verify({again, lifted});
+
+  // A completed drag should only offer a review for the current surface.
+  // Use a temporary sample and never authorize a transfer.
+  const auto folder = QDir(v.bundles.path()).canonicalPath();
+  QVERIFY(!folder.isEmpty());
+  v.rights |= zeph::FileReceive;
+  v.fileCenter.bind(v.peer.get(), zeph::FileReceive, false, folder, 6);
+  QFile sample(folder + "/sample.txt");
+  QVERIFY(sample.open(QIODevice::NewOnly | QIODevice::WriteOnly));
+  QCOMPARE(sample.write("local"), 5);
+  sample.close();
+  const J drop{
+      {"type", "dropFiles"},
+      {"id", 8},
+      {"epoch", 1},
+      {"track", 208},
+      {"geometry", 4},
+      {"inputVersion", 6},
+      {"viewerGeneration", v.viewerGeneration},
+      {"urls", QJsonArray{QUrl::fromLocalFile(sample.fileName()).toString()}}};
+  for (auto key : {"inputVersion", "viewerGeneration", "geometry", "track"}) {
+    auto stale = drop;
+    stale[key] = 0;
+    post(encode(stale));
+    QVERIFY(v.documentCenter.offer().isEmpty());
+  }
+  v.retiredForWake.insert(208);
+  post(encode(drop));
+  QVERIFY(v.documentCenter.offer().isEmpty());
+  v.retiredForWake.clear();
+  post(encode(drop));
+  QVERIFY(!v.documentCenter.offer()["token"].toString().isEmpty());
+  v.documentCenter.dismiss();
+  QVERIFY(!v.fileCenter.hasWork());
+
   // Replies from the host travel to the window via a length-prefixed pipe.
   auto &agent = v.agents[app];
   agent = std::make_unique<Viewer::Agent>();
@@ -215,6 +274,15 @@ void ViewerTests::agentInput() {
   auto &pipe = agent->process;
   pipe.start("/bin/cat");
   QVERIFY(pipe.waitForStarted());
+  v.configure(*agent);
+  QTRY_VERIFY(pipe.bytesAvailable() >= 4);
+  const auto size = qFromBigEndian<quint32>(pipe.read(4).constData());
+  QVERIFY(size && size < 65536);
+  QTRY_VERIFY(pipe.bytesAvailable() >= size);
+  const auto config = QJsonDocument::fromJson(pipe.read(size)).object();
+  QCOMPARE(config["type"].toString(), "config");
+  QCOMPARE(config["viewerGeneration"].toInteger(-1), v.viewerGeneration);
+  QCOMPARE(config["inputVersion"].toInteger(-1), 6);
   J reply{{"type", "local"}, {"epoch", 1},        {"id", 8},
           {"geometry", 4},   {"inputVersion", 6}, {"gesture", 20},
           {"track", 208},    {"kind", "move"}};
