@@ -43,7 +43,11 @@ def summarize(mac, host, probe="", isolated=False, burst=False, continuous=False
     case = "windowload" if "load-fixture" in mac or probe else "browserload"
     result = check(mac, host, probe, case)
     if burst:
-        require(len(result.get("restart_ms", [])) == 8, "missing switch cycles")
+        expected = 8 if burst is True else burst
+        require(expected in (8, 50) and len(result.get("restart_ms", [])) == expected,
+                "missing switch cycles")
+        if expected == 50:
+            require(result.get("fresh_tracks") == 500, "incomplete switch evidence")
     raw = [json.loads(line) for line in re.findall(r"load-sample (\{.+\})", mac)]
     for count in (9, 3, 1):
         section = result[str(count)]
@@ -99,8 +103,11 @@ def main():
     parser.add_argument("--probe", type=Path, help="required for window_load_probe")
     parser.add_argument("--isolated", action="store_true",
                         help="reject samples with other windows subscribed")
-    parser.add_argument("--burst", action="store_true",
-                        help="require eight desktop/fusion round trips")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--burst", action="store_const", const=8,
+                       help="require eight desktop/fusion round trips")
+    modes.add_argument("--round-trips", dest="burst", type=int, choices=(8, 50),
+                       help="require the specified number of round trips")
     parser.add_argument("--continuous", action="store_true",
                         help="require uninterrupted control and no rolling layer gap over 500 ms")
     parser.add_argument("--gpu", type=Path)

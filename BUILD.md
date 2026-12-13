@@ -142,7 +142,7 @@ python3 -B tests/e2e/check_trial.py windowload viewer.log host.log load-probe.lo
 python3 -B tests/e2e/analyze_windows.py viewer.log host.log --probe load-probe.log --isolated
 ```
 
-每轮换一个随机串，流畅档用 `ZP_TEST_QUALITY=smooth`。可选编码为 `auto`、`vp8` 或 `avc`，实际编码以统计中每个窗口的值为准。`--isolated` 要求每个采样点的总订阅数恰好等于该组测试窗数量。测额外窗口同时存在的情况时省略此选项，保留统计中的 streams 和额外负载说明。估算实操延迟时不要直接使用含固定 220 毫秒观察时间的 activatedWithWaitMs。额外的 `ZP_TEST_BURST=1` 会在采样前做八次模式往返。在分析命令末尾加 `--burst` 要求八次全部有记录。加 `--continuous` 要求整轮没有心跳超时或等待控制回复，三个阶段里每个滚动窗口的连续两次图层确认间隔不超过 500 毫秒，计入采样边界。发生过停顿的场次另行保留不带此开关的报告。测试程序不进用户包。
+每轮换一个随机串，流畅档用 `ZP_TEST_QUALITY=smooth`。可选编码为 `auto`、`vp8` 或 `avc`，实际编码以统计中每个窗口的值为准。`--isolated` 要求每个采样点的总订阅数恰好等于该组测试窗数量。测额外窗口同时存在的情况时省略此选项，保留统计中的 streams 和额外负载说明。估算实操延迟时不要直接使用含固定 220 毫秒观察时间的 activatedWithWaitMs。额外的 `ZP_TEST_BURST=1` 或 `8` 会在采样前做八次模式往返。在分析命令末尾加 `--burst` 要求八次全部有记录。用原生九窗做长测时，给控制侧进程设置 `QTEST_FUNCTION_TIMEOUT=535000 ZP_TEST_BURST=50`，分析时使用 `--round-trips 50`。每轮顺序切回桌面再切到融合，等九窗都呈现。检查器核对 101 次模式确认、50 次用时和 500 条新轨道与 Windows 发布记录。加 `--continuous` 要求整轮没有心跳超时或等待控制回复，三个阶段里每个滚动窗口的连续两次图层确认间隔不超过 500 毫秒，计入采样边界。发生过停顿的场次另行保留不带此开关的报告。测试程序不进用户包。
 
 排查本机停顿时，可以只在该次 Windows 被控进程设 `ZP_TRACE_TIMING=1`。标准错误中的 `slow_host` 标记相邻检查点间大于等于 80 毫秒的区段，包含本机计时器读数和间隔。`wait` 包含调度等待，`publish` 包含建轨和界面信息发布。长间隔不能单独证明具体函数或硬件发生故障。与 `ZP_TRACE_POINTER` 一样默认关闭，测试后退出该进程即可。
 

@@ -8,6 +8,7 @@ import argparse
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 from ice_evidence import trial_routes
@@ -47,6 +48,43 @@ def verify_load_sample(sample, ids, quality=None):
                 "wrong frame-rate profile")
         require(sample["streams"] >= len(rows), "invalid number of subscriptions")
         require(all("label" not in row for row in rows), "unexpected window label")
+
+
+def burst_evidence(mac, host, mode_results, ids):
+    restarts = re.findall(r"\bload-burst (\d+) (\d+)\s*$", mac, re.M)
+    plans = re.findall(r"\bload-burst-plan (\d+)\s*$", mac, re.M)
+    rows = re.findall(r"\bload-tracks (\d+) ([^\r\n]+)", mac)
+    if "load-burst" not in mac and "load-tracks" not in mac:
+        return {}
+    # Pre-existing eight-round logs do not have a plan or per-track samples.
+    legacy = "load-burst-plan" not in mac and "load-tracks" not in mac
+    require(legacy or (plans in (["8"], ["50"]) and mac.count("load-burst-plan") == 1),
+            "invalid multi-window plan")
+    count = 8 if legacy else int(plans[0])
+    require([int(i) for i, _ in restarts] == list(range(count)) and
+            mac.count("load-burst ") == count and mode_results == ["1"] * (count * 2 + 1),
+            "incomplete multi-window restart")
+    result = {"restart_ms": [int(ms) for _, ms in restarts]}
+    if legacy:
+        return result
+    require([int(i) for i, _ in rows] == list(range(count)) and
+            mac.count("load-tracks") == count, "missing published tracks")
+    published = set(re.findall(r"^source=(\d+) track=(\d+) geometry=\d+ ", host, re.M))
+    shown = Counter(re.findall(
+        r"^metric=geometry_to_layer_ms id=(\d+) track=(\d+) ms=\d+\.\d+\s*$", mac, re.M))
+    last = 0
+    for _, line in rows:
+        pairs = re.findall(r"([1-9]\d*)/([1-9]\d*)", line)
+        require(len(pairs) == 10 and line == " ".join(f"{a}/{b}" for a, b in pairs)
+                and all(pair in published for pair in pairs), "unconfirmed video publication")
+        require(all(shown[pair] == 1 for pair in pairs), "unconfirmed first frame")
+        sources = [int(a) for a, _ in pairs]
+        tracks = [int(b) for _, b in pairs]
+        require(sources[0] not in ids and sources[1:] == ids and len(set(tracks)) == 10
+                and last < tracks[0] < min(tracks[1:]), "stale or unexpected track")
+        last = max(tracks)
+    result["fresh_tracks"] = count * 10
+    return result
 
 
 def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False):
@@ -142,18 +180,13 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False):
         require("grants=15\n" in host, "unexpected grants")
         require("stop=viewer-quit" in host and "delivery failed" not in host,
                 "host did not observe a graceful exit")
-        restarts = re.findall(r"load-burst (\d+) (\d+)", mac)
-        if restarts:
-            require([int(i) for i, _ in restarts] == list(range(8)) and
-                    sum(e[2:4] == ("mode", "1") for e in handled) == 17,
-                    "incomplete multi-window restart")
-            result["restart_ms"] = [int(ms) for _, ms in restarts]
+        ids = [int(n) for n in re.findall(r"load-found \d (\d+) \d+ \d+", mac)]
+        result.update(burst_evidence(mac, host, [e[3] for e in handled if e[2] == "mode"], ids))
         closed = [int(e[1]) for e in handled if e[2:4] == ("close", "1")]
         require(0 < len(closed) == len(set(closed)) <= 9, "unexpected close")
         if case == "browserclose":
             return result
         opened = re.findall(r"load-found (\d) (\d+) (\d+) (\d+)", mac)
-        ids = [int(row[1]) for row in opened]
         require([int(row[0]) for row in opened] == list(range(9)) and
                 len(set(ids)) == 9 and closed == ids[::-1], "wrong closed page")
         samples = [json.loads(line) for line in re.findall(r"load-sample (\{.+\})", mac)]

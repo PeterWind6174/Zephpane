@@ -1,7 +1,7 @@
 import unittest
 
 from analyze_windows import check_continuity
-from check_trial import native_windows, verify_load_sample
+from check_trial import burst_evidence, native_windows, verify_load_sample
 
 
 class WindowLoadEvidenceTest(unittest.TestCase):
@@ -41,6 +41,51 @@ class WindowLoadEvidenceTest(unittest.TestCase):
                        dict(rows=[dict(r, label="private") for r in rows])]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 verify_load_sample({**data, **change}, [2, 3, 4], "smooth")
+
+    @staticmethod
+    def switch_log(count):
+        mac, host = [f"load-burst-plan {count}"], []
+        ids = list(range(1, 10))
+        for n in range(count):
+            tracks = []
+            for offset, source in enumerate([10, *ids]):
+                track = n * 10 + offset + 1
+                tracks.append(f"{source}/{track}")
+                mac.append(f"metric=geometry_to_layer_ms id={source} track={track} ms=49.36")
+                host.append(f"source={source} track={track} geometry=2 rect=0,0,12,34")
+            mac += [f"load-burst {n} 800", f"load-tracks {n} " + " ".join(tracks)]
+        return "\n".join(mac), "\r\n".join(host), ["1"] * (2 * count + 1), ids
+
+    def test_switches(self):
+        for count in (8, 50):
+            evidence = burst_evidence(*self.switch_log(count))
+            self.assertEqual(evidence["fresh_tracks"], 10 * count)
+            self.assertEqual(evidence["restart_ms"], [800] * count)
+        old = "\n".join(f"load-burst {n} 1200" for n in range(8))
+        self.assertEqual(burst_evidence(old, "", ["1"] * 17, []),
+                         dict(restart_ms=[1200] * 8))
+        self.assertEqual(burst_evidence("", "", ["1"], []), {})
+
+    def test_switch_corruption(self):
+        mac, host, results, ids = self.switch_log(50)
+        for old, new in (("plan 50", "plan 8"), ("plan 50", "plan 49"),
+                         ("load-burst 3 ", "load-burst 2 "),
+                         ("load-tracks 9 ", "load-tracks 8 "),
+                         ("10/11", "10/1"), ("1/12 2/13", "2/13 1/12"),
+                         ("7/498", "7/499"), ("9/500", "9/500 extra"),
+                         ("9/500", "9/490"), ("load-burst-plan 50", "")):
+            with self.subTest(change=old), self.assertRaises(ValueError):
+                burst_evidence(mac.replace(old, new, 1), host, results, ids)
+        for lines, source, modes in (
+                (mac, host, results[:-1]), (mac, host, results[:-1] + ["0"]),
+                (mac, host.replace("track=88 ", "track=978 "), results),
+                (mac.replace("track=391 ms", "track=392 ms"), host, results),
+                (mac + "\nmetric=geometry_to_layer_ms id=2 track=3 ms=53.00", host, results),
+                (mac, host.rsplit("\n", 1)[0], results),
+                (mac.rsplit("\n", 2)[0], host, results[:-2]),
+                (mac + "\nload-burst 50 x", host, results)):
+            with self.assertRaises(ValueError):
+                burst_evidence(lines, source, modes, ids)
 
     def test_continuous(self):
         ok = dict(controlTimeouts=0, waitingForReply=False)

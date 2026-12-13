@@ -1666,7 +1666,12 @@ void ViewerTests::livePreparation() {
                 << v.sources.value(id)["height"].toInt();
       return ok && matching(i, id);
     };
-    if (qEnvironmentVariable("ZP_TEST_BURST") == "1") {
+    const auto burst = qEnvironmentVariable("ZP_TEST_BURST");
+    QVERIFY(burst.isEmpty() || burst == "1" || burst == "8" ||
+            (nativeLoad && burst == "50"));
+    if (!burst.isEmpty()) {
+      const int rounds = burst == "50" ? 50 : 8;
+      qInfo() << "load-burst-plan" << rounds;
       for (int i = 8; i >= 0; --i) {
         QVERIFY2(QTest::qWaitFor([&] { return !v.peer || ready(pages[i]); },
                                  25000) &&
@@ -1674,11 +1679,16 @@ void ViewerTests::livePreparation() {
                  qPrintable(v.status()));
         QVERIFY(setSize(i, 1362, 1041));
       }
-      for (int n = 0; n < 8; ++n) {
+      for (int n = 0; n < rounds; ++n) {
         v.switchMode();
         QVERIFY2(QTest::qWaitFor([&] { return !v.peer || desktop(); }, 13000) &&
                      desktop(),
                  qPrintable(v.status()));
+        auto published = [&](int id) {
+          return QString::number(id) + '/' +
+                 QString::number(v.sources.value(id)["track"].toInteger());
+        };
+        QStringList tracks{published(v.sources.firstKey())};
         QElapsedTimer batch;
         batch.start();
         v.switchMode();
@@ -1698,8 +1708,10 @@ void ViewerTests::livePreparation() {
           pages[k] = find(tag(k));
           QVERIFY(matching(k, pages[k]));
           QCOMPARE(v.sources.value(pages[k])["app"].toString(), app);
+          tracks.append(published(pages[k]));
         }
         qInfo() << "load-burst" << n << batch.elapsed();
+        qInfo().noquote() << "load-tracks" << n << tracks.join(' ');
         QTest::qWait(750);
       }
     }
