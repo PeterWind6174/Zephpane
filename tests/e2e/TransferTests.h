@@ -102,6 +102,17 @@ void ViewerTests::testTransfer(bool live) {
                        {"device", "PrivateDevice42"}};
     auto originalPath = v.path;
     v.path = "host/udp 10.88.16.13:4777 -> 10.24.0.1:8000";
+    auto hostCpu = [&](int tick, QJsonValue cpu) {
+      v.mediaEvent({{"type", "videoStats"}, {"time", tick}, {"cpuMs", cpu}});
+      return v.video()["hostCpu"].toDouble();
+    };
+    QCOMPARE(hostCpu(1, 125.25), -1.);
+    QCOMPARE(hostCpu(1001, 281.5), 15.625);
+    QCOMPARE(hostCpu(2001, 300.0), 1.85);
+    QCOMPARE(hostCpu(3001, 3.25), -1.);
+    QCOMPARE(hostCpu(4001, QJsonValue::Null), -1.);
+    QCOMPARE(hostCpu(5001, 900), -1.);
+    QCOMPARE(hostCpu(5001, 920), -1.);
     for (int i = 0; i < 94; ++i)
       v.mediaEvent({{"type", "videoStats"},
                     {"time", i * 1000},

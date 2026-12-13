@@ -2,6 +2,8 @@
 #include "../../endpoints/macos/viewer/Viewer.h"
 #include "McpTestClient.h"
 #include "policy.h"
+#include <QDateTime>
+#include <QEventLoop>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
@@ -270,20 +272,26 @@ void ViewerTests::livePreparation() {
   const auto token = qEnvironmentVariable("ZP_TEST_TOKEN");
   const auto which = qEnvironmentVariable("ZP_TEST_CASE", "all");
   QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
-  QVERIFY(QStringList({"all",      "desktop",  "focus",       "recover",
-                       "edge",     "stop",     "expired",     "abandon",
-                       "rejected", "drop",     "views",       "cycles",
-                       "media",    "priority", "readonly",    "agent",
-                       "ax",       "layout",   "layout-drop", "layout-crash"})
+  QVERIFY(QStringList({"all",         "desktop",     "focus",        "recover",
+                       "edge",        "stop",        "expired",      "abandon",
+                       "rejected",    "drop",        "views",        "cycles",
+                       "media",       "browserload", "browserclose", "priority",
+                       "readonly",    "agent",       "ax",           "layout",
+                       "layout-drop", "layout-crash"})
               .contains(which));
   const auto title = "Zephpane QA " + token;
   Viewer v;
+  const auto videoCodec = qEnvironmentVariable("ZP_TEST_VIDEO", "auto");
+  if (which == "media")
+    v.setPreference("codec", videoCodec);
   QMap<quint64, QJsonObject> acks;
   connect(&v, &Viewer::operationFinished, this,
           [&](const QJsonObject &ack) { acks[ack["op"].toInteger()] = ack; });
   bool paired = false;
   QElapsedTimer consent;
   connect(&v, &Viewer::changed, this, [&] {
+    if (paired && !v.peer && which == "browserload")
+      qInfo() << "load-disconnect" << consent.elapsed() << v.status();
     if (!paired && v.status().contains('\n')) {
       paired = true;
       consent.start();
@@ -682,6 +690,242 @@ void ViewerTests::livePreparation() {
     v.switchMode();
     QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && !v.agents.contains(""), 15000);
   }
+  if (which == "browserload" || which == "browserclose") {
+    QCOMPARE(v.grants(), int(zeph::standard));
+    const auto prefix = "ZP-Load-" + token + "-";
+    auto tag = [&](int n) { return prefix + QChar('A' + n) + "-"; };
+    auto matching = [&](int n, int id) {
+      auto row = v.sources.value(id);
+      return id && !row["owner"].toInt() &&
+             row["title"].toString().startsWith(tag(n));
+    };
+    auto stopPage = [&](int n, int id) {
+      if (!matching(n, id) || !ready(id))
+        return false;
+      if (!accepted(post(v.sources.value(id), "close")))
+        return false;
+      return QTest::qWaitFor([&] { return !v.sources.contains(id); }, 9000);
+    };
+    if (which == "browserclose") {
+      QTest::qWait(6000);
+      for (int n = 8; n >= 0; --n)
+        if (auto id = find(tag(n))) {
+          QTRY_VERIFY_WITH_TIMEOUT(ready(id), 12000);
+          QVERIFY(stopPage(n, id));
+        }
+      v.disconnectHost();
+      return;
+    }
+    QList<int> pages;
+    QString app;
+    for (int i = 0; i < 9; i++) {
+      QTRY_VERIFY_WITH_TIMEOUT(find(tag(i)), 20000);
+      auto id = find(tag(i));
+      auto row = v.sources.value(id);
+      QVERIFY(matching(i, id) && !pages.contains(id));
+      if (!i) {
+        app = row["app"].toString();
+        QVERIFY(!app.isEmpty());
+        v.focusApp(app);
+      }
+      QCOMPARE(row["app"].toString(), app);
+      pages.append(id);
+      qInfo() << "load-found" << i << id << row["width"].toInt()
+              << row["height"].toInt();
+    }
+    auto sizeIs = [&](int id, int w, int h) {
+      auto r = v.sources.value(id);
+      return ready(id) && r["width"].toInt() == w && r["height"].toInt() == h;
+    };
+    auto setSize = [&](int i, int w, int h) {
+      int id = pages.at(i);
+      if (!matching(i, id) || !ready(id))
+        return false;
+      if (sizeIs(id, w, h))
+        return true;
+      auto before = v.sources.value(id);
+      auto op = post(before, "resize", {{"width", w}, {"height", h}});
+      if (!accepted(op)) {
+        if (!op || !acks.contains(op) ||
+            !QTest::qWaitFor(
+                [&] {
+                  return ready(id) &&
+                         v.sources.value(id)["geometry"] != before["geometry"];
+                },
+                4500))
+          return false;
+        if (!sizeIs(id, w, h) &&
+            (!matching(i, id) ||
+             !accepted(post(v.sources.value(id), "resize",
+                            {{"width", w}, {"height", h}}))))
+          return false;
+      }
+      bool ok = QTest::qWaitFor([&] { return sizeIs(id, w, h); }, 10000);
+      if (!ok)
+        qInfo() << "load-size-failed" << i << id << v.status() << v.connected()
+                << v.sources.value(id)["width"].toInt()
+                << v.sources.value(id)["height"].toInt();
+      return ok && matching(i, id);
+    };
+    if (qEnvironmentVariable("ZP_TEST_BURST") == "1") {
+      for (int i = 8; i >= 0; --i) {
+        QVERIFY2(QTest::qWaitFor([&] { return !v.peer || ready(pages[i]); },
+                                 25000) &&
+                     ready(pages[i]),
+                 qPrintable(v.status()));
+        QVERIFY(setSize(i, 1362, 1041));
+      }
+      for (int n = 0; n < 8; ++n) {
+        v.switchMode();
+        QVERIFY2(QTest::qWaitFor([&] { return !v.peer || desktop(); }, 13000) &&
+                     desktop(),
+                 qPrintable(v.status()));
+        QElapsedTimer batch;
+        batch.start();
+        v.switchMode();
+        QVERIFY2(QTest::qWaitFor(
+                     [&] { return !v.peer || (v.fusion() && !!find(tag(0))); },
+                     13000) &&
+                     v.fusion() && !!find(tag(0)),
+                 qPrintable(v.status()));
+        v.focusApp(app);
+        for (int k = 0; k < 9; ++k) {
+          QVERIFY2(
+              QTest::qWaitFor(
+                  [&] { return !v.peer || sizeIs(find(tag(k)), 1362, 1041); },
+                  12000) &&
+                  v.peer,
+              qPrintable(v.status()));
+          pages[k] = find(tag(k));
+          QVERIFY(matching(k, pages[k]));
+          QCOMPARE(v.sources.value(pages[k])["app"].toString(), app);
+        }
+        qInfo() << "load-burst" << n << batch.elapsed();
+        QTest::qWait(750);
+      }
+    }
+    for (int i = 8; i >= 0; --i) {
+      QVERIFY2(QTest::qWaitFor([&] { return !v.peer || ready(pages.at(i)); },
+                               25000) &&
+                   ready(pages.at(i)),
+               qPrintable(v.status()));
+      QVERIFY(setSize(i, 944, 618));
+    }
+    auto stamp = [&] {
+      return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    };
+    for (int count : {9, 3, 1}) {
+      while (pages.size() > count) {
+        QVERIFY(stopPage(pages.size() - 1, pages.last()));
+        pages.removeLast();
+      }
+      const int moving = qMin(count, 3);
+      const int w = count == 1 ? 1920 : 944, h = count == 1 ? 1080 : 618;
+      // Edge coalesces --window-position for successive --new-window
+      // launches. Keep all animated canvases exposed using only the normal
+      // resize and activation path. Fully covered tabs may stop their rAF.
+      auto width = [&](int i) {
+        return w + (i < moving ? 168 * (moving - i - 1) : 0);
+      };
+      auto height = [&](int i) {
+        return h + (i < moving ? 104 * (moving - i - 1) : 0);
+      };
+      for (int i = 0; i < moving; ++i)
+        QVERIFY(setSize(i, width(i), height(i)));
+      qInfo() << "load-begin" << count << stamp();
+      for (int j = 0; j < 5; ++j) {
+        int n = j % moving;
+        int id = pages[n];
+        QTRY_VERIFY_WITH_TIMEOUT(ready(id), 15000);
+        QVERIFY(matching(n, id));
+        QElapsedTimer cycle;
+        cycle.start();
+        QVERIFY(choose(id, id));
+        auto activated = cycle.elapsed();
+        QVERIFY(setSize(n, width(n) + 56 + 8 * j, height(n) + 24));
+        auto resized = cycle.elapsed();
+        QVERIFY(setSize(n, width(n), height(n)));
+        qInfo() << "load-cycle" << count << j << id << activated
+                << resized - activated << cycle.elapsed() - resized;
+      }
+      for (int i = 0; i < pages.size(); ++i) {
+        QVERIFY(matching(i, pages[i]));
+        QVERIFY(sizeIs(pages[i], width(i), height(i)));
+      }
+      for (int i = 0; i < moving; ++i)
+        QVERIFY(choose(pages[i], pages[i]));
+      QTest::qWait(2400);
+      QElapsedTimer duration;
+      duration.start();
+      int samples = 0;
+      QMap<int, quint64> beginCount;
+      for (auto id : pages)
+        beginCount[id] =
+            v.shown.value(v.sources.value(id)["track"].toInteger());
+      QMap<qint64, QList<qint64>> times;
+      v.layerProbe = [&](qint64 track, int) {
+        times[track].append(duration.elapsed());
+      };
+      QEventLoop streamLoop;
+      const auto connection =
+          connect(&v, &Viewer::videoChanged, &streamLoop, [&] {
+            auto series = v.video();
+            QVariantList subset;
+            for (auto value : series.value("rows").toList()) {
+              auto r = value.toMap();
+              int id = r.value("source").toInt();
+              if (!pages.contains(id))
+                continue;
+              r.remove("label");
+              r["index"] = pages.indexOf(id);
+              subset << r;
+            }
+            if (subset.size() != count)
+              return;
+            series.remove("series");
+            series["rows"] = subset;
+            series["count"] = count;
+            series["elapsedMs"] = duration.elapsed();
+            qInfo().noquote()
+                << "load-sample"
+                << QString::fromUtf8(QJsonDocument::fromVariant(series).toJson(
+                       QJsonDocument::Compact));
+            ++samples;
+          });
+      qInfo() << "load-sampling" << count << stamp();
+      QTimer::singleShot(30500, Qt::PreciseTimer, &streamLoop,
+                         &QEventLoop::quit);
+      streamLoop.exec();
+      v.layerProbe = {};
+      QVERIFY(v.connected() && duration.elapsed() >= 30000);
+      disconnect(connection);
+      auto elapsed = duration.elapsed();
+      qInfo() << "load-stop" << count << elapsed << samples << stamp();
+      QVERIFY(samples >= 20);
+      for (int i = 0; i < pages.size(); ++i) {
+        int id = pages[i];
+        QVERIFY(matching(i, id) && sizeIs(id, width(i), height(i)));
+        auto shown = v.shown.value(v.sources.value(id)["track"].toInteger());
+        qInfo() << "load-count" << count << i << shown - beginCount[id];
+        QVERIFY(shown >= beginCount[id]);
+        if (i < moving) {
+          auto stamps = times.value(v.sources.value(id)["track"].toInteger());
+          QCOMPARE(quint64(stamps.size()), shown - beginCount[id]);
+          qInfo().noquote()
+              << "load-layer" << count << i
+              << QString::fromUtf8(
+                     QJsonDocument(QJsonArray::fromVariantList(
+                                       QVariant::fromValue(stamps).toList()))
+                         .toJson(QJsonDocument::Compact));
+          QVERIFY(stamps.size() >= 20);
+          QVERIFY(stamps.front() <= 2500 && elapsed - stamps.back() <= 2500);
+        }
+      }
+    }
+    QVERIFY(stopPage(0, pages.first()));
+    v.disconnectHost();
+    return;
+  }
   if (which == "media") {
     QCOMPARE(v.grants(), int(zeph::standard));
     QTRY_VERIFY_WITH_TIMEOUT(ready(find(title, mainDisplay)), 18000);
@@ -707,8 +951,21 @@ void ViewerTests::livePreparation() {
     };
     v.updateInterest(row, 3);
     QTRY_VERIFY_WITH_TIMEOUT(
-        stats().contains("encoded") && stats().contains("decoded"), 10000);
+        stats().value("encoded").toInt() > 0 &&
+            stats().value("decoded").toInt() > 0 &&
+            !stats().value("encoder").toString().isEmpty() &&
+            !stats().value("decoder").toString().isEmpty(),
+        10000);
     QVERIFY(stats()["configured"].toBool());
+    if (videoCodec == "vp8") {
+      QCOMPARE(stats()["codec"].toString(), QString("video/VP8"));
+    } else {
+      QCOMPARE(stats()["codec"].toString(), QString("video/H264"));
+      QCOMPARE(stats()["encoder"].toString(), QString("MediaFoundation"));
+      QCOMPARE(stats()["decoder"].toString(), QString("VideoToolbox"));
+      QCOMPARE(stats()["efficient"].toInt(), 1);
+      QCOMPARE(stats()["decodePower"].toInt(), 1);
+    }
     qInfo() << "media-configured" << stats().value("codec")
             << stats().value("encoder") << stats().value("decoder")
             << "rtp-size" << stats().value("width") << stats().value("height");
@@ -724,28 +981,70 @@ void ViewerTests::livePreparation() {
             !v.diagnostics().contains(v.endpoint));
     int expected = -1;
     QElapsedTimer timing;
-    qint64 sample = 0;
+    qint64 sample = 0, posted = 0, ackNs = 0;
+    quint64 watch = 0;
+    const bool polling = qEnvironmentVariableIntValue("ZP_TEST_POLLING") == 1;
+    qInfo() << "measurement-loop" << (polling ? "qt-poll" : "events");
+    QEventLoop events;
+    QTimer deadline;
+    deadline.setSingleShot(true);
+    connect(&deadline, &QTimer::timeout, &events, &QEventLoop::quit);
+    auto receipt = connect(
+        &v, &Viewer::operationFinished, &events, [&](const QJsonObject &ack) {
+          if (watch && quint64(ack["op"].toInteger()) == watch)
+            ackNs = timing.nsecsElapsed();
+          if (ackNs && sample)
+            events.quit();
+        });
+    v.dispatchProbe = [&](qint64 frame, int state) {
+      if (expected >= 0 && frame == track && state == expected && !posted)
+        posted = timing.nsecsElapsed();
+    };
     v.layerProbe = [&](qint64 frame, int state) {
       if (expected >= 0 && frame == track && state == expected && !sample)
         sample = timing.nsecsElapsed();
+      if (ackNs && sample)
+        events.quit();
     };
     QVector<double> samples;
     for (int i = 0; i < 54; i++) {
       QVERIFY(v.connected() && ready(id));
       expected = (i + 1) % 2;
-      sample = 0;
+      sample = posted = ackNs = 0;
       timing.start();
-      auto op = post(row, "text", {{"text", "L;"}});
-      QVERIFY(accepted(op));
+      watch = post(row, "text", {{"text", "L;"}});
+      // Keep the application's normal event pump running while the proxy
+      // exchanges frame descriptors. The polling mode remains reproducible.
+      if (!polling) {
+        deadline.start(4200);
+        events.exec();
+        deadline.stop();
+        QVERIFY(sample && ackNs);
+      }
+      QVERIFY(accepted(watch));
       QVERIFY(QTest::qWaitFor([&] { return sample != 0; }, 4200));
       auto delay = double(sample) / 1e6;
       if (i >= 4)
         samples.append(delay);
-      qInfo() << "paint-sample" << i << "ms" << delay;
+      qInfo() << "paint-sample" << i << "ms" << delay << "ack" << ackNs / 1e6
+              << "toProxy" << posted / 1e6 << "proxy"
+              << (sample - posted) / 1e6;
+      QVERIFY(posted > 0 && ackNs > 0 && sample >= posted);
+      if (i % 9 == 8) {
+        auto s = stats();
+        qInfo() << "paint-stages" << "input-capture"
+                << s["inputToFrame"].toDouble() << "encode"
+                << s["encodeMs"].toDouble() << "buffer"
+                << s["bufferMs"].toDouble() << "decode"
+                << s["decodeMs"].toDouble() << "lost" << s["lost"].toDouble()
+                << "rtt" << s["rtt"].toDouble();
+      }
       QVERIFY(!v.held.contains(track) || v.held[track] != seq);
       QTest::qWait(17 + i % 5);
     }
     v.layerProbe = {};
+    v.dispatchProbe = {};
+    disconnect(receipt);
     std::sort(samples.begin(), samples.end());
     qInfo() << "input-to-layer samples" << samples.size() << "p50"
             << samples[24] << "p95" << samples[47] << "p99" << samples[49];
@@ -789,6 +1088,37 @@ void ViewerTests::livePreparation() {
                       << QString::fromUtf8(
                              QJsonDocument::fromVariant(status).toJson(
                                  QJsonDocument::Compact));
+    if (videoCodec != "vp8") {
+      // Do not acknowledge a new hardware track. Real Host must replace
+      // it with a VP8 track, even if a lossless still reached the client.
+      auto previous = track;
+      v.setPreference("codec", "vp8");
+      auto refreshed = [&] {
+        return v.sources.value(id)["track"].toInteger() > previous;
+      };
+      QTRY_VERIFY_WITH_TIMEOUT(refreshed() && ready(id), 8000);
+      track = v.sources.value(id)["track"].toInteger();
+      QTRY_VERIFY_WITH_TIMEOUT(stats().value("codec") == "video/VP8" &&
+                                   stats().value("decoded").toInt() > 0,
+                               7000);
+      previous = track;
+      v.simulateNoDecoder = true;
+      v.setPreference("codec", "avc");
+      QTRY_VERIFY_WITH_TIMEOUT(
+          refreshed() && v.sources.value(id)["avc"].toBool(), 6500);
+      previous = v.sources.value(id)["track"].toInteger();
+      QTRY_VERIFY_WITH_TIMEOUT(
+          refreshed() && !v.sources.value(id)["avc"].toBool(), 10000);
+      v.simulateNoDecoder = false;
+      track = v.sources.value(id)["track"].toInteger();
+      QTRY_VERIFY_WITH_TIMEOUT(ready(id) &&
+                                   stats().value("codec") == "video/VP8" &&
+                                   stats().value("fallback").toBool() &&
+                                   stats().value("decoded").toInt() > 0,
+                               9000);
+      qInfo() << "hardware-recovery" << previous << track
+              << stats().value("decoder");
+    }
     v.disconnectHost();
     QVERIFY(v.video().isEmpty() && !v.detail && v.held.isEmpty());
     return;

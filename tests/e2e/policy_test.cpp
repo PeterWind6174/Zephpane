@@ -1,4 +1,5 @@
 #include "policy.h"
+#include "video-policy.h"
 #include <iostream>
 
 int main() {
@@ -11,6 +12,16 @@ int main() {
         (granted(safe, CaptureWindow) && !granted(i, Inspect)))
       return 1;
   }
+  using enum CodecChoice;
+  static_assert(preferAvc(Automatic, 1920, 1080, true, false, 0));
+  static_assert(!preferAvc(Automatic, 1920, 1080, false, false, 0));
+  static_assert(!preferAvc(Automatic, 1024, 768, true, false, 0));
+  static_assert(!preferAvc(PreferHardware, 1921, 1080, true, false, 0));
+  static_assert(preferAvc(PreferHardware, 1232, 812, false, false, 1));
+  static_assert(!preferAvc(PreferHardware, 5120, 2880, true, false, 0));
+  static_assert(!preferAvc(PreferHardware, 1920, 1080, true, false, 2));
+  static_assert(!preferAvc(Automatic, 1920, 1080, true, true, 0));
+  static_assert(!preferAvc(Software, 1920, 1080, true, false, 0));
   ControlGate g;
   auto v = g.version();
   if (!g.accepts(v) || g.activity(30, false, 4) || g.activity(300, false, 4) ||

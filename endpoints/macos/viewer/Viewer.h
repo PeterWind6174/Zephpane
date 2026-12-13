@@ -178,8 +178,11 @@ private:
   };
 #ifdef ZP_FIXTURE_BINARY
   std::function<void(qint64, int)> layerProbe;
+  bool simulateNoDecoder{};
+  std::function<void(qint64, int)> dispatchProbe;
 #endif
   QTimer timer;
+  std::shared_ptr<void> presentation;
   AgentBridge broker;
   QStringList audit;
   bool automationPaused{};
@@ -206,15 +209,19 @@ private:
   std::unique_ptr<zeph::StillReceiver> detail;
   QMap<qint64, qint64> held;
   QMap<qint64, int> interest;
-  QSet<qint64> retiredForWake;
+  QSet<qint64> retiredForWake, videoSeen;
+  QMap<qint64, int> stalledVideo;
   QMap<qint64, quint64> shown;
   bool supportsMedia{};
   QElapsedTimer reportTime, controlTime, powerTime;
-  qint64 lastControlMs{-1}, lastCpu{}, lastHostCpu{}, lastHostTime{};
+  qint64 lastControlMs{-1}, lastCpu{}, lastHostTime{};
+  double lastHostCpu{-1};
   quint64 controlProbe{};
   QVariantList series;
   QVariantMap videoView;
   QMap<qint64, QVariantMap> previousStats;
+  int codecChoice() const;
+  void receivedVideo(qint64 track);
   void configureVideo();
   bool permitsStill(uint64_t, int, int) const;
   void clearVideo(bool all);
@@ -295,6 +302,7 @@ private:
   void tick();
   void receive(QJsonObject j);
   quint64 send(QJsonObject j);
+  void finishConnection();
   void clear();
   void stopAgent(const QString &key);
   Agent *ensureAgent(const QString &key);

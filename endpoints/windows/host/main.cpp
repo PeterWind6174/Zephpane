@@ -64,7 +64,9 @@ struct Live {
   Clock::time_point closeIssued{};
   Clock::time_point repeat{}, nextFrame{}, started{};
   unsigned interest = 2, target{};
-  bool configured{};
+  bool configured{}, avc{}, softwareFallback{}, videoConfirmed{};
+  Clock::time_point videoDeadline{}, operated{};
+  double inputToFrame{-1};
   uint64_t captures{}, pushed{}, repeated{};
 };
 static bool button(bool down, unsigned which) {
@@ -378,8 +380,13 @@ class Host {
   void send(J j) {
     num(j, L"revision", ++revision);
     num(j, L"epoch", epoch);
-    if (!peer.send(to_string(j.Stringify())))
+    auto body = to_string(j.Stringify());
+    if (!peer.send(body)) {
+      std::cerr << "control delivery failed kind="
+                << to_string(j.GetNamedString(L"type", L"unknown"))
+                << " bytes=" << body.size() << " revision=" << revision << "\n";
       throw std::runtime_error("control delivery failed");
+    }
   }
   bool focused() const {
     DWORD pid{};
@@ -423,6 +430,10 @@ class Host {
     l.track = 0;
     l.interest = 2;
     l.configured = false;
+    l.avc = l.videoConfirmed = false;
+    l.videoDeadline = {};
+    l.operated = {};
+    l.inputToFrame = -1;
     l.target = 0;
     l.captures = l.pushed = l.repeated = 0;
     l.capture.reset();
@@ -441,7 +452,7 @@ class Host {
   }
   void stateFields(J &j) {
     num(j, L"protocol", 2);
-    num(j, L"mediaVersion", 1);
+    num(j, L"mediaVersion", 2);
     num(j, L"rights", rights);
     j.Insert(L"writeback", JsonValue::CreateBooleanValue(allowWriteback));
     num(j, L"inputVersion", gate.version());
@@ -637,8 +648,19 @@ class Host {
           l.capture = std::make_unique<Capture>(s.window, s.monitor);
           if (!l.track) {
             l.track = zp_bind(state.get(), id, l.geometry);
-            if (!peer.publish(l.track))
-              throw std::runtime_error("video track");
+            l.avc = wantsHardware(l);
+            if (!peer.publish(l.track,
+                              l.avc ? zeph::VideoCodec::HardwareAvc
+                                    : zeph::VideoCodec::VP8,
+                              bool(rights & zeph::Input))) {
+              if (!l.avc)
+                throw std::runtime_error("video track");
+              l.avc = false;
+              l.softwareFallback = true;
+              if (!peer.publish(l.track, zeph::VideoCodec::VP8,
+                                bool(rights & zeph::Input)))
+                throw std::runtime_error("video fallback");
+            }
           }
           l.lastFrame = Clock::now();
           l.started = l.lastFrame;
@@ -651,6 +673,7 @@ class Host {
       auto j = message(L"source");
       num(j, L"id", id);
       num(j, L"track", l.track);
+      j.Insert(L"avc", JsonValue::CreateBooleanValue(l.avc));
       num(j, L"geometry", l.geometry);
       num(j, L"epoch", epoch);
       str(j, L"app", s.app);
@@ -1163,6 +1186,43 @@ class Host {
   zeph::VideoPolicy policy = zeph::chooseVideo(0, false, false, 30, 6000, true);
   std::unique_ptr<zeph::StillPublisher> detail;
   bool videoClient{};
+  zeph::CodecChoice codecChoice = zeph::CodecChoice::Software;
+  bool wantsHardware(const Live &l) const {
+    auto used = std::count_if(live.begin(), live.end(), [&](const auto &p) {
+      return p.second.id != l.id && p.second.avc && p.second.interest;
+    });
+    const auto &r = l.source.rect;
+    return zeph::preferAvc(codecChoice, r.right - r.left, r.bottom - r.top,
+                           peer.localNetwork(), l.softwareFallback,
+                           unsigned(used));
+  }
+  void selectCodec(const J &msg) {
+    auto value = number(msg, L"codec");
+    auto choice =
+        value <= 2 ? zeph::CodecChoice(value) : zeph::CodecChoice::Software;
+    if (codecChoice == choice)
+      return;
+    codecChoice = choice;
+    for (auto &[_, l] : live) {
+      l.softwareFallback = false;
+      if (l.track && l.interest && l.avc != wantsHardware(l)) {
+        auto interest = l.interest;
+        stopTrack(l);
+        l.interest = interest;
+        l.retry = {};
+        scan = {};
+      }
+    }
+  }
+  void useSoftware(Live &l) {
+    const auto level = l.interest;
+    l.softwareFallback = true;
+    stopTrack(l);
+    l.interest = level;
+    l.retry = {};
+    scan = {};
+    std::cout << "video fallback=VP8 source=" << l.id << "\n";
+  }
   unsigned profile{}, customFps = 30, customKbps = 6000;
   bool useDetail = true, macBattery{}, detailEnabled{};
   Clock::time_point nextReport{}, powerCheck{};
@@ -1211,6 +1271,7 @@ class Host {
   bool mediaCommand(const std::wstring &action, const J &j, uint64_t op) {
     if (action == L"media") {
       videoClient = true;
+      selectCodec(j);
       profile = unsigned(std::min<uint64_t>(number(j, L"profile"), 6));
       customFps = unsigned(std::min<uint64_t>(number(j, L"fps"), 240));
       customKbps = unsigned(std::min<uint64_t>(number(j, L"kbps"), 64000));
@@ -1235,6 +1296,20 @@ class Host {
         num(reply, L"op", op);
         send(reply);
       }
+      return true;
+    }
+    if (action == L"videoSeen" || action == L"videoFallback") {
+      auto it = live.find(number(j, L"id"));
+      if (!videoClient || it == live.end())
+        return true;
+      auto &l = it->second;
+      if (!l.avc || !l.interest || l.track != number(j, L"track") ||
+          l.geometry != number(j, L"geometry"))
+        return true;
+      if (action == L"videoSeen")
+        l.videoConfirmed = true;
+      else
+        useSoftware(l);
       return true;
     }
     if (action != L"visibility")
@@ -1315,6 +1390,11 @@ class Host {
     for (auto &[id, l] : live) {
       if (!l.track)
         continue;
+      if (l.avc && l.interest && !l.videoConfirmed &&
+          l.videoDeadline != Clock::time_point{} && now > l.videoDeadline) {
+        useSoftware(l);
+        continue;
+      }
       if (!l.configured)
         l.configured =
             peer.configureVideo(l.track, policy.hz, policy.kbps, policy.sharp);
@@ -1322,11 +1402,15 @@ class Host {
       J row;
       num(row, L"track", l.track);
       num(row, L"captured", l.captures);
+      num(row, L"inputToFrame", l.inputToFrame);
       num(row, L"pushed", l.pushed);
       num(row, L"repeat", l.repeated);
       num(row, L"detailBytes", s.bytes);
       num(row, L"exact", s.commits);
       num(row, L"interest", l.interest);
+      row.Insert(L"avc", JsonValue::CreateBooleanValue(l.avc));
+      row.Insert(L"fallback",
+                 JsonValue::CreateBooleanValue(l.softwareFallback));
       num(row, L"target", l.interest ? l.target : 0u);
       row.Insert(L"configured", JsonValue::CreateBooleanValue(l.configured));
       for (auto &m : stats)
@@ -1352,7 +1436,12 @@ class Host {
     report.Insert(L"rows", rows);
     send(report);
   }
+  Clock::time_point nextBackgroundStart{};
   void feedVideo() {
+    const bool crowded =
+        std::count_if(live.begin(), live.end(), [](const auto &it) {
+          return it.second.track && it.second.interest;
+        }) > 4;
     for (auto &[id, l] : live) {
       auto now = Clock::now();
       if (!l.capture || now < l.nextFrame || !l.interest)
@@ -1360,9 +1449,16 @@ class Host {
       const bool front = !l.source.window ||
                          GetForegroundWindow() == l.source.window ||
                          inputSource == id;
+      // Window discovery may start a dozen high-resolution keyframes at
+      // once. Pace only new background sources, never a focused window.
+      const bool paced = crowded && !front && l.interest < 3;
+      if (paced && !l.presented && now < nextBackgroundStart) {
+        l.lastFrame = now;
+        continue;
+      }
       const bool starting = now - l.started < 1700ms;
       unsigned fps = policy.foreground(l.interest, front);
-      if (starting)
+      if (starting && !paced)
         fps = std::max(24u, fps);
       l.target = fps;
       // A poll that had no fresh image must not spend a frame interval.
@@ -1377,20 +1473,33 @@ class Host {
           if (detailEnabled && detail &&
               !detail->observe(l.track, width, height, pixels, stride))
             return;
+          if (l.avc && !l.videoConfirmed &&
+              l.videoDeadline == Clock::time_point{})
+            l.videoDeadline = Clock::now() + 4500ms;
+          if (l.operated != Clock::time_point{}) {
+            auto elapsed = std::chrono::duration<double, std::milli>(
+                               Clock::now() - l.operated)
+                               .count();
+            l.inputToFrame = elapsed < 1500. ? elapsed : -1;
+            l.operated = {};
+          }
           peer.push(l.track, width, height, pixels, stride);
           updated = true;
           ++l.pushed;
         });
         if (updated) {
+          if (paced && !l.presented)
+            nextBackgroundStart = Clock::now() + 80ms;
           l.presented = true;
           l.lastFrame = Clock::now();
-          l.repeat = l.lastFrame + (starting ? 125ms : 700ms);
+          l.repeat = l.lastFrame + (starting ? (paced ? 300ms : 125ms) : 700ms);
         } else if (l.presented && now >= l.repeat) {
           if (!detail || !detail->stats(l.track).held) {
             peer.repeat(l.track);
             ++l.repeated;
           }
-          l.repeat = Clock::now() + (starting ? 125ms : 700ms);
+          l.repeat =
+              Clock::now() + (starting ? (paced ? 300ms : 125ms) : 700ms);
         } else if (!l.presented && now - l.lastFrame > 3s) {
           stopTrack(l);
           l.retry = Clock::now() + 1s;
@@ -1524,6 +1633,14 @@ class Host {
           if (action != L"blur")
             gate.human(GetTickCount64());
           ok = operate(it->second, j, action);
+          if (ok && (action == L"down" || action == L"key" ||
+                     action == L"text" || action == L"wheel")) {
+            it->second.operated = Clock::now();
+            // Poll again for the next compositor update, including an input
+            // which landed immediately after an unchanged capture.
+            if (it->second.interest >= 2 && policy.hz >= 30)
+              it->second.nextFrame = {};
+          }
         }
         if (!ok && action == L"activate")
           release("activation-rejected");
@@ -1702,6 +1819,7 @@ public:
               number(confirm, L"version") != 2)
             return 1;
           confirmed = true;
+          selectCodec(confirm);
           rememberMac = workspace && !account &&
                         confirm.GetNamedBoolean(L"remember", false);
           if (!rememberMac)

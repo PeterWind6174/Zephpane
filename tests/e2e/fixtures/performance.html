@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Zephpane 本地负载页</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; color: #122448; background: #f5f7fc; font: 16px system-ui; }
+  header, section { padding: 18px 24px; }
+  header { display: flex; justify-content: space-between; background: #14294b; color: white; }
+  h1 { font-size: 24px; margin: 0 0 6px; }
+  canvas { width: 100%; height: 46vh; border-radius: 8px; background: white; }
+  p { color: #4a5771; }
+</style>
+<header><strong>Zephpane · 本地渲染测试</strong><span></span></header>
+<section>
+<h1>办公窗口与实时图表</h1>
+<p>专用测试页面，无外部请求。窗口调整后图表应跟随可用宽度。</p>
+<canvas width="1024" height="280"></canvas>
+<p id="status">等待有效测试标记</p>
+</section>
+<script>
+const tag = location.hash.slice(1);
+if (/^[a-f0-9]{6,24}-[A-I]$/.test(tag)) {
+  const letter = tag.slice(-1);
+  const active = letter <= 'C';
+  const start = letter.charCodeAt(0) - 65;
+  document.title = 'ZP-Load-' + tag + '-';
+  document.querySelector('span').textContent = tag;
+  document.querySelector('#status').textContent = active ? '动态 · 每秒最多 30 帧' : '静态 · 保留页面';
+  const ctx = document.querySelector('canvas').getContext('2d');
+  let last = -1;
+  function render(t) {
+    const frame = Math.floor(t * 30 / 1000);
+    if (active) requestAnimationFrame(render);
+    if (last === frame) return;
+    last = frame;
+    ctx.clearRect(0, 0, 1024, 280);
+    ctx.font = '14px system-ui';
+    ctx.fillStyle = '#546784';
+    for(let x = 0; x < 16; ++x) ctx.fillText('W' + (x + 1), 20 + 62 * x, 260);
+    for(let i = 0; i < 48; ++i) {
+      const y = Math.round(110 + 48 * Math.sin(i / 6 + frame / 9 + start) + 30 * Math.cos(i / 4 + frame / 18));
+      ctx.fillStyle = ['#1475ea','#02a28d','#ed8444'][i % 3];
+      ctx.fillRect(16 + i * 20.6, 236 - y, 16, y);
+    }
+    ctx.fillStyle = '#253958';
+    ctx.fillText('Sample ' + frame, 16, 22);
+  }
+  render(0);
+}
+</script>
+</html>

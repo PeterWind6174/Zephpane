@@ -15,7 +15,8 @@ struct Frame {
 struct StreamStats {
   uint64_t track{}, frames{}, bytes{}, delivered{};
   int width{}, height{};
-  double frameRate{-1}, codecMs{-1}, rttMs{-1}, lost{-1};
+  double frameRate{-1}, codecMs{-1}, rttMs{-1}, lost{-1}, bufferMs{-1},
+      processingMs{-1};
   std::string codec, implementation, limited;
   int efficient{-1};
 };
@@ -34,6 +35,7 @@ public:
   MediaIdentity();
   Bytes32 fingerprint() const;
 };
+enum class VideoCodec { VP8, HardwareAvc };
 enum class RouteMode { Direct, Automatic, Relay };
 struct ServiceRoute {
   Bytes32 realm{}, remoteDevice{}, remoteFingerprint{};
@@ -58,8 +60,12 @@ public:
   std::vector<Event> poll();
   std::vector<Frame> frames();
   bool send(const std::string &json);
+  // Send the final ordered message. Destruction gives the remote endpoint a
+  // bounded chance to close before tearing down the SCTP association.
+  bool finish(const std::string &json);
   DataPort &port(Stream);
-  bool publish(uint64_t track);
+  bool publish(uint64_t track, VideoCodec codec = VideoCodec::VP8,
+               bool interactive = false);
   bool configureVideo(uint64_t track, unsigned fps, unsigned kbps, bool sharp);
   std::vector<StreamStats> statistics();
   bool localNetwork() const;

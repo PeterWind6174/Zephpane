@@ -15,6 +15,7 @@
 #include "api/video_codecs/video_decoder_factory_template_libvpx_vp8_adapter.h"
 #include "api/video_codecs/video_encoder_factory_template.h"
 #include "api/video_codecs/video_encoder_factory_template_libvpx_vp8_adapter.h"
+#include "avc.h"
 #include "interactive.h"
 #include "libyuv.h"
 #include "media/base/video_broadcaster.h"
@@ -119,10 +120,16 @@ protected:
 };
 struct Inbox {
   std::mutex mutex;
+  std::condition_variable ended;
+  bool terminal{};
   std::deque<std::pair<char, std::string>> queue;
   std::map<uint64_t, Frame> latest;
   void put(char type, std::string data = {}) {
     std::lock_guard lock(mutex);
+    if (type == '!') {
+      terminal = true;
+      ended.notify_all();
+    }
     if (queue.size() < 512)
       queue.emplace_back(type, std::move(data));
     else if (queue.back().first != '!')
@@ -373,6 +380,12 @@ public:
         st.frameRate = s->frames_per_second.value_or(-1);
         if (s->total_decode_time && st.frames)
           st.codecMs = *s->total_decode_time * 1000. / st.frames;
+        if (s->jitter_buffer_delay &&
+            s->jitter_buffer_emitted_count.value_or(0))
+          st.bufferMs =
+              1000. * *s->jitter_buffer_delay / *s->jitter_buffer_emitted_count;
+        if (s->total_processing_delay && st.frames)
+          st.processingMs = 1000. * *s->total_processing_delay / st.frames;
         st.implementation = s->decoder_implementation.value_or("");
         if (s->power_efficient_decoder)
           st.efficient = *s->power_efficient_decoder;
@@ -413,7 +426,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     w::scoped_refptr<w::RtpTransceiverInterface> transceiver;
   };
   Handshake auth;
-  bool failed = false;
+  bool failed = false, finishing = false;
   std::map<uint64_t, Publication> publications;
   std::shared_ptr<MediaSample> media = std::make_shared<MediaSample>();
   std::map<std::string, std::unique_ptr<Sink>> sinks; // signaling thread
@@ -452,11 +465,21 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     deps.worker_thread = worker.get();
     deps.signaling_thread = signaling.get();
     deps.socket_factory = network->socketserver();
-    deps.video_encoder_factory =
-        std::make_unique<w::VideoEncoderFactoryTemplate<
-            Interactive<w::LibvpxVp8EncoderTemplateAdapter>>>();
-    deps.video_decoder_factory = std::make_unique<
-        w::VideoDecoderFactoryTemplate<w::LibvpxVp8DecoderTemplateAdapter>>();
+    using Vp8Encode = Interactive<w::LibvpxVp8EncoderTemplateAdapter>;
+    using Vp8Decode = w::LibvpxVp8DecoderTemplateAdapter;
+#ifdef _WIN32
+    using Encoders =
+        w::VideoEncoderFactoryTemplate<Vp8Encode, Interactive<Avc>>;
+#else
+    using Encoders = w::VideoEncoderFactoryTemplate<Vp8Encode>;
+#endif
+#ifdef __APPLE__
+    using Decoders = w::VideoDecoderFactoryTemplate<Vp8Decode, Avc>;
+#else
+    using Decoders = w::VideoDecoderFactoryTemplate<Vp8Decode>;
+#endif
+    deps.video_encoder_factory = std::make_unique<Encoders>();
+    deps.video_decoder_factory = std::make_unique<Decoders>();
     deps.audio_encoder_factory = w::CreateBuiltinAudioEncoderFactory();
     deps.audio_decoder_factory = w::CreateBuiltinAudioDecoderFactory();
     // Phase one negotiates video and SCTP only. Keep the device backend
@@ -504,6 +527,13 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       setLocal();
   }
   ~Impl() {
+    if (finishing) {
+      // No event pumping or nested UI dispatch during shutdown. The observer
+      // lives on WebRTC's signaling thread. Never hold this mutex in Close().
+      std::unique_lock guard(q->mutex);
+      q->ended.wait_for(guard, std::chrono::milliseconds(250),
+                        [&] { return q->terminal; });
+    }
     for (auto &port : ports)
       port.detach();
     channel->UnregisterObserver();
@@ -554,8 +584,11 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     if (std::getenv("ZP_TRACE"))
       std::cerr << "connection state " << int(s) << "\n";
     if (s == PC::PeerConnectionState::kFailed ||
-        s == PC::PeerConnectionState::kDisconnected)
+        s == PC::PeerConnectionState::kDisconnected) {
+      std::cerr << (host ? "host" : "viewer") << " ICE state=" << int(s)
+                << "\n";
       q->put('!', "ICE disconnected");
+    }
   }
   void OnIceSelectedCandidatePairChanged(
       const w::CandidatePairChangeEvent &e) override {
@@ -584,8 +617,15 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   void OnStateChange() override {
     if (channel->state() == w::DataChannelInterface::kOpen)
       q->put('O');
-    if (channel->state() == w::DataChannelInterface::kClosed)
+    if (channel->state() == w::DataChannelInterface::kClosed) {
+      auto err = channel->error();
+      if (!err.ok())
+        std::cerr << (host ? "host" : "viewer")
+                  << " channel error=" << int(err.type())
+                  << " detail=" << int(err.error_detail())
+                  << " sctp=" << err.sctp_cause_code().value_or(0) << "\n";
       q->put('!', "peer closed");
+    }
   }
   void OnMessage(const w::DataBuffer &b) override {
     if (!b.data.size() || b.data.size() > 256 * 1024) {
@@ -623,9 +663,15 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     sinks.erase(r->id());
   }
   bool send(const std::string &s) {
-    return s.size() <= 256 * 1024 &&
-           channel->state() == w::DataChannelInterface::kOpen &&
-           channel->Send(w::DataBuffer(s));
+    if (s.size() <= 256 * 1024 &&
+        channel->state() == w::DataChannelInterface::kOpen &&
+        channel->Send(w::DataBuffer(s)))
+      return true;
+    std::cerr << "control channel send-failed state=" << int(channel->state())
+              << " bytes=" << s.size()
+              << " buffered=" << channel->buffered_amount()
+              << " sdp=" << s.starts_with("S") << "\n";
+    return false;
   }
   std::chrono::steady_clock::time_point proofDeadline =
       std::chrono::steady_clock::time_point::max();
@@ -799,8 +845,14 @@ const std::string &Peer::remoteKey() const { return p->auth.peerKey(); }
 Peer::~Peer() = default;
 std::vector<Event> Peer::poll() { return p->poll(); }
 bool Peer::send(const std::string &s) {
-  return !p->failed && p->auth.complete() && !s.empty() && s.front() == '{' &&
-         p->send(s);
+  return !p->finishing && !p->failed && p->auth.complete() && !s.empty() &&
+         s.front() == '{' && p->send(s);
+}
+bool Peer::finish(const std::string &s) {
+  if (!send(s))
+    return false;
+  p->finishing = true;
+  return true;
 }
 std::vector<Frame> Peer::frames() {
   if (p->failed || !p->auth.complete())
@@ -859,12 +911,16 @@ std::vector<StreamStats> Peer::statistics() {
           .get());
   return result;
 }
-bool Peer::publish(uint64_t id) {
+bool Peer::publish(uint64_t id, VideoCodec codec, bool interactive) {
   if (p->failed || !p->host || !id || p->initial ||
       p->publications.contains(id))
     return false;
   auto source = w::make_ref_counted<CaptureSource>();
   auto track = p->factory->CreateVideoTrack(source, std::to_string(id));
+  // Screen detail already has an exact, out-of-band refresh. Avoid the
+  // screencast cadence queue when real-time control is the priority.
+  if (interactive && p->localPair)
+    track->set_content_hint(w::VideoTrackInterface::ContentHint::kFluid);
   w::RtpTransceiverInit init;
   init.direction = w::RtpTransceiverDirection::kSendOnly;
   init.stream_ids = {"zephpane"};
@@ -876,7 +932,25 @@ bool Peer::publish(uint64_t id) {
   auto t = p->pc->AddTransceiver(track, init);
   if (!t.ok())
     return false;
-  p->publications.emplace(id, Impl::Publication{source, t.MoveValue()});
+  auto transceiver = t.MoveValue();
+  if (codec == VideoCodec::HardwareAvc) {
+    auto codecs =
+        p->factory->GetRtpSenderCapabilities(w::MediaType::VIDEO).codecs;
+    auto found = std::find_if(codecs.begin(), codecs.end(),
+                              [](const auto &c) { return c.name == "H264"; });
+    if (found == codecs.end()) {
+      transceiver->StopStandard();
+      return false;
+    }
+    std::rotate(codecs.begin(), found, found + 1);
+    auto set = transceiver->SetCodecPreferences(codecs);
+    if (!set.ok()) {
+      std::cerr << "H264 preference rejected: " << set.message() << "\n";
+      transceiver->StopStandard();
+      return false;
+    }
+  }
+  p->publications.emplace(id, Impl::Publication{source, transceiver});
   p->dirty = true;
   return true;
 }

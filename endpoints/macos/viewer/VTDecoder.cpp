@@ -1,0 +1,239 @@
+#include "api/video/i420_buffer.h"
+#include "avc.h"
+#include "common_video/h264/h264_common.h"
+#include "libyuv.h"
+#include "modules/video_coding/include/video_error_codes.h"
+#include <VideoToolbox/VideoToolbox.h>
+#include <atomic>
+#include <iostream>
+#include <utility>
+
+namespace zeph {
+namespace {
+using Bytes = std::vector<uint8_t>;
+namespace h264 = w::H264;
+template <typename T> struct Owned {
+  T value{};
+  Owned() = default;
+  Owned(const Owned &) = delete;
+  ~Owned() { reset(); }
+  void reset(T next = nullptr) {
+    if (value)
+      CFRelease(value);
+    value = next;
+  }
+};
+struct Picture {
+  w::scoped_refptr<w::I420Buffer> pixels;
+};
+
+class HardwareDecoder final : public w::VideoDecoder {
+  Owned<CMVideoFormatDescriptionRef> format;
+  Owned<VTDecompressionSessionRef> session;
+  w::DecodedImageCallback *listener{};
+  Bytes sps, pps;
+  std::atomic_bool hardware{};
+  bool needKey = true;
+  // The submitting thread waits for the callback before releasing the sample
+  // or returning to WebRTC. The callback never enters a WebRTC queue.
+  static void picture(void *, void *context, OSStatus status, VTDecodeInfoFlags,
+                      CVImageBufferRef buffer, CMTime, CMTime) {
+    if (status || !context || !buffer ||
+        CVPixelBufferGetPlaneCount(buffer) != 2 ||
+        CVPixelBufferGetPixelFormatType(buffer) !=
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+      return;
+    size_t w1 = CVPixelBufferGetWidth(buffer),
+           h = CVPixelBufferGetHeight(buffer);
+    if (!w1 || !h || w1 > 8192 || h > 8192 || w1 * h > 16777216 ||
+        CVPixelBufferGetHeightOfPlane(buffer, 0) < h ||
+        CVPixelBufferGetWidthOfPlane(buffer, 0) < w1 ||
+        CVPixelBufferGetHeightOfPlane(buffer, 1) < (h + 1) / 2 ||
+        CVPixelBufferGetWidthOfPlane(buffer, 1) < (w1 + 1) / 2)
+      return;
+    if (CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) !=
+        kCVReturnSuccess)
+      return;
+    auto image = w::I420Buffer::Create(int(w1), int(h));
+    auto converted = libyuv::NV12ToI420(
+        static_cast<const uint8_t *>(
+            CVPixelBufferGetBaseAddressOfPlane(buffer, 0)),
+        int(CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)),
+        static_cast<const uint8_t *>(
+            CVPixelBufferGetBaseAddressOfPlane(buffer, 1)),
+        int(CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)),
+        image->MutableDataY(), image->StrideY(), image->MutableDataU(),
+        image->StrideU(), image->MutableDataV(), image->StrideV(), int(w1),
+        int(h));
+    CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+    if (!converted)
+      static_cast<Picture *>(context)->pixels = std::move(image);
+  }
+  void shutdown() {
+    if (session.value) {
+      VTDecompressionSessionInvalidate(session.value);
+      session.reset();
+    }
+    hardware.store(false);
+    format.reset();
+    needKey = true;
+  }
+  bool create() {
+    shutdown();
+    if (sps.empty() || pps.empty())
+      return false;
+    const uint8_t *data[] = {sps.data(), pps.data()};
+    const size_t sizes[] = {sps.size(), pps.size()};
+    if (CMVideoFormatDescriptionCreateFromH264ParameterSets(
+            kCFAllocatorDefault, 2, data, sizes, 4, &format.value))
+      return false;
+    auto size = CMVideoFormatDescriptionGetDimensions(format.value);
+    if (size.width < 1 || size.height < 1 || size.width > 8192 ||
+        size.height > 8192 || int64_t(size.width) * size.height > 16777216)
+      return false;
+    Owned<CFMutableDictionaryRef> spec, attrs;
+    for (auto dict : {&spec, &attrs}) {
+      dict->value =
+          CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
+                                    &kCFTypeDictionaryValueCallBacks);
+      if (!dict->value)
+        return false;
+    }
+    CFDictionarySetValue(
+        spec.value,
+        kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
+        kCFBooleanTrue);
+    int32_t type = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    Owned<CFNumberRef> pixelFormat;
+    pixelFormat.value = CFNumberCreate(nullptr, kCFNumberSInt32Type, &type);
+    if (!pixelFormat.value)
+      return false;
+    CFDictionarySetValue(attrs.value, kCVPixelBufferPixelFormatTypeKey,
+                         pixelFormat.value);
+    VTDecompressionOutputCallbackRecord cb{picture, nullptr};
+    auto status = VTDecompressionSessionCreate(
+        nullptr, format.value, spec.value, attrs.value, &cb, &session.value);
+    if (status) {
+      std::cerr << "vt-create status=" << status << "\n";
+      return false;
+    }
+    VTSessionSetProperty(session.value, kVTDecompressionPropertyKey_RealTime,
+                         kCFBooleanTrue);
+    Owned<CFTypeRef> active;
+    if (VTSessionCopyProperty(
+            session.value,
+            kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
+            nullptr, &active.value) ||
+        !active.value || !CFEqual(active.value, kCFBooleanTrue)) {
+      shutdown();
+      return false;
+    }
+    hardware.store(true);
+    std::cerr << "vt-decoder hardware=1 size=" << size.width << "x"
+              << size.height << "\n";
+    return true;
+  }
+
+public:
+  ~HardwareDecoder() override { shutdown(); }
+  bool Configure(const Settings &s) override {
+    shutdown();
+    sps.clear();
+    pps.clear();
+    return s.codec_type() == w::kVideoCodecH264;
+  }
+  int32_t RegisterDecodeCompleteCallback(w::DecodedImageCallback *cb) override {
+    listener = cb;
+    return WEBRTC_VIDEO_CODEC_OK;
+  }
+  int32_t Release() override {
+    shutdown();
+    sps.clear();
+    pps.clear();
+    return WEBRTC_VIDEO_CODEC_OK;
+  }
+  DecoderInfo GetDecoderInfo() const override {
+    DecoderInfo info;
+    info.implementation_name = "VideoToolbox";
+    info.is_hardware_accelerated = hardware.load();
+    return info;
+  }
+  int32_t Decode(const w::EncodedImage &image, int64_t) override {
+    if (!listener || !image.data() || !image.size() ||
+        image.size() > 16 * 1024 * 1024)
+      return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+    auto nals = h264::FindNaluIndices({image.data(), image.size()});
+    if (nals.empty() || nals.size() > 4096)
+      return WEBRTC_VIDEO_CODEC_ERROR;
+    bool changed = false, idr = false, slice = false;
+    Bytes sample;
+    sample.reserve(image.size() + nals.size());
+    for (auto &nal : nals) {
+      auto n = nal.payload_size;
+      if (!n)
+        continue;
+      auto p = image.data() + nal.payload_start_offset;
+      auto type = h264::ParseNaluType(*p);
+      if (type == h264::kSps || type == h264::kPps) {
+        if (n > 65535)
+          return WEBRTC_VIDEO_CODEC_ERROR;
+        auto &prev = type == h264::kSps ? sps : pps;
+        if (!std::equal(prev.begin(), prev.end(), p, p + n)) {
+          prev.assign(p, p + n);
+          changed = true;
+        }
+        continue;
+      }
+      if (type == h264::kAud || type == h264::kFiller)
+        continue;
+      if (type == h264::kIdr)
+        idr = true;
+      if (type == h264::kSlice)
+        slice = true;
+      for (int i = 24; i >= 0; i -= 8)
+        sample.push_back(uint8_t(n >> i));
+      sample.insert(sample.end(), p, p + n);
+    }
+    if (changed)
+      shutdown();
+    if (!idr && !slice)
+      return WEBRTC_VIDEO_CODEC_NO_OUTPUT;
+    if (needKey && !idr)
+      return WEBRTC_VIDEO_CODEC_ERROR;
+    if (!session.value && !create())
+      return WEBRTC_VIDEO_CODEC_ERROR;
+    Owned<CMBlockBufferRef> block;
+    Owned<CMSampleBufferRef> buffer;
+    size_t n = sample.size();
+    if (CMBlockBufferCreateWithMemoryBlock(nullptr, sample.data(), n,
+                                           kCFAllocatorNull, nullptr, 0, n, 0,
+                                           &block.value) ||
+        CMSampleBufferCreateReady(nullptr, block.value, format.value, 1, 0,
+                                  nullptr, 1, &n, &buffer.value))
+      return WEBRTC_VIDEO_CODEC_ERROR;
+    Picture decoded;
+    VTDecodeInfoFlags flags{};
+    auto decode = VTDecompressionSessionDecodeFrame(
+        session.value, buffer.value, kVTDecodeFrame_1xRealTimePlayback,
+        &decoded, &flags);
+    auto wait = VTDecompressionSessionWaitForAsynchronousFrames(session.value);
+    if (decode || wait || !decoded.pixels) {
+      if (decode == kVTInvalidSessionErr || wait)
+        shutdown();
+      needKey = true;
+      return WEBRTC_VIDEO_CODEC_ERROR;
+    }
+    needKey = false;
+    auto frame = w::VideoFrame::Builder()
+                     .set_video_frame_buffer(decoded.pixels)
+                     .set_rtp_timestamp(image.RtpTimestamp())
+                     .set_ntp_time_ms(image.NtpTimeMs())
+                     .build();
+    return listener->Decoded(frame);
+  }
+};
+} // namespace
+std::unique_ptr<w::VideoDecoder> Avc::CreateDecoder(const w::SdpVideoFormat &) {
+  return std::make_unique<HardwareDecoder>();
+}
+} // namespace zeph

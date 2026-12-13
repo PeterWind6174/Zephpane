@@ -13,6 +13,7 @@
 #include <QXmlStreamWriter>
 #include <QtEndian>
 bool yieldToAgent(int pid);
+std::shared_ptr<void> presentationActivity();
 QString searchWords(const QString &);
 static QByteArray wire(const QJsonObject &j) {
   return QJsonDocument(j).toJson(QJsonDocument::Compact);
@@ -20,26 +21,44 @@ static QByteArray wire(const QJsonObject &j) {
 Viewer::Viewer() {
   soundCenter.command = [this](QJsonObject request) { return send(request); };
   setupAutomation();
-  const QVariantMap defaults{
-      {"desktopIme", "windows"}, {"fusionIme", "mac"},
-      {"scaleMode", "auto"},     {"momentum", true},
-      {"smooth", true},          {"invertWheel", false},
-      {"badge", true},           {"language", "zh-Hans"},
-      {"rawKeys", false},        {"zoom", 1.},
-      {"reduceMotion", false},   {"toolbar", true},
-      {"quality", "balanced"},   {"frameLimit", 30},
-      {"bitrate", 8000},         {"stillImages", true},
-      {"theme", "system"},       {"startFusion", false},
-      {"keepMenu", true},        {"axEnabled", true},
-      {"axInput", false},        {"keepLayout", false},
-      {"skipHD", false},         {"restoreDelay", 30},
-      {"compact", false},        {"contrast", false},
-      {"opaque", false},         {"badgeStyle", "arrow"},
-      {"hotkey", "off"},         {"rememberDevices", true},
-      {"lanKey", false},         {"useSystemAccent", false},
-      {"quitRemote", false},     {"firstLaunch", true},
-      {"singleApp", false},      {"listMode", false},
-      {"accent", "#1465e5"}};
+  const QVariantMap defaults{{"desktopIme", "windows"},
+                             {"fusionIme", "mac"},
+                             {"scaleMode", "auto"},
+                             {"momentum", true},
+                             {"smooth", true},
+                             {"invertWheel", false},
+                             {"badge", true},
+                             {"language", "zh-Hans"},
+                             {"rawKeys", false},
+                             {"zoom", 1.},
+                             {"reduceMotion", false},
+                             {"toolbar", true},
+                             {"quality", "balanced"},
+                             {"frameLimit", 30},
+                             {"codec", "auto"},
+                             {"bitrate", 8000},
+                             {"stillImages", true},
+                             {"theme", "system"},
+                             {"startFusion", false},
+                             {"keepMenu", true},
+                             {"axEnabled", true},
+                             {"axInput", false},
+                             {"keepLayout", false},
+                             {"skipHD", false},
+                             {"restoreDelay", 30},
+                             {"compact", false},
+                             {"contrast", false},
+                             {"opaque", false},
+                             {"badgeStyle", "arrow"},
+                             {"hotkey", "off"},
+                             {"rememberDevices", true},
+                             {"lanKey", false},
+                             {"useSystemAccent", false},
+                             {"quitRemote", false},
+                             {"firstLaunch", true},
+                             {"singleApp", false},
+                             {"listMode", false},
+                             {"accent", "#1465e5"}};
   for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
     prefs[it.key()] = settings.value(it.key(), it.value());
   timer.setTimerType(Qt::PreciseTimer);
@@ -47,13 +66,20 @@ Viewer::Viewer() {
   connect(&timer, &QTimer::timeout, this, &Viewer::tick);
   timer.start();
 }
+void Viewer::finishConnection() {
+  if (peer && connected() && confirmedPair)
+    peer->finish(wire({{"action", "goodbye"},
+                       {"op", qint64(++sequence)},
+                       {"epoch", qint64(epoch)},
+                       {"inputVersion", qint64(inputVersion)}})
+                     .toStdString());
+}
 Viewer::~Viewer() {
   clearVideo(true);
   soundCenter.close();
   dataControls.close();
   fileCenter.close();
-  if (connected() && (rights & zeph::Layout))
-    send({{"action", "goodbye"}});
+  finishConnection();
   broker.changed = {};
   broker.cancel = {};
   broker.revoke();
@@ -102,8 +128,7 @@ void Viewer::disconnectHost() {
   soundCenter.close();
   dataControls.close();
   fileCenter.close();
-  if (connected() && (rights & zeph::Layout))
-    send({{"action", "goodbye"}});
+  finishConnection();
   broker.revoke();
   cancelAutomation("disconnected", false);
   automationPaused = false;
@@ -256,6 +281,9 @@ void Viewer::configure(Agent &a) {
 void Viewer::setPreference(QString key, QVariant value) {
   if (!prefs.contains(key))
     return;
+  if (key == "codec" &&
+      !QStringList{"auto", "vp8", "avc"}.contains(value.toString()))
+    return;
   if (key == "frameLimit")
     value = qBound(1, value.toInt(), 240);
   if (key == "bitrate")
@@ -274,7 +302,7 @@ void Viewer::setPreference(QString key, QVariant value) {
     cancelAutomation("ax-disabled");
   settings.setValue(key, value);
   if (key == "quality" || key == "frameLimit" || key == "bitrate" ||
-      key == "stillImages")
+      key == "stillImages" || key == "codec")
     configureVideo();
   if (key == "singleApp" && !value.toBool())
     focusApp({});
@@ -754,6 +782,8 @@ void Viewer::pump(Agent &a) {
     a.probe = pixel[0] > 160 && pixel[1] < 110   ? 1
               : pixel[1] > 150 && pixel[0] < 115 ? 0
                                                  : -1;
+    if (dispatchProbe)
+      dispatchProbe(f.track, a.probe);
   }
 #endif
   write(a, std::move(packet));
@@ -811,7 +841,7 @@ void Viewer::receive(QJsonObject j) {
       plannedDisplay = fusionTarget();
     note = isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
-    supportsMedia = j["mediaVersion"].toInt() == 1;
+    supportsMedia = j["mediaVersion"].toInt() == 2;
     configureVideo();
     if (first && prefs.value("rememberDevices").toBool())
       saveDevice({}, {});
@@ -932,10 +962,14 @@ void Viewer::receive(QJsonObject j) {
   }
 }
 void Viewer::tick() {
-  const int interval =
-      peer && supportsMedia && !hiddenView && interest.values().contains(3)
-          ? 4
-          : 15;
+  const bool realtime = peer && supportsMedia && !hiddenView && !suspended &&
+                        std::any_of(interest.cbegin(), interest.cend(),
+                                    [](int level) { return level >= 2; });
+  if (realtime && !presentation)
+    presentation = presentationActivity();
+  else if (!realtime && presentation)
+    presentation.reset();
+  const int interval = realtime && prefs.value("quality") != "economy" ? 4 : 15;
   if (timer.interval() != interval)
     timer.setInterval(interval);
   if (service && !peer)
@@ -982,9 +1016,17 @@ void Viewer::tick() {
   }
   if (!peer)
     return;
-  for (auto &f : peer->frames())
-    if (!held.contains(f.track) && !retiredForWake.contains(f.track))
+  for (auto &f : peer->frames()) {
+    if (retiredForWake.contains(f.track))
+      continue;
+#ifdef ZP_FIXTURE_BINARY
+    if (simulateNoDecoder)
+      continue;
+#endif
+    receivedVideo(f.track);
+    if (!held.contains(f.track))
       frame(std::move(f));
+  }
   mediaTick();
   if (catalogDirty) {
     scheduling = true;

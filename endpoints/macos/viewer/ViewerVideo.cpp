@@ -32,12 +32,17 @@ qint64 resident() {
 }
 } // namespace
 void Viewer::clearVideo(bool all) {
+  presentation.reset();
   held.clear();
   interest.clear();
   retiredForWake.clear();
+  videoSeen.clear();
+  stalledVideo.clear();
   shown.clear();
   previousStats.clear();
   reportTime.invalidate();
+  lastHostTime = 0;
+  lastHostCpu = -1;
   videoView.clear();
   controlProbe = 0;
   lastControlMs = -1;
@@ -58,8 +63,28 @@ void Viewer::retireVideo(qint64 track) {
   previousStats.remove(track);
   interest.remove(track);
   retiredForWake.remove(track);
+  videoSeen.remove(track);
+  stalledVideo.remove(track);
   if (detail)
     detail->forget(track);
+}
+int Viewer::codecChoice() const {
+  const auto selected = prefs.value("codec").toString();
+  return selected == "avc" ? 2 : selected == "auto" ? 1 : 0;
+}
+void Viewer::receivedVideo(qint64 track) {
+  if (!supportsMedia || !track || videoSeen.contains(track))
+    return;
+  for (const auto &row : std::as_const(sources)) {
+    if (row["track"].toInteger() != track)
+      continue;
+    if (!row["avc"].toBool() || send({{"action", "videoSeen"},
+                                      {"id", row["id"]},
+                                      {"geometry", row["geometry"]},
+                                      {"track", track}}))
+      videoSeen.insert(track);
+    break;
+  }
 }
 void Viewer::configureVideo() {
   if (!supportsMedia || !peer || !(rights & (zeph::Desktop | zeph::Fusion)))
@@ -78,9 +103,11 @@ void Viewer::configureVideo() {
     index = 0;
   send({{"action", "media"},
         {"profile", int(index)},
+        {"codec", codecChoice()},
         {"fps", qBound(1, prefs["frameLimit"].toInt(), 240)},
         {"kbps", qBound(256, prefs["bitrate"].toInt(), 64000)},
-        {"detail", bool(detail) && prefs["stillImages"].toBool()},
+        {"detail",
+         bool(detail) && (index != 5 || prefs["stillImages"].toBool())},
         {"battery", onBattery()}});
   powerTime.start();
 }
@@ -180,12 +207,16 @@ void Viewer::mediaEvent(const QJsonObject &j) {
     auto now = reportTime.isValid() ? reportTime.elapsed() : 0;
     reportTime.start();
     auto cpu = qint64(1000. * double(std::clock()) / CLOCKS_PER_SEC);
-    auto cpuHost = j["cpuMs"].toInteger();
+    // GetProcessTimes is in 100 ns units. JSON milliseconds are fractional.
+    const double cpuHost = j["cpuMs"].toDouble(-1);
     auto hostAt = j["time"].toInteger();
-    double winMs = lastHostTime ? double(hostAt - lastHostTime) : 0;
+    double winMs = lastHostTime > 0 && hostAt > lastHostTime
+                       ? double(hostAt - lastHostTime)
+                       : 0;
     double localCpu = now ? 100. * (cpu - lastCpu) / now : -1;
-    double remoteCpu =
-        now && winMs > 0 ? 100. * (cpuHost - lastHostCpu) / winMs : -1;
+    double remoteCpu = winMs > 0 && lastHostCpu >= 0 && cpuHost >= lastHostCpu
+                           ? 100. * (cpuHost - lastHostCpu) / winMs
+                           : -1;
     lastHostTime = hostAt;
     lastCpu = cpu;
     lastHostCpu = cpuHost;
@@ -211,9 +242,10 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       auto old = previousStats.value(id);
       QVariantMap row;
       for (auto k :
-           {"captured", "pushed", "repeat", "encoded", "sent", "bytes",
-            "detailBytes", "exact", "interest", "target", "width", "height",
-            "encodeMs", "rtt", "lost", "efficient", "configured"})
+           {"inputToFrame", "captured",  "pushed",      "repeat",   "encoded",
+            "sent",         "bytes",     "detailBytes", "exact",    "interest",
+            "target",       "width",     "height",      "encodeMs", "rtt",
+            "lost",         "efficient", "configured",  "avc",      "fallback"})
         if (raw[k].isDouble() || raw[k].isBool())
           row[k] = raw[k].toVariant();
       auto safe = [](QString key) {
@@ -228,8 +260,26 @@ void Viewer::mediaEvent(const QJsonObject &j) {
         row["received"] = qint64(m->second.delivered);
         row["decoder"] = safe(QString::fromStdString(m->second.implementation));
         row["decodeMs"] = m->second.codecMs;
+        row["bufferMs"] = m->second.bufferMs;
+        row["processingMs"] = m->second.processingMs;
         row["decodePower"] = m->second.efficient;
       }
+      // Detect a decoder that stops after its first frame. A quiet window
+      // or a paused stream has no continuous decode requirement.
+      if (row.value("avc").toBool() && videoSeen.contains(id) &&
+          row.value("interest").toInt() >= 2 &&
+          row.value("pushed").toLongLong() > old.value("pushed").toLongLong() &&
+          row.value("decoded").toLongLong() <=
+              old.value("decoded").toLongLong()) {
+        if (++stalledVideo[id] >= 4) {
+          send({{"action", "videoFallback"},
+                {"id", source},
+                {"track", id},
+                {"geometry", sources.value(source)["geometry"]}});
+          stalledVideo.remove(id);
+        }
+      } else
+        stalledVideo.remove(id);
       row["track"] = id;
       row["source"] = source;
       row["shown"] = qint64(shown.value(id));

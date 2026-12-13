@@ -1,0 +1,400 @@
+#include "api/video_codecs/video_codec.h"
+#include "avc.h"
+#include "common_video/h264/h264_common.h"
+#include "libyuv.h"
+#include "modules/video_coding/include/video_codec_interface.h"
+#include "modules/video_coding/include/video_error_codes.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <codecapi.h>
+#include <deque>
+#include <iostream>
+#include <mfapi.h>
+#include <mferror.h>
+#include <mfidl.h>
+#include <mftransform.h>
+#include <strmif.h>
+#include <thread>
+#include <windows.h>
+#include <winsock2.h>
+#include <wrl/client.h>
+
+namespace zeph {
+namespace {
+using Microsoft::WRL::ComPtr;
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+namespace h264 = w::H264;
+void check(HRESULT status) {
+  if (FAILED(status))
+    throw status;
+}
+struct Catalog {
+  IMFActivate **list{};
+  UINT32 count{};
+  ~Catalog() {
+    for (UINT32 i = 0; i < count; ++i)
+      list[i]->Release();
+    CoTaskMemFree(list);
+  }
+};
+class Map {
+  IMFMediaBuffer *buffer;
+
+public:
+  BYTE *data{};
+  DWORD length{}, capacity{};
+  explicit Map(IMFMediaBuffer *p) : buffer(p) {
+    check(p->Lock(&data, &capacity, &length));
+  }
+  ~Map() { buffer->Unlock(); }
+  Map(const Map &) = delete;
+};
+ComPtr<IMFSample> storage(DWORD size) {
+  ComPtr<IMFSample> result;
+  ComPtr<IMFMediaBuffer> buffer;
+  check(MFCreateSample(&result));
+  check(MFCreateMemoryBuffer(size, &buffer));
+  check(result->AddBuffer(buffer.Get()));
+  return result;
+}
+struct Sample {
+  int64_t position, capture, ntp;
+  uint32_t rtp;
+};
+class HardwareEncoder final : public w::VideoEncoder {
+  w::EncodedImageCallback *output{};
+  ComPtr<IMFActivate> active;
+  ComPtr<IMFTransform> codec;
+  ComPtr<ICodecAPI> options;
+  ComPtr<IMFMediaEventGenerator> events;
+  MFT_OUTPUT_STREAM_INFO stream{};
+  std::deque<Sample> pending;
+  UINT32 width{}, height{}, fps{}, rate{}, inputs{}, outputs{};
+  bool com{}, mf{}, paused{}, first{};
+  std::atomic_bool accelerated{};
+  const char *operation = "start";
+  bool set(const GUID &name, uint32_t value, bool boolean = false) {
+    if (!options)
+      return false;
+    VARIANT v{};
+    if (boolean) {
+      v.vt = VT_BOOL;
+      v.boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
+    } else {
+      v.vt = VT_UI4;
+      v.ulVal = value;
+    }
+    return SUCCEEDED(options->SetValue(&name, &v));
+  }
+  ComPtr<IMFMediaType> media(bool compressed) {
+    ComPtr<IMFMediaType> result;
+    check(MFCreateMediaType(&result));
+    check(result->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
+    check(result->SetGUID(MF_MT_SUBTYPE, compressed ? MFVideoFormat_H264
+                                                    : MFVideoFormat_NV12));
+    check(MFSetAttributeSize(result.Get(), MF_MT_FRAME_SIZE, width, height));
+    check(MFSetAttributeRatio(result.Get(), MF_MT_FRAME_RATE, fps, 1));
+    check(MFSetAttributeRatio(result.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1));
+    check(
+        result->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
+    if (compressed) {
+      check(result->SetUINT32(MF_MT_AVG_BITRATE, rate));
+      check(result->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base));
+    } else {
+      check(result->SetUINT32(MF_MT_DEFAULT_STRIDE, width));
+      check(result->SetUINT32(MF_MT_SAMPLE_SIZE, width * height * 3 / 2));
+      check(result->SetUINT32(MF_MT_FIXED_SIZE_SAMPLES, TRUE));
+      check(result->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE));
+    }
+    return result;
+  }
+  void start(IMFActivate *device) {
+    operation = "activate";
+    active = device;
+    check(active->ActivateObject(IID_PPV_ARGS(&codec)));
+    ComPtr<IMFAttributes> attributes;
+    check(codec->GetAttributes(&attributes));
+    check(attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE));
+    attributes->SetUINT32(MF_LOW_LATENCY, TRUE);
+    check(codec.As(&events));
+    codec.As(&options);
+    set(CODECAPI_AVLowLatencyMode, 1, true);
+    set(CODECAPI_AVEncCommonRealTime, 1, true);
+    set(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
+    set(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+    set(CODECAPI_AVEncMPVGOPSize, fps * 2);
+    operation = "output-type";
+    auto out = media(true);
+    check(codec->SetOutputType(0, out.Get(), 0));
+    operation = "input-type";
+    auto in = media(false);
+    check(codec->SetInputType(0, in.Get(), 0));
+    check(codec->GetOutputStreamInfo(0, &stream));
+    operation = "begin";
+    check(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
+    check(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
+    inputs = outputs = 0;
+    first = true;
+    accelerated.store(true);
+  }
+  void close() {
+    accelerated.store(false);
+    if (codec) {
+      codec->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+      codec->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+    }
+    events.Reset();
+    options.Reset();
+    codec.Reset();
+    if (active)
+      active->ShutdownObject();
+    active.Reset();
+    pending.clear();
+    inputs = outputs = 0;
+  }
+  bool event() {
+    operation = "event";
+    ComPtr<IMFMediaEvent> ev;
+    auto hr = events->GetEvent(MF_EVENT_FLAG_NO_WAIT, &ev);
+    if (hr == MF_E_NO_EVENTS_AVAILABLE)
+      return false;
+    check(hr);
+    HRESULT status{};
+    check(ev->GetStatus(&status));
+    check(status);
+    MediaEventType type{};
+    check(ev->GetType(&type));
+    if (type == METransformNeedInput)
+      ++inputs;
+    if (type == METransformHaveOutput)
+      ++outputs;
+    if (type == MEError)
+      throw HRESULT(E_FAIL);
+    return true;
+  }
+  void deliver() {
+    --outputs;
+    operation = "output";
+    ComPtr<IMFSample> sample;
+    if (!(stream.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES))
+      sample = storage(std::max<DWORD>(stream.cbSize, width * height * 2));
+    MFT_OUTPUT_DATA_BUFFER out{};
+    out.pSample = sample.Get();
+    DWORD status = 0;
+    auto hr = codec->ProcessOutput(0, 1, &out, &status);
+    if (out.pEvents)
+      out.pEvents->Release();
+    if (sample.Get() != out.pSample)
+      sample.Attach(out.pSample);
+    if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
+      return;
+    check(hr);
+    if (!sample || pending.empty())
+      throw HRESULT(E_UNEXPECTED);
+    LONGLONG pos{};
+    if (SUCCEEDED(sample->GetSampleTime(&pos))) {
+      while (pending.size() > 1 && pending[1].position <= pos) {
+        pending.pop_front();
+        output->OnDroppedFrame(
+            w::EncodedImageCallback::DropReason::kDroppedByEncoder);
+      }
+    }
+    auto token = pending.front();
+    pending.pop_front();
+    operation = "access-unit";
+    ComPtr<IMFMediaBuffer> buffer;
+    check(sample->ConvertToContiguousBuffer(&buffer));
+    Map view(buffer.Get());
+    if (!view.length || view.length > 16u * 1024 * 1024)
+      throw HRESULT(E_INVALIDARG);
+    auto indices = h264::FindNaluIndices({view.data, view.length});
+    bool idr = false, slice = false;
+    for (const auto &n : indices)
+      if (n.payload_size) {
+        auto type = h264::ParseNaluType(view.data[n.payload_start_offset]);
+        idr |= type == h264::kIdr;
+        slice |= type == h264::kSlice;
+      }
+    if (!idr && !slice)
+      throw HRESULT(MF_E_INVALIDMEDIATYPE);
+    w::EncodedImage image;
+    image.SetEncodedData(w::EncodedImageBuffer::Create(view.data, view.length));
+    image.SetRtpTimestamp(token.rtp);
+    image.capture_time_ms_ = token.capture;
+    image.ntp_time_ms_ = token.ntp;
+    image._encodedWidth = width;
+    image._encodedHeight = height;
+    image.SetFrameType(idr ? w::VideoFrameType::kVideoFrameKey
+                           : w::VideoFrameType::kVideoFrameDelta);
+    w::CodecSpecificInfo info{};
+    info.codecType = w::kVideoCodecH264;
+    info.codecSpecific.H264 = {w::H264PacketizationMode::NonInterleaved,
+                               w::kNoTemporalIdx, false, idr};
+    if (output->OnEncodedImage(image, &info).error !=
+        w::EncodedImageCallback::Result::OK)
+      throw HRESULT(E_FAIL);
+  }
+  void wait(bool wantsInput) {
+    // Poll on the dedicated WebRTC encoder queue, never the input loop.
+    // Some transforms need an extra frame before producing the first output.
+    auto start = Clock::now();
+    auto deadline = start + (first ? 800ms : 160ms);
+    while (Clock::now() < deadline) {
+      if (outputs) {
+        deliver();
+        continue;
+      }
+      if (wantsInput && inputs)
+        return;
+      if (!wantsInput &&
+          (pending.empty() ||
+           (inputs && Clock::now() - start > 16ms && pending.size() < 4)))
+        return;
+      if (!event()) {
+        if (Clock::now() - start < 2ms)
+          SwitchToThread();
+        else
+          std::this_thread::sleep_for(1ms);
+      }
+    }
+    operation = wantsInput ? "input-timeout" : "output-timeout";
+    throw HRESULT(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+  }
+
+public:
+  ~HardwareEncoder() override { Release(); }
+  int32_t RegisterEncodeCompleteCallback(w::EncodedImageCallback *cb) override {
+    output = cb;
+    return WEBRTC_VIDEO_CODEC_OK;
+  }
+  int InitEncode(const w::VideoCodec *cfg, const Settings &) override try {
+    Release();
+    if (!cfg || cfg->codecType != w::kVideoCodecH264 || cfg->width < 64 ||
+        cfg->height < 64 || (cfg->width | cfg->height) & 1 ||
+        cfg->width > 4096 || cfg->height > 4096 ||
+        size_t(cfg->width) * cfg->height > 4096u * 2304)
+      return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+    width = cfg->width;
+    height = cfg->height;
+    fps = std::clamp(cfg->maxFramerate, 1u, 120u);
+    rate = std::clamp(cfg->startBitrate, 128u, 64000u) * 1000;
+    paused = false;
+    operation = "startup";
+    auto hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (hr != RPC_E_CHANGED_MODE)
+      check(hr);
+    com = SUCCEEDED(hr);
+    check(MFStartup(MF_VERSION));
+    mf = true;
+    Catalog devices;
+    MFT_REGISTER_TYPE_INFO input{MFMediaType_Video, MFVideoFormat_NV12};
+    MFT_REGISTER_TYPE_INFO encoded{MFMediaType_Video, MFVideoFormat_H264};
+    operation = "enumerate";
+    check(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
+                    MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+                    &input, &encoded, &devices.list, &devices.count));
+    for (UINT32 i = 0; i < devices.count; ++i) {
+      try {
+        start(devices.list[i]);
+        std::cerr << "mft-encoder hardware=1 size=" << width << "x" << height
+                  << " fps=" << fps << "\n";
+        return WEBRTC_VIDEO_CODEC_OK;
+      } catch (HRESULT status) {
+        std::cerr << "mft skipped stage=" << operation << " status=" << status
+                  << "\n";
+        close();
+      }
+    }
+    throw HRESULT(MF_E_TOPO_CODEC_NOT_FOUND);
+  } catch (HRESULT status) {
+    std::cerr << "mft unavailable stage=" << operation << " status=" << status
+              << "\n";
+    Release();
+    return WEBRTC_VIDEO_CODEC_ERROR;
+  }
+  int32_t Release() override {
+    close();
+    if (mf) {
+      MFShutdown();
+      mf = false;
+    }
+    if (com) {
+      CoUninitialize();
+      com = false;
+    }
+    return WEBRTC_VIDEO_CODEC_OK;
+  }
+  int32_t Encode(const w::VideoFrame &frame,
+                 const std::vector<w::VideoFrameType> *types) override try {
+    if (!codec || !output)
+      return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+    if (paused) {
+      output->OnDroppedFrame(
+          w::EncodedImageCallback::DropReason::kDroppedByMediaOptimizations);
+      return WEBRTC_VIDEO_CODEC_OK;
+    }
+    auto yuv = frame.video_frame_buffer()->ToI420();
+    if (!yuv || yuv->width() != width || yuv->height() != height)
+      return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
+    wait(true);
+    if (first ||
+        (types && std::find(types->begin(), types->end(),
+                            w::VideoFrameType::kVideoFrameKey) != types->end()))
+      if (!set(CODECAPI_AVEncVideoForceKeyFrame, 1))
+        set(CODECAPI_AVEncVideoForceKeyFrame, 1, true);
+    operation = "sample";
+    DWORD bytes = width * height * 3 / 2;
+    auto sample = storage(bytes);
+    ComPtr<IMFMediaBuffer> buffer;
+    check(sample->GetBufferByIndex(0, &buffer));
+    {
+      Map dest(buffer.Get());
+      if (dest.capacity < bytes ||
+          libyuv::I420ToNV12(yuv->DataY(), yuv->StrideY(), yuv->DataU(),
+                             yuv->StrideU(), yuv->DataV(), yuv->StrideV(),
+                             dest.data, width, dest.data + width * height,
+                             width, width, height))
+        throw HRESULT(E_INVALIDARG);
+    }
+    check(buffer->SetCurrentLength(bytes));
+    LONGLONG timestamp = frame.timestamp_us() * 10;
+    check(sample->SetSampleTime(timestamp));
+    check(sample->SetSampleDuration(10000000 / fps));
+    operation = "encode";
+    check(codec->ProcessInput(0, sample.Get(), 0));
+    inputs--;
+    pending.push_back({timestamp, frame.timestamp_us() / 1000,
+                       frame.ntp_time_ms(), frame.rtp_timestamp()});
+    wait(false);
+    first = false;
+    return WEBRTC_VIDEO_CODEC_OK;
+  } catch (HRESULT status) {
+    std::cerr << "mft failed stage=" << operation << " status=" << status
+              << "\n";
+    close();
+    return WEBRTC_VIDEO_CODEC_ERROR;
+  }
+  void SetRates(const RateControlParameters &p) override {
+    auto next = p.bitrate.get_sum_bps();
+    paused = !next;
+    if (!paused && next != rate && set(CODECAPI_AVEncCommonMeanBitRate, next))
+      rate = next;
+  }
+  EncoderInfo GetEncoderInfo() const override {
+    EncoderInfo info;
+    info.implementation_name = "MediaFoundation";
+    info.is_hardware_accelerated = accelerated.load();
+    info.requested_resolution_alignment = 2;
+    info.supports_simulcast = false;
+    info.supports_native_handle = false;
+    return info;
+  }
+};
+} // namespace
+std::unique_ptr<w::VideoEncoder> Avc::CreateEncoder(const w::Environment &,
+                                                    const w::SdpVideoFormat &) {
+  return std::make_unique<HardwareEncoder>();
+}
+} // namespace zeph

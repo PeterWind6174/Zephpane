@@ -2,6 +2,22 @@
 #include <algorithm>
 #include <cstdint>
 namespace zeph {
+enum class CodecChoice : unsigned {
+  Software = 0,
+  Automatic = 1,
+  PreferHardware = 2
+};
+constexpr bool preferAvc(CodecChoice choice, int width, int height, bool lan,
+                         bool failed, unsigned inUse) {
+  if (choice == CodecChoice::Software || failed || inUse >= 2 || width < 128 ||
+      height < 128 || (width | height) & 1 || width > 4096 || height > 4096)
+    return false;
+  auto pixels = uint64_t(width) * height;
+  if (pixels > 4096u * 2304u)
+    return false;
+  return choice == CodecChoice::PreferHardware ||
+         (lan && pixels >= 1920u * 1080u);
+}
 struct VideoPolicy {
   unsigned hz, kbps, stillDelay, stillKiB;
   bool sharp;

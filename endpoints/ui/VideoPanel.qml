@@ -50,6 +50,30 @@ Box {
             : panel.chosen === "custom" ? d.t("填写目标帧率和单路码率上限。实际值受设备与网络限制。","輸入目標幀率及單路位元速率上限。實際值受裝置及網路限制。","Set target fps and a bitrate ceiling per stream. Hardware and network conditions affect actual rates.")
             : d.t("动态画面优先响应，静止后补传源像素。显示缩放仍会影响文字。","動態畫面優先回應，靜止時補傳來源像素。顯示縮放仍會影響文字。","Motion favors responsiveness. Still images recover source pixels. Display scaling can still soften text.")
     }
+    Flow {
+        Layout.fillWidth: true; spacing: 6
+        ZText {
+            d: panel.d; muted: true; px: 12
+            text: d.t("编解码","編解碼","Codec")
+            height: 28; verticalAlignment: Text.AlignVCenter
+        }
+        Repeater {
+            model: [["auto",panel.d.t("自动协商","自動協商","Automatic")],["vp8","VP8"],["avc",panel.d.t("优先硬件 H.264","優先硬體 H.264","Prefer hardware H.264")]]
+            ZButton {
+                required property var modelData
+                d: panel.d; small: true; text: modelData[1]; selected: modelData[0] === panel.settings.codec
+                Accessible.checkable: true; Accessible.checked: selected
+                onClicked: panel.change("codec",modelData[0])
+            }
+        }
+    }
+    ZText {
+        d: panel.d; Layout.fillWidth: true; wrap: true; muted: true; px: 12
+        visible: panel.settings.codec !== "vp8"
+        text: panel.settings.codec === "avc"
+            ? d.t("最多两路。尺寸不兼容或解码失败时使用 VP8。","最多兩路。尺寸不相容或解碼失敗時使用 VP8。","Up to two streams. Incompatible sizes or decode failures use VP8.")
+            : d.t("局域网大窗口优先使用硬件。切换编码会短暂刷新画面。","區域網路大視窗優先使用硬體。切換編碼會短暫重新整理畫面。","Large LAN streams favor hardware. Changing codecs briefly refreshes video.")
+    }
     RowLayout {
         visible: panel.chosen === "custom"; spacing: 8
         ZInput {
@@ -141,8 +165,15 @@ Box {
                     ZText { d: panel.d; Layout.fillWidth: true; px: 12; wrap: true
                         text: panel.frames(stream.row) + "   fps    ·    " + panel.num(stream.row.sourceW,0) + " × " + panel.num(stream.row.sourceH,0) }
                     ZText { d: panel.d; Layout.fillWidth: true; px: 12; muted: true; wrap: true
-                        text: (stream.row.encoder || "—") + "  " + panel.num(stream.row.encodeMs,2) + " ms    →    " +
+                        text: (stream.row.fallback ? d.t("回退 VP8   ","回退 VP8   ","VP8 fallback   ") :
+                            stream.row.efficient === 1 && stream.row.decodePower === 1 ? d.t("双端硬件   ","雙端硬體   ","Hardware on both ends   ") : "") +
+                            (stream.row.encoder || "—") + "  " + panel.num(stream.row.encodeMs,2) + " ms    →    " +
                             (stream.row.decoder || "—") + "  " + panel.num(stream.row.decodeMs,2) + " ms     RTP RTT  " + panel.num(stream.row.rtt,1) + " ms" }
+                    ZText { d: panel.d; Layout.fillWidth: true; px: 12; muted: true; wrap: true
+                        text: d.t("输入后下次采集 ","輸入後下次擷取 ","Next capture after input ") +
+                           panel.num(stream.row.inputToFrame,1) + " ms  ·  " +
+                           d.t("平均缓冲 ","平均緩衝 ","Avg. jitter buffer ") + panel.num(stream.row.bufferMs,1) + " ms  ·  " +
+                           d.t("累计丢包 ","累計遺失 ","Lost packets ") + panel.num(stream.row.lost,0) }
                 }
             }
         }

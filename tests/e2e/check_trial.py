@@ -83,6 +83,46 @@ def check(mac, host, probe, case, masked=""):
                 "a view-only action escaped the gate")
         require("marker=" not in probe and "down=" not in probe, "unexpected input")
         return result
+    if case in ("browserload", "browserclose"):
+        require("grants=15\n" in host, "unexpected grants")
+        require("stop=viewer-quit" in host and "delivery failed" not in host,
+                "host did not observe a graceful exit")
+        restarts = re.findall(r"load-burst (\d+) (\d+)", mac)
+        if restarts:
+            require([int(i) for i, _ in restarts] == list(range(8)) and
+                    sum(e[2:4] == ("mode", "1") for e in handled) == 17,
+                    "incomplete multi-window restart")
+            result["restart_ms"] = [int(ms) for _, ms in restarts]
+        closed = [int(e[1]) for e in handled if e[2:4] == ("close", "1")]
+        require(0 < len(closed) == len(set(closed)) <= 9, "unexpected close")
+        if case == "browserclose":
+            return result
+        opened = re.findall(r"load-found (\d) (\d+) (\d+) (\d+)", mac)
+        ids = [int(row[1]) for row in opened]
+        require(len(set(ids)) == 9 and closed == ids[::-1], "wrong closed page")
+        samples = [json.loads(line) for line in re.findall(r"load-sample (\{.+\})", mac)]
+        for total in (9, 3, 1):
+            cycles = re.findall(rf"load-cycle {total} (\d) (\d+) (\d+) (\d+) (\d+)", mac)
+            require([int(m[0]) for m in cycles] == list(range(5)) and
+                    [int(m[1]) for m in cycles] == [ids[k % min(3, total)] for k in range(5)],
+                    "activation or resize cycle missing")
+            stop = re.search(rf"load-stop {total} (\d+) (\d+)", mac)
+            subset = [s for s in samples if s["count"] == total]
+            require(stop and int(stop[1]) >= 30000 and int(stop[2]) == len(subset) >= 20,
+                    "insufficient continuous measurement")
+            frames = re.findall(rf"load-count {total} (\d) (\d+)", mac)
+            require(len(frames) == total and all(int(f[1]) > 0 for f in frames[:3]),
+                    "missing dynamic page")
+            for sample in subset:
+                require(0 <= sample["hostCpu"] and 0 <= sample["macCpu"],
+                        "invalid CPU interval")
+                require(sorted(r["source"] for r in sample["rows"]) == sorted(ids[:total]),
+                        "load report unexpected source")
+            result[str(total)] = {"elapsed_ms": int(stop[1]), "samples": len(subset),
+                                  "frames": [int(f[1]) for f in frames]}
+        require(len(activated) >= 15 and
+                sum(e[2:4] == ("resize", "1") for e in handled) >= 30, "missing operation")
+        return result
     if case == "edge":
         verified = re.findall(r'verified-edge (\d+) "ZP-([a-f0-9]+)-([AB]-\d+)"', mac)
         require([v[2] for v in verified] == ["A-0", "B-1", "A-02", "B-13", "A-024", "B-135"],
@@ -108,6 +148,12 @@ def check(mac, host, probe, case, masked=""):
         stats = json.loads(record[1])
         require(stats["configured"] and stats["encoded"] and stats["decoded"] and
                 stats["sourceW"] == 1920 and stats["sourceH"] == 1080, "missing video stats")
+        if stats.get("codec") == "video/H264":
+            require(stats["encoder"] == "MediaFoundation" and stats["decoder"] == "VideoToolbox" and
+                    stats["efficient"] == stats["decodePower"] == 1 and
+                    re.search(r"hardware-recovery \d+ \d+ .*libvpx", mac) and
+                    "video fallback=VP8" in host, "unverified acceleration or recovery")
+            result["hardware_fallback"] = True
         result.update(input_ms=[float(n) for n in sample.groups()], still_ms=int(still[1]),
                       wake_ms=int(wake[1]), encoder=stats["encoder"], decoder=stats["decoder"])
         return result
@@ -205,7 +251,7 @@ def check(mac, host, probe, case, masked=""):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("case", choices=("all views priority readonly edge button q drop expired denied "
-                                    "abandoned ax agent media cycles layout layout-drop layout-crash").split())
+                                    "abandoned ax agent media browserload browserclose cycles layout layout-drop layout-crash").split())
     p.add_argument("mac", type=Path)
     p.add_argument("host", type=Path)
     p.add_argument("probe", nargs="?", type=Path)

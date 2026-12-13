@@ -118,6 +118,7 @@ void Viewer::confirmPeer() {
     return;
   const QJsonObject confirm{{"action", "confirm"},
                             {"version", 2},
+                            {"codec", codecChoice()},
                             {"remember", persistentKey},
                             {"quick", quickPair}};
   if (!peer->send(QJsonDocument(confirm)

@@ -47,7 +47,13 @@ static long long rssKiB() {
 static double ms(Clock::duration d) {
   return std::chrono::duration<double, std::milli>(d).count();
 }
+#include "video_comparison.h"
 int main(int argc, char **argv) {
+  if (argc == 4 &&
+      (std::string(argv[2]) == "host" || std::string(argv[2]) == "viewer") &&
+      (std::string(argv[3]) == "--vp8" || std::string(argv[3]) == "--avc"))
+    return video_test::compare(std::string(argv[2]) == "host", argv[1],
+                               std::string(argv[3]) == "--avc");
   if (argc != 3)
     return 2;
   bool host = std::string(argv[2]) == "host";

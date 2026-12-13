@@ -1,6 +1,22 @@
 #import <AppKit/AppKit.h>
 #include <QString>
 #include <QStringList>
+#include <memory>
+
+// A receiving window lives in a separate process. Its visible state still
+// represents interactive work by the transport process. Keep idle sleep
+// enabled, and release the token when there is no visible subscription.
+std::shared_ptr<void> presentationActivity() {
+  id token = [NSProcessInfo.processInfo
+      beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                        reason:@"Zephpane interactive display"];
+  return std::shared_ptr<void>(
+      (__bridge_retained void *)token, [](void *retained) {
+        if (retained)
+          [NSProcessInfo.processInfo
+              endActivity:(__bridge_transfer id)retained];
+      });
+}
 
 QString searchWords(const QString &text) {
   const QString original = text.left(256).toLower();
