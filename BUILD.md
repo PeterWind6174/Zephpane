@@ -126,6 +126,8 @@ build\win\load_test.exe dial@<Mac-IP>:48857 host --vp8-paced30-download-512 >hos
 
 无损补偿的独立联测在 Mac 执行 `build/mac/peer_test listen@<Mac-IP>:48735 viewer --detail`，Windows 执行 `build\win\peer_test.exe dial@<Mac-IP>:48735 host --detail`，两边分别留日志。测试刻意等第二张图解码后才确认第一张，检查两张图都能正确显示所需的像素。两端退出码为 0 后运行 `python3 -B tests/e2e/check_stream.py detail viewer.log host.log`，核对四种尺寸、交错确认、收发字节数、临时公钥和 ICE。未启动界面，也不检查显示器缩放。
 
+从静止图切回视频时，两端把上面命令的 `--detail` 换成 `--motion`，检查脚本模式随之换为 `motion`。仅在 Windows 有 Media Foundation H.264 硬件编码、Mac 有 VideoToolbox 硬解时，另测 `--motion-avc` 与 `motion-avc`。每次只改变一次合成画面并停下，等待无损图确认，再开始下一次。8 次中偶数轮将控制端处理恢复通知延后 65 毫秒。检查通知前的画面仍被挡住，随后先看到新视频，再收到无损图。显示时间只测到视频帧从接收队列取出，未计入实际窗口绘制。
+
 无桌面联测可用 `stream_session_test`。仅发送合成像素与计数器，无系统输入、桌面捕获和文件授权。先运行 Mac 命令，Windows 使用相同模式拨号。每次生成临时设备密钥，结束时交叉核对两端 local 与对侧 accepted 的公钥、实际 ICE 路径、退出码与 done=1。Windows 发送视频，Mac 发出模拟命令。两端各自统计耗时，不跨机相减。
 
 ```sh

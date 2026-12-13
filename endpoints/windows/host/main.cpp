@@ -1907,7 +1907,7 @@ class Host {
       auto r = l.source.rect;
       auto width = r.right - r.left, height = r.bottom - r.top;
       try {
-        bool updated = false;
+        bool updated = false, resumed = false;
         l.capture->frame(width, height, [&](auto pixels, int stride) {
           ++l.captures;
           // Polling an empty pool must not spend a frame interval.
@@ -1916,7 +1916,8 @@ class Host {
             l.cornerInsets =
                 zeph::WindowCorners::measure(pixels, width, height, stride);
           if (detailEnabled && detail &&
-              !detail->observe(l.track, width, height, pixels, stride))
+              !detail->observe(l.track, width, height, pixels, stride,
+                               &resumed))
             return;
           if (l.avc && !l.videoConfirmed &&
               l.videoDeadline == Clock::time_point{})
@@ -1943,14 +1944,16 @@ class Host {
             nextBackgroundStart = Clock::now() + 80ms;
           l.presented = true;
           l.lastFrame = Clock::now();
-          l.repeat = l.lastFrame + (starting ? (paced ? 300ms : 125ms) : 700ms);
+          l.repeat =
+              l.lastFrame + zeph::videoRepeatDelay(starting, paced,
+                                                   resumed && l.interest >= 2);
         } else if (l.presented && now >= l.repeat) {
           if (!detail || !detail->stats(l.track).held) {
             peer.repeat(l.track);
             ++l.repeated;
           }
           l.repeat =
-              Clock::now() + (starting ? (paced ? 300ms : 125ms) : 700ms);
+              Clock::now() + zeph::videoRepeatDelay(starting, paced, false);
         } else if (!l.presented && now - l.lastFrame > 3s) {
           stopTrack(l);
           l.retry = Clock::now() + 1s;

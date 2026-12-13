@@ -1,4 +1,4 @@
-"""Cross-check stream_session_test or peer_test --detail logs without printing keys."""
+"""Cross-check stream_session_test and still-image test logs without printing keys."""
 
 import argparse
 import json
@@ -54,6 +54,44 @@ def check_detail(sides):
     return dict(images=len(sizes), sent=total, decoded=sum(w * h * 4 for w, h in sizes))
 
 
+def check_motion(sides, avc):
+    for side, rows in sides.items():
+        require(not any("channel error=" in line or "motion failed" in line
+                        for line in rows), "motion failed")
+        codec = one(rows, "impl")
+        expected = "MediaFoundation" if side == "host" else "VideoToolbox"
+        require(codec["impl"] == (expected if avc else "libvpx") and
+                (not avc or codec["hardware"] == "1"), "wrong codec")
+        final = one(rows, "motion")
+        require(final["motion"] == side and final["changes"] == "8",
+                "missing transition")
+    host, viewer = sides["host"], sides["viewer"]
+    sent, seen = one(host, "motion"), one(viewer, "motion")
+    require(sent["exact"] == seen["video"] == "8" and int(sent["repeats"]) >= 7,
+            "missing video or still")
+    changes = records(viewer, "change")
+    require(len(changes) == 8 and not records(host, "change"), "motion records")
+    blocked = 0
+    regular, delayed, exact = [], [], []
+    for i, row in enumerate(changes, 1):
+        delay = 0 if i % 2 else 65
+        require(int(row["change"]) == i and int(row["delay"]) == delay,
+                "wrong transition order or delay")
+        first, clean = float(row["first_ms"]), float(row["exact_ms"])
+        require(delay < first < clean <= 45000 and 600 <= clean,
+                "missing first frame or incorrect time")
+        (delayed if delay else regular).append(first)
+        exact.append(clean)
+        refused = int(row["blocked"])
+        require(refused >= 0, "blocked count")
+        blocked += refused
+    require(blocked == int(seen["blocked"]) and
+            any(int(row["blocked"]) for row in changes[1::2]),
+            "missing early frame or wrong total")
+    return dict(regular_ms=regular, delayed_ms=delayed, still_ms=exact,
+                blocked=blocked, repeats=int(sent["repeats"]))
+
+
 def check(viewer, host, mode):
     sides = {"host": host.splitlines(), "viewer": viewer.splitlines()}
     require("stream check failed" not in host + viewer, "fixture failed")
@@ -68,6 +106,9 @@ def check(viewer, host, mode):
     result = {"mode": mode, "routes": dict(zip(sides, routes))}
     if mode == "detail":
         result.update(check_detail(sides))
+        return result
+    if mode in ("motion", "motion-avc"):
+        result.update(check_motion(sides, mode == "motion-avc"))
         return result
     if mode in ("lose-host", "lose-viewer"):
         terminating = mode[5:]
@@ -158,7 +199,8 @@ def check(viewer, host, mode):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["stall", "duplex", "soak", "matrix", "matrix-fifo",
-                                         "lose-host", "lose-viewer", "detail"])
+                                         "lose-host", "lose-viewer", "detail",
+                                         "motion", "motion-avc"])
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", type=Path)
     args = parser.parse_args()

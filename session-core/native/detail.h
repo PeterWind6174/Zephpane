@@ -24,7 +24,9 @@ public:
   ~StillPublisher();
   void profile(unsigned settleMs, unsigned kibPerSecond);
   // true when the normal video encoder should receive this frame.
-  bool observe(uint64_t track, int w, int h, const uint8_t *bgra, int stride);
+  // resumed is set only for the first change after a confirmed still.
+  bool observe(uint64_t track, int w, int h, const uint8_t *bgra, int stride,
+               bool *resumed = nullptr);
   void forget(uint64_t track);
   bool tick(const std::function<void(StillId)> &invalidate);
   bool confirm(StillId key);

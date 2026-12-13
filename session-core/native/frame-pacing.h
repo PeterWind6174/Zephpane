@@ -33,6 +33,17 @@ public:
 
 using FrameClock = std::chrono::steady_clock;
 
+inline std::chrono::milliseconds videoRepeatDelay(bool starting, bool paced,
+                                                  bool resumed) {
+  using namespace std::chrono_literals;
+  // Video can beat the ordered resume notice. A single change followed by
+  // silence would then remain invisible until the next lossless refresh.
+  // Only shorten the first repeat. New captured frames supersede it.
+  if (resumed && !paced)
+    return 100ms;
+  return starting ? (paced ? 300ms : 125ms) : 700ms;
+}
+
 // Keep repeatable background order (including staggered first frames).
 // The callback still checks the capture deadline and visibility, and must
 // not remove entries while iterating.

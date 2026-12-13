@@ -132,6 +132,15 @@ int main() {
     return 12;
   if (!captureOrder())
     return 13;
+  if (videoRepeatDelay(false, false, true) != 100ms ||
+      videoRepeatDelay(true, false, true) != 100ms ||
+      videoRepeatDelay(false, false, false) != 700ms ||
+      videoRepeatDelay(true, false, false) != 125ms)
+    return 14;
+  for (bool resumed : {false, true})
+    if (videoRepeatDelay(true, true, resumed) != 300ms ||
+        videoRepeatDelay(false, true, resumed) != 700ms)
+      return 15;
   FrameBacklog age;
   uint32_t rtp = UINT32_MAX - 17;
   int64_t now = 10;

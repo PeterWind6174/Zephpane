@@ -162,7 +162,9 @@ void StillPublisher::profile(unsigned ms, unsigned speed) {
   p->kib = std::clamp(speed, 64u, 8192u);
 }
 bool StillPublisher::observe(uint64_t id, int w, int h, const uint8_t *bgra,
-                             int stride) {
+                             int stride, bool *resumed) {
+  if (resumed)
+    *resumed = false;
   if (!id || !bgra || !valid(w, h) || stride < w * 4)
     return true;
   auto n = size_t(w) * h * 4;
@@ -191,6 +193,8 @@ bool StillPublisher::observe(uint64_t id, int w, int h, const uint8_t *bgra,
       return false;
     }
   }
+  if (resumed)
+    *resumed = r.stats.held;
   p->invalidate(id, r);
   if (!r.pixels || r.pixels.use_count() != 1)
     r.pixels = std::make_shared<Bytes>(n);
