@@ -51,6 +51,11 @@ private slots:
     checkWorkspaceNavigation(w);
     if (QTest::currentTestFailed())
       return;
+    checkWorkspaceSizes(w, [&](const char *key, const char *value) {
+      v.setPreference(key, value);
+    });
+    if (QTest::currentTestFailed())
+      return;
     auto item = [&](const char *name) {
       return w->findChild<QQuickItem *>(name);
     };

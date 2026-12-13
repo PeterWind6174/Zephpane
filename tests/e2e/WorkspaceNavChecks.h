@@ -1,5 +1,6 @@
 #pragma once
 #include "../../endpoints/ui/ServiceFields.h"
+#include <QAccessible>
 #include <QGuiApplication>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -115,4 +116,116 @@ inline void checkWorkspaceNavigation(QQuickWindow *window) {
       QTRY_VERIFY(button->property("selected").toBool());
     }
   }
+  // The palette and the navigation pane share shortcut keys. A command
+  // being edited must not silently change the page underneath it.
+  auto *palette = window->findChild<QQuickItem *>("paletteButton");
+  auto *query = window->findChild<QQuickItem *>("paletteQuery");
+  QVERIFY(palette && query);
+  QTest::mouseClick(window, Qt::LeftButton, {}, point(palette));
+  QTRY_VERIFY(query->hasActiveFocus());
+  QTest::keyClick(window, Qt::Key_1, Qt::ControlModifier);
+  QCOMPARE(window->property("section").toInt(), 3);
+  QVERIFY(query->hasActiveFocus());
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!query->isVisible());
+  QTest::keyClick(window, Qt::Key_1, Qt::ControlModifier);
+  QTRY_COMPARE(window->property("section").toInt(), 0);
+  auto *toggle = window->findChild<QQuickItem *>("sidebarToggle");
+  QVERIFY(toggle && toggle->isEnabled());
+  QTest::mouseClick(window, Qt::LeftButton, {}, point(toggle));
+  QTRY_VERIFY(window->property("compact").toBool());
+  auto *settings = nav(3);
+  QTRY_VERIFY(settings->width() < 60);
+  auto *bg = settings->property("background").value<QQuickItem *>();
+  QVERIFY(bg);
+  hover(point(settings));
+  QTRY_VERIFY(settings->property("hoverActive").toBool());
+  QTest::qWait(160);
+  const auto shade = bg->property("color");
+  QVERIFY(shade.value<QColor>().alpha() > 0);
+  // Hints are enabled only with the sidebar collapsed.
+  for (int i = 0; i < 8; ++i) {
+    window->update();
+    QTest::qWait(90);
+    QVERIFY(settings->property("hoverActive").toBool());
+    QCOMPARE(bg->property("color"), shade);
+  }
+  hover(point(toggle));
+  QTRY_VERIFY(!settings->property("hoverActive").toBool());
+  QTest::mouseClick(window, Qt::LeftButton, {}, point(toggle));
+  QTRY_VERIFY(!window->property("compact").toBool());
+  QTRY_VERIFY(settings->width() > 60);
+}
+
+template <typename Set>
+void checkWorkspaceSizes(QQuickWindow *window, Set pref) {
+  auto item = [window](const QString &key) {
+    return window->findChild<QQuickItem *>(key);
+  };
+  auto rect = [](QQuickItem *i) {
+    return i->mapRectToScene(i->boundingRect());
+  };
+  auto *bar = item("workspaceSidebar"), *brand = item("brandRow"),
+       *heading = item("sectionHeading"), *status = item("workspaceStatus"),
+       *toggle = item("sidebarToggle"), *search = item("paletteButton");
+  QVERIFY(bar && brand && heading && status && toggle && search);
+  int checked = 0;
+  for (auto language : {"zh-Hans", "en", "zh-Hant"}) {
+    pref("language", language);
+    for (auto theme : {"light", "dark", "system"}) {
+      pref("theme", theme);
+      for (int width : {812, 919, 920, 1036}) {
+        const bool compact = width < 920;
+        window->resize(width, 555);
+        QTRY_COMPARE(window->property("compact").toBool(), compact);
+        QTRY_COMPARE(toggle->isEnabled(), !compact);
+        QTRY_VERIFY((bar->width() < 80) == compact);
+        QTRY_VERIFY(rect(bar).contains(rect(brand)));
+        QTRY_VERIFY(rect(bar).contains(rect(toggle)));
+        for (int page : {0, 5, 1, 2, 4, 3}) {
+          QQuickItem *nav = item("nav" + QString::number(page));
+          QVERIFY(nav);
+          window->setProperty("section", page);
+          QTRY_VERIFY(nav->property("selected").toBool());
+          QCoreApplication::processEvents();
+          const auto name = nav->property("name").toString();
+          const QString context =
+              QString("%1 %2 %3 %4").arg(language, theme).arg(width).arg(name);
+          QVERIFY2(!name.isEmpty(), qPrintable(context));
+          QCOMPARE(heading->property("text").toString(), name);
+          auto *ax = QAccessible::queryAccessibleInterface(nav);
+          QVERIFY2(ax && ax->text(QAccessible::Name).startsWith(name),
+                   qPrintable(context));
+          QTRY_VERIFY2(!heading->property("truncated").toBool(),
+                       qPrintable(context));
+          QTRY_VERIFY2(rect(heading).left() >= rect(bar).right() &&
+                           rect(heading).right() <= rect(status).left() &&
+                           rect(status).right() <= rect(search).left() &&
+                           rect(search).right() <= width,
+                       qPrintable(context));
+          QVERIFY2(rect(bar).contains(rect(nav)) &&
+                       rect(brand).bottom() < rect(nav).top() &&
+                       rect(nav).bottom() < rect(toggle).top(),
+                   qPrintable(context));
+          auto *content = nav->property("contentItem").value<QQuickItem *>();
+          QVERIFY(content);
+          int visibleText = 0;
+          for (auto *label : content->findChildren<QQuickItem *>()) {
+            if (!label->isVisible() || !label->property("truncated").isValid())
+              continue;
+            ++visibleText;
+            QCOMPARE(label->property("text").toString(), name);
+            QTRY_VERIFY2(!label->property("truncated").toBool(),
+                         qPrintable(context));
+          }
+          QCOMPARE(visibleText, int(!compact));
+          ++checked;
+        }
+      }
+    }
+  }
+  qInfo() << "workspace sizes, labels and accessible names" << checked;
+  QCOMPARE(checked, 216);
+  pref("language", "zh-Hans");
+  window->setProperty("section", 0);
 }

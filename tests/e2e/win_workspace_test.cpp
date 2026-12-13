@@ -106,20 +106,11 @@ private Q_SLOTS:
     QTRY_COMPARE(window->property("section").toInt(), 5);
     click("nav0");
     checkWorkspaceNavigation(window);
-    for (auto language : {"zh-Hans", "en", "zh-Hant"}) {
-      QVERIFY(session.setPreference("language", language));
-      for (auto theme : {"light", "dark", "system"}) {
-        QVERIFY(session.setPreference("theme", theme));
-        for (int width : {812, 920, 1036}) {
-          window->resize(width, 555);
-          for (int page : {0, 5, 1, 2, 4, 3}) {
-            window->setProperty("section", page);
-            QCoreApplication::processEvents();
-            QCOMPARE(window->property("section").toInt(), page);
-          }
-        }
-      }
-    }
+    if (QTest::currentTestFailed())
+      return;
+    checkWorkspaceSizes(window, [&](const char *key, const char *value) {
+      QVERIFY(session.setPreference(key, value));
+    });
     QVERIFY(!session.busy());
     QCOMPARE(starts.load(), 0);
     QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));

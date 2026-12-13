@@ -13,8 +13,9 @@ RowLayout {
     signal search()
     Layout.leftMargin: 29; Layout.rightMargin: 29; Layout.preferredHeight: 80
     spacing: 13
-    ZText { d: header.d; text: header.d.pages[header.section].label; strong: true; px: 23; Layout.fillWidth: true }
+    ZText { objectName: "sectionHeading"; d: header.d; text: header.d.pages[header.section].label; strong: true; px: 23; Layout.fillWidth: true }
     Rectangle {
+        objectName: "workspaceStatus"
         implicitWidth: statusLine.implicitWidth + 24; implicitHeight: 29; radius: 15
         color: header.d.panel; border.color: header.d.line
         RowLayout {

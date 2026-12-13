@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 Rectangle {
     id: bar
+    objectName: "workspaceSidebar"
     required property Design d
     required property int section
     required property bool compact
@@ -38,6 +39,7 @@ Rectangle {
         anchors.fill: parent; anchors.topMargin: 21; anchors.bottomMargin: 18
         spacing: 5
         RowLayout {
+            objectName: "brandRow"
             Layout.alignment: Qt.AlignHCenter; Layout.bottomMargin: 22
             spacing: 6
             Image {
@@ -64,6 +66,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true; Layout.leftMargin: 13; Layout.rightMargin: 13
             ZButton {
+                objectName: "sidebarToggle"
                 d: bar.d; glyph: "panel"; quiet: true; enabled: bar.canExpand
                 hint: d.t("折叠或展开侧栏","收合或展開側欄","Toggle sidebar")
                 onClicked: bar.toggle()
