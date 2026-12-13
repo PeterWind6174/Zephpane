@@ -330,7 +330,8 @@ void Viewer::applyAccess(const QJsonObject &j) {
   auto folder = QDir::home().canonicalPath() +
                 "/Library/Application Support/Zephpane/Exchange";
 #endif
-  fileCenter.bind(peer.get(), rights, j["writeback"].toBool(), folder);
+  fileCenter.bind(peer.get(), rights, j["writeback"].toBool(), folder,
+                  j["fileVersion"].toInt() >= 2);
   dataControls.bind(peer.get(), rights, folder, &settings,
                     peerKey.isEmpty() ? QString{} : deviceKey());
   suspended = j["paused"].toBool();

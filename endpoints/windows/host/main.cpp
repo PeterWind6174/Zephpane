@@ -456,6 +456,7 @@ class Host {
     num(j, L"mediaVersion", 2);
     num(j, L"rights", rights);
     j.Insert(L"writeback", JsonValue::CreateBooleanValue(allowWriteback));
+    num(j, L"fileVersion", 2);
     num(j, L"inputVersion", gate.version());
     j.Insert(L"paused", JsonValue::CreateBooleanValue(gate.paused()));
     j.Insert(L"manual", JsonValue::CreateBooleanValue(gate.explicitPause()));

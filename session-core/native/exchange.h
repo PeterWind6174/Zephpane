@@ -8,14 +8,25 @@ struct FileEntry {
   std::string path;
   bool directory{};
   uint64_t size{};
+  std::string digest;
 };
-enum class FileOp { LocalList, RemoteList, Download, Upload };
+enum class FileOp {
+  LocalList,
+  RemoteList,
+  Download,
+  Upload,
+  Compare,
+  LocalFolder,
+  RemoteFolder
+};
 struct FileJob {
   FileOp op{};
   std::string source, target;
   bool directory{};
   // Original digest for explicitly authorized writeback only. Empty means copy.
   std::string base;
+  // For previewed operations, bind the sender to the reviewed source bytes.
+  std::string expected;
 };
 struct FileProgress {
   uint64_t id{}, bytes{}, total{}, resumed{}, files{};
@@ -28,7 +39,7 @@ struct FileResult {
   FileJob job;
   int status{};
   FileProgress progress;
-  std::vector<FileEntry> entries;
+  std::vector<FileEntry> entries, remote;
   std::string actual, backup, digest;
   bool conflict{};
 };

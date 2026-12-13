@@ -21,7 +21,8 @@ TransferCenter::TransferCenter() {
   connect(&tick, &QTimer::timeout, this, &TransferCenter::process);
   update();
 }
-void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root) {
+void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
+                          bool manifests) {
   auto grant = sanitize(bits) & fileRights;
   if (!grant || !peer) {
     if (connection)
@@ -29,14 +30,16 @@ void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root) {
     return;
   }
   edit = edit && grant == fileRights;
+  const bool compare = manifests && (grant & FileSend);
   if (connection == peer && grant == allowed && canEdit == edit &&
-      folder == root)
+      canCompare == compare && folder == root)
     return;
   close();
   connection = peer;
   folder = root;
   allowed = grant;
   canEdit = edit;
+  canCompare = compare;
   update();
 }
 void TransferCenter::close() {
@@ -47,7 +50,8 @@ void TransferCenter::close() {
   folder.clear();
   connection = nullptr;
   allowed = 0;
-  canEdit = false;
+  canEdit = canCompare = false;
+  clearReview();
   cap = lastError = 0;
   originals.clear();
   pastePending.clear();
@@ -73,8 +77,9 @@ bool TransferCenter::start() {
     return false;
   }
   try {
-    exchange = std::make_unique<Exchange>(connection->port(Stream::Files),
-                                          false, allowed, folder.toStdString());
+    exchange =
+        std::make_unique<Exchange>(connection->port(Stream::Files), false,
+                                   allowed, folder.toStdString(), canEdit);
   } catch (...) {
     lastError = ZP_FILE_IO;
     update();
@@ -97,8 +102,10 @@ bool TransferCenter::reveal() {
 }
 bool TransferCenter::browse(bool remote, QString target) {
   auto &pane = panes[remote];
-  if (!exchange || pane.request || (remote && !(allowed & FileSend)))
+  if (!exchange || syncId || pane.request || (remote && !(allowed & FileSend)))
     return false;
+  if (target != pane.directory || review.value("phase") == "ready")
+    dismissSync();
   pane.request = exchange->submit(
       {remote ? FileOp::RemoteList : FileOp::LocalList, target.toStdString()});
   if (!pane.request)
@@ -107,13 +114,14 @@ bool TransferCenter::browse(bool remote, QString target) {
   return pane.request;
 }
 int TransferCenter::copyItems(bool fromHost, QStringList selection) {
-  if (!exchange || !(allowed & (fromHost ? FileSend : FileReceive)) ||
+  if (!exchange || syncId || !(allowed & (fromHost ? FileSend : FileReceive)) ||
       selection.size() > 256)
     return 0;
   auto &source = panes[fromHost];
   auto &dest = panes[!fromHost];
   if (source.request || dest.request)
     return 0;
+  dismissSync();
   QSet<QString> wanted(selection.begin(), selection.end());
   int submitted = 0;
   for (const auto &entry : std::as_const(source.entries)) {
@@ -151,8 +159,9 @@ bool TransferCenter::paste(bool fromHost, const QStringList &paths) {
   return true;
 }
 bool TransferCenter::writeBack(QString path) {
-  if (!exchange || !canEdit || !originals.contains(path))
+  if (!exchange || syncId || !canEdit || !originals.contains(path))
     return false;
+  dismissSync();
   auto base = originals.value(path);
   if (!exchange->submit(
           {FileOp::Upload, path.toStdString(), base.remote, false, base.hash}))
@@ -166,7 +175,11 @@ void TransferCenter::pause(bool value) {
   update();
 }
 void TransferCenter::cancel() {
-  if (exchange)
+  if (exchange && syncId) {
+    cancelling = true;
+    tasks.clear();
+    exchange->cancel(syncId);
+  } else if (exchange)
     exchange->cancel(exchange->progress().id);
   update();
 }
@@ -186,6 +199,8 @@ void TransferCenter::update() {
                    {"download", bool(allowed & FileSend)},
                    {"upload", bool(allowed & FileReceive)},
                    {"writeback", canEdit},
+                   {"compare", canCompare},
+                   {"syncing", bool(syncId)},
                    {"open", bool(exchange && exchange->active())},
                    {"local", panes[0].directory},
                    {"remote", panes[1].directory},
@@ -256,10 +271,22 @@ void TransferCenter::process() {
       }
       continue;
     }
-    auto down = r.job.op == FileOp::Download;
+    bool syncJob = syncId && r.id == syncId;
+    if (syncJob) {
+      syncResult(r);
+      if (!syncId && r.job.op != FileOp::Compare) {
+        refresh[0] = true;
+        refresh[1] = bool(allowed & FileSend);
+      }
+    }
+    if (r.job.op == FileOp::Compare)
+      continue;
+    auto down = r.job.op == FileOp::Download || r.job.op == FileOp::LocalFolder;
     if (!r.status) {
-      lastError = 0;
-      refresh[!down] = true;
+      if (!syncJob) {
+        lastError = 0;
+        refresh[!down] = true;
+      }
       if (!r.job.directory && canEdit) {
         if (down)
           originals[str(r.actual)] = {r.job.source, r.digest};

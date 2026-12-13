@@ -312,6 +312,73 @@ struct Fixture {
                                                                "cancel.bin";
                                                       }),
                     "cancelled published");
+            require(!local->submit({FileOp::Compare, "sheet", "../bad"}) &&
+                        !local->submit(
+                            {FileOp::RemoteFolder, "sheet", "..", true}) &&
+                        !local->submit({FileOp::Upload, "sheet/zero", "dst",
+                                        false, "", "invalid"}),
+                    "invalid preview");
+            submit({FileOp::Compare, "sheet", "sheet"});
+            break;
+          case 12: {
+            require(!r.status && r.entries.size() == 4 && r.remote.size() == 4,
+                    "manifest sizes");
+            for (const auto &row : r.entries) {
+              auto matching =
+                  std::ranges::find(r.remote, row.path, &FileEntry::path);
+              require(matching != r.remote.end() &&
+                          row.directory == matching->directory &&
+                          row.size == matching->size &&
+                          row.digest == matching->digest &&
+                          (row.directory ? row.digest.empty()
+                                         : row.digest.size() == 64),
+                      "manifest mismatch");
+              if (row.path == "sheet/zero")
+                original = row.digest;
+            }
+            std::ofstream(mac.root / "sheet" / "zero")
+                << "edited after preview";
+            submit({FileOp::Upload, "sheet/zero", "stale.bin", false, "",
+                    original});
+            break;
+          }
+          case 13:
+            require(r.status == ZP_FILE_CHANGED,
+                    "changed upload after preview");
+            submit({FileOp::Download, "kept.txt", "stale.bin", false, "",
+                    original});
+            break;
+          case 14:
+            require(r.status == ZP_FILE_CHANGED &&
+                        !fs::exists(mac.root / "stale.bin"),
+                    "unexpected sender");
+            submit({FileOp::RemoteFolder, "stage", "stage/empty", true});
+            break;
+          case 15:
+            require(!r.status, "empty remote folder");
+            submit({FileOp::LocalFolder, "stage", "stage/empty", true});
+            break;
+          case 16:
+            require(!r.status && fs::is_directory(mac.root / "stage" / "empty"),
+                    "empty local folder");
+            submit({FileOp::Compare, "stage", "stage"});
+            break;
+          case 17:
+            require(!r.status && r.entries.size() == 1 &&
+                        r.remote.size() == 1 && r.remote.front().directory &&
+                        r.remote.front().path == "stage/empty",
+                    "empty directories");
+            submit({FileOp::RemoteList});
+            break;
+          case 18:
+            require(!r.status && std::ranges::none_of(r.entries,
+                                                      [](const auto &i) {
+                                                        return i.path ==
+                                                               "stale.bin";
+                                                      }),
+                    "stale upload published");
+            std::cout << "sync-preview=verified edited-after-preview=blocked "
+                         "folder-pair=verified\n";
             closing = true;
             break;
           default:

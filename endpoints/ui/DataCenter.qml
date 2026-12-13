@@ -42,9 +42,14 @@ Item {
             Item { Layout.fillWidth: true }
             ZButton {
                 d: dataPage.d; glyph: "folder"; visible: dataPage.info.open && dataPage.tab === 0
-                text: d.t("在 Finder 中打开","在 Finder 中開啟","Show in Finder")
+                small: true
+                text: "Finder"; hint: d.t("在 Finder 中打开","在 Finder 中開啟","Show in Finder")
                 onClicked: if (!dataPage.f.reveal()) dataPage.toast(dataPage.reason(-3))
             }
+            ZButton { d: dataPage.d; visible: dataPage.tab === 0 && dataPage.info.open && dataPage.info.compare
+                objectName: "foldersButton"
+                text: d.t("同步","同步","Sync")
+                onClicked: dataPage.tab = 5 }
             ZButton { d: dataPage.d; visible: dataPage.tab === 1; enabled: dataPage.f.history.length > 0
                 text: d.t("清空记录","清除記錄","Clear list"); onClicked: dataPage.f.clearHistory() }
         }
@@ -70,6 +75,7 @@ Item {
             }
         }
         RowLayout {
+            enabled: !dataPage.info.syncing
             visible: dataPage.tab === 0 && dataPage.info.open
             Layout.fillHeight: true; Layout.fillWidth: true; spacing: 14
             FilePane { d: dataPage.d; host: false; center: dataPage; objectName: "macFiles" }
@@ -102,6 +108,8 @@ Item {
                 }
             }
         }
+        SyncPane { d: dataPage.d; center: dataPage; visible: dataPage.tab === 5
+            Layout.fillWidth: true; Layout.fillHeight: true }
         SoundPane { d: dataPage.d; visible: dataPage.tab === 4
             Layout.fillWidth: true; Layout.fillHeight: true
             onToast: message => dataPage.toast(message) }

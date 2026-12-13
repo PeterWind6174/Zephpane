@@ -143,6 +143,8 @@ if(APPLE)
       endpoints/macos/viewer/Activation.mm endpoints/macos/viewer/AgentBridge.cpp
       endpoints/macos/viewer/AutomationClient.cpp
       endpoints/macos/viewer/TransferCenter.cpp endpoints/macos/viewer/TransferCenter.h
+      endpoints/macos/viewer/FolderDiff.cpp endpoints/macos/viewer/FolderDiff.h
+      endpoints/macos/viewer/Sync.cpp
       endpoints/macos/viewer/SoundCenter.cpp endpoints/macos/viewer/SoundCenter.h
       endpoints/macos/viewer/DataControls.cpp endpoints/macos/viewer/DataControls.h endpoints/macos/viewer/Clipboard.mm)
   set_source_files_properties(endpoints/macos/viewer/Clipboard.mm endpoints/macos/viewer/Activation.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

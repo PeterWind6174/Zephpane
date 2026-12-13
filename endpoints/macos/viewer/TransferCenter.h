@@ -1,5 +1,5 @@
 #pragma once
-#include "exchange.h"
+#include "FolderDiff.h"
 #include "peer.h"
 #include <QHash>
 #include <QObject>
@@ -12,14 +12,22 @@ class TransferCenter final : public QObject {
   Q_PROPERTY(QVariantList local READ local NOTIFY listsChanged)
   Q_PROPERTY(QVariantList remote READ remote NOTIFY listsChanged)
   Q_PROPERTY(QVariantList history READ history NOTIFY listsChanged)
+  Q_PROPERTY(QVariantMap syncState READ syncState NOTIFY syncChanged)
 public:
   TransferCenter();
-  void bind(zeph::Peer *peer, uint32_t rights, bool writeback, QString root);
+  void bind(zeph::Peer *peer, uint32_t rights, bool writeback, QString root,
+            bool manifests = false);
   void close();
   QVariantMap state() const { return info; }
   QVariantList local() const { return panes[0].entries; }
   QVariantList remote() const { return panes[1].entries; }
   QVariantList history() const { return recent; }
+  QVariantMap syncState() const { return review; }
+  Q_INVOKABLE bool compareFolders();
+  Q_INVOKABLE bool selectAdditions(QString token, int direction);
+  Q_INVOKABLE bool chooseSync(QString token, int index, int direction);
+  Q_INVOKABLE bool applySync(QString token, bool confirmReplacements);
+  Q_INVOKABLE void dismissSync();
   Q_INVOKABLE bool start();
   Q_INVOKABLE bool reveal();
   Q_INVOKABLE bool browse(bool remote, QString target);
@@ -33,6 +41,7 @@ public:
 signals:
   void changed();
   void listsChanged();
+  void syncChanged();
 
 private:
   struct Pane {
@@ -46,7 +55,16 @@ private:
   QHash<QString, Original> originals;
   zeph::Peer *connection = nullptr;
   uint32_t allowed{};
-  bool canEdit{};
+  bool canEdit{}, canCompare{};
+  FolderDiff diff;
+  QVariantMap review;
+  uint64_t syncId{};
+  bool cancelling{};
+  std::deque<zeph::FileJob> tasks;
+  void clearReview();
+  void publishDiff();
+  void syncResult(const zeph::FileResult &result);
+  void nextSync();
   int cap = 0, lastError = 0;
   QTimer tick;
   std::unique_ptr<zeph::Exchange> exchange;

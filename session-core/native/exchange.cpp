@@ -33,7 +33,8 @@ enum Tag : uint8_t {
   Commit,
   Complete,
   Error,
-  Cancel
+  Cancel,
+  Manifest
 };
 struct Problem {
   int code;
@@ -78,7 +79,8 @@ struct Listing {
   }
 };
 constexpr bool isList(FileOp op) {
-  return op == FileOp::LocalList || op == FileOp::RemoteList;
+  return op == FileOp::LocalList || op == FileOp::RemoteList ||
+         op == FileOp::Compare;
 }
 bool digest(const std::string &hash) {
   return hash.size() == 64 &&
@@ -206,7 +208,7 @@ struct Exchange::Impl {
       if (start) {
         if (id <= serial)
           continue; // in-flight blocks from an aborted job
-        expect(host && t >= List && t <= Mkdir);
+        expect(host && ((t >= List && t <= Mkdir) || t == Manifest));
         serial = id;
       } else if (id < serial)
         continue;
@@ -255,20 +257,40 @@ struct Exchange::Impl {
     check(list.full ? ZP_FILE_LIMIT : result);
     return std::move(list.entries);
   }
-  void serveList(Cursor &request) {
+  void fingerprint(FileEntry &entry) {
+    checkpoint();
+    if (entry.directory)
+      return;
+    ZpTransfer *opened = nullptr;
+    check(zp_file_send(root.get(), entry.path.c_str(), &opened));
+    File snapshot(opened, zp_file_free);
+    if (entry.size > maxSize)
+      throw Problem{ZP_FILE_LIMIT};
+    if (entry.size != zp_file_size(opened))
+      throw Problem{ZP_FILE_CHANGED};
+    entry.digest = zp_file_sha256(opened);
+  }
+  void serveList(Cursor &request, bool hashes) {
     requireRight(rights, FileSend);
     auto dir = request.text();
     auto recursive = request.flag();
     request.done();
+    if (hashes && !recursive)
+      throw Problem{ZP_FILE_INVALID};
     auto entries = scan(dir, recursive);
     size_t i = 0;
     while (i < entries.size()) {
       Packet p = packet(Row);
       while (i < entries.size()) {
-        const auto &e = entries[i];
-        if (p.data.size() + e.path.size() + 11 > DataPort::maxPacket)
+        auto &e = entries[i];
+        if (p.data.size() + e.path.size() + 11 + (hashes ? 66 : 0) >
+            DataPort::maxPacket)
           break;
         p.text(e.path).number(e.directory, 1).number(e.size);
+        if (hashes) {
+          fingerprint(e);
+          p.text(e.digest);
+        }
         ++i;
       }
       send(p);
@@ -276,10 +298,11 @@ struct Exchange::Impl {
     }
     send(packet(ListDone));
   }
-  std::vector<FileEntry> remoteList(const std::string &dir, bool recursive) {
+  std::vector<FileEntry> remoteList(const std::string &dir, bool recursive,
+                                    bool hashes = false) {
     requireRight(rights, FileSend);
     ++serial;
-    start(packet(List).text(dir).number(recursive, 1));
+    start(packet(hashes ? Manifest : List).text(dir).number(recursive, 1));
     Listing list;
     std::set<std::string> seen;
     auto prefix = dir.empty() ? dir : dir + "/";
@@ -295,12 +318,19 @@ struct Exchange::Impl {
         auto name = c.text();
         auto folder = c.flag();
         auto size = c.number();
+        if (size > maxSize)
+          throw Problem{ZP_FILE_LIMIT};
         pathCheck(name);
         expect(name.starts_with(prefix) &&
                (recursive || name.find('/', prefix.size()) == name.npos));
         expect(seen.insert(name).second);
         if (!Listing::visit(&list, name.c_str(), folder, size))
           throw Problem{ZP_FILE_LIMIT};
+        if (hashes) {
+          auto sha = c.text();
+          expect(folder ? sha.empty() : digest(sha));
+          list.entries.back().digest = std::move(sha);
+        }
       }
       send(packet(Ack));
     }
@@ -314,6 +344,8 @@ struct Exchange::Impl {
     if (size > maxSize)
       throw Problem{ZP_FILE_LIMIT};
     current.digest = zp_file_sha256(opened);
+    if (!current.job.expected.empty() && current.digest != current.job.expected)
+      throw Problem{ZP_FILE_CHANGED};
     send(packet(Offer).number(size).text(current.digest));
     auto first = read(Ack);
     auto offset = first.number();
@@ -372,6 +404,8 @@ struct Exchange::Impl {
     current.digest = offer.text();
     offer.done();
     expect(digest(current.digest));
+    if (!current.job.expected.empty() && current.digest != current.job.expected)
+      throw Problem{ZP_FILE_CHANGED};
     if (size > maxSize)
       throw Problem{ZP_FILE_LIMIT};
     ZpTransfer *opened = nullptr;
@@ -429,8 +463,8 @@ struct Exchange::Impl {
   void serve() {
     auto [t, request] = receive(true);
     inTransaction = true;
-    if (t == List)
-      serveList(request);
+    if (t == List || t == Manifest)
+      serveList(request, t == Manifest);
     else {
       auto path = request.text();
       pathCheck(path);
@@ -481,6 +515,21 @@ struct Exchange::Impl {
   }
   void request() {
     const auto &job = current.job;
+    if (job.op == FileOp::Compare) {
+      requireRight(rights, FileSend);
+      current.entries = scan(job.source, true);
+      for (auto &entry : current.entries)
+        fingerprint(entry);
+      current.remote = remoteList(job.target, true, true);
+      return;
+    }
+    if (job.op == FileOp::LocalFolder || job.op == FileOp::RemoteFolder) {
+      const bool local = job.op == FileOp::LocalFolder;
+      requireRight(rights, local ? FileSend : FileReceive);
+      copy(local, true, job.source, job.target);
+      current.actual = job.target;
+      return;
+    }
     if (isList(job.op)) {
       current.entries = job.op == FileOp::RemoteList
                             ? remoteList(job.source, false)
@@ -566,12 +615,21 @@ uint64_t Exchange::submit(FileJob job) {
     return 0;
   if (!job.source.empty() && !valid(job.source))
     return 0;
+  if (job.op == FileOp::Compare && (!job.target.empty() && !valid(job.target)))
+    return 0;
+  if ((job.op == FileOp::LocalFolder || job.op == FileOp::RemoteFolder) &&
+      !job.directory)
+    return 0;
   if (!isList(job.op) &&
       (job.source.empty() || !valid(job.target) ||
-       (!job.base.empty() && (!digest(job.base) || job.directory))))
+       (!job.base.empty() && (!digest(job.base) || job.directory)) ||
+       (!job.expected.empty() && (!digest(job.expected) || job.directory))))
     return 0;
   if (job.op != FileOp::LocalList &&
-      !granted(p->rights, job.op == FileOp::Upload ? FileReceive : FileSend))
+      !granted(p->rights,
+               job.op == FileOp::Upload || job.op == FileOp::RemoteFolder
+                   ? FileReceive
+                   : FileSend))
     return 0;
   std::lock_guard guard(p->lock);
   if (p->pending.size() + p->finished.size() >= 512 || p->stopped)

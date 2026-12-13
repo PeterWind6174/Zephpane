@@ -1,4 +1,5 @@
 #pragma once
+#include "SyncTests.h"
 // Directory, writeback, cancel and revoke with a genuine Viewer and DTLS
 // connection. For liveFiles the only allowed target is a fresh test folder.
 void ViewerTests::transferCenter() { testTransfer(false); }
@@ -79,7 +80,7 @@ void ViewerTests::testTransfer(bool live) {
         host->port(Stream::Files), true, grant,
         QDir(files.path()).canonicalPath().toStdString(), true);
     QVERIFY(host->send(
-        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":61455,"writeback":true})"));
+        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":61455,"writeback":true,"fileVersion":2})"));
   }
   QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.peer; }, 108000));
   QVERIFY2(v.connected(), qPrintable(v.status()));
@@ -312,7 +313,13 @@ void ViewerTests::testTransfer(bool live) {
     QVERIFY(model.history().first().toMap()["conflict"].toBool());
     QVERIFY(original.open(QIODevice::ReadOnly));
     QCOMPARE(original.readAll(), "another version");
+    original.close();
+    shell.show(4);
+    QTRY_VERIFY(w->findChild<QQuickItem *>("dataPage")->isVisible());
+    checkSync(model, v, w, root, QDir(files.path()).canonicalPath(), captures);
+    auto stale = model.syncState()["token"].toString();
     v.applyAccess({{"rights", int(standard)}});
+    QVERIFY(model.syncState().isEmpty() && !model.applySync(stale, true));
     QVERIFY(!firstRule()["on"].toBool());
     QVERIFY(!data.changePort(testLocal, "start"));
     QVERIFY(localSlot.listen(QHostAddress::LocalHost, quint16(testLocal)));
