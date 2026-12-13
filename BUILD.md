@@ -70,6 +70,12 @@ Mac 单项 `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software build/mac/viewer
 
 `image_link_test` 将实际图片编解码与内存设备配在一起，单独链接图片格式代码，不调用系统剪贴板。常规 CTest 运行本机回环 `clipboard_image_link`。额外的双机大图测试在专用局域网地址运行，两端使用同一构建。先在 Mac 运行 `image_link_test listen@<Mac局域网IP>:49003 viewer --large`，再在 Windows 运行 `image_link_test.exe dial@<Mac局域网IP>:49003 host --large`。确认双方路由、退出码和各自的 `sent=6 received=6 written=6 skipped=0`。覆盖 Mac PNG、Windows CF_DIBV5 和白底 CF_DIB 的往返、双向交替和撤权。最大单图 4096 × 2160。真实粘贴目标的格式选择及其他软件改写仍需现场测试。
 
+另有手动启动的 `native_image_link_test`，不在默认 CTest 或发布包内。Mac 需要已登录的图形环境。Windows 需要能创建临时非交互[窗口站](https://learn.microsoft.com/en-us/windows/win32/winstation/window-stations)及其桌面。测试进程只在该站中读写，绝不切换用户桌面。Mac 用唯一命名的 NSPasteboard 和不显示的 NSTextView。任一测试环境创建失败时即退出，不回退到日常剪贴板。
+
+1. 双端分开运行 `native_image_link_test --check`，确认测试区域没有旧数据，空白时可接收，12 个本地图样正常复制、读回和写入，过期写入被拒。Windows 上[系统序号](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclipboardsequencenumber)为零时，仅当[成功打开剪贴板](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openclipboard)、无所有者且[格式计数](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-countclipboardformats)确认为空时才建立空白基线，不通过清空剪贴板初始化。
+2. 在独立局域网测试端口先运行 Mac `native_image_link_test listen@<Mac局域网IP>:49004 viewer --large`，再运行 Windows `native_image_link_test.exe dial@<Mac局域网IP>:49004 host --large`。两端一起替换为 `--large-reverse`，换用另一个空闲端口再测一次。先由 Windows 发图，第二轮改由 Mac 发图。程序只用生成的像素，不接收文件名或用户剪贴板数据作为源。
+3. 每轮核对双方路由、退出码、6 次写入、6 次发送和零跳过。覆盖 24 位白底 DIB、带透明度的 DIBV5、PNG、TIFF、原生富文本插入、拖出前复核和撤权。实际应用粘贴与第三方剪贴板工具共存需另行验证。
+
 Mac 可用 `ctest --test-dir build/mac -R '^viewer_(noninteractive|transfer_isolated)$' --output-on-failure` 单独复测。传入自定义构建目录时替换 `build/mac`。前者用本地回环验证配对、回写和窗口代理管道的事件顺序。后者运行传输工作区，使用临时文件、内存剪贴板与合成声道，不启用播放，并从测试环境移除启动 Finder 和截图的开关。两项均不能替代真实窗口、系统剪贴板和听感验收。
 
 自建服务登录、签名公钥错误、设备批准、拒绝连接与单次协助可用独立试验。Mac 先构建 `server/deploy/qa.sh` 与 `service_test`，Windows 构建 `win_workspace_test`。最后两个参数是 `ssh win` 登录目录下的相对路径。仅临时转发两端回环端口，使用随机生成的账号和隔离的 Windows 设备密钥目录。单独运行 CTest 时跳过 `isolatedServer`。联测在核对会话票据和权限上限后结束，未连接桌面。媒体、续期与撤销另见 [check_service.py](tests/e2e/check_service.py)。

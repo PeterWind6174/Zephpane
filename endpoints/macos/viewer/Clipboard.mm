@@ -163,11 +163,18 @@ public:
       return [pasteboard writeObjects:@[ row ]];
     }
   }
-#ifdef ZP_FIXTURE_BINARY
+#if defined(ZP_FIXTURE_BINARY) || defined(ZP_PRIVATE_IMAGE_TEST)
   NSPasteboard *isolatedBoard() { return scratch ? pasteboard : nil; }
 #endif
 };
 } // namespace
+#ifdef ZP_PRIVATE_IMAGE_TEST
+std::unique_ptr<zeph::ClipboardDevice> privateImageDevice(NSPasteboard **out) {
+  auto device = std::make_unique<Board>(QString{}, true);
+  *out = device->isolatedBoard();
+  return device;
+}
+#endif
 std::optional<zeph::Clip> dropImage(const QByteArray &bytes) {
   @autoreleasepool {
     if (bytes.isEmpty() || bytes.size() > 12 * 1024 * 1024)
@@ -178,7 +185,9 @@ std::optional<zeph::Clip> dropImage(const QByteArray &bytes) {
   }
 }
 std::unique_ptr<zeph::ClipboardDevice> macClipboard(const QString &folder) {
-#ifdef ZP_FIXTURE_BINARY
+#if defined(ZP_PRIVATE_IMAGE_TEST)
+  return std::make_unique<Board>(folder, true);
+#elif defined(ZP_FIXTURE_BINARY)
   if (qEnvironmentVariableIntValue("ZP_TEST_MEMORY_BOARD") == 1)
     return std::make_unique<MemoryBoard>();
   return std::make_unique<Board>(folder, true);

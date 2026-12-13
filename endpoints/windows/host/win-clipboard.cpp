@@ -34,6 +34,19 @@ struct Open {
       CloseClipboard();
   }
 };
+// Zero normally means unavailable. It is also the initial sequence of a
+// newly-created window station. Recognize only a proven empty clipboard
+// while holding it open. Never clear it just to create a baseline.
+uint64_t lockedSequence() {
+  if (auto revision = GetClipboardSequenceNumber())
+    return revision;
+  if (GetClipboardOwner())
+    return 0;
+  SetLastError(ERROR_SUCCESS);
+  if (CountClipboardFormats() != 0 || GetLastError() != ERROR_SUCCESS)
+    return 0;
+  return uint64_t{1} << 32; // Distinct from every Win32 DWORD revision.
+}
 UINT format(const wchar_t *name) { return RegisterClipboardFormatW(name); }
 bool markedPrivate(UINT flag) {
   if (!flag)
@@ -117,7 +130,12 @@ class Board final : public ClipboardDevice {
 
 public:
   Board(HWND h, const std::filesystem::path &dir) : owner(h), root(dir) {}
-  uint64_t sequence() const override { return GetClipboardSequenceNumber(); }
+  uint64_t sequence() const override {
+    if (auto revision = GetClipboardSequenceNumber())
+      return revision;
+    Open access(owner);
+    return access.ok ? lockedSequence() : 0;
+  }
   bool busy() const override { return occupied; }
   std::optional<Clip> read(uint32_t rights, bool rich) override try {
     occupied = false;
@@ -226,7 +244,7 @@ public:
       occupied = true;
       return false;
     }
-    if (sequence() != expected || !EmptyClipboard() || !m.send() ||
+    if (lockedSequence() != expected || !EmptyClipboard() || !m.send() ||
         !protect.send() || !primary->send())
       return false;
     if (legacy)
