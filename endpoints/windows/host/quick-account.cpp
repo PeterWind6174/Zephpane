@@ -191,7 +191,16 @@ void QuickAccount::tick() {
     }
     const auto reason = client->error();
     if (!reason.empty()) {
-      clear(reason == "pin" ? "pin" : "failed");
+      if (reason == "pin" || reason == "invalid-proof")
+        clear("pin");
+      else if (reason == "network")
+        clear("network");
+      else if (reason == "clock")
+        clear("clock");
+      else if (reason == "denied" || reason == "unauthorized")
+        clear("login");
+      else
+        clear("failed");
     } else if (client->ready()) {
       home.account = std::move(client);
       cancel();

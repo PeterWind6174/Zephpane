@@ -85,11 +85,11 @@ await viewer.command({op: 'end', session: request.session});
 
 | 设备操作 | 参数和限制 |
 | --- | --- |
-| `poll` | 返回当前用户设备目录、可申请节点及当前 `session`。同一设备 25 秒无有效活动则释放会话。WebSocket 15 秒未收到有效签名请求会关闭 |
+| `poll` | 返回当前用户设备目录、可申请节点及当前 `session`。`assist_active` 仅说明请求设备自己是否还有有效的单次协助码。旧实例可缺少此字段。同一设备 25 秒无有效活动则释放会话。WebSocket 15 秒未收到有效签名请求会关闭 |
 | `approve`、`revoke` | `device` 必须属于同账号。被撤销公钥不能重新登记 |
 | `trust` | `viewer,scopes`。主机为同账号控制端预先保存允许范围，空数组撤回。变更会结束当前对应会话。`trusted` 只用于提示，主机仍需签名确认 |
 | `pause`、`logoff` | `pause` 需要 `paused`，暂停接入会结束会话。`logoff` 无额外参数，清除本设备短授权、邀请码和会话 |
-| `assist`、`cancel_assist` | `assist` 需要非空 `scopes`。生成 5 分钟有效的 `host,code`，旧码失效。`cancel_assist` 立即作废。临时协助禁用所有 `agent.*` 权限 |
+| `assist`、`cancel_assist` | `assist` 需要非空 `scopes`。生成 5 分钟有效的 `host,code`，旧码失效。`cancel_assist` 立即作废。连接请求进入待批准状态时双方的协助码均作废，拒绝和撤回都不会恢复。临时协助禁用所有 `agent.*` 权限 |
 | `connect` | `host,scopes,fingerprint,key_exchange`，跨账号必须加 `code`。`fingerprint` 为本次 DTLS 证书 SHA-256 的原始 32 字节编码，`key_exchange` 为临时 X25519 公钥。返回 `session` 并锁定双方，待确认 60 秒。占用冲突返回 409 |
 | `accept` | `session,scopes,fingerprint,key_exchange`，仅主机可发。权限仅能缩小。主机拒绝、超时或任一方 `end` 均清理整条会话 |
 | `signal` | `session,kind,sequence,data`。方向各自从 1 递增，`kind` 仅允许 `offer,answer,ice`。`data` 解码后 29～16384 字节。双方确认前不能发送。每方向最多排队 16 条 |

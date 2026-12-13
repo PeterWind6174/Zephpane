@@ -56,6 +56,6 @@ cargo test --locked --offline
 ZP_TEST_BINARY="$PWD/../build/server-qa/dist-target/release/zephpane-server" node --test tests/renewal.mjs
 ```
 
-Apple Silicon 开发机交叉构建 Linux x86_64 时，`deploy/build-linux-macos.sh --fetch` 从官方归档按散列取得相同版本的 musl 标准库和 Zig 0.15.2，保持现有 rustup 安装不变。产物位于 `build/server-qa/dist-target/x86_64-unknown-linux-musl/release/zephpane-server`。脚本同时检查 ELF 架构、解释器与动态依赖。两个目标完成后，用 Python 3.11 以上执行 `python3 -B deploy/package.py` 生成带依赖声明和校验清单的内部测试包。
+Apple Silicon 开发机交叉构建 Linux x86_64 时，`deploy/build-linux-macos.sh --fetch` 从官方归档按散列取得相同版本的 musl 标准库和 Zig 0.15.2，保持现有 rustup 安装不变。产物位于 `build/server-qa/dist-target/x86_64-unknown-linux-musl/release/zephpane-server`。脚本同时检查 ELF 架构、解释器与动态依赖。两个目标完成后，用 Python 3.11 以上执行 `python3 -B deploy/package.py` 生成带依赖声明和校验清单的内部测试包。要保留上一个同版本测试包，可用 `--output` 指定新目录。
 
 [客户端协议及示例](API.md) · [部署、升级与回退](deploy/README.md) · [依赖和第三方声明](THIRD_PARTY.md)

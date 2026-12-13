@@ -350,8 +350,13 @@ impl Service {
             .occupied(&d.id)
             .map(|id| self.session_details(d, &id, at))
             .transpose()?;
-        Ok(
-            json!({"devices":peers,"session":session,"server_time":at,"nodes":self.available_nodes(at)?}),
-        )
+        // A request may be opened and withdrawn between two host polls.
+        // Report only this caller's invitation state, never the code itself.
+        let assist_active = self
+            .codes
+            .values()
+            .any(|invitation| invitation.host == d.id && invitation.expires > at);
+        Ok(json!({"devices":peers,"session":session,"server_time":at,
+                   "assist_active":assist_active,"nodes":self.available_nodes(at)?}))
     }
 }

@@ -292,6 +292,52 @@ fn paused_heartbeat_and_unanswered_admission_free_both_slots() {
 }
 
 #[test]
+fn assistance_status_is_private_and_survives_a_missed_request() {
+    let (_scratch, mut service) = fixture();
+    let at = now().unwrap();
+    let (host, viewer) = pair(&mut service, at);
+    let code = host
+        .run(
+            &mut service,
+            at,
+            json!({"op":"assist","scopes":["desktop"]}),
+        )
+        .unwrap();
+    let poll = |s: &mut Service, device: &DeviceKey| {
+        let reply = device.run(s, at, json!({"op":"poll"})).unwrap();
+        assert!(!reply.to_string().contains(code["code"].as_str().unwrap()));
+        assert!(reply["session"].is_null());
+        reply["assist_active"].as_bool().unwrap()
+    };
+    assert!(poll(&mut service, &host));
+    assert!(!poll(&mut service, &viewer));
+    let request = || {
+        json!({"op":"connect","host":host.id,"code":code["code"],"scopes":["desktop"],
+        "fingerprint":random::<32>().unwrap(),"key_exchange":random::<32>().unwrap()})
+    };
+    let opened = viewer.run(&mut service, at, request()).unwrap();
+    viewer
+        .run(
+            &mut service,
+            at,
+            json!({"op":"end","session":opened["session"]}),
+        )
+        .unwrap();
+    assert!(!poll(&mut service, &host));
+    assert!(viewer.run(&mut service, at, request()).is_err());
+    host.run(
+        &mut service,
+        at,
+        json!({"op":"assist","scopes":["desktop"]}),
+    )
+    .unwrap();
+    assert!(poll(&mut service, &host));
+    host.run(&mut service, at, json!({"op":"cancel_assist"}))
+        .unwrap();
+    assert!(!poll(&mut service, &host));
+}
+
+#[test]
 fn expired_assistance_and_cancelled_code_cannot_be_reused() {
     let (_scratch, mut service) = fixture();
     let at = now().unwrap();

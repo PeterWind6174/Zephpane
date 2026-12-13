@@ -140,6 +140,9 @@ Popup {
                         switch (panel.server.issue) {
                         case "fields": return d.t("请检查服务地址、签名公钥、账号和节点。","請檢查服務位址、簽章公鑰、帳號與節點。","Check the URL, signing key, account and node.")
                         case "pin": return d.t("服务签名公钥不匹配，请向管理员核实。","服務簽章公鑰不相符，請向管理員核實。","Signing key mismatch. Check with your administrator.")
+                        case "clock": return d.t("请检查电脑和服务器的时间。","請檢查電腦和伺服器的時間。","Check the clock on this PC and the server.")
+                        case "network": return d.t("未能连接自建服务，请检查网络后重新登录。","未能連線至自建服務，請檢查網路後重新登入。","Server unreachable. Check your network and sign in again.")
+                        case "login": return d.t("登录或设备授权失败。","登入或裝置授權失敗。","Sign-in or device authorization failed.")
                         case "denied": return d.t("请求未通过，请检查设备状态与权限。","請求未通過，請檢查裝置狀態與權限。","Request denied. Check the device and permissions.")
                         default: return d.t("无法连接，请核对账号、服务和网络。","無法連線，請核對帳號、服務與網路。","Could not connect. Check your account, server and network.")
                         }

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build deterministic internal archives from the two isolated, path-remapped release builds."""
+import argparse
 import gzip
 import hashlib
 import io
@@ -62,7 +63,7 @@ def notices(target, files):
     return len(entries)
 
 
-def archive(target):
+def archive(target, destination):
     binary = QA / "dist-target"
     if target == LINUX:
         binary /= target
@@ -84,8 +85,7 @@ def archive(target):
     files["SHA256SUMS"] = "".join(digest(data) + "  " + name + "\n"
                                   for name, data in sorted(files.items())).encode()
     base = "zephpane-server-0.1.0-" + target
-    destination = QA / "packages"
-    destination.mkdir(mode=0o700, exist_ok=True)
+    destination.mkdir(mode=0o700, parents=True, exist_ok=True)
     release = destination / (base + ".tar.gz")
     with release.open("wb") as f, gzip.GzipFile(filename="", fileobj=f, mode="wb", mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode="w") as tar:
@@ -106,5 +106,8 @@ def archive(target):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=QA / "packages")
+    options = parser.parse_args()
     for platform in (LINUX, MAC):
-        archive(platform)
+        archive(platform, options.output)

@@ -71,6 +71,10 @@ python3 -B tests/e2e/check_workspace_account.py \
   ZephpanePhase1/tools/Qt/6.11.1/msvc2022_64/bin
 ```
 
+默认分测普通授权、普通拒绝、单次协助和拒绝后重新生成协助码。另加 `--scenario expire` 单独等待 5 分钟，检查协助码过期后消失，在线状态保留，且能再次生成。均不改变系统时钟。
+
+本机安装了测试用 coturn 时，可运行 `python3 -B tests/e2e/check_relay.py build/qa/turn-4.19.2/obj/bin/turnserver build/mac/relay_test --batched`。它让多条本地候选通知在首次处理前排队，核对 UDP 和 TCP 的强制中继、自动回退与直连优先。省略 `--batched` 可对照常规轮询。
+
 单击诊断的离线自检为 `python3 tests/e2e/check_pointer.py --self-test build/mac/pointer_test`，使用合成记录，不会发送鼠标事件。需要现场诊断时，仅在该次 Zephpane 和 ZephpaneHost 进程设置 `ZP_TRACE_POINTER=1`，两端各自重定向标准错误到专用私有日志。Mac 代理继承主程序的环境，标准输出保留给窗口通信。取同一会话的一段，按顺序做一次左键单击和一次标题栏拖动后，可用以下命令核对。省略 `--expect` 时列出各次手势结果。
 
 ```sh

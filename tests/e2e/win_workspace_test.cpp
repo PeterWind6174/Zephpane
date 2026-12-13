@@ -302,9 +302,10 @@ private Q_SLOTS:
     QVERIFY(QRegularExpression("^http://127[.]0[.]0[.]1:[0-9]{4,5}$")
                 .match(origin)
                 .hasMatch());
-    const bool temporary = scenario == "assist";
-    const bool deny = scenario == "deny";
-    QVERIFY(temporary || deny || scenario == "accept");
+    const bool temporary = scenario == "assist" || scenario == "assist-deny";
+    const bool deny = scenario == "deny" || scenario == "assist-deny";
+    const bool expiry = scenario == "expire";
+    QVERIFY(temporary || deny || expiry || scenario == "accept");
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
     Workspace home(folder.path().toStdWString());
@@ -319,7 +320,21 @@ private Q_SLOTS:
       return 0;
     });
     auto *server = session.server();
+    QElapsedTimer timeline;
+    timeline.start();
     QQmlApplicationEngine engine;
+    if (expiry) {
+      connect(server, &QuickAccount::changed, &engine, [&] {
+        auto state = server->status();
+        std::cout << "fixture-state " << timeline.elapsed() << ' '
+                  << state.value("state", "form").toString().toStdString()
+                  << ' '
+                  << (server->issue().isEmpty() ? "ok"
+                                                : server->issue().toStdString())
+                  << ' ' << state.contains("code") << ' ' << server->waiting()
+                  << std::endl;
+      });
+    }
     QSignalSpy warnings(&engine, &QQmlEngine::warnings);
     QVERIFY(session.load(engine));
     auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -348,6 +363,23 @@ private Q_SLOTS:
     };
     QTRY_COMPARE_WITH_TIMEOUT(field("state"), QString("online"), 20000);
     QVERIFY(!home.account && !starts);
+    if (expiry) {
+      QElapsedTimer clock;
+      clock.start();
+      form.click("manageCode");
+      QTRY_VERIFY_WITH_TIMEOUT(!field("code").isEmpty(), 10000);
+      QTRY_VERIFY_WITH_TIMEOUT(field("code").isEmpty(), 315000);
+      QVERIFY(clock.elapsed() >= 298000 && clock.elapsed() < 315000);
+      QVERIFY(!form.item("helpCode")->isVisible());
+      QVERIFY(!starts && !home.account && field("state") == "online");
+      form.click("manageCode");
+      QTRY_VERIFY_WITH_TIMEOUT(!field("code").isEmpty(), 10000);
+      form.click("leaveServer");
+      QTRY_VERIFY(!server->active() && !server->client && !starts);
+      QVERIFY(!home.account && server->status().isEmpty() &&
+              warnings.isEmpty());
+      return;
+    }
     if (temporary) {
       form.click("manageCode");
       QTRY_VERIFY_WITH_TIMEOUT(!field("code").isEmpty(), 10000);
@@ -377,6 +409,11 @@ private Q_SLOTS:
       form.click("denyConnection");
       QTRY_COMPARE_WITH_TIMEOUT(field("state"), QString("online"), 15000);
       QVERIFY(!starts && !home.account && field("incomingKey").isEmpty());
+      if (temporary) {
+        QVERIFY(field("code").isEmpty() && !form.item("helpCode")->isVisible());
+        form.click("manageCode");
+        QTRY_VERIFY_WITH_TIMEOUT(!field("code").isEmpty(), 10000);
+      }
       form.click("leaveServer");
       QTRY_VERIFY(!server->active());
     } else {

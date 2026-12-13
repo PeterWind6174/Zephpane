@@ -722,9 +722,14 @@ impl ClientState {
             exact::<18>(&device["device"])?;
             exact::<32>(&device["public_key"])?;
         }
-        if self.public_status["until"]
-            .as_i64()
-            .is_some_and(|t| t <= at)
+        // The server consumes outstanding codes on admission to the queue,
+        // even if the host subsequently rejects the request. Older instances
+        // omit assist_active, so also invalidate on any observed session.
+        if !s.is_null()
+            || state["assist_active"].as_bool() == Some(false)
+            || self.public_status["until"]
+                .as_i64()
+                .is_some_and(|t| t <= at)
         {
             self.public_status = J::Null;
         }

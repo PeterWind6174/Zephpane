@@ -26,6 +26,7 @@ def workspace(exe, qt_bin, config):
         raise ValueError("expected a home-relative Qt bin directory")
     command = (
         "$ErrorActionPreference='Stop';$env:ZP_ACCOUNT_FIXTURE='1';"
+        "$env:QTEST_FUNCTION_TIMEOUT='360000';"
         "$env:QT_QPA_PLATFORM='offscreen';$env:QT_QUICK_BACKEND='software';"
         "$env:QML_DISABLE_DISK_CACHE='1';$env:QT_QPA_FONTDIR=Join-Path $env:SystemRoot 'Fonts';"
         f"$env:PATH=(Resolve-Path -LiteralPath './{qt_bin}').Path+';'+$env:PATH;"
@@ -45,18 +46,22 @@ def workspace(exe, qt_bin, config):
                 host.wait(6)
 
 
-def read_status(host, ready):
+def read_status(host, ready, timeout=50):
     # Only accept test protocol lines. Never echo a password, key or code.
-    limit = time.monotonic() + 50
+    limit = time.monotonic() + timeout
     passed = False
     failed = False
     line = None
-    while select.select([host.stdout], [], [], max(0, limit - time.monotonic()))[0]:
-        row = host.stdout.readline().strip()
-        if not row:
-            if host.poll() is None and time.monotonic() < limit:
-                continue
+    while (time.monotonic() < limit and
+           select.select([host.stdout], [], [], max(0, limit - time.monotonic()))[0]):
+        raw = host.stdout.readline()
+        if not raw:
             break
+        row = raw.strip()
+        # No identifiers or account data are included in the expiry timeline.
+        if re.fullmatch(rb"fixture-state \d+ (form|signing|online|offline) "
+                        rb"(ok|failed|login|denied|clock|network|pin) [01] [01]", row):
+            print(row.decode("ascii"), flush=True)
         if row.startswith(b"fixture-ready "):
             match = re.fullmatch(rb"fixture-ready ([A-Za-z0-9_-]{24}) (-|[A-Za-z0-9_-]{16})", row)
             require(ready and match and not failed, "malformed workspace response")
@@ -84,32 +89,39 @@ def run(server, viewer, host, qt_bin, scenario):
             admin = request("/v1/setup", {
                 **login, "code": (directory / "setup.key").read_text().strip()})
             helper = login
-            temporary = scenario == "assist"
+            temporary = scenario in ("assist", "assist-deny")
             if temporary:
                 helper = {"login": "beta", "password": secrets.token_urlsafe(32)}
                 invite = request("/v1/admin", {"op": "invite"}, admin["token"])
                 request("/v1/register", {**helper, "code": invite["code"]})
             with workspace(host, qt_bin, {**base, **login, "scenario": scenario}) as win:
-                identity, code = read_status(win, True)
-                require((code != "-") == temporary, "unexpected assistance code")
-                args = {**base, **helper, "rights": 31, "mode": "direct", "node": ""}
-                with Desk(viewer, "viewer", args) as mac:
-                    state = "online" if temporary else "pending"
-                    mac.wait(lambda: mac.state.get("state") == state)
-                    win.stdin.write(mac.state["key"].encode("ascii") + b"\n")
-                    mac.wait(lambda: mac.state.get("state") == "online")
-                    require(not mac.has("grant"), "premature grant")
-                    cmd = {"op": "connect", "host": identity}
-                    if temporary:
-                        cmd["code"] = code
-                    mac.pump(cmd)
-                    read_status(win, False)
-                    if scenario == "deny":
-                        mac.wait(lambda: mac.has("error") or mac.has("grant"), allow_error=True)
-                        require(not mac.has("grant") and mac.event("error") == "error ended",
-                                "unexpected rejection result")
+                if scenario == "expire":
+                    read_status(win, False, timeout=370)
+                else:
+                    args = {**base, **helper, "rights": 31, "mode": "direct", "node": ""}
+                    connect(win, viewer, args, scenario, temporary)
         cli(server, directory, "check")
     print(f"Windows workspace {scenario}: verified", flush=True)
+
+
+def connect(win, viewer, args, scenario, temporary):
+    identity, code = read_status(win, True)
+    require((code != "-") == temporary, "unexpected assistance code")
+    with Desk(viewer, "viewer", args) as mac:
+        state = "online" if temporary else "pending"
+        mac.wait(lambda: mac.state.get("state") == state)
+        win.stdin.write(mac.state["key"].encode("ascii") + b"\n")
+        mac.wait(lambda: mac.state.get("state") == "online")
+        require(not mac.has("grant"), "premature grant")
+        cmd = {"op": "connect", "host": identity}
+        if temporary:
+            cmd["code"] = code
+        mac.pump(cmd)
+        read_status(win, False)
+        if scenario in ("deny", "assist-deny"):
+            mac.wait(lambda: mac.has("error") or mac.has("grant"), allow_error=True)
+            require(not mac.has("grant") and mac.event("error") == "error ended",
+                    "unexpected rejection result")
 
 
 def main():
@@ -118,9 +130,10 @@ def main():
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", help="SSH-home-relative path to win_workspace_test.exe")
     parser.add_argument("qt_bin", help="SSH-home-relative path to Qt/bin")
-    parser.add_argument("--scenario", choices=["accept", "deny", "assist"], action="append")
+    parser.add_argument("--scenario", choices=["accept", "deny", "assist", "assist-deny", "expire"],
+                        action="append", help="repeatable, default tests all except five-minute expiry")
     args = parser.parse_args()
-    for scenario in args.scenario or ["deny", "accept", "assist"]:
+    for scenario in args.scenario or ["deny", "accept", "assist", "assist-deny"]:
         run(args.server.resolve(strict=True), args.viewer.resolve(strict=True),
             args.host, args.qt_bin, scenario)
 
