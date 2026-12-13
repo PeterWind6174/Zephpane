@@ -820,6 +820,19 @@ static int surfaceProbe() {
   if (s.waiting.hidden ||
       ![s.waiting.stringValue containsString:@"Remote input disabled"])
     return 85;
+  // A session without input is movable even from a resize edge. It
+  // must not change its actual size or request any operation on Windows.
+  for (int x : {2, 140}) {
+    [s.sent removeAllObjects];
+    [s mouseDown:event(down, x, 132, 0)];
+    [s mouseDragged:event(drag, x + 27, 145, 0)];
+    // The mouse is stationary in screen coordinates after the window moves.
+    [s mouseUp:event(up, x, 132, 0)];
+    if (s.sent.count || s.pointerHeld || s.localDrag || s.edges ||
+        !NSEqualRects(w.frame, NSOffsetRect(before, 27, 13)))
+      return 98;
+    [w setFrame:before display:NO];
+  }
   s.config = regular;
   [s refreshNotice];
   if (!s.waiting.hidden)

@@ -314,6 +314,46 @@ void ViewerTests::workspace() {
   auto *list = w->findChild<QQuickItem *>("libraryResults");
   QVERIFY(query && list);
   QTRY_VERIFY(query->hasActiveFocus());
+  auto *library = w->findChild<QQuickItem *>("appLibraryRoot");
+  auto *guide = w->findChild<QQuickItem *>("fusionGuide");
+  auto *emptyApps = w->findChild<QQuickItem *>("emptyApps");
+  QVERIFY(library && guide && emptyApps);
+  const auto originalRights = v.rights;
+  const auto originalLang = v.preferences()["language"];
+  const auto firstLaunch = v.preferences()["firstLaunch"];
+  v.setPreference("firstLaunch", false);
+  v.sources[1]["restricted"] = true;
+  QVERIFY(v.entries().first().toMap()["restricted"].toBool());
+  v.sources[1].remove("restricted");
+  for (auto lang : {"zh-Hans", "zh-Hant", "en"}) {
+    v.setPreference("language", lang);
+    v.rights = zeph::Desktop | zeph::Fusion;
+    emit v.changed();
+    emit v.catalogChanged();
+    QTRY_VERIFY(guide->isVisible());
+    auto hint = guide->property("text").toString();
+    QVERIFY(hint.contains("Mac") && !hint.contains("⌘W"));
+    QTRY_COMPARE(list->property("count").toInt(), 7);
+    library->setProperty("filter", "launch");
+    QTRY_COMPARE(list->property("count").toInt(), 0);
+    QTRY_VERIFY(emptyApps->isVisible());
+    QVERIFY(emptyApps->property("text").toString().contains("Windows"));
+    capture(QString("view-only-%1").arg(lang));
+    v.rights |= zeph::Input;
+    emit v.changed();
+    QTRY_VERIFY(!guide->isVisible());
+    QVERIFY(emptyApps->property("text").toString().contains("Windows"));
+    v.rights = originalRights;
+    emit v.changed();
+    emit v.catalogChanged();
+    QTRY_COMPARE(list->property("count").toInt(), 3);
+    QTRY_VERIFY(!emptyApps->isVisible());
+    library->setProperty("filter", "all");
+  }
+  v.setPreference("language", originalLang);
+  v.setPreference("firstLaunch", firstLaunch);
+  QTRY_COMPARE(list->property("count").toInt(), 10);
+  query->forceActiveFocus();
   query->setProperty("text", "jsq");
   QTRY_COMPARE(list->property("count").toInt(), 2);
   // A pause can arrive while either search surface already has a selection.

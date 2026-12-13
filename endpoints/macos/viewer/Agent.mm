@@ -691,7 +691,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.controls = nodes;
   self.controlRoots = roots;
   ax.publish(CACurrentMediaTime());
-  auto hint = result[@"refreshActionsMs"];
+  id hint = result[@"refreshActionsMs"];
   if ([hint isKindOfClass:NSNumber.class] && [hint integerValue] > 0 &&
       [hint integerValue] <= 30000 && [self.config[@"axInput"] boolValue] &&
       ![self.config[@"paused"] boolValue]) {
@@ -1914,10 +1914,32 @@ static zk::Chord chord(NSEvent *e) {
   else
     self.controlState.stringValue =
         deskKey == DeskKey::Mac ? @"Mac ⌃⌥⎋" : @"Win ⌃⌥⎋";
-  self.controlState.toolTip = tr(@"按 ⌃⌥Esc 释放按键。再次点击远端后继续输入。",
-                                 @"按 ⌃⌥Esc 釋放按鍵。再次點選遠端後繼續輸入。",
-                                 @"Press ⌃⌥Esc to release keys. Click the "
-                                 @"remote desktop to resume typing.");
+  if (![self.config[@"canControl"] boolValue])
+    self.controlState.toolTip =
+        tr(@"仅查看。Windows 未允许使用键盘和鼠标。",
+           @"僅檢視。Windows 未允許使用鍵盤和滑鼠。",
+           @"View only. Windows has not granted keyboard and mouse access.");
+  else if ([self.config[@"linkPaused"] boolValue])
+    self.controlState.toolTip =
+        tr(@"网络恢复后，请重新点击远端窗口。",
+           @"網路恢復後，請重新點選遠端視窗。",
+           @"Click the remote window again after the connection recovers.");
+  else if ([self.config[@"manual"] boolValue])
+    self.controlState.toolTip =
+        tr(@"Windows 端已暂停控制。请等待对方恢复。",
+           @"Windows 端已暫停控制。請等待對方恢復。",
+           @"Control is paused on Windows. Wait for it to resume.");
+  else if ([self.config[@"paused"] boolValue])
+    self.controlState.toolTip =
+        tr(@"Windows 本机正在操作。交还控制后请重新点击。",
+           @"Windows 本機正在操作。交還控制後請重新點選。",
+           @"Someone is using Windows. Click again when control returns.");
+  else
+    self.controlState.toolTip =
+        tr(@"按 ⌃⌥Esc 释放按键。再次点击远端后继续输入。",
+           @"按 ⌃⌥Esc 釋放按鍵。再次點選遠端後繼續輸入。",
+           @"Press ⌃⌥Esc to release keys. Click the "
+           @"remote desktop to resume typing.");
 }
 - (BOOL)canUseDesktopKeys {
   return self.ready && [self isDesktop] &&

@@ -199,6 +199,27 @@ static int keyProbe() {
   config(@"office", @{}, YES);
   if (![surface rawInput] || invoke(DeskKey::Raw) || invoke(DeskKey::Start))
     return 42;
+  surface.controlState = [NSTextField labelWithString:@""];
+  for (NSString *lang in @[ @"en", @"zh-Hans", @"zh-Hant" ]) {
+    for (NSString *state in
+         @[ @"view", @"linkPaused", @"manual", @"local", @"control" ]) {
+      bool control = [state isEqual:@"control"];
+      bool view = [state isEqual:@"view"];
+      [surface configure:@{
+        @"language" : lang,
+        @"canControl" : @(!view),
+        @"linkPaused" : @([state isEqual:@"linkPaused"]),
+        @"manual" : @([state isEqual:@"manual"]),
+        @"paused" : @(!view && !control)
+      }];
+      if (!surface.controlState.toolTip.length ||
+          [surface.controlState.toolTip containsString:@"⌃⌥Esc"] != control ||
+          (!control && invoke(DeskKey::Start)))
+        return 43;
+      if (view && ![surface.controlState.toolTip containsString:@"Windows"])
+        return 44;
+    }
+  }
   puts("PASS keyboard menu, limited capture, temporary IME, reset, focus and "
        "takeover");
   puts("PASS office, terminal, developer, custom, local keys, pause and "

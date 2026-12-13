@@ -406,8 +406,11 @@ void Viewer::localAction(QString kind, int id) {
 void Viewer::applyAccess(const QJsonObject &j) {
   bool wasSuspended = suspended;
   const auto priorVersion = inputVersion;
+  const auto priorRights = rights;
   rights = zeph::sanitize(uint32_t(j["rights"].toInt(int(zeph::standard))) &
                           (service ? service->ceiling() : zeph::knownRights));
+  if ((rights ^ priorRights) & zeph::Launch)
+    catalogDirty = true;
   inputVersion = uint32_t(j["inputVersion"].toInteger());
 #ifdef ZP_FIXTURE_BINARY
   auto folder = QDir(bundles.path()).canonicalPath() + "/Exchange";

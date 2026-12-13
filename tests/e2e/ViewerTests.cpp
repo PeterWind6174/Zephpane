@@ -870,6 +870,24 @@ private slots:
       QCOMPARE(v.status(), "传统桌面");
     }
     QCOMPARE(replies.size(), 17 + 3 * causes.size());
+    // Launch permission can change without another source or icon message.
+    // Open windows stay available to a viewer without keyboard access.
+    v.isFusion = true;
+    v.sources[8] = {{"app", "A"}, {"id", 8}, {"track", 81}};
+    auto launchAccess = [&](unsigned rights, int count, bool dirty) {
+      v.catalogDirty = false;
+      v.receive({{"type", "access"},
+                 {"epoch", 7},
+                 {"revision", ++revision},
+                 {"rights", int(rights)},
+                 {"inputVersion", 5}});
+      QCOMPARE(v.catalogDirty, dirty);
+      QCOMPARE(v.entries().size(), count);
+      QVERIFY(v.entries().first().toMap()["open"].toBool());
+    };
+    launchAccess(zeph::standard & ~zeph::Input, 1, true);
+    launchAccess(zeph::standard & ~zeph::Launch, 1, false);
+    launchAccess(zeph::standard, 2, true);
     access(6, true, true);
     v.disconnectHost();
     QCOMPARE(v.status(), "已断开");

@@ -5,6 +5,7 @@ import QtQuick.Layouts
 
 Item {
     id: apps
+    objectName: "appLibraryRoot"
     required property Design d
     signal page(int section)
     signal toast(string message)
@@ -13,6 +14,7 @@ Item {
     property string selectionKey: ""
     property string editingKey: ""
     readonly property bool ready: s.fusion && !s.inBackground
+    readonly property bool viewOnly: ready && !d.allowed(4)
     readonly property var items: {
         const matches = s.entries.filter(x => (filter === "all" || (filter === "pin" && x.pinned)
             || (filter === "recent" && x.recent >= 0) || (filter === "open" && x.open)
@@ -109,21 +111,28 @@ Item {
         }
         Box {
             d: apps.d; inset: 13
-            visible: apps.ready && d.pref.firstLaunch
+            visible: apps.ready && !apps.s.paused && (apps.viewOnly || d.pref.firstLaunch)
             RowLayout {
                 Glyph { name: "info"; ink: apps.d.accent }
                 ZText {
+                    objectName: "fusionGuide"
                     d: apps.d; wrap: true; px: 12; Layout.fillWidth: true
-                    text: d.t("⌘Q 默认只退出 Mac 代理，⌘W 会关闭 Windows 窗口。拖动标题栏只移动本地窗口，拖边会同步调整远端大小。","⌘Q 預設只結束 Mac 代理，⌘W 會關閉 Windows 視窗。拖曳標題列只移動本機視窗，拖曳邊緣會同步調整遠端大小。","By default ⌘Q closes the Mac proxy and ⌘W closes the Windows window. Moving stays local. Resizing changes the window on both computers.")
+                    text: apps.viewOnly
+                        ? d.t("仅查看。你可以在 Mac 上移动窗口。要操作、调整大小或关闭远端窗口，请在 Windows 端允许键盘和鼠标。","僅檢視。你可以在 Mac 上拖曳視窗。控制、調整大小及關閉遠端視窗需要 Windows 允許鍵盤和滑鼠。","View only. Drag to move windows on your Mac. To control, resize or close them, allow keyboard and mouse input on Windows.")
+                        : d.t("⌘Q 默认只退出 Mac 代理，⌘W 会关闭 Windows 窗口。拖动标题栏只移动本地窗口，拖边会同步调整远端大小。","⌘Q 預設只結束 Mac 代理，⌘W 會關閉 Windows 視窗。拖曳標題列只移動本機視窗，拖曳邊緣會同步調整遠端大小。","By default ⌘Q closes the Mac proxy and ⌘W closes the Windows window. Moving stays local. Resizing changes the window on both computers.")
                 }
-                ZButton { d: apps.d; glyph: "close"; small: true; quiet: true; hint: d.t("知道了","知道了","Got it"); onClicked: apps.s.setPreference("firstLaunch", false) }
+                ZButton { d: apps.d; visible: !apps.viewOnly; glyph: "close"; small: true; quiet: true; hint: d.t("知道了","知道了","Got it"); onClicked: apps.s.setPreference("firstLaunch", false) }
             }
         }
         ZText { d: apps.d; Layout.fillWidth: true; text: d.notice; visible: apps.ready && !!text; color: d.warning; wrap: true; px: 12 }
         ZText {
+            objectName: "emptyApps"
             d: apps.d; visible: apps.ready && !apps.items.length
-            text: d.t("没有匹配的应用或窗口","沒有相符的應用程式或視窗","No matching apps or windows")
-            muted: true; Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 34
+            text: apps.filter === "launch" && !d.allowed(8)
+                ? d.t("Windows 未授权启动应用。请在「窗口」中查看已打开的窗口。","Windows 未允許啟動應用程式。請在「視窗」中檢視已開啟的視窗。","App launches are disabled for this session. Choose “Windows” to see open windows.")
+                : d.t("没有匹配的应用或窗口","沒有相符的應用程式或視窗","No matching apps or windows")
+            muted: true; wrap: true; horizontalAlignment: Text.AlignHCenter
+            Layout.fillWidth: true; Layout.topMargin: 34
         }
         ListView {
             id: results
@@ -139,6 +148,7 @@ Item {
                 id: row
                 required property var modelData
                 required property int index
+                readonly property string scope: modelData.restricted ? apps.d.t("仅查看","僅檢視","View only") : ""
                 readonly property bool highlighted: apps.selectionKey ? apps.selectionKey === modelData.uid : !index && query.activeFocus
                 width: results.width - 12; height: 66; radius: 11
                 color: highlighted ? apps.d.active : apps.d.panel
@@ -151,7 +161,7 @@ Item {
                         Layout.fillWidth: true; Layout.fillHeight: true
                         focusPolicy: Qt.StrongFocus
                         Accessible.name: apps.d.openAction(row.modelData) + " " + row.modelData.title
-                        Accessible.description: row.modelData.name
+                        Accessible.description: row.modelData.name + (row.scope ? " · " + row.scope : "")
                         onClicked: apps.showItem(row.modelData)
                         onVisualFocusChanged: if (visualFocus) { apps.selectionKey = row.modelData.uid; results.positionViewAtIndex(row.index, ListView.Contain) }
                         Keys.onReturnPressed: click()
@@ -172,7 +182,7 @@ Item {
                                 }
                                 ZText {
                                     d: apps.d; muted: true; px: 12; Layout.fillWidth: true; Layout.minimumWidth: 0
-                                    text: row.modelData.open ? row.modelData.name
+                                    text: row.modelData.open ? (row.scope ? row.scope + "  ·  " : "") + row.modelData.name
                                         + (row.modelData.parked ? d.t("  ·  已收起","  ·  已收起","  ·  Hidden") : "")
                                         + (row.modelData.migrated ? "  ·  HD" : "")
                                         + "  ·  " + row.modelData.width + " × " + row.modelData.height

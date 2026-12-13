@@ -285,6 +285,7 @@ QVariantList Viewer::entries() const {
         {"dpi", j["dpi"].toInt()},
         {"owner", j["owner"].toInt()},
         {"migrated", j["migrated"].toBool()},
+        {"restricted", open && j["restricted"].toBool()},
         {"inspectable", j["inspectable"].toBool()},
         {"parked", parked.contains(app) || filtered(app)},
         {"running", running.contains(app)},
