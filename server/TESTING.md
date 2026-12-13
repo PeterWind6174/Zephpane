@@ -9,13 +9,13 @@
 ```sh
 deploy/qa.sh
 deploy/build-linux-macos.sh
-python3 -B deploy/package.py
+python3 -B deploy/verify_packages.py
 ZP_TEST_BINARY="$PWD/../build/server-qa/dist-target/release/zephpane-server" node --test tests/renewal.mjs
 ```
 
 | 项目 | 结果与边界 |
 | --- | --- |
-| Rust | `cargo fmt --check`、`cargo clippy --locked --offline --all-targets -- -D warnings` 通过。`cargo test --locked --offline` 6/6。模拟时间覆盖双方较早到期、续期绝对上限、心跳、待确认超时、临时码失效与账号速率 |
+| Rust | `cargo fmt --check`、`cargo clippy --locked --offline --all-targets -- -D warnings` 通过。`cargo test --locked --offline` 7/7。核验登录前签名时间与当次启动、随机请求的绑定，独立的签发限流不占登录预算。模拟时间覆盖双方较早到期、续期绝对上限、心跳、待确认超时、临时码失效与账号速率 |
 | 发布构建 | macOS arm64 和 Linux x86_64 musl 静态 PIE 均通过。Linux 检查 ELF 机器码，无 `PT_INTERP` 与 `DT_NEEDED`。macOS `codesign --verify --strict` 通过，为 ad hoc 签名 |
 | 进程测试 | `node --test tests/*.test.mjs` 9/9，均使用本机原生发布版。静态页面通过小型 DOM 替身操作，含三语、初始化、邀请、限额、撤销与不可信文字显示。未打开实际浏览器 |
 | 密钥和会话 | 两台同账号设备和异账号临时协助者。独立签名、错误密钥、错误实例、过期、重放、重复授权、撤销、恢复、仅获准权限和旧状态拒绝。另跑 50 轮双向同时申请，每轮只建立一条会话 |
@@ -28,7 +28,7 @@ ZP_TEST_BINARY="$PWD/../build/server-qa/dist-target/release/zephpane-server" nod
 
 ## 实际时间续期
 
-北京时间 2026-12-13 02:56:41.184 至 03:01:51.723，macOS arm64 分发二进制在本机回环运行同一组模拟设备。持续约 310.54 秒，共 62 轮双端签名轮询，最大采样间隔 5.018 秒。双方在第 120 和 240 秒各续期一次。最初 300 秒的授权到期后，旧授权验签流程因过期拒绝，当前会话仍为原编号。随后管理员撤销控制端，主机下一次轮询确认会话已清空。撤销调用到该次主动轮询完成用时 8.19 毫秒，仅为本机单次观测，不能推断实际端点停止输入的延迟。
+北京时间 2026-12-13 10:14:17.332 至 10:19:27.760，macOS arm64 分发二进制在本机回环运行同一组模拟设备。持续约 310.43 秒，共 62 轮双端签名轮询，最大采样间隔 5.014 秒。双方在第 120 和 240 秒各续期一次。最初 300 秒的授权到期后，旧授权验签流程因过期拒绝，当前会话仍为原编号。随后管理员撤销控制端，主机下一次轮询确认会话已清空。撤销调用到该次主动轮询完成用时 6.01 毫秒，仅为本机单次观测，不能推断实际端点停止输入的延迟。
 
 ## 候选文件
 
@@ -36,10 +36,10 @@ ZP_TEST_BINARY="$PWD/../build/server-qa/dist-target/release/zephpane-server" nod
 
 | 位置 | SHA-256 |
 | --- | --- |
-| `build/server-qa/dist-target/release/zephpane-server` | `dd3c629026e90971826523eabc67009ba0aa35f58685b65ae6b40f8605f38d0a` |
-| `build/server-qa/dist-target/x86_64-unknown-linux-musl/release/zephpane-server` | `e47707c788106399568a2cccedd9051894acaddd1e29534453e916974d073f1d` |
-| `build/server-qa/packages/zephpane-server-0.1.0-aarch64-apple-darwin.tar.gz` | `10e0cc6970f68f7697c4d712d41b12611e21a6cb68c70af106a88cc217b7b6b4` |
-| `build/server-qa/packages/zephpane-server-0.1.0-x86_64-unknown-linux-musl.tar.gz` | `55133ae9914cbf086ee7f6e0d3b97ddbfd7fac2662d7204b5d8a0820e030ccc1` |
+| `build/server-qa/dist-target/release/zephpane-server` | `66d26309cf8dec07cf6a4f5a34210995f2bad703615e529b99638f5a16e1413d` |
+| `build/server-qa/dist-target/x86_64-unknown-linux-musl/release/zephpane-server` | `86f32aa04d5a574ecdea76ee90c1399ae9b184e07928d02ef21e67c6fdfa070e` |
+| `build/server-qa/packages/zephpane-server-0.1.0-aarch64-apple-darwin.tar.gz` | `734ab1b4cad635c6a5db0f81fb4e7b2a83f3d9c1e7a04cfe38818d96e36dd117` |
+| `build/server-qa/packages/zephpane-server-0.1.0-x86_64-unknown-linux-musl.tar.gz` | `ce0a3e27fd65a179b13346071ad07185bacabdf96ebdbfffd25c0b33c50242ce` |
 
 ## 开发机变更与复原
 
@@ -50,4 +50,4 @@ ZP_TEST_BINARY="$PWD/../build/server-qa/dist-target/release/zephpane-server" nod
 
 ## 待验
 
-真实组织身份服务、真实 coturn 分配和异网吞吐及硬限速、实际 Compose 与 nginx 配置、桌面端媒体协商和撤权落点、长时稳定性、浏览器视觉和键盘与读屏体验仍需独立验证。此处的 50 轮是控制面会话竞争，不能计为双端视频模式往返。
+真实组织身份服务、异网吞吐及硬限速、实际 Compose 与 nginx 配置、浏览器视觉和键盘与读屏体验仍需独立验证。原生端点的直连、真实 coturn 分配、跨机媒体与撤权试验另见[跨端报告](../tests/e2e/2026-12-13-trials.md)。此处的 50 轮是控制面会话竞争，不能计为双端视频模式往返。

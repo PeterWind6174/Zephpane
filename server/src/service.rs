@@ -1,6 +1,6 @@
 use crate::{
     auth::{Account, AdminCommand, Credentials},
-    crypto::{Proof, hash, random},
+    crypto::{Proof, encode, exact, hash, random},
     device::{Device, Grant},
     error::*,
     relay::{Node, Report},
@@ -33,6 +33,7 @@ pub struct Service {
     start: Instant,
     started: i64,
     login_attempts: Vec<i64>,
+    time_requests: Vec<i64>,
 }
 
 impl Service {
@@ -62,6 +63,7 @@ impl Service {
             start: Instant::now(),
             started: now()?,
             login_attempts: Vec::new(),
+            time_requests: Vec::new(),
         })
     }
 
@@ -123,7 +125,7 @@ impl Service {
         )?;
         Ok(
             json!({"v":1,"instance":self.store.issuer.id,"public_key":self.store.issuer.public_key,
-            "boot":self.boot,"server_time":at,"origin":self.origin,"setup":setup,
+            "boot":self.boot,"server_time":at,"time_proof":true,"origin":self.origin,"setup":setup,
             "oidc":self.oidc,"poll_seconds":POLL_INTERVAL,"grant_seconds":GRANT_TTL}),
         )
     }
@@ -131,6 +133,31 @@ impl Service {
     pub fn route(&mut self, endpoint: &str, bearer: &str, body: &[u8]) -> Result<Value> {
         let at = self.tick()?;
         match endpoint {
+            "time" => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Query {
+                    nonce: String,
+                }
+                if !bearer.is_empty() || body.len() > 128 {
+                    return Err(BAD);
+                }
+                let query: Query = serde_json::from_slice(body)?;
+                if encode(exact::<32>(&query.nonce)?) != query.nonce {
+                    return Err(BAD);
+                }
+                self.time_requests.retain(|t| *t + 60 > at);
+                if self.time_requests.len() >= 120 {
+                    return Err(LIMITED);
+                }
+                self.time_requests.push(at);
+                // Sign a purpose-specific statement, never user-supplied fields.
+                let proof = self.store.issuer.sign(json!({
+                    "v":1, "kind":"time", "instance":self.store.issuer.id, "origin":self.origin,
+                    "boot":self.boot, "nonce":query.nonce, "issued":at
+                }))?;
+                Ok(serde_json::to_value(proof)?)
+            }
             "setup" | "login" | "register" | "reset" => {
                 self.login_budget(at)?;
                 let req: Credentials = serde_json::from_slice(body)?;

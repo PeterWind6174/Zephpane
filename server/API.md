@@ -39,6 +39,14 @@ await host.command({op: 'ack', session: request.session, sequence: messages.at(-
 await viewer.command({op: 'end', session: request.session});
 ```
 
+## 桌面端登录前核时
+
+固定实例公钥并核对 `origin` 与 `instance` 后，若 `GET /v1/info` 有 `time_proof:true`，桌面端在发送账号口令前用密码学随机源生成一次性 32 字节挑战。调用 `POST /v1/time`，不带令牌，请求仅含 `{"nonce":"…"}`，使用无填充 URL 安全 Base64，整个请求体最多 128 字节。单实例每分钟最多签发 120 份，与登录限流独立。
+
+响应为下文定义的服务端签名。载荷仅有 `v=1`、`kind=time`、`issued`（服务端 Unix 秒）、原样的 `nonce`、`instance`、`boot` 和 `origin`。客户端逐项验签比对，往返超过 2 秒、前后两次服务端读数相差超过 5 秒或与设备初始时间相差超过 30 秒均停止。核验失败后禁止降级。旧服务未声明此功能时，继续检查时差不超过 5 秒，不做修正。Node 示例沿用本机时间。
+
+桌面端只在本次连接内把请求发出时刻与签名时间的下一整秒绑定。按单调时钟推算到期，允许提早结束，不把传输耗时加进授权期。运行中本地时钟与单调计时相差达 5 秒立即停用，恢复时需重新登录。时间证明没有授权作用，不能代替设备或会话凭证。
+
 ## 账号与管理
 
 请求使用 UTF-8 JSON 和 `Content-Type: application/json`。上限 48 KiB。所有时间为 Unix 秒，二进制字段默认 Base64URL 无填充。端口、路径或凭据不放在查询字符串里。受保护的账号调用使用 `Authorization: Bearer <token>`，令牌 900 秒有效，服务只在内存保留摘要。以下为 `POST /v1/` 下的相对路径。

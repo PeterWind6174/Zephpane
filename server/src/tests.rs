@@ -27,6 +27,65 @@ fn fixture() -> (Scratch, Service) {
     (Scratch(path), service)
 }
 
+#[test]
+fn signed_time_is_bound_to_boot_and_challenge_without_issuing_a_grant() {
+    let (_scratch, mut service) = fixture();
+    let before = now().unwrap();
+    let info = service.info(before).unwrap();
+    assert_eq!(info["time_proof"], true);
+    let nonce = random::<32>().unwrap();
+    let body = json!({"nonce":nonce}).to_string();
+    let answer = service.route("time", "", body.as_bytes()).unwrap();
+    let proof: Proof = serde_json::from_value(answer).unwrap();
+    let bytes = decode(&proof.payload).unwrap();
+    let payload: Value = serde_json::from_slice(&bytes).unwrap();
+    ring::signature::UnparsedPublicKey::new(
+        &ring::signature::ED25519,
+        decode(&service.store.issuer.public_key).unwrap(),
+    )
+    .verify(
+        &[crypto::SERVER_PREFIX, &bytes].concat(),
+        &decode(&proof.signature).unwrap(),
+    )
+    .unwrap();
+    let issued = payload["issued"].as_i64().unwrap();
+    assert!((before..=now().unwrap()).contains(&issued));
+    assert_eq!(
+        payload,
+        json!({"v":1,"kind":"time","issued":issued,"nonce":nonce,
+        "boot":info["boot"],"instance":info["instance"],"origin":info["origin"]})
+    );
+    for invalid in [
+        json!({}),
+        json!({"nonce":random::<31>().unwrap()}),
+        json!({"nonce":format!("{nonce}=")}),
+        json!({"nonce":nonce,"kind":"session"}),
+        json!({"nonce":nonce,"issued":0}),
+    ] {
+        assert!(
+            service
+                .route("time", "", invalid.to_string().as_bytes())
+                .is_err()
+        );
+    }
+    assert!(
+        service
+            .route("time", "unexpected", body.as_bytes())
+            .is_err()
+    );
+    for _ in 1..120 {
+        service.route("time", "", body.as_bytes()).unwrap();
+    }
+    assert_eq!(
+        service.route("time", "", body.as_bytes()).unwrap_err().1,
+        "limit"
+    );
+    assert!(service.login_budget(now().unwrap()).is_ok());
+    assert!(
+        service.grants.is_empty() && service.accounts.is_empty() && service.sessions.is_empty()
+    );
+}
+
 struct DeviceKey {
     id: String,
     key: Ed25519KeyPair,
