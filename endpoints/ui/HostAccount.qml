@@ -1,0 +1,177 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+Popup {
+    id: panel
+    required property Design d
+    readonly property var server: d.session.server
+    readonly property var info: server.status
+    readonly property string phase: info.state || "form"
+    readonly property bool incoming: !!info.incomingKey
+    readonly property bool online: phase === "online"
+    property bool leaving: false
+    anchors.centerIn: Overlay.overlay
+    width: Math.min(548, parent.width - 48)
+    height: Math.min(548, parent.height - 42, heading.implicitHeight + body.implicitHeight + footer.implicitHeight + 82)
+    padding: 23; modal: true; focus: true
+    closePolicy: Popup.CloseOnEscape
+    onOpened: { leaving = false; login.focusAddress() }
+    onAboutToHide: {
+        leaving = true
+        server.cancel()
+        login.clearFields()
+        scroll.contentY = 0
+    }
+    Connections {
+        target: panel.server
+        function onChanged() {
+            if (!panel.visible || panel.leaving) return
+            if (!panel.server.active) panel.close()
+            else if (panel.phase !== "form") dismiss.forceActiveFocus()
+        }
+    }
+    onPhaseChanged: if (scroll) scroll.contentY = 0
+    background: Rectangle { radius: 15; color: panel.d.panel; border.color: panel.d.line }
+
+    // The visible request may change between mouse-down and release.
+    component Decision: ZButton {
+        required property string operation
+        property string identity: ""
+        property string intent: ""
+        d: panel.d
+        enabled: visible && !panel.server.waiting
+        onPressed: { identity = panel.server.ticket; intent = operation }
+        onCanceled: identity = ""
+        onClicked: {
+            if (intent === operation && identity) panel.server.decide(intent, identity)
+            identity = ""
+        }
+    }
+    component Identity: ZText {
+        d: panel.d; wrap: true; Layout.fillWidth: true; Layout.minimumWidth: 0
+        font.family: "Consolas"; px: 14
+    }
+    contentItem: ColumnLayout {
+        spacing: 15
+        PanelTitle {
+            id: heading
+            d: panel.d; glyph: "link"
+            text: panel.incoming ? d.t("核对来访设备","核對來訪裝置","Check the requesting device")
+                : panel.server.reviewing ? d.t("批准设备加入账号？","核准裝置加入帳號？","Approve this device?")
+                : d.t("自建服务与协助","自建服務與協助","Server & assistance")
+        }
+        Flickable {
+            id: scroll
+            clip: true; Layout.fillWidth: true; Layout.fillHeight: true
+            contentHeight: body.implicitHeight; boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ColumnLayout {
+                id: body
+                width: scroll.width - 14; spacing: 11
+                ServiceLogin {
+                    id: login
+                    d: panel.d; target: panel.server; visible: panel.phase === "form"
+                }
+                ZText {
+                    d: panel.d; visible: panel.phase !== "form"; wrap: true; Layout.fillWidth: true
+                    color: panel.phase === "offline" ? d.warning : d.quiet
+                    text: {
+                        if (panel.incoming)
+                            return panel.info.temporary
+                                ? d.t("单次协助。接受后仍须核对代码并选择本次权限。协助者不能使用 Agent。",
+                                      "單次協助。接受後仍須核對代碼與選擇本次權限。協助者不能使用 Agent。",
+                                      "One-time assistance. Verify both codes and choose permissions after accepting. Agent access is unavailable.")
+                                : d.t("同一账号的 Mac 请求连接。接受后仍须核对代码并选择本次权限。",
+                                      "同一帳號的 Mac 要求連線。接受後仍須核對代碼並選擇本次權限。",
+                                      "A Mac on your account is requesting access. Verify both codes and choose permissions after accepting.")
+                        if (panel.server.reviewing)
+                            return d.t("请逐字核对另一台设备显示的完整公钥。批准只允许设备加入本账号。",
+                                       "請逐字核對另一部裝置顯示的完整公鑰。核准僅允許裝置加入本帳號。",
+                                       "Compare the full key with the other device. Approval only adds it to your account.")
+                        switch (panel.phase) {
+                        case "online": return d.t("此电脑已在线，等待 Mac 请求连接。","此電腦已上線，等候 Mac 要求連線。","This PC is online and waiting for a Mac.")
+                        case "pending": return d.t("请在受信任的设备上核对这台电脑的完整公钥并批准。","請在受信任的裝置上核對這部電腦的完整公鑰並核准。","Verify the full key of this PC on a trusted device and approve it.")
+                        case "offline": return d.t("服务暂时不可用，正在重新连接。","服務暫時無法使用，正在重新連線。","Service unavailable. Reconnecting…")
+                        case "signing": return d.t("正在验证服务…","正在驗證服務…","Verifying server…")
+                        default: return d.t("正在核对连接…","正在核對連線…","Verifying connection…")
+                        }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true; visible: !!panel.info.key && !panel.incoming && !panel.server.reviewing
+                    ZText { d: panel.d; strong: true; text: d.t("本机 ID 与公钥","本機 ID 與公鑰","This PC’s ID and public key") }
+                    Identity { objectName: "serverDevice"; text: panel.info.device || "" }
+                    Identity { text: panel.info.key || ""; muted: true }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true; visible: !!panel.info.pendingKey
+                    ZText { d: panel.d; strong: true; text: d.t("待批准设备的公钥","待核准裝置的公鑰","Pending device key") }
+                    Identity { objectName: "pendingKey"; text: panel.info.pendingKey || "" }
+                    Decision {
+                        objectName: "reviewAccountKey"; operation: "review"; visible: !panel.server.reviewing
+                        text: d.t("核对身份","核對身分","Verify device")
+                    }
+                }
+                Identity { objectName: "incomingKey"; visible: panel.incoming; text: panel.info.incomingKey || "" }
+                ColumnLayout {
+                    Layout.fillWidth: true; visible: panel.online && !panel.server.reviewing
+                    ZText { d: panel.d; strong: true; text: d.t("单次协助","單次協助","One-time assistance") }
+                    ZText {
+                        d: panel.d; wrap: true; muted: true; Layout.fillWidth: true
+                        text: d.t("仅向你信任的人提供本机 ID 和协助码。协助码生成后 5 分钟内有效。",
+                                  "僅向你信任的人提供本機 ID 和協助碼。協助碼建立後 5 分鐘內有效。",
+                                  "Share this PC’s ID and code only with someone you trust. Codes expire five minutes after generation.")
+                    }
+                    RowLayout {
+                        Identity { objectName: "helpCode"; visible: !!panel.info.code; text: panel.info.code || ""; strong: true; px: 17 }
+                        Decision {
+                            objectName: "manageCode"; operation: panel.info.code ? "cancel_assist" : "assist"
+                            text: panel.info.code ? d.t("取消协助码","取消協助碼","Cancel code")
+                                                  : d.t("生成协助码","建立協助碼","Get a code")
+                        }
+                    }
+                }
+                ZText {
+                    d: panel.d; wrap: true; Layout.fillWidth: true; visible: !!panel.server.issue
+                    objectName: "serverIssue"; color: d.warning
+                    text: {
+                        switch (panel.server.issue) {
+                        case "fields": return d.t("请检查服务地址、签名公钥、账号和节点。","請檢查服務位址、簽章公鑰、帳號與節點。","Check the URL, signing key, account and node.")
+                        case "pin": return d.t("服务签名公钥不匹配，请向管理员核实。","服務簽章公鑰不相符，請向管理員核實。","Signing key mismatch. Check with your administrator.")
+                        case "denied": return d.t("请求未通过，请检查设备状态与权限。","請求未通過，請檢查裝置狀態與權限。","Request denied. Check the device and permissions.")
+                        default: return d.t("无法连接，请核对账号、服务和网络。","無法連線，請核對帳號、服務與網路。","Could not connect. Check your account, server and network.")
+                        }
+                    }
+                }
+            }
+        }
+        RowLayout {
+            id: footer
+            Layout.fillWidth: true; spacing: 10
+            ZButton {
+                id: dismiss; d: panel.d; objectName: "leaveServer"
+                text: panel.phase === "form" ? d.t("关闭","關閉","Close") : d.t("断开服务","中斷服務","Disconnect")
+                onClicked: panel.close()
+            }
+            Item { Layout.fillWidth: true }
+            Decision {
+                visible: panel.incoming; operation: "reject"; objectName: "denyConnection"
+                text: d.t("拒绝","拒絕","Deny")
+            }
+            Decision {
+                visible: panel.incoming; operation: "accept"; objectName: "acceptConnection"; primary: true
+                text: d.t("接受连接","接受連線","Accept")
+            }
+            Decision {
+                visible: panel.server.reviewing; operation: "back"; objectName: "cancelApproval"
+                text: d.t("返回","返回","Back")
+            }
+            Decision {
+                visible: panel.server.reviewing; operation: "approve"; objectName: "confirmAccountKey"; primary: true
+                text: d.t("公钥一致，批准设备","公鑰一致，核准裝置","Keys match, approve")
+            }
+        }
+    }
+}

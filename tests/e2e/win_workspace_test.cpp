@@ -1,8 +1,13 @@
 #include "WorkspaceNavChecks.h"
 #include "quick-workspace.h"
+#include "service.h"
 #include "trust-store.h"
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QQmlApplicationEngine>
+#include <QRegularExpression>
 #include <QTemporaryDir>
+#include <iostream>
 #include <thread>
 #include <winrt/base.h>
 
@@ -157,6 +162,232 @@ private Q_SLOTS:
     QVERIFY(session.saveMac(""));
     QVERIFY(HostOptions::load(home.state).mac.empty());
     QVERIFY(!session.busy() && !home.account && !home.folder);
+  }
+  void serviceEntry() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    std::atomic<int> starts{};
+    HostWorkspaceModel session(home, [&] {
+      ++starts;
+      return 0;
+    });
+    auto *server = session.server();
+    QStringList warnings;
+    QQmlApplicationEngine engine;
+    connect(&engine, &QQmlEngine::warnings, &engine,
+            [&](const QList<QQmlError> &messages) {
+              for (auto &m : messages)
+                warnings << m.toString();
+            });
+    QVERIFY(session.load(engine));
+    auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(w);
+    QTRY_VERIFY(w->isExposed());
+    const Form form{w};
+    auto *popup = w->findChild<QObject *>("accountDialog");
+    QVERIFY(popup);
+    w->setProperty("section", 5);
+    for (auto language : {"en", "zh-Hans", "zh-Hant"}) {
+      QVERIFY(session.setPreference("language", language));
+      w->resize(1036, 770);
+      form.click("openServer");
+      QTRY_VERIFY(server->active() && popup->property("visible").toBool());
+      QVERIFY(!session.openServer() && !session.editApps() &&
+              !session.share(false, "192.0.2.4:48730"));
+      checkServiceLogin(form.item("serviceLogin"), true);
+      if (QTest::currentTestFailed())
+        return;
+      // Invalid origin. Reject it before touching the credential store or
+      // network.
+      form.item("serverUrl")->setProperty("text", "http://example.invalid");
+      form.click("serverSubmit");
+      QCOMPARE(server->issue(), QString("fields"));
+      QVERIFY(form.item("serverSecret")->property("text").toString().isEmpty());
+      QVERIFY(!session.busy() && !home.account && !starts && !server->client);
+      QTest::keyClick(w, Qt::Key_1, Qt::ControlModifier);
+      QCOMPARE(w->property("section").toInt(), 5);
+      w->resize(812, 555);
+      const QString dev(24, 'D'), own(43, 'A'), key(43, 'E'), other(43, 'I');
+      QJsonObject state{{"state", "pending"}, {"device", dev}, {"key", own}};
+      server->update(state);
+      QTRY_VERIFY(form.item("serverDevice")->isVisible());
+      QVERIFY(!form.item("manageCode")->isVisible());
+      QJsonObject row{{"device", QString(24, 'P')},
+                      {"public_key", key},
+                      {"state", "pending"}};
+      state["state"] = "online";
+      state["devices"] = QJsonArray{row};
+      server->update(state);
+      QTRY_VERIFY(form.item("manageCode")->isVisible());
+      const auto before = server->ticket();
+      QVERIFY(server->command("approve", before).isEmpty());
+      QCOMPARE(server->command("assist", before)["op"].toString(), "assist");
+      form.click("reviewAccountKey");
+      QTRY_VERIFY(server->reviewing() &&
+                  form.item("confirmAccountKey")->isVisible());
+      QVERIFY(server->command("approve", before).isEmpty());
+      const auto confirmation = server->ticket();
+      QCOMPARE(server->command("approve", confirmation)["key"].toString(), key);
+      QVERIFY(server->command("assist", confirmation).isEmpty());
+      row["public_key"] = other;
+      state["devices"] = QJsonArray{row};
+      server->update(state);
+      QVERIFY(!server->reviewing() &&
+              server->command("approve", confirmation).isEmpty());
+      QCOMPARE(form.item("pendingKey")->property("text").toString(), other);
+      form.settle();
+      auto *review = form.item("reviewAccountKey");
+      auto pos = review->mapToScene(review->boundingRect().center()).toPoint();
+      QTest::mousePress(w, Qt::LeftButton, {}, pos);
+      QVERIFY(review->property("pressed").toBool());
+      row["public_key"] = key;
+      state["devices"] = QJsonArray{row};
+      server->update(state);
+      QTest::mouseRelease(w, Qt::LeftButton, {}, pos);
+      QVERIFY(!server->reviewing());
+      QCOMPARE(form.item("pendingKey")->property("text").toString(), key);
+      state["assist"] = QJsonObject{{"code", QString(16, 'S')}};
+      server->update(state);
+      QTRY_VERIFY(form.item("helpCode")->isVisible());
+      const auto cancelTicket = server->ticket();
+      QVERIFY(!server->command("cancel_assist", cancelTicket).isEmpty());
+      QVERIFY(server->command("assist", cancelTicket).isEmpty());
+      state.remove("assist");
+      server->update(state);
+      QVERIFY(server->command("cancel_assist", cancelTicket).isEmpty());
+      QVERIFY(!form.item("helpCode")->isVisible());
+      const QString id(24, 'R');
+      QJsonObject request{{"id", id}, {"public_key", key}, {"temporary", true}};
+      state["state"] = "request";
+      state["incoming"] = request;
+      server->update(state);
+      const auto invitation = server->ticket();
+      QCOMPARE(server->command("accept", invitation)["session"].toString(), id);
+      QCOMPARE(server->command("reject", invitation)["session"].toString(), id);
+      QVERIFY(server->command("connect", invitation).isEmpty());
+      QTRY_VERIFY(form.item("acceptConnection")->isVisible() &&
+                  !form.item("manageCode")->isVisible());
+      QVERIFY(form.item("incomingKey")->property("text").toString() == key);
+      request["id"] = QString(24, 'T');
+      state["incoming"] = request;
+      server->update(state);
+      QVERIFY(server->command("accept", invitation).isEmpty());
+      server->submitted = "accept";
+      QVERIFY(server->command("reject", server->ticket()).isEmpty());
+      server->update({{"state", "action-error"}});
+      QVERIFY(!server->waiting() && !server->issue().isEmpty());
+      server->update({{"state", "offline"}});
+      QVERIFY(server->command("accept", server->ticket()).isEmpty());
+      QVERIFY(!form.item("acceptConnection")->isVisible());
+      form.click("leaveServer");
+      QTRY_VERIFY(!server->active() && !popup->property("visible").toBool());
+      QVERIFY(server->status().isEmpty() && server->ticket().isEmpty());
+    }
+    QCOMPARE(starts.load(), 0);
+    QVERIFY(!home.account && !session.busy() && home.address.empty());
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+  }
+  // The test driver supplies random, single-use accounts over a private pipe.
+  // No sharing routine is linked to this callback, even for a valid ticket.
+  void isolatedServer() {
+    if (qEnvironmentVariable("ZP_ACCOUNT_FIXTURE") != "1")
+      QSKIP("Opt in with tests/e2e/check_workspace_account.py");
+    std::string input;
+    QVERIFY(std::getline(std::cin, input));
+    auto cfg =
+        QJsonDocument::fromJson(QByteArray::fromStdString(input)).object();
+    const auto origin = cfg["origin"].toString();
+    const auto scenario = cfg["scenario"].toString();
+    QVERIFY(QRegularExpression("^http://127[.]0[.]0[.]1:[0-9]{4,5}$")
+                .match(origin)
+                .hasMatch());
+    const bool temporary = scenario == "assist";
+    const bool deny = scenario == "deny";
+    QVERIFY(temporary || deny || scenario == "accept");
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    std::atomic<int> starts{};
+    std::atomic<bool> verified{};
+    HostWorkspaceModel session(home, [&] {
+      auto &client = home.account;
+      verified = client && client->ready() &&
+                 client->temporary() == temporary &&
+                 client->ceiling() == (temporary ? 15u : 31u);
+      ++starts;
+      return 0;
+    });
+    auto *server = session.server();
+    QQmlApplicationEngine engine;
+    QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+    QVERIFY(session.load(engine));
+    auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(w);
+    QTRY_VERIFY(w->isExposed());
+    const Form form{w};
+    w->resize(1036, 770);
+    w->setProperty("section", 5);
+    form.click("openServer");
+    QTRY_VERIFY(server->active());
+    auto enter = [&](const QString &pin) {
+      form.item("serverUrl")->setProperty("text", origin);
+      form.item("serverPin")->setProperty("text", pin);
+      form.item("serverLogin")->setProperty("text", cfg["login"].toString());
+      form.item("serverSecret")
+          ->setProperty("text", cfg["password"].toString());
+      form.click("serverSubmit");
+      QVERIFY(form.item("serverSecret")->property("text").toString().isEmpty());
+    };
+    enter(QString(43, 'A'));
+    QTRY_COMPARE_WITH_TIMEOUT(server->issue(), QString("pin"), 15000);
+    QVERIFY(!server->client && !home.account && !starts);
+    enter(cfg["pin"].toString());
+    auto field = [&](const QString &name) {
+      return server->status().value(name).toString();
+    };
+    QTRY_COMPARE_WITH_TIMEOUT(field("state"), QString("online"), 20000);
+    QVERIFY(!home.account && !starts);
+    if (temporary) {
+      form.click("manageCode");
+      QTRY_VERIFY_WITH_TIMEOUT(!field("code").isEmpty(), 10000);
+      auto canceled = field("code");
+      form.click("manageCode");
+      QTRY_VERIFY_WITH_TIMEOUT(field("code").isEmpty(), 10000);
+      form.click("manageCode");
+      QTRY_VERIFY_WITH_TIMEOUT(!field("code").isEmpty(), 10000);
+      QVERIFY(field("code") != canceled);
+    }
+    // The driver consumes this line without logging it.
+    std::cout << "fixture-ready " << field("device").toStdString() << ' '
+              << (temporary ? field("code").toStdString() : "-") << std::endl;
+    QVERIFY(std::getline(std::cin, input));
+    auto key = QString::fromStdString(input).trimmed();
+    QVERIFY(key.size() == 43);
+    if (!temporary) {
+      QTRY_VERIFY_WITH_TIMEOUT(field("pendingKey") == key, 20000);
+      form.click("reviewAccountKey");
+      QVERIFY(server->reviewing() && field("pendingKey") == key);
+      form.click("confirmAccountKey");
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(field("incomingKey") == key, 25000);
+    QVERIFY(!starts && !home.account && !session.busy());
+    QVERIFY(server->status().value("temporary").toBool() == temporary);
+    if (deny) {
+      form.click("denyConnection");
+      QTRY_COMPARE_WITH_TIMEOUT(field("state"), QString("online"), 15000);
+      QVERIFY(!starts && !home.account && field("incomingKey").isEmpty());
+      form.click("leaveServer");
+      QTRY_VERIFY(!server->active());
+    } else {
+      form.click("acceptConnection");
+      QTRY_COMPARE_WITH_TIMEOUT(starts.load(), 1, 15000);
+      QVERIFY(verified);
+    }
+    QTRY_VERIFY(!session.busy() && !server->active());
+    QVERIFY(!home.account && !server->client && home.address.empty());
+    QVERIFY(server->status().isEmpty() && warnings.isEmpty());
+    QCOMPARE(starts.load(), deny ? 0 : 1);
   }
   void trustReview() {
     QTemporaryDir folder;

@@ -166,7 +166,10 @@ void Viewer::disconnectHost() {
   peer.reset();
   service.reset();
   accountDomain.clear();
-  accountInfo.clear();
+  if (!accountInfo.isEmpty()) {
+    accountInfo.clear();
+    emit accountChanged();
+  }
   ++keyRequest;
   peerKey.clear();
   pairAlias.clear();

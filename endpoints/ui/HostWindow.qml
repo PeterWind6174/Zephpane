@@ -64,7 +64,7 @@ ApplicationWindow {
         }
     }
     component NavShortcut: Shortcut {
-        enabled: !commands.visible && !appScope.visible && !trusted.visible && !confirmQuit.visible
+        enabled: !commands.visible && !appScope.visible && !trusted.visible && !confirmQuit.visible && !serverPanel.visible
     }
     NavShortcut { sequence: "Ctrl+K"; onActivated: commands.open() }
     NavShortcut { sequence: "Ctrl+,"; onActivated: root.navigate(3) }
@@ -164,13 +164,18 @@ ApplicationWindow {
                 HostOptionsPage { d: design; page: 2; onManageApps: appScope.edit(true) }
                 HostOptionsPage { d: design; page: 3 }
                 HostOptionsPage { d: design; page: 4 }
-                HostAccess { id: access; d: design; sharing: root.sharing; stateText: root.stateText; onPage: value => root.navigate(value) }
+                HostAccess {
+                    id: access; d: design; sharing: root.sharing; stateText: root.stateText
+                    onPage: value => root.navigate(value)
+                    onServerRequested: if (root.session.openServer()) serverPanel.open()
+                }
             }
         }
     }
     CommandPalette { id: commands; objectName: "hostCommands"; d: design; pages: design.pages; onGo: value => root.navigate(value) }
     HostTrust { id: trusted; objectName: "trustDialog"; d: design }
     HostAppScope { id: appScope; objectName: "appScopeDialog"; d: design }
+    HostAccount { id: serverPanel; objectName: "accountDialog"; d: design }
     WorkspaceNotice { id: notification; objectName: "workspaceNotice"; d: design }
     Popup {
         id: confirmQuit

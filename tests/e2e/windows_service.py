@@ -22,20 +22,29 @@ def windows_peer(exe, origin, turn):
     # The Windows role is always the dedicated synthetic service_test binary.
     if not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)+service_test\.exe", exe):
         raise ValueError("expected an SSH-home-relative path to service_test.exe")
+    with loopback_forward(exe, origin, turn):
+        yield [*SSH, "win", "& './" + exe + "' host"]
+
+
+@contextlib.contextmanager
+def loopback_forward(exe, origin, turn=None):
+    if not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)+(?:service_test|win_workspace_test)\.exe", exe):
+        raise ValueError("expected a dedicated Windows fixture")
     info = urllib.parse.urlsplit(origin)
-    if info.scheme != "http" or info.hostname != "127.0.0.1" or not info.port:
+    if not info.port or origin != f"http://127.0.0.1:{info.port}":
         raise ValueError("loopback test instance required")
     opts = []
-    for port in [info.port, turn]:
-        if not 1024 <= port <= 65535:
+    ports = [info.port] if turn is None else [info.port, turn]
+    for port in ports:
+        if type(port) is not int or not 1024 <= port <= 65535:
             raise ValueError("unexpected loopback port")
         opts.extend(["-R", f"127.0.0.1:{port}:127.0.0.1:{port}"])
     # Check actual listen addresses before sending the generated test login.
     check = (
         "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
-        f"$ports=@({info.port},{turn});"
+        f"$ports=@({','.join(map(str, ports))});"
         "$bound=@(Get-NetTCPConnection -State Listen -LocalPort $ports);"
-        "if($bound.Count -ne 2 -or @($bound|Where-Object {$_.LocalAddress -ne '127.0.0.1'}).Count){exit 3};"
+        "if($bound.Count -ne $ports.Count -or @($bound|Where-Object {$_.LocalAddress -ne '127.0.0.1'}).Count){exit 3};"
         f"if(!(Test-Path -LiteralPath '{exe}' -PathType Leaf)){{exit 4}};"
         "[Console]::WriteLine('loopback');[void][Console]::ReadLine()")
     with subprocess.Popen([*SSH, *opts, "win", check], stdin=subprocess.PIPE,
@@ -44,8 +53,8 @@ def windows_peer(exe, origin, turn):
             if (not select.select([tunnel.stdout], [], [], 20)[0] or
                     tunnel.stdout.readline().strip() != b"loopback"):
                 raise RuntimeError("could not establish private loopback forwards")
-            print("Windows test control and TURN/TCP listeners restricted to loopback", flush=True)
-            yield [*SSH, "win", "& './" + exe + "' host"]
+            print(f"Windows test listeners restricted to loopback ({len(ports)})", flush=True)
+            yield
         finally:
             tunnel.stdin.close()
             try:

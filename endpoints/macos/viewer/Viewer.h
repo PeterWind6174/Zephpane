@@ -40,7 +40,7 @@ class Viewer : public QObject {
   Q_PROPERTY(bool finding READ finding NOTIFY changed)
   Q_PROPERTY(QString status READ status NOTIFY changed)
   Q_PROPERTY(bool selfHosted READ selfHosted NOTIFY changed)
-  Q_PROPERTY(QVariantMap account READ account NOTIFY changed)
+  Q_PROPERTY(QVariantMap account READ account NOTIFY accountChanged)
   Q_PROPERTY(QString route READ route NOTIFY changed)
   Q_PROPERTY(bool connected READ connected NOTIFY changed)
   Q_PROPERTY(bool busy READ busy NOTIFY changed)
@@ -182,6 +182,7 @@ public:
   Q_INVOKABLE void selectEntry(QVariantMap entry);
 signals:
   void changed();
+  void accountChanged();
   void videoChanged();
   void catalogChanged();
   void devicesChanged();
@@ -316,6 +317,7 @@ private:
   std::unique_ptr<zeph::ServiceClient> service;
   QString accountDomain;
   QVariantMap accountInfo;
+  bool currentAccountTarget(const QVariantMap &args) const;
   void accountTick();
   void accountStatus(const std::string &json);
   void accountError(const std::string &reason);

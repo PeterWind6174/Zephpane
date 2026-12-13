@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 PageFlow {
     id: access
+    signal serverRequested()
     required property bool sharing
     required property string stateText
     readonly property Design ui: d
@@ -120,8 +121,9 @@ PageFlow {
             title: d.t("自建服务与协助","自建服務與協助","Server & assistance")
             subtitle: d.t("使用自己的服务器或一次性协助码","使用自己的伺服器或單次協助碼","Use your server or a one-time code")
             ZButton {
+                objectName: "openServer"
                 d: access.ui; text: d.t("打开","開啟","Open"); glyph: "arrow"
-                onClicked: access.s.openLocal("account")
+                onClicked: access.serverRequested()
             }
         }
     }

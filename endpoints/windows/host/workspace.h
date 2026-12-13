@@ -94,3 +94,8 @@ struct Workspace {
 };
 void setApprovalLanguage(HWND h, const Language &tr);
 bool connectAccount(HWND owner, Workspace &workspace);
+std::shared_ptr<zeph::ServiceClient>
+signInHost(const Workspace &workspace, std::wstring_view origin,
+           const std::wstring &pin, const std::wstring &login,
+           std::wstring &password, std::wstring_view mode,
+           std::wstring_view node);

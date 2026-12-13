@@ -69,6 +69,97 @@ private slots:
     click("nav0");
     QVERIFY(item("pairAddress") && item("togglePairing"));
     QTRY_VERIFY(item("pairAddress")->isVisible());
+    auto *dashboard = item("dashboard");
+    QVERIFY(dashboard);
+    dashboard->setProperty("accountMode", true);
+    checkServiceLogin(item("serviceLogin"), false);
+    if (QTest::currentTestFailed())
+      return;
+    // The offscreen fixture never uses the Keychain or a network identity.
+    v.signIn("http://example.invalid", QString(43, 'A'), "abc", "test",
+             "direct", "", false);
+    QVERIFY(!v.busy() && !v.selfHosted());
+    v.loadingKey = true;
+    v.accountDomain = "synthetic";
+    const QString viewer(24, 'V'), host(24, 'H'), alternate(24, 'F');
+    const QString key(43, 'E'), other(43, 'I');
+    QJsonObject row{{"device", host},  {"public_key", key},
+                    {"name", "PC"},    {"state", "pending"},
+                    {"online", false}, {"paused", false}};
+    auto update = [&] {
+      QJsonObject online{{"device", viewer},
+                         {"key", QString(43, 'A')},
+                         {"state", "online"},
+                         {"devices", QJsonArray{row}}};
+      v.accountStatus(QJsonDocument(online).toJson().toStdString());
+    };
+    update();
+    auto *pane = item("accountPane");
+    QVERIFY(pane);
+    const QVariantMap approve{
+        {"op", "approve"}, {"device", host}, {"key", key}};
+    const QVariantMap connectTo{
+        {"op", "connect"}, {"host", host}, {"key", key}};
+    const QVariantMap assist{
+        {"op", "connect"}, {"host", alternate}, {"code", QString(16, 'C')}};
+    QVERIFY(v.currentAccountTarget(approve) &&
+            !v.currentAccountTarget(connectTo));
+    QVERIFY(v.currentAccountTarget(assist));
+    auto *code = item("assistCode"), *start = item("sendAssist");
+    QVERIFY(code && start && item("assistHost"));
+    item("assistHost")->setProperty("text", alternate);
+    code->setProperty("text", QString(16, '+'));
+    QVERIFY(!start->isEnabled());
+    code->setProperty("text", QString(16, 'C'));
+    QTRY_VERIFY(start->isEnabled());
+    auto findRow = [&](auto &&self, QQuickItem *p) -> QQuickItem * {
+      if (p->objectName() == "accountChoose0" && p->isVisible())
+        return p;
+      for (auto *child : p->childItems())
+        if (auto *result = self(self, child))
+          return result;
+      return nullptr;
+    };
+    QTRY_VERIFY(findRow(findRow, pane));
+    auto *button = findRow(findRow, pane);
+    QTRY_VERIFY(button->isEnabled() && button->width() > 0);
+    QVERIFY(QMetaObject::invokeMethod(button, "click"));
+    QTRY_VERIFY(!pane->property("candidate").toString().isEmpty());
+    Q_EMIT v.changed();
+    QVERIFY(!pane->property("candidate").toString().isEmpty());
+    row["device"] = alternate;
+    update();
+    QVERIFY(!v.currentAccountTarget(approve));
+    QTRY_VERIFY(pane->property("candidate").toString().isEmpty());
+    row["device"] = host;
+    row["public_key"] = other;
+    update();
+    QVERIFY(!v.currentAccountTarget(approve));
+    row["public_key"] = key;
+    row["state"] = "active";
+    row["online"] = true;
+    update();
+    QVERIFY(!v.currentAccountTarget(approve) &&
+            v.currentAccountTarget(connectTo));
+    row["paused"] = true;
+    update();
+    QVERIFY(!v.currentAccountTarget(connectTo));
+    v.accountStatus(R"({"state":"offline"})");
+    QVERIFY(!v.currentAccountTarget(assist) &&
+            !v.currentAccountTarget(approve));
+    QTRY_VERIFY(!start->isVisible() &&
+                code->property("text").toString().isEmpty());
+    update();
+    QVERIFY(v.currentAccountTarget(assist));
+    v.accountInfo["submitting"] = true;
+    QVERIFY(!v.currentAccountTarget(assist));
+    v.accountStatus(R"({"state":"action-error"})");
+    QVERIFY(v.currentAccountTarget(assist));
+    v.disconnectHost();
+    QVERIFY(!v.currentAccountTarget(assist));
+    dashboard->setProperty("accountMode", false);
+    QTRY_VERIFY(item("serverSecret")->property("text").toString().isEmpty());
+    QTRY_VERIFY(item("pairAddress")->isVisible() && !v.busy());
     v.epoch = 7;
     v.device = "fixture";
     v.endpoint = "listen@127.0.0.1:48730";

@@ -1,8 +1,60 @@
 #pragma once
+#include "../../endpoints/ui/ServiceFields.h"
 #include <QGuiApplication>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QtTest>
+
+// Exercise the same form in both roles. No sign-in or external server.
+inline void checkServiceLogin(QQuickItem *form, bool host) {
+  using namespace zeph::fields;
+  const QString pin(43, 'A');
+  QVERIFY(
+      login("https://example.invalid", pin, "Alpha", "secret", "direct", {}));
+  QVERIFY(
+      login("http://127.0.0.1:59999", pin, "ab-12", "secret", "auto", "one"));
+  QVERIFY(login("http://[::1]:59999", pin, "ab.cd", "secret", "relay", "two"));
+  for (const auto *bad :
+       {"https://name@example.invalid", "https://domain/path",
+        "https://domain/", "http://example.invalid", "https://domain?q",
+        "https://domain#text", "https://example.invalid:443",
+        "http://127.0.0.12:3001"})
+    QVERIFY(!endpoint(bad));
+  for (const auto *bad : {"a", "x y", "OIDC-account", "name\n", "user@host"})
+    QVERIFY(
+        !login("https://example.invalid", pin, bad, "secret", "direct", {}));
+  QVERIFY(
+      !login("https://example.invalid", pin, "name", "secret", "relay", {}));
+  QVERIFY(!login("https://example.invalid", pin, "name", "secret", "auto",
+                 "one/two"));
+  QVERIFY(!token(QString(43, 'B'), 32));
+  QVERIFY(form);
+  QTRY_VERIFY(form->isVisible());
+  auto field = [form](const char *name) {
+    return form->findChild<QQuickItem *>(name);
+  };
+  auto *submit = field("serverSubmit"), *secret = field("serverSecret");
+  auto *node = field("serverNode"), *rights = field("serverRights");
+  QVERIFY(submit && secret && node && rights);
+  QCOMPARE(rights->isVisible(), !host);
+  QVERIFY(secret->property("echoMode").toInt() != 0);
+  QVERIFY(secret->property("inputMethodHints").toInt() & Qt::ImhSensitiveData);
+  QVERIFY(!submit->isEnabled() && !node->isVisible());
+  for (const auto *id : {"serverUrl", "serverPin", "serverLogin"})
+    QVERIFY(field(id));
+  field("serverUrl")->setProperty("text", "https://example.invalid");
+  field("serverLogin")->setProperty("text", "test");
+  field("serverPin")->setProperty("text", QString(43, 'A'));
+  QVERIFY(!submit->isEnabled());
+  secret->setProperty("text", "fixture");
+  QTRY_VERIFY(submit->isEnabled());
+  form->setProperty("mode", "relay");
+  QTRY_VERIFY(node->isVisible() && !submit->isEnabled());
+  node->setProperty("text", "test");
+  QTRY_VERIFY(submit->isEnabled());
+  form->setProperty("mode", "direct");
+  QTRY_VERIFY(!node->isVisible());
+}
 
 // Use the offscreen QPA. Send events only to this fixture window, without
 // positioning the desktop pointer or requiring a screen capture.

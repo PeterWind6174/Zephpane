@@ -16,8 +16,17 @@ using Stage = Workspace::Stage;
 
 HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
                                        QuickScope::Scan provider)
-    : home(w), appScope(w, std::move(provider)), run(std::move(start)) {
+    : home(w), appScope(w, std::move(provider)), account(w),
+      run(std::move(start)) {
   home.unified = true;
+  connect(&account, &QuickAccount::verified, this, [this] {
+    if (!run || !home.account || !editable()) {
+      home.account.reset();
+      return;
+    }
+    home.address = L"selfhost";
+    this->start();
+  });
   connect(&appScope, &QuickScope::finished, this, [this](bool saved) {
     refresh();
     if (saved)
@@ -228,6 +237,9 @@ bool HostWorkspaceModel::share(bool listen, const QString &address) {
 bool HostWorkspaceModel::editApps() {
   return editable() && settingsCurrent() && appScope.begin();
 }
+bool HostWorkspaceModel::openServer() {
+  return editable() && run && settingsCurrent() && account.begin();
+}
 void HostWorkspaceModel::openLocal(const QString &which) {
   if (!editable() || !window || QGuiApplication::platformName() != "windows")
     return;
@@ -235,16 +247,9 @@ void HostWorkspaceModel::openLocal(const QString &which) {
   if (!IsWindow(parent))
     return;
   dialog = true;
-  bool server = false;
   QString result;
   try {
-    if (which == "account") {
-      server = connectAccount(parent, home);
-      if (server)
-        home.address = L"selfhost";
-      else
-        home.account.reset();
-    } else if (which == "folder") {
+    if (which == "folder") {
       if (home.folder.choose(parent, home.prefs.tr, home.state) ==
           SessionFolder::Result::Invalid)
         result = "folder";
@@ -252,16 +257,12 @@ void HostWorkspaceModel::openLocal(const QString &which) {
       home.folder = {};
     }
   } catch (...) {
-    home.account.reset();
-    server = false;
     result = "settings";
   }
   dialog = false;
   refresh();
   if (!result.isEmpty())
     Q_EMIT notice(result);
-  if (server && run)
-    start();
 }
 void HostWorkspaceModel::copyEndpoint(const QString &address) {
   auto text = address.trimmed().toStdWString();

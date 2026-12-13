@@ -1,3 +1,4 @@
+#include "../../ui/ServiceFields.h"
 #include "Viewer.h"
 #include "trust.h"
 #include <QCryptographicHash>
@@ -276,22 +277,21 @@ void Viewer::findHosts(bool start) {
 void Viewer::signIn(QString origin, QString pin, QString login,
                     QString password, QString mode, QString node,
                     bool extended) {
-  if (busy())
+  if (busy()) {
+    password.fill(QChar(0));
     return;
+  }
   origin = origin.trimmed();
   pin = pin.trimmed();
-  login = login.trimmed().toLower();
-  node = node.trimmed();
-  auto raw = QByteArray::fromBase64(
-      pin.toLatin1(),
-      QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors);
-  if (origin.isEmpty() || pin.size() != 43 || raw.size() != 32 ||
-      login.isEmpty() || password.isEmpty() ||
-      (mode == "relay" && node.isEmpty())) {
+  login = login.trimmed();
+  node = mode == "direct" ? QString() : node.trimmed();
+  if (!zeph::fields::login(origin, pin, login, password, mode, node)) {
+    password.fill(QChar(0));
     note = "检查服务地址、公钥、账号和节点";
     emit changed();
     return;
   }
+  login = login.toLower();
   findHosts(false);
   sequence = revision = 0;
   accountDomain = QCryptographicHash::hash((pin + ":" + login).toUtf8(),
@@ -303,15 +303,23 @@ void Viewer::signIn(QString origin, QString pin, QString login,
   loadingKey = true;
   note = "正在打开本机钥匙串";
   const uint32_t max = extended ? zeph::knownRights : zeph::standard;
-  auto data = std::make_shared<QByteArray>(
-      QJsonDocument(QJsonObject{{"origin", origin},
-                                {"pin", pin},
-                                {"login", login},
-                                {"password", password},
-                                {"mode", mode},
-                                {"node", mode == "direct" ? QString() : node},
-                                {"rights", qint64(max)}})
-          .toJson(QJsonDocument::Compact));
+  // Pending Keychain operations may outlive the window. Wipe the buffer
+  // even when Qt discards the completion callback during shutdown.
+  auto data = std::shared_ptr<QByteArray>(
+      new QByteArray(
+          QJsonDocument(
+              QJsonObject{{"origin", origin},
+                          {"pin", pin},
+                          {"login", login},
+                          {"password", password},
+                          {"mode", mode},
+                          {"node", mode == "direct" ? QString() : node},
+                          {"rights", qint64(max)}})
+              .toJson(QJsonDocument::Compact)),
+      [](QByteArray *p) {
+        p->fill(0);
+        delete p;
+      });
   password.fill(QChar(0));
   struct SignIn {
     std::unique_ptr<zeph::DeviceKey> key;
@@ -344,16 +352,17 @@ void Viewer::signIn(QString origin, QString pin, QString login,
       return;
     }
     settings.setValue(address, true);
+    std::string json;
     try {
       keyHint = QString::fromStdString(result->key->publicId().substr(0, 16));
-      auto json = data->toStdString();
+      json = data->toStdString();
       service = std::make_unique<zeph::ServiceClient>(
           false, std::move(result->key), json);
-      std::fill(json.begin(), json.end(), 0);
       note = "正在验证自建服务";
     } catch (...) {
       accountError("profile");
     }
+    std::fill(json.begin(), json.end(), 0);
     data->fill(0);
     emit changed();
   });
@@ -381,25 +390,58 @@ void Viewer::accountError(const std::string &reason) {
     note = "自建连接失败，请检查配置和权限";
   emit changed();
 }
+bool Viewer::currentAccountTarget(const QVariantMap &args) const {
+  using zeph::fields::token;
+  if (accountInfo.value("state") != "online" ||
+      accountInfo.value("submitting").toBool())
+    return false;
+  const auto op = args.value("op").toString();
+  const auto target =
+      args.value(op == "connect" ? "host" : "device").toString();
+  if (!token(target, 18) || target == accountInfo.value("device").toString())
+    return false;
+  if (args.contains("code"))
+    return op == "connect" && token(args.value("code").toString(), 12);
+  const auto key = args.value("key").toString();
+  if (!token(key, 32) || key == accountInfo.value("key").toString())
+    return false;
+  const auto devices = accountInfo.value("devices").toList();
+  for (const auto &device : devices) {
+    auto row = device.toMap();
+    if (row.value("device") != target || row.value("public_key") != key)
+      continue;
+    const auto state = row.value("state").toString();
+    if (op == "approve")
+      return state == "pending";
+    if (op == "revoke")
+      return state == "active" || state == "pending";
+    return op == "connect" && state == "active" &&
+           row.value("online").toBool() && !row.value("paused").toBool();
+  }
+  return false;
+}
 void Viewer::accountCommand(QVariantMap args) {
-  if (!service || peer)
-    return;
-  auto op = args.value("op").toString();
-  if (op != "connect" && op != "approve" && op != "revoke")
+  if (!service || peer || !currentAccountTarget(args))
     return;
   if (!service->command(QJsonDocument(QJsonObject::fromVariantMap(args))
                             .toJson(QJsonDocument::Compact)
-                            .toStdString()))
+                            .toStdString())) {
     accountError("profile");
+    return;
+  }
+  accountInfo["submitting"] = true;
+  emit accountChanged();
 }
 void Viewer::accountStatus(const std::string &json) {
   auto status =
       QJsonDocument::fromJson(QByteArray::fromStdString(json)).object();
   auto state = status["state"].toString();
+  const auto before = accountInfo;
   if (state == "action-error") {
+    accountInfo.remove("submitting");
     note = "请求被拒绝。请核对设备状态和权限";
   } else if (state == "offline") {
-    accountInfo["offline"] = true;
+    accountInfo = {{"state", state}};
     note = "授权服务离线";
   } else {
     accountInfo = status.toVariantMap();
@@ -412,6 +454,8 @@ void Viewer::accountStatus(const std::string &json) {
         note = "正在等待主机接受";
     }
   }
+  if (accountInfo != before)
+    emit accountChanged();
   emit changed();
 }
 void Viewer::accountTick() {

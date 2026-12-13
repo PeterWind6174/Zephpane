@@ -40,6 +40,38 @@ std::wstring profile(std::wstring pin, std::wstring login) {
   auto hex = zeph::hex(digest.data(), digest.size());
   return {hex.begin(), hex.end()};
 }
+template <typename Text> struct Wipe {
+  Text &text;
+  ~Wipe() {
+    SecureZeroMemory(text.data(),
+                     text.size() * sizeof(typename Text::value_type));
+  }
+};
+} // namespace
+
+// Both workspaces use the same encrypted device key for this account. The
+// service ticket is only a ceiling. LocalApproval still decides the grant.
+std::shared_ptr<zeph::ServiceClient>
+signInHost(const Workspace &ws, std::wstring_view origin,
+           const std::wstring &pin, const std::wstring &login,
+           std::wstring &password, std::wstring_view mode,
+           std::wstring_view node) {
+  Wipe<std::wstring> clearPassword{password};
+  J cfg;
+  put(cfg, L"origin", origin);
+  put(cfg, L"pin", pin);
+  put(cfg, L"login", login);
+  put(cfg, L"password", password);
+  put(cfg, L"mode", mode);
+  put(cfg, L"node", node);
+  cfg.Insert(L"rights", JsonValue::CreateNumberValue(zeph::knownRights));
+  auto identity = loadHostKey(ws.state, profile(pin, login));
+  auto args = to_string(cfg.Stringify());
+  Wipe<std::string> clearArgs{args};
+  return std::make_shared<zeph::ServiceClient>(true, std::move(identity), args);
+}
+
+namespace {
 struct AccountDialog {
   Workspace &ws;
   Language tr;
@@ -115,21 +147,12 @@ struct AccountDialog {
       SecureZeroMemory(password.data(), password.size() * sizeof(wchar_t));
       return;
     }
-    J cfg;
-    put(cfg, L"origin", readField(h, 350));
-    put(cfg, L"pin", pin);
-    put(cfg, L"login", login);
-    put(cfg, L"password", password);
-    put(cfg, L"mode", index == 2 ? L"relay" : index ? L"auto" : L"direct");
-    put(cfg, L"node", node);
-    cfg.Insert(L"rights", JsonValue::CreateNumberValue(zeph::knownRights));
-    SecureZeroMemory(password.data(), password.size() * sizeof(wchar_t));
     label(353, L"");
-    auto identity = loadHostKey(ws.state, profile(pin, login));
-    auto args = to_string(cfg.Stringify());
-    client =
-        std::make_shared<zeph::ServiceClient>(true, std::move(identity), args);
-    SecureZeroMemory(args.data(), args.size());
+    client = signInHost(ws, readField(h, 350), pin, login, password,
+                        index == 2 ? L"relay"
+                        : index    ? L"auto"
+                                   : L"direct",
+                        node);
     fields(false);
     label(356, L"");
     label(368, tr(L"正在验证服务…", L"正在驗證服務…", L"Verifying server…"));

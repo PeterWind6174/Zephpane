@@ -62,6 +62,15 @@ Mac 在「设备」页选择「由 Windows 发起」（已有记录时先点「�
 
 两端脚本支持 `ZP_NONINTERACTIVE=1`，在 CTest 中排除标为 interactive 的用例。Mac 的 viewer_noninteractive 和 Windows 的 windows_workspace_model 使用 offscreen 和隔离配置。单独执行完整 viewer_test 即使选择 offscreen 仍会启动 AppKit 代理。不要在有人使用电脑时运行完整交互集。
 
+自建服务登录、签名公钥错误、设备批准、拒绝连接与单次协助可用独立试验。Mac 先构建 `server/deploy/qa.sh` 与 `service_test`，Windows 构建 `win_workspace_test`。最后两个参数是 `ssh win` 登录目录下的相对路径。仅临时转发两端回环端口，使用随机生成的账号和隔离的 Windows 设备密钥目录。单独运行 CTest 时跳过 `isolatedServer`。联测在核对会话票据和权限上限后结束，未连接桌面。媒体、续期与撤销另见 [check_service.py](tests/e2e/check_service.py)。
+
+```sh
+python3 -B tests/e2e/check_workspace_account.py \
+  build/server-qa/dist-target/release/zephpane-server build/mac/service_test \
+  ZephpanePhase1/src/build/win/win_workspace_test.exe \
+  ZephpanePhase1/tools/Qt/6.11.1/msvc2022_64/bin
+```
+
 单击诊断的离线自检为 `python3 tests/e2e/check_pointer.py --self-test build/mac/pointer_test`，使用合成记录，不会发送鼠标事件。需要现场诊断时，仅在该次 Zephpane 和 ZephpaneHost 进程设置 `ZP_TRACE_POINTER=1`，两端各自重定向标准错误到专用私有日志。Mac 代理继承主程序的环境，标准输出保留给窗口通信。取同一会话的一段，按顺序做一次左键单击和一次标题栏拖动后，可用以下命令核对。省略 `--expect` 时列出各次手势结果。
 
 ```sh
