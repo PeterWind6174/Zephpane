@@ -20,6 +20,9 @@ public:
   void bind(zeph::Peer *peer, uint32_t rights, bool writeback, QString root,
             int version = 0, bool selected = false, bool recycle = false);
   void close();
+  bool hasWork() const;
+  Q_INVOKABLE bool validFolderName(bool remote, QString parent,
+                                   QString name) const;
   QVariantMap state() const { return info; }
   QVariantList local() const { return panes[0].entries; }
   QVariantList remote() const { return panes[1].entries; }

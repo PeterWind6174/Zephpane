@@ -177,16 +177,22 @@ bool TransferCenter::paste(bool fromHost, const QStringList &paths) {
   pasteFromHost = fromHost;
   return true;
 }
-bool TransferCenter::idle() const {
-  if (!exchange || !exchange->active() || syncId || mutationId || previewId ||
-      panes[0].request || panes[1].request)
+bool TransferCenter::hasWork() const {
+  if (!exchange || !exchange->active())
     return false;
   auto p = exchange->progress();
-  return !p.id && !p.pending && !p.paused;
+  return p.id || p.pending || mutationId || syncId || !pastePending.isEmpty();
 }
-bool TransferCenter::createFolder(bool remote, QString parent, QString name) {
-  auto &pane = panes[remote];
-  if (!idle() || (remote && !supportsNewFolder) ||
+bool TransferCenter::idle() const {
+  if (!exchange || !exchange->active() || previewId || panes[0].request ||
+      panes[1].request)
+    return false;
+  return !hasWork() && !exchange->progress().paused;
+}
+bool TransferCenter::validFolderName(bool remote, QString parent,
+                                     QString name) const {
+  const auto &pane = panes[remote];
+  if ((remote && !supportsNewFolder) ||
       !(allowed & (remote ? FileReceive : FileSend)) ||
       parent != pane.directory || name.contains('/') ||
       name.contains(QChar::Null) || name.isEmpty() || name.trimmed() != name)
@@ -198,9 +204,12 @@ bool TransferCenter::createFolder(bool remote, QString parent, QString name) {
             .normalized(QString::NormalizationForm_C)
             .toCaseFolded() == key)
       return false;
-  auto path = below(parent, name).toStdString();
-  if (!zp_file_valid(path.c_str()))
+  return zp_file_valid(below(parent, name).toStdString().c_str());
+}
+bool TransferCenter::createFolder(bool remote, QString parent, QString name) {
+  if (!idle() || !validFolderName(remote, parent, name))
     return false;
+  auto path = below(parent, name).toStdString();
   FileJob job{remote ? FileOp::RemoteFolder : FileOp::LocalFolder, path, path,
               true};
   job.newFolder = true;

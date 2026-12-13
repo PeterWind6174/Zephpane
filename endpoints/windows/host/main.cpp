@@ -372,6 +372,10 @@ class Host {
     // grant must never substitute a different root.
     if (workspace)
       workspace->folder = {};
+    beginClipboard();
+    dataPanel();
+  }
+  void beginClipboard() {
     if (rights & zeph::clipboardRights) {
       try {
         board = windowsClipboard(panel.clipboardOwner(), exchangeFolder);
@@ -381,7 +385,6 @@ class Host {
         clearClipboardLink();
       }
     }
-    dataPanel();
   }
   void endData() {
     if (pendingDocument)
@@ -440,7 +443,7 @@ class Host {
   WindowLayout layout;
   unsigned restoreDelay = 30;
   bool localRestore = false;
-  bool closing = false, background = false;
+  bool closing = false, background = false, transferView = false;
   uint32_t rights{}, lastVersion{};
   uint64_t inputSource{};
   HWND focus{};
@@ -533,13 +536,20 @@ class Host {
   void stateFields(J &j) {
     num(j, L"protocol", 2);
     num(j, L"mediaVersion", 2);
-    num(j, L"rights", rights);
+    // A closed desktop keeps files and port listeners only. Independent
+    // background-Agent access still needs its own explicit command/grant.
+    num(j, L"rights",
+        transferView
+            ? rights & (zeph::Desktop | zeph::fileRights | zeph::Forward)
+            : rights);
+    j.Insert(L"supportsTransferView", JsonValue::CreateBooleanValue(true));
+    j.Insert(L"transferView", JsonValue::CreateBooleanValue(transferView));
     j.Insert(L"writeback", JsonValue::CreateBooleanValue(allowWriteback));
     num(j, L"fileVersion", 6);
     j.Insert(L"recycle", JsonValue::CreateBooleanValue(allowRecycle));
     j.Insert(L"selectedFolder", JsonValue::CreateBooleanValue(sharedFolder));
     j.Insert(L"openDocuments",
-             JsonValue::CreateBooleanValue(allowDocuments &&
+             JsonValue::CreateBooleanValue(!transferView && allowDocuments &&
                                            (rights & zeph::FileReceive)));
     num(j, L"inputVersion", gate.version());
     j.Insert(L"paused", JsonValue::CreateBooleanValue(gate.paused()));
@@ -1226,7 +1236,7 @@ class Host {
   }
   void agentRequest(const J &j, uint64_t op) {
     auto deny = [&](const wchar_t *why) { send(Automation::failure(op, why)); };
-    if (!zeph::granted(rights, zeph::Inspect))
+    if (transferView || !zeph::granted(rights, zeph::Inspect))
       return deny(L"denied");
     try {
       updateAutomationPolicy();
@@ -1662,7 +1672,32 @@ class Host {
           gate.accepts(number(j, L"inputVersion")) && (rights & zeph::Input);
       if (mayControl && action != L"blur" && automation.writing())
         automation.cancel();
-      if (action == L"background" && zeph::granted(rights, zeph::Background)) {
+      if (action == L"transferView") {
+        bool hide = j.GetNamedBoolean(L"hide", false);
+        if (hide ? !background && !fusion &&
+                       (rights & (zeph::fileRights | zeph::Forward))
+                 : transferView) {
+          background = transferView = hide;
+          if (hide) {
+            // Reopen on return with synchronization off. Do not change the
+            // scope of the active Exchange or recreate the tunnel.
+            clipboard.reset();
+            board.reset();
+            clipMode = 0;
+          } else {
+            beginClipboard();
+          }
+          gate.invalidate();
+          reset();
+          dataPanel();
+          refresh();
+          std::cout << "transfers-only=" << hide << "\n";
+          ok = true;
+        }
+      } else if (transferView) {
+        ok = false;
+      } else if (action == L"background" &&
+                 zeph::granted(rights, zeph::Background)) {
         background = j.GetNamedBoolean(L"hide", false);
         gate.invalidate();
         reset();

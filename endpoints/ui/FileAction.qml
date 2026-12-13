@@ -63,6 +63,7 @@ Popup {
         ZInput {
             id: field; d: action.d; Layout.fillWidth: true; visible: !action.removing
             objectName: action.host ? "remoteNewName" : "localNewName"
+            readonly property bool valid: !action.removing && !!text && action.api.validFolderName(action.host, action.path, text)
             maximumLength: 255
             placeholderText: d.t("输入文件夹名称","輸入資料夾名稱","Folder name")
             onTextEdited: action.message = ""
@@ -80,7 +81,10 @@ Popup {
                       "Windows keeps the file in place with a .zephpane-bin- prefix and an ID. Restore it from History during this session or rename it on Windows after disconnecting.")
         }
         ZText { d: action.d; Layout.fillWidth: true; wrap: true; color: d.danger; visible: !!text
-            text: action.removing && action.review.error ? action.center.reason(action.review.error) : action.message }
+            text: action.removing && action.review.error ? action.center.reason(action.review.error)
+                : !action.removing && !!field.text && !field.valid
+                  ? d.t("请使用未占用的有效文件夹名称，不能包含路径。","請使用未佔用的有效資料夾名稱，不能包含路徑。","Choose a valid, unused folder name without a path.")
+                  : action.message }
         RowLayout {
             Layout.alignment: Qt.AlignRight
             ZButton { id: cancel; d: action.d; text: d.t("取消","取消","Cancel"); onClicked: action.close() }
@@ -90,7 +94,7 @@ Popup {
                 objectName: (action.host ? "remote" : "local") + (action.removing ? "ConfirmRemove" : "CreateFolder")
                 text: action.removing ? d.t("确认移除","確認移除","Remove file") : d.t("创建","建立","Create")
                 enabled: action.info.open && (action.removing ? action.info.recycle &&
-                    !!action.review.token && action.review.path === action.path : !!field.text.trim())
+                    !!action.review.token && action.review.path === action.path : field.valid)
                 onClicked: {
                     if (action.removing) {
                         if (!action.api.confirmRecycle(action.review.token)) {

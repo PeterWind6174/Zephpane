@@ -49,6 +49,7 @@ class Viewer : public QObject {
   Q_PROPERTY(QString deviceGroup READ deviceGroup NOTIFY changed)
   Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
   Q_PROPERTY(bool inBackground READ inBackground NOTIFY changed)
+  Q_PROPERTY(bool transfersOnly READ transfersOnly NOTIFY changed)
   Q_PROPERTY(QObject *sound READ sound CONSTANT)
   Q_PROPERTY(bool fusion READ fusion NOTIFY changed)
   Q_PROPERTY(bool preview READ preview NOTIFY changed)
@@ -115,6 +116,7 @@ public:
   QString localKey() const { return keyHint; }
   Q_INVOKABLE void confirmPeer();
   bool inBackground() const { return hiddenView; }
+  bool transfersOnly() const { return fileView; }
   QString deviceName() const;
   QString deviceGroup() const;
   QVariantList devices() const;
@@ -256,6 +258,8 @@ private:
   void mediaEvent(const QJsonObject &event);
   QString note = QStringLiteral("等待连接"), path, device, endpoint;
   bool isFusion = false, hiddenView = false;
+  bool fileView = false, supportsFileView = false;
+  void closeDesktop();
   bool isPreview = false, suspended = false, multi = false;
   bool manualPause{};
   quint64 ignoreInputThrough{};

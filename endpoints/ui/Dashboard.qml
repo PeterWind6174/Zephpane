@@ -65,7 +65,8 @@ PageFlow {
             ZText {
                 d: home.ui; muted: true; wrap: true; Layout.fillWidth: true
                 text: home.s.connected ?
-                    (home.s.inBackground ? d.t("画面已收起。获得授权的 Agent 仍可工作。","畫面已收起。已授權的 Agent 仍能工作。","Video is off. Authorized agents can still work.")
+                    (home.s.transfersOnly ? d.t("画面已收起。仅保留获准的文件传输和端口转发。","畫面已收起。僅保留獲准的檔案傳輸和連接埠轉送。","The desktop is hidden. Only authorized file transfers and ports remain available.")
+                    : home.s.inBackground ? d.t("画面已收起。获得授权的 Agent 仍可工作。","畫面已收起。已授權的 Agent 仍能工作。","Video is off. Authorized agents can still work.")
                     : (d.allowed(4) ? d.t("共享当前桌面，本机键鼠优先","共享目前桌面，本機鍵盤和滑鼠優先","Shared session · Local input takes priority")
                                    : d.t("仅查看 · Windows 未授权输入","僅檢視 · Windows 未授權輸入","View only · Input is disabled")))
                     : home.useService ? d.t("选择信任的服务，连接自己的 Windows，或用一次性协助码临时访问。","選擇信任的服務，連接自己的 Windows，或以單次協助碼暫時存取。","Choose your own server to connect to your devices or offer one-time assistance.")
@@ -74,7 +75,7 @@ PageFlow {
             RowLayout {
                 visible: home.s.connected
                 spacing: 8; Layout.topMargin: 4
-                ZButton { d: home.ui; visible: home.s.inBackground; text: d.t("接管并显示","接管並顯示","Take over"); primary: true; glyph: "play"; onClicked: home.s.setBackground(false) }
+                ZButton { d: home.ui; visible: home.s.inBackground; text: home.s.transfersOnly ? d.t("重新显示桌面","重新顯示桌面","Show desktop") : d.t("接管并显示","接管並顯示","Take over"); primary: true; glyph: "play"; onClicked: home.s.setBackground(false) }
                 ZButton { d: home.ui; visible: d.allowed(3) && !home.s.inBackground; text: d.modeTitle; glyph: home.s.fusion ? "pc" : "fusion"; primary: true; onClicked: home.s.switchMode() }
                 ZButton { d: home.ui; visible: home.s.fusion && !home.s.inBackground; text: d.t("应用","應用程式","Apps"); glyph: "grid"; onClicked: home.page(1) }
                 ZButton { d: home.ui; text: d.stopTitle; danger: true; glyph: "off"; onClicked: home.s.disconnectHost() }

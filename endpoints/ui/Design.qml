@@ -98,6 +98,7 @@ QtObject {
     function state(): string {
         if (!session.connected)
             return session.busy ? t("等待确认", "等候確認", "Pending") : t("未连接","未連線","Disconnected")
+        if (session.transfersOnly) return t("仅传输","僅傳輸","Transfers only")
         if (session.inBackground) return t("后台 Agent","背景 Agent","Background")
         if (session.paused) return session.manuallyPaused
             ? t("已暂停","已暫停","Paused") : t("本机优先","本機優先","Local priority")

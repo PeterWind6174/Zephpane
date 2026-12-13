@@ -19,7 +19,13 @@ PageFlow {
         default: return d.t("已停止","已停止","Stopped")
         }
     }
+    readonly property bool targetDenied: info.ready && target.text.length > 0 &&
+            info.allowedTargets.indexOf(target.text) < 0
+    readonly property bool canAdd: info.ready && titleInput.text.trim().length > 0 &&
+            local.acceptableInput && Number(local.text) <= 65535 &&
+            target.acceptableInput && !targetDenied
     function add() {
+        if (!canAdd) return
         if (!api.addPort(titleInput.text, Number(local.text), Number(target.text))) {
             toast(d.t("请核对名称、端口和重复项，最多 16 条规则","請核對名稱、連接埠及重複項目，最多 16 條規則","Check the name and ports. Use up to 16 unique Mac ports."))
             return
@@ -44,11 +50,16 @@ PageFlow {
             ZInput { id: local; d: pane.d; Layout.preferredWidth: 104; placeholderText: "Mac"; code: true; maximumLength: 5
                 validator: RegularExpressionValidator { regularExpression: /[1-9][0-9]{0,4}/ } }
             ZText { d: pane.d; muted: true; text: "→" }
-            ZInput { id: target; d: pane.d; Layout.preferredWidth: 104; placeholderText: "Windows"; code: true; maximumLength: 5
+            ZInput { id: target; objectName: "targetPort"; d: pane.d; Layout.preferredWidth: 104; placeholderText: "Windows"; code: true; maximumLength: 5
                 validator: RegularExpressionValidator { regularExpression: /[1-9][0-9]{0,4}/ }
                 onAccepted: pane.add() }
-            ZButton { d: pane.d; primary: true; text: d.t("添加","新增","Add"); onClicked: pane.add() }
+            ZButton { d: pane.d; primary: true; objectName: "addPortRule"; enabled: pane.canAdd; text: d.t("添加","新增","Add"); onClicked: pane.add() }
         }
+        ZText { d: pane.d; Layout.fillWidth: true; visible: pane.targetDenied || Number(local.text) > 65535
+            wrap: true; color: d.warning; px: 12; objectName: "portWarning"
+            text: pane.targetDenied
+                ? d.t("Windows 未授权此端口，请使用上方列出的端口。","Windows 未授權此連接埠，請使用上方列出的連接埠。","Windows did not allow this port. Choose a port listed above.")
+                : d.t("Mac 端口须在 1 到 65535 之间。","Mac 連接埠須介於 1 和 65535 之間。","The Mac port must be between 1 and 65535.") }
         ZText { d: pane.d; Layout.fillWidth: true; muted: true; wrap: true; px: 12
             text: d.t("仅供本机程序连接。关闭画面后继续，撤权或断开后停止，原连接不恢复。","只供本機程式連線。關閉畫面仍可用，撤權或中斷後停止，不恢復舊連線。","Only local apps can connect. Forwarding continues when views close. Revocation or disconnect closes all connections.") }
     }

@@ -243,6 +243,13 @@ void DataControls::pollPorts() {
   } else if (!portTimer.isValid() || portTimer.elapsed() >= 300)
     refreshPorts();
 }
+bool DataControls::listening() const {
+  if (tcp)
+    for (auto local : rules.keys())
+      if (tcp->stats(local).local)
+        return true;
+  return false;
+}
 void DataControls::refreshPorts() {
   portTimer.start();
   QVariantList list;
@@ -269,6 +276,7 @@ void DataControls::refreshPorts() {
                    {"failed", bool((scope & Forward) && !tcp)},
                    {"remember", preferences && !device.isEmpty()},
                    {"targets", targets.join(", ")},
+                   {"allowedTargets", targets},
                    {"rules", list}};
   if (next != portView) {
     portView = next;

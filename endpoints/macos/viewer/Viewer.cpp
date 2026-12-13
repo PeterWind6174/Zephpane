@@ -152,7 +152,7 @@ void Viewer::disconnectHost() {
   loadingKey = persistentKey = confirmedPair = quickPair = remembered = false;
   endpoint.clear();
   isFusion = false;
-  hiddenView = false;
+  fileView = supportsFileView = hiddenView = false;
   isPreview = suspended = manualPause = multi = false;
   ignoreInputThrough = 0;
   rights = inputVersion = 0;
@@ -250,6 +250,35 @@ void Viewer::showDesktop(QString d, bool temporary, bool all) {
         {"keepLayout", prefs.value("keepLayout").toBool()},
         {"allScreens", all},
         {"show", true}});
+}
+void Viewer::closeDesktop() {
+  if (!connected() || hiddenView)
+    return;
+  if (isPreview) {
+    hidePreview();
+    return;
+  }
+  if (isFusion)
+    return;
+  if (fileCenter.hasWork() || dataControls.listening()) {
+    // Never implicitly opt into background automation. Keep the existing
+    // data-plane grants and rotate the view generation on the host.
+    if (supportsFileView)
+      send({{"action", "transferView"}, {"hide", true}});
+    else {
+      note = "当前主机不支持单独收起画面，已保留传输";
+      emit changed();
+    }
+    emit showWorkspace(4);
+    return;
+  }
+  // readAgent is consuming this desktop's process. Dispose only once the
+  // current callback has returned and only in the same connection.
+  QTimer::singleShot(0, this, [this, prior = epoch, link = peer.get()] {
+    if (epoch == prior && peer.get() == link && !isPreview && !isFusion &&
+        !hiddenView)
+      disconnectHost();
+  });
 }
 void Viewer::hidePreview() {
   if (isPreview)
@@ -362,7 +391,9 @@ void Viewer::applyAccess(const QJsonObject &j) {
       cancelAutomation("interrupted");
   }
   isPreview = j["preview"].toBool();
-  hiddenView = j["background"].toBool();
+  supportsFileView = j["supportsTransferView"].toBool();
+  fileView = supportsFileView && j["transferView"].toBool();
+  hiddenView = fileView || j["background"].toBool();
   soundCenter.bind(peer.get(), rights, epoch, isFusion,
                    hiddenView || j["manual"].toBool());
   soundCenter.catalog(sources, apps);
@@ -757,10 +788,7 @@ void Viewer::readAgent(Agent &a) {
     }
     if (j["type"] == "view" && a.app.isEmpty()) {
       if (j["kind"] == "close") {
-        if (isPreview)
-          hidePreview();
-        else
-          QTimer::singleShot(0, this, &Viewer::disconnectHost);
+        closeDesktop();
       } else if (j["kind"] == "fusion") {
         if (isPreview)
           hidePreview();

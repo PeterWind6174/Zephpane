@@ -73,8 +73,10 @@ OSStatus paletteKey(EventHandlerCallRef, EventRef event, void *context) {
   if (v.connected()) {
     [menu addItem:[NSMenuItem separatorItem]];
     if (v.inBackground()) {
-      item(tr(@"返回画面并接管", @"返回畫面並接管",
-              @"Show windows and take over"),
+      item(v.transfersOnly()
+               ? tr(@"重新显示桌面", @"重新顯示桌面", @"Show desktop")
+               : tr(@"返回画面并接管", @"返回畫面並接管",
+                    @"Show windows and take over"),
            BringBack);
     } else {
       if (v.fusion())

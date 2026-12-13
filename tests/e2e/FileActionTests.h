@@ -35,7 +35,12 @@ static void checkFileActions(TransferCenter &model, QQuickWindow *w,
           !model.createFolder(true, "", "x/y"));
   QVERIFY(press("remoteNewFolder"));
   auto *field = w->findChild<QQuickItem *>("remoteNewName");
-  QVERIFY(field && field->setProperty("text", "项目 123"));
+  QVERIFY(field);
+  for (const auto &name : {"../x", "NUL", "folder/child", "end ", "a\\b"}) {
+    QVERIFY(field->setProperty("text", name));
+    QVERIFY(!press("remoteCreateFolder"));
+  }
+  QVERIFY(field->setProperty("text", "项目 123"));
   QVERIFY(shot("new-folder"));
   QVERIFY(press("remoteCreateFolder"));
   QTRY_VERIFY(QDir(remote + "/项目 123").exists() && idle());

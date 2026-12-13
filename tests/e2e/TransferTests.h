@@ -112,7 +112,7 @@ void ViewerTests::testTransfer(FileTest test) {
         host->port(Stream::Files), true, grant,
         QDir(files.path()).canonicalPath().toStdString(), true, true);
     QVERIFY(host->send(
-        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":62991,"writeback":true,"recycle":true,"fileVersion":6,"selectedFolder":true,"openDocuments":true})"));
+        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":62991,"writeback":true,"recycle":true,"fileVersion":6,"selectedFolder":true,"openDocuments":true,"supportsTransferView":true})"));
   }
   QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.peer; }, 108000));
   QVERIFY2(v.connected(), qPrintable(v.status()));
@@ -261,8 +261,72 @@ void ViewerTests::testTransfer(FileTest test) {
     QTest::qWait(135);
     QCOMPARE(model.state()["pending"].toInt(), 2);
     QVERIFY(model.history().isEmpty());
+    QVERIFY(model.hasWork() && data.listening() && !v.transfersOnly());
+    QVERIFY(!(v.rights & Background));
+    // Closing the desktop must not opt into background Agent access, even
+    // while a job is paused. Exercise real control packets and the grant
+    // changes without replacing the Exchange or the active listener.
+    auto transition = [&](bool hide, int generation) {
+      QJsonObject req;
+      auto received = [&] {
+        for (auto &e : host->poll())
+          if (e.kind == Event::Control) {
+            auto item =
+                QJsonDocument::fromJson(QByteArray::fromStdString(e.text))
+                    .object();
+            if (item["action"] == "background" || item["action"] == "goodbye")
+              return false;
+            if (item["action"] == "transferView")
+              req = item;
+          }
+        return !req.isEmpty();
+      };
+      if (hide)
+        v.closeDesktop();
+      else
+        v.setBackground(false);
+      QTRY_VERIFY(received());
+      QCOMPARE(req["epoch"].toInteger(), qint64(generation - 1));
+      QCOMPARE(req["hide"].toBool(), hide);
+      QJsonObject reply{
+          {"type", "reset"},
+          {"epoch", generation},
+          {"revision", generation},
+          {"mode", "desktop"},
+          {"device", "{BBD2F840-0000-0000-0000-000000000001}"},
+          {"rights", hide ? int(Desktop | fileRights | Forward) : int(grant)},
+          {"writeback", true},
+          {"recycle", true},
+          {"fileVersion", 6},
+          {"selectedFolder", true},
+          {"openDocuments", !hide},
+          {"supportsTransferView", true},
+          {"transferView", hide},
+          {"background", hide}};
+      QVERIFY(host->send(
+          QJsonDocument(reply).toJson(QJsonDocument::Compact).toStdString()));
+      QTRY_COMPARE(v.transfersOnly(), hide);
+      QCOMPARE(v.inBackground(), hide);
+      QVERIFY(v.connected() && data.listening() &&
+              model.state()["open"].toBool());
+      QVERIFY(!(v.rights & Background));
+    };
+    QSignalSpy workspace(&v, &Viewer::showWorkspace);
+    transition(true, 2);
+    if (QTest::currentTestFailed())
+      return;
+    QCOMPARE(workspace.size(), 1);
+    QCOMPARE(workspace.first().at(0).toInt(), 4);
+    QVERIFY(!(v.rights & (agentRights | Input | Audio | clipboardRights)));
+    QCOMPARE(model.state()["pending"].toInt(), 2);
     model.pause(false);
     QTRY_COMPARE_WITH_TIMEOUT(model.history().size(), 2, 8000);
+    QVERIFY(!model.hasWork() && v.transfersOnly());
+    transition(false, 3);
+    if (QTest::currentTestFailed())
+      return;
+    QCOMPARE(model.history().size(), 2);
+    QCOMPARE(v.rights, grant);
     QTRY_COMPARE(model.remote().size(), 3);
     QVERIFY(!model.writeBack("Notes.txt"));
   }
@@ -312,6 +376,16 @@ void ViewerTests::testTransfer(FileTest test) {
     QVERIFY(remoteRoot);
     QCOMPARE(remoteRoot->property("text").toString(), "Shared folder");
     QVERIFY(page && page->setProperty("tab", 3));
+    auto *target = w->findChild<QQuickItem *>("targetPort");
+    auto *addRule = w->findChild<QQuickItem *>("addPortRule");
+    auto *portWarning = w->findChild<QQuickItem *>("portWarning");
+    QVERIFY(target && addRule && portWarning);
+    QVERIFY(target->setProperty("text", QString::number(testLocal)));
+    QTRY_VERIFY(portWarning->isVisible() && !addRule->isEnabled());
+    QVERIFY(
+        target->setProperty("text", QString::number(destination.serverPort())));
+    QTRY_VERIFY(!portWarning->isVisible());
+    QVERIFY(target->setProperty("text", ""));
     QTest::qWait(70);
     if (!captures.isEmpty())
       QVERIFY(w->grabWindow().save(captures + "/tcp-en.png"));

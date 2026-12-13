@@ -61,14 +61,15 @@ Item {
             PanelTitle { d: apps.d; glyph: "fusion"; text: d.t("把 Windows 应用带到 Mac","將 Windows 應用程式帶到 Mac","Bring your apps to the Mac") }
             ZText {
                 d: apps.d; Layout.fillWidth: true; wrap: true; muted: true
-                text: apps.s.inBackground ? d.t("当前只允许后台操作。接管后再显示窗口。","目前僅允許背景操作。接管後再顯示視窗。","Take over to show the windows again.")
+                text: apps.s.transfersOnly ? d.t("仅保留文件和端口。重新显示桌面后可切换视图。","僅保留檔案和連接埠。重新顯示桌面後可切換檢視。","Show the desktop to switch views. Only transfers and ports are active.")
+                    : apps.s.inBackground ? d.t("当前只允许后台操作。接管后再显示窗口。","目前僅允許背景操作。接管後再顯示視窗。","Take over to show the windows again.")
                     : apps.s.connected && !d.allowed(2) ? d.t("请先在 Windows 上允许窗口融合。","請先在 Windows 上允許視窗融合。","Enable Fusion on Windows before using the launcher.")
                     : d.t("进入融合后可以搜索应用、切换窗口或打开临时桌面。应用会沿用 Windows 上的原图标。","進入融合後可搜尋應用程式、切換視窗或開啟臨時桌面。應用程式沿用 Windows 原圖示。","In Fusion, search apps, switch windows or take a quick look at the desktop. Each app keeps its Windows icon.")
             }
             ZButton {
                 d: apps.d
                 primary: true; glyph: "arrow"
-                text: apps.s.inBackground ? d.t("接管","接管","Take over") : d.allowed(2) ? d.modeTitle : d.t("查看设备","檢視裝置","View devices")
+                text: apps.s.transfersOnly ? d.t("显示桌面","顯示桌面","Show desktop") : apps.s.inBackground ? d.t("接管","接管","Take over") : d.allowed(2) ? d.modeTitle : d.t("查看设备","檢視裝置","View devices")
                 onClicked: apps.s.inBackground ? apps.s.setBackground(false) : d.allowed(2) ? apps.s.switchMode() : apps.page(0)
             }
         }

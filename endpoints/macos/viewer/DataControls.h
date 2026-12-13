@@ -23,6 +23,7 @@ public:
   void bind(zeph::Peer *peer, uint32_t rights, QString root,
             QSettings *store = nullptr, QString key = {});
   void close();
+  bool listening() const;
   void forget(const QString &key);
   QVariantMap tunnel() const { return portView; }
   Q_INVOKABLE bool addPort(QString name, int local, int target);

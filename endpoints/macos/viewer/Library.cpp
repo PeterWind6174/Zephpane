@@ -310,7 +310,10 @@ QVariantList Viewer::entries() const {
   return list;
 }
 void Viewer::setBackground(bool enabled) {
-  if (connected() && zeph::granted(rights, zeph::Background) &&
-      enabled != hiddenView)
+  if (!connected() || enabled == hiddenView)
+    return;
+  if (fileView && !enabled)
+    send({{"action", "transferView"}, {"hide", false}});
+  else if (zeph::granted(rights, zeph::Background))
     send({{"action", "background"}, {"hide", enabled}});
 }

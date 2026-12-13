@@ -104,6 +104,15 @@ Item {
             ZButton { d: dataPage.d; visible: dataPage.tab === 1; enabled: dataPage.f.history.length > 0
                 text: d.t("清空记录","清除記錄","Clear list"); onClicked: dataPage.f.clearHistory() }
         }
+        RowLayout {
+            visible: dataPage.d.session.transfersOnly
+            Layout.fillWidth: true
+            ZText { d: dataPage.d; Layout.fillWidth: true; wrap: true
+                text: d.t("已收起桌面。仅保留文件传输和端口转发。","已收起桌面。僅保留檔案傳輸和連接埠轉送。","Desktop hidden. Only files and port forwarding are available.") }
+            ZButton { d: dataPage.d; small: true; glyph: "play"
+                text: d.t("重新显示桌面","重新顯示桌面","Show desktop")
+                onClicked: dataPage.d.session.setBackground(false) }
+        }
         ZText { d: dataPage.d; visible: !!dataPage.info.error && dataPage.tab < 2; color: d.danger
             text: dataPage.reason(dataPage.info.error); Layout.fillWidth: true }
         Rectangle {
