@@ -31,6 +31,16 @@ else
 fi
 cp "$rust_docs/COPYRIGHT-library.html" "$notices/Rust-library.html"
 python3 scripts/deploy-qt.py "$app" "$kit"
+# Validate the deployed bundle, including builds made outside the usual tree.
+usage=$(plutil -extract NSLocalNetworkUsageDescription raw "$app/Contents/Info.plist")
+test -n "$usage"
+for lang in en zh-Hans zh-Hant; do
+    strings="$lang.lproj/InfoPlist.strings"
+    dest="$app/Contents/Resources/$strings"
+    plutil -lint "$dest"
+    cmp "endpoints/macos/viewer/$strings" "$dest"
+    test -n "$(plutil -extract NSLocalNetworkUsageDescription raw "$dest")"
+done
 codesign --verify --deep --strict --verbose=2 "$app"
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1 \
     "$app/Contents/MacOS/Zephpane" --smoke
