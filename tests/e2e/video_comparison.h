@@ -95,6 +95,19 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
   std::vector<double> echoes, responses;
   std::vector<bool> measured;
   std::vector<double> windowEcho, windowDecode;
+  // Only store local durations and chart indices. Joining the two logs
+  // must not depend on the machines' wall clocks being synchronized.
+  struct Push {
+    int probe, frame;
+    double waitMs, submitMs;
+  };
+  struct Seen {
+    int probe, frame;
+    unsigned extraMs;
+  };
+  std::vector<Push> pushes;
+  std::vector<Seen> seen;
+  auto receivedAt = begin;
   bool completeInterval = true;
   int marker = active ? 0 : -1, observed = 0, damaged = 0;
   auto probeAt = begin;
@@ -138,6 +151,22 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
               << (backlog.empty() ? 0 : backlog[backlog.size() * 95 / 100])
               << " backlog_peak=" << (backlog.empty() ? 0 : backlog.back())
               << std::endl;
+    // Keep stdout off the measurement path. Print points before sorting
+    // the per-probe vectors for the existing quantile summaries.
+    if (paced && host) {
+      for (const auto &point : pushes)
+        std::cout << "point=host id=" << point.probe << " frame=" << point.frame
+                  << " wait_ms=" << point.waitMs
+                  << " submit_ms=" << point.submitMs << '\n';
+    } else if (paced && echoes.size() == requested.size() &&
+               seen.size() == requested.size()) {
+      for (size_t i = 0; i < seen.size(); ++i)
+        std::cout << "point=viewer id=" << seen[i].probe
+                  << " frame=" << seen[i].frame
+                  << " extra_ms=" << seen[i].extraMs
+                  << " interval=" << measured[i] << " echo_ms=" << echoes[i]
+                  << " decode_ms=" << responses[i] << '\n';
+    }
     if (active && !host) {
       auto summarize = [&](const char *which, std::vector<double> &samples) {
         std::sort(samples.begin(), samples.end());
@@ -207,6 +236,7 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
           launch();
         } else if (active && running && host && marker < 255 &&
                    e.text == "{probe-" + std::to_string(marker + 1) + "}") {
+          receivedAt = Clock::now();
           send("{echo-" + std::to_string(++marker) + "}");
         } else if (paced && running && host && e.text.starts_with("{lag-") &&
                    e.text.ends_with("}")) {
@@ -274,7 +304,12 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
         last = ++count;
         if (!paced || count == frames ||
             (count - previous) * int(pacing.limit(hz, now)) >= hz) {
+          const auto started = Clock::now();
           p.push(track, width, height, chart->draw(count, marker), width * 4);
+          if (paced && marker &&
+              (pushes.empty() || pushes.back().probe != marker))
+            pushes.push_back({marker, count, ms(started - receivedAt),
+                              ms(Clock::now() - started)});
           previous = count;
           ++submitted;
         }
@@ -330,6 +365,8 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
           else if (visible > observed) {
             observed = visible;
             responses.push_back(ms(Clock::now() - requested[visible - 1]));
+            if (paced)
+              seen.push_back({visible, n, frame.backlogMs});
             if (measured[visible - 1])
               windowDecode.push_back(responses.back());
           }

@@ -43,7 +43,49 @@ def latency(row):
     return values
 
 
-def compare(viewer, host, mode):
+def quantiles(values):
+    ordered = sorted(values)
+    return [ordered[len(ordered) * q // 100] for q in (50, 95, 99)]
+
+
+def timings(host, viewer, stats, hz, required):
+    sent = rows(host.splitlines(), "point=")
+    seen = rows(viewer.splitlines(), "point=")
+    if not required and not sent and not seen:
+        return  # Archived comparisons from before per-probe records.
+    require(len(sent) == len(seen) == stats["decode"]["total"], "missing probe timing")
+    previous = 0
+    points = []
+    for n, (a, b) in enumerate(zip(sent, seen), 1):
+        require(a["point"] == "host" and b["point"] == "viewer" and
+                int(a["id"]) == int(b["id"]) == n, "wrong probe timing")
+        first, shown = int(a["frame"]), int(b["frame"])
+        require(previous < first <= shown <= hz * 30, "probe frame order")
+        previous = shown
+        wait, submit = float(a["wait_ms"]), float(a["submit_ms"])
+        echo, decode, extra = float(b["echo_ms"]), float(b["decode_ms"]), int(b["extra_ms"])
+        require(0 <= wait <= decode <= 60000 and 0 <= echo <= 60000 and
+                0 <= submit <= 60000 and 0 <= extra <= 5000 and
+                b["interval"] in ("0", "1"), "probe duration or interval")
+        points.append(dict(id=n, wait=wait, submit=submit, echo=echo, decode=decode,
+                           extra=extra, frames=shown-first, measured=b["interval"] == "1"))
+    subset = [p for p in points if p["measured"]]
+    require(len(subset) == stats["decode"]["probes"] and
+            subset[-1]["id"] - subset[0]["id"] + 1 == len(subset), "timing interval")
+    for records, field in ((points, "all_ms"), (subset, "interval_ms")):
+        for metric in ("echo", "decode"):
+            samples = [p[metric] for p in records]
+            require(quantiles(samples) == stats[metric][field], "probe summary mismatch")
+    slow = max(subset, key=lambda p: p["decode"])
+    stats["timing"] = dict(
+        wait_ms=quantiles(p["wait"] for p in subset),
+        submit_ms=quantiles(p["submit"] for p in subset),
+        extra_ms=quantiles(p["extra"] for p in subset),
+        later_frame=sum(p["frames"] > 0 for p in subset),
+        slowest_in_interval={k: v for k, v in slow.items() if k != "measured"})
+
+
+def compare(viewer, host, mode, require_timing=False):
     arguments = re.fullmatch(r"(vp8|avc)-paced(30|60)(?:-(upload|download)(?:-(512|2048))?)?", mode)
     require(arguments, "expected vp8-paced30, avc-paced60-upload, etc.")
     codec, hz, direction, preset = arguments.groups()
@@ -117,6 +159,7 @@ def compare(viewer, host, mode):
                            probes=count, interval_ms=latency(section))
     for field in ("total", "probes"):
         require(stats["echo"][field] == stats["decode"][field], "sample count mismatch")
+    timings(host, viewer, stats, hz, require_timing)
     return stats
 
 
@@ -125,10 +168,13 @@ if __name__ == "__main__":
     parser.add_argument("mode", help="e.g. vp8-paced30-upload")
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", type=Path)
+    parser.add_argument("--require-timing", action="store_true",
+                        help="require both per-probe logs in addition to the summaries")
     args = parser.parse_args()
     try:
         print(json.dumps(compare(args.viewer.read_text(encoding="utf-8-sig"),
-                                 args.host.read_text(encoding="utf-8-sig"), args.mode)))
+                                 args.host.read_text(encoding="utf-8-sig"), args.mode,
+                                 require_timing=args.require_timing)))
     except (KeyError, ValueError, OSError) as exc:
         print("Invalid video comparison:", exc, file=sys.stderr)
         sys.exit(1)

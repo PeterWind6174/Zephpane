@@ -118,7 +118,9 @@ build/mac/load_test listen@<Mac-IP>:48857 viewer --vp8-paced30-download-512 >vie
 build\win\load_test.exe dial@<Mac-IP>:48857 host --vp8-paced30-download-512 >host.log 2>&1
 ```
 
-两端退出码均应为 0。取回 Windows 日志，在 Mac 运行 `python3 -B tests/e2e/check_comparison.py vp8-paced30-download-512 viewer.log host.log`。脚本核对两端临时设备公钥、方向、实际 ICE、编解码路径、样本字节数与 SHA-256。两端各自核对完整内容。文件与视频用同一连接，第三秒开始传，按限速准备约 16 秒的数据。全程测量另取第 4 至 18 秒发出的相同节奏的指令作为对照区间，记录 P50、P95 和 P99。并发时要求区间内每个采样点都在传输中，且传输进度至少推进文件的一半。区间较短，尾延迟尤其容易受偶发停顿影响，需交替顺序复测。所有数据均止于解码。
+两端退出码均应为 0。取回 Windows 日志，在 Mac 运行 `python3 -B tests/e2e/check_comparison.py --require-timing vp8-paced30-download-512 viewer.log host.log`。脚本核对两端临时设备公钥、方向、实际 ICE、编解码路径、样本字节数与 SHA-256。两端各自核对完整内容。文件与视频用同一连接，第三秒开始传，按限速准备约 16 秒的数据。全程测量另取第 4 至 18 秒发出的相同节奏的指令作为对照区间，记录 P50、P95 和 P99。并发时要求区间内每个采样点都在传输中，且传输进度至少推进文件的一半。区间较短，尾延迟尤其容易受偶发停顿影响，需交替顺序复测。所有数据均止于解码。
+
+逐条记录中，Windows 的 `wait_ms` 从取到指令计至第一张包含标记的合成图开始生成，`submit_ms` 包括画图、转换和推送调用。Mac 的 `echo_ms` 是控制往返，`decode_ms` 计至读到相应画面，`extra_ms` 是相对本轨最快到达的额外时间估计。用同一条指令和帧号匹配两端，避免跨电脑直接相减时间戳。检查器还会重新计算百分位。仅复核没有逐条记录的旧档案时可省去 `--require-timing`。
 
 无桌面联测可用 `stream_session_test`。仅发送合成像素与计数器，无系统输入、桌面捕获和文件授权。先运行 Mac 命令，Windows 使用相同模式拨号。每次生成临时设备密钥，结束时交叉核对两端 local 与对侧 accepted 的公钥、实际 ICE 路径、退出码与 done=1。Windows 发送视频，Mac 发出模拟命令。两端各自统计耗时，不跨机相减。
 
