@@ -130,8 +130,8 @@ static int surfaceProbe() {
   // Keep the window off screen. Test events carry their own locations and
   // must not depend on the global cursor position or pressed button state.
   NSWindow *w = makeRemoteWindow(NO, NSMakeRect(220, 160, 640, 400));
-  if ((w.styleMask & NSWindowStyleMaskTitled) || w.opaque || w.movable ||
-      !w.canBecomeKeyWindow || !w.canBecomeMainWindow)
+  if ((w.styleMask & (NSWindowStyleMaskTitled | NSWindowStyleMaskResizable)) ||
+      w.opaque || w.movable || !w.canBecomeKeyWindow || !w.canBecomeMainWindow)
     return 41;
   w.contentView = s;
   auto original = s.meta;
@@ -152,6 +152,7 @@ static int surfaceProbe() {
     return 43;
   auto desktop = makeRemoteWindow(YES, NSMakeRect(20, 50, 630, 450));
   if (!(desktop.styleMask & NSWindowStyleMaskTitled) ||
+      !(desktop.styleMask & NSWindowStyleMaskResizable) ||
       !(desktop.styleMask & NSWindowStyleMaskClosable))
     return 44;
   [desktop close];
@@ -171,6 +172,64 @@ static int surfaceProbe() {
   constexpr auto down = NSEventTypeLeftMouseDown,
                  drag = NSEventTypeLeftMouseDragged,
                  up = NSEventTypeLeftMouseUp;
+  // Queue a complete gesture while the frame is still at its start.
+  // The ending screen position stays fixed when the view moves underneath
+  // it. No modifier or Windows button should be sent for a local resize.
+  for (int inset : {1, 2, 3, 4}) {
+    for (int edge : {1, 2, 4, 8, 5, 6, 9, 10}) {
+      const int x = edge & 1 ? inset : edge & 2 ? 640 - inset : 140;
+      const int y = edge & 4 ? inset : edge & 8 ? 400 - inset : 170;
+      const int dx = edge & 1 ? 33 : edge & 2 ? -33 : 0;
+      const int dy = edge & 4 ? 27 : edge & 8 ? -27 : 0;
+      auto press = event(down, x, y, 0);
+      auto motion = event(drag, x + dx, y + dy, 0);
+      auto end = event(up, x + dx, y + dy, 0);
+      const auto queued = eventPosition(end, w);
+      [s mouseDown:press];
+      if (s.edges != edge || s.pointerHeld)
+        return 95;
+      [s mouseDragged:motion];
+      [s mouseUp:end];
+      const NSRect expected =
+          NSMakeRect(NSMinX(before) + MAX(0, dx), NSMinY(before) + MAX(0, dy),
+                     NSWidth(before) - abs(dx), NSHeight(before) - abs(dy));
+      if (s.edges || s.pointerHeld || !NSEqualRects(w.frame, expected) ||
+          s.sent.count != 1 ||
+          ![s.sent.firstObject[@"action"] isEqual:@"resize"] ||
+          [s.sent.firstObject[@"args"][@"width"] intValue] !=
+              NSWidth(expected) ||
+          [s.sent.firstObject[@"args"][@"height"] intValue] !=
+              NSHeight(expected)) {
+        fprintf(stderr,
+                "fixture edge=%d inset=%d got=%.1f,%.1f %.1fx%.1f "
+                "wanted=%.1f,%.1f %.1fx%.1f queued=%.1f,%.1f "
+                "used=%.1f,%.1f cg=%d requests=%lu\n",
+                edge, inset, NSMinX(w.frame), NSMinY(w.frame), NSWidth(w.frame),
+                NSHeight(w.frame), NSMinX(expected), NSMinY(expected),
+                NSWidth(expected), NSHeight(expected), queued.x, queued.y,
+                s.dragPoint.x, s.dragPoint.y, end.CGEvent != nullptr,
+                (unsigned long)s.sent.count);
+        return 96;
+      }
+      s.desired = s.issued = NSZeroSize;
+      [s.sent removeAllObjects];
+      [w setFrame:before display:NO];
+    }
+  }
+  const NSEventModifierFlags flags[] = {0, NSEventModifierFlagControl,
+                                        NSEventModifierFlagShift,
+                                        NSEventModifierFlagCommand};
+  for (auto flag : flags) {
+    [s mouseDown:event(down, 320, 160, flag)];
+    [s mouseUp:event(up, 320, 160, flag)];
+    NSDictionary *args = s.sent.firstObject[@"args"];
+    if (s.sent.count != 2 ||
+        [args[@"shift"] boolValue] != (flag == NSEventModifierFlagShift) ||
+        [args[@"ctrl"] boolValue] != (flag == NSEventModifierFlagControl ||
+                                      flag == NSEventModifierFlagCommand))
+      return 97;
+    [s.sent removeAllObjects];
+  }
   [s mouseDown:event(down, 638, 170, 0)];
   [s mouseDragged:event(drag, 662, 170, 0)];
   [s mouseDragged:event(drag, 574, 170, 0)];

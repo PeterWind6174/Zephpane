@@ -63,9 +63,13 @@ static void workspace(NSInteger section) {
 static RemoteWindow *makeRemoteWindow(BOOL desktop, NSRect content) {
   // A second, invisible AppKit title bar can intercept Windows tab controls
   // and clip the source twice. Keep system chrome on whole desktops only.
-  auto mask = NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+  // Only the desktop uses native frame resizing. In a borderless fusion
+  // window AppKit can claim the outermost few points before Surface sees
+  // mouseDown. Give that entire strip to the same remote resize gesture.
+  NSWindowStyleMask mask = NSWindowStyleMaskMiniaturizable;
   if (desktop)
-    mask |= NSWindowStyleMaskTitled | NSWindowStyleMaskClosable;
+    mask |= NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+            NSWindowStyleMaskResizable;
   RemoteWindow *w =
       [[RemoteWindow alloc] initWithContentRect:content
                                       styleMask:NSWindowStyleMask(mask)
@@ -83,6 +87,16 @@ static RemoteWindow *makeRemoteWindow(BOOL desktop, NSRect content) {
   }
   return w;
 }
+
+// Use the received event, never the current global mouse location. The
+// latter can already belong to a later gesture when the host replies.
+static NSPoint eventPosition(NSEvent *event, NSWindow *window) {
+  if (auto mouse = event.CGEvent)
+    return CGEventGetUnflippedLocation(mouse);
+  return [window convertPointToScreen:event.locationInWindow];
+}
+
+static constexpr CGFloat edgeWidth = 5;
 
 enum class DeskKey : NSInteger {
   Default = 31,
@@ -195,6 +209,8 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
 @implementation Surface {
   zk::KeyMap bindings;
   zeph::CaptionGesture captionRequest;
+  NSPoint lastDragInWindow;
+  bool hadDrag;
   uint64_t otherGestures[5];
   zeph::PointerTrace nextLayer;
   DeskKey deskKey;
@@ -232,6 +248,31 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   auto area = [self viewport];
   auto frame = NSIntersectionRect(
       self.visibleRect, NSMakeRect(area.x, area.y, area.width, area.height));
+  if (![self isDesktop] && !self.changingSpace &&
+      !(self.window.styleMask & NSWindowStyleMaskFullScreen)) {
+    const auto w = NSWidth(self.bounds), h = NSHeight(self.bounds);
+    if (w > edgeWidth * 2 && h > edgeWidth * 2) {
+      const NSRect body = NSInsetRect(self.bounds, edgeWidth, edgeWidth);
+      frame = NSIntersectionRect(frame, body);
+      // Disjoint rectangles let a remote text or hand cursor coexist
+      // with local edges without relying on AppKit registration order.
+      for (const auto x : {0., w - edgeWidth}) {
+        [self
+            addCursorRect:NSMakeRect(x, edgeWidth, edgeWidth, NSHeight(body))
+                   cursor:zeph::surfaceCursor(zeph::PointerShape::Horizontal)];
+        for (const auto y : {0., h - edgeWidth}) {
+          const auto corner = (x == 0) != (y == 0)
+                                  ? zeph::PointerShape::NorthWest
+                                  : zeph::PointerShape::NorthEast;
+          [self addCursorRect:NSMakeRect(x, y, edgeWidth, edgeWidth)
+                       cursor:zeph::surfaceCursor(corner)];
+        }
+      }
+      for (const auto y : {0., h - edgeWidth})
+        [self addCursorRect:NSMakeRect(edgeWidth, y, NSWidth(body), edgeWidth)
+                     cursor:zeph::surfaceCursor(zeph::PointerShape::Vertical)];
+    }
+  }
   if (!NSIsEmptyRect(frame))
     [self addCursorRect:frame cursor:zeph::surfaceCursor(self.pointerShape)];
 }
@@ -1395,11 +1436,11 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   if (self.pressedButtons & 1)
     return;
   ++_gesture;
+  hadDrag = false;
   captionRequest = {};
   self.pendingFocus = NO;
   self.dragStart = self.window.frame;
-  self.lastMouse = self.dragPoint =
-      [self.window convertPointToScreen:e.locationInWindow];
+  self.lastMouse = self.dragPoint = eventPosition(e, self.window);
   if (![self isDesktop] && ([self.meta[@"restricted"] boolValue] ||
                             [self.config[@"paused"] boolValue] ||
                             ![self.config[@"canControl"] boolValue])) {
@@ -1420,9 +1461,12 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     return;
   }
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
-  if (![self isDesktop]) {
-    self.edges = (p.x < 5 ? 1 : 0) | (p.x > NSWidth(self.bounds) - 5 ? 2 : 0) |
-                 (p.y < 5 ? 4 : 0) | (p.y > NSHeight(self.bounds) - 5 ? 8 : 0);
+  if (![self isDesktop] && !self.changingSpace &&
+      !(self.window.styleMask & NSWindowStyleMaskFullScreen)) {
+    self.edges = (p.x < edgeWidth ? 1 : 0) |
+                 (p.x > NSWidth(self.bounds) - edgeWidth ? 2 : 0) |
+                 (p.y < edgeWidth ? 4 : 0) |
+                 (p.y > NSHeight(self.bounds) - edgeWidth ? 8 : 0);
     if (self.edges)
       return;
   }
@@ -1494,7 +1538,17 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     self.needsLayout = YES;
     return;
   }
-  self.dragPoint = [self.window convertPointToScreen:e.locationInWindow];
+  // AppKit can also build a Quartz event from an already queued window-
+  // relative location. A stationary release at the last drag coordinate
+  // must not add our own left/bottom frame displacement a second time.
+  // A new release coordinate still supplies the final coalesced movement.
+  if (e.type == NSEventTypeLeftMouseUp && hadDrag &&
+      NSEqualPoints(lastDragInWindow, e.locationInWindow) && e.deltaX == 0 &&
+      e.deltaY == 0)
+    return;
+  lastDragInWindow = e.locationInWindow;
+  hadDrag = true;
+  self.dragPoint = eventPosition(e, self.window);
   if (self.edges) {
     NSRect r = self.dragStart;
     NSPoint now = self.dragPoint;
@@ -1532,7 +1586,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   if (self.edges || self.localDrag)
     [self mouseDragged:e];
   else if (self.pressedButtons == 1)
-    self.dragPoint = [self.window convertPointToScreen:e.locationInWindow];
+    self.dragPoint = eventPosition(e, self.window);
   if (self.edges) {
     self.edges = 0;
     self.desired = self.bounds.size;
