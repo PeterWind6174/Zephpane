@@ -1,5 +1,6 @@
 import unittest
 
+from analyze_windows import check_continuity
 from check_trial import native_windows, verify_load_sample
 
 
@@ -40,6 +41,22 @@ class WindowLoadEvidenceTest(unittest.TestCase):
                        dict(rows=[dict(r, label="private") for r in rows])]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 verify_load_sample({**data, **change}, [2, 3, 4], "smooth")
+
+    def test_continuous(self):
+        ok = dict(controlTimeouts=0, waitingForReply=False)
+        good = dict(pausesOver500Ms=0)
+        sections = [dict(windows=[good] * 3 + [{}])]
+        check_continuity([ok], "", "input-version=4 link=0", sections)
+        for samples, mac, host in (
+                ([], "", ""), ([{}], "", ""), ([dict(ok, controlTimeouts=1)], "", ""),
+                ([ok, dict(ok, waitingForReply=True)], "", ""),
+                ([ok], "viewer input waiting for link true", ""),
+                ([ok], "", "input-version=4 paused=1 manual=0 link=1 activity=none")):
+            with self.subTest(samples=samples, mac=mac, host=host), self.assertRaises(ValueError):
+                check_continuity(samples, mac, host, sections)
+        sections.append(dict(windows=[good, good, dict(pausesOver500Ms=1)]))
+        with self.assertRaises(ValueError):
+            check_continuity([ok], "", "", sections)
 
 
 if __name__ == "__main__":

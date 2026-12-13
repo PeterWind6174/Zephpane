@@ -25,9 +25,25 @@ def stats(values):
                 peak=round(max(good), 2))
 
 
-def summarize(mac, host, probe="", isolated=False):
+def check_continuity(samples, mac, host, sections):
+    # An interrupted run can still have good averages and complete logs. A
+    # control pause between statistics packets may be absent from all samples.
+    require("viewer input waiting for link true" not in mac and
+            not re.search(r"^input-version=.*\blink=1\b", host, re.M),
+            "control paused during the run")
+    require(samples and all(s.get("controlTimeouts") == 0 and
+                            s.get("waitingForReply") is False for s in samples),
+            "missing or interrupted heartbeat")
+    for section in sections:
+        for window in section["windows"][:3]:
+            require(window["pausesOver500Ms"] == 0, "rolling window stalled")
+
+
+def summarize(mac, host, probe="", isolated=False, burst=False, continuous=False):
     case = "windowload" if "load-fixture" in mac or probe else "browserload"
     result = check(mac, host, probe, case)
+    if burst:
+        require(len(result.get("restart_ms", [])) == 8, "missing switch cycles")
     raw = [json.loads(line) for line in re.findall(r"load-sample (\{.+\})", mac)]
     for count in (9, 3, 1):
         section = result[str(count)]
@@ -60,9 +76,9 @@ def summarize(mac, host, probe="", isolated=False):
                         "decodeMs", "encodeMs", "bytesRate", "detailBytesRate"):
                 item[key] = stats([r.get(key) for r in rows])
             if i < 3:
-                match = re.search(rf"load-layer {count} {i} (\[[\d,]*\])", mac)
-                require(match, "missing layer acknowledgements")
-                times = json.loads(match[1])
+                match = re.findall(rf"load-layer {count} {i} (\[[\d,]*\])\r?$", mac, re.M)
+                require(len(match) == 1, "missing or repeated layer acknowledgements")
+                times = json.loads(match[0])
                 require(len(times) == section["frames"][i] and len(times) >= 20 and
                         times == sorted(times) and 0 <= times[0] <= times[-1] <= ms,
                         "invalid layer timestamps")
@@ -70,6 +86,9 @@ def summarize(mac, host, probe="", isolated=False):
                 item["gapMs"] = stats(gaps)
                 item["pausesOver500Ms"] = sum(1 for gap in gaps if gap > 500)
             section["windows"].append(item)
+    if continuous:
+        check_continuity(raw, mac, host, (result[str(n)] for n in (9, 3, 1)))
+        result["continuous"] = True
     return result
 
 
@@ -80,10 +99,15 @@ def main():
     parser.add_argument("--probe", type=Path, help="required for window_load_probe")
     parser.add_argument("--isolated", action="store_true",
                         help="reject samples with other windows subscribed")
+    parser.add_argument("--burst", action="store_true",
+                        help="require eight desktop/fusion round trips")
+    parser.add_argument("--continuous", action="store_true",
+                        help="require uninterrupted control and no rolling layer gap over 500 ms")
     parser.add_argument("--gpu", type=Path)
     args = parser.parse_args()
     result = summarize(*(p.read_text(encoding="utf-8-sig", errors="replace") if p else ""
-                         for p in (args.mac, args.host, args.probe)), isolated=args.isolated)
+                         for p in (args.mac, args.host, args.probe)), isolated=args.isolated,
+                       burst=args.burst, continuous=args.continuous)
     if args.gpu:
         with args.gpu.open(encoding="ascii", newline="") as handle:
             readings = list(csv.DictReader(handle))
