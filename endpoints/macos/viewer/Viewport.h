@@ -12,6 +12,11 @@ struct SurfaceVersion {
 };
 enum class ResizePreview { None, Requested, Holding };
 enum class FrameChange { Clear, Reposition, AwaitResize, ContinueResize };
+// Only the first acknowledged size starts a visual hold. Activating a new
+// hardware encoder can take longer than receiving a software track.
+inline unsigned resizeHoldMs(FrameChange change, bool nextAvc) {
+  return change == FrameChange::AwaitResize ? (nextAvc ? 850u : 450u) : 0u;
+}
 inline ResizePreview resizePreview(bool allowed, bool ready, bool issued,
                                    bool pixels) {
   if (!allowed || !pixels)

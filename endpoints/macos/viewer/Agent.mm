@@ -1052,10 +1052,11 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     self.desired = NSZeroSize;
   self.issued = NSZeroSize;
   self.ready = NO;
-  if (change == zeph::FrameChange::AwaitResize) {
+  if (const auto delay =
+          zeph::resizeHoldMs(change, [row[@"avc"] isEqual:@YES])) {
     const auto token = ++_holdToken;
     __weak Surface *weak = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
                      if (weak.holdToken == token)
                        [weak expireResizeHold];

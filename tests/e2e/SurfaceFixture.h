@@ -452,6 +452,7 @@ static int surfaceProbe() {
   moved[@"geometry"] = @4;
   moved[@"width"] = @520;
   moved[@"track"] = @30;
+  moved[@"avc"] = @YES;
   [s update:[moved copy]];
   [s mouseDown:event(down, 40, 40, 0)];
   [s mouseUp:event(up, 40, 40, 0)];
@@ -463,6 +464,7 @@ static int surfaceProbe() {
     // A second size, a pure move, then the final size.
     moved[@"width"] = i < 3 ? @510 : @520;
     moved[@"track"] = i < 3 ? @31 : @32;
+    moved[@"avc"] = @(i == 3);
     [s update:[moved copy]];
     [s mouseDown:event(down, 40, 40, 0)];
     [s mouseUp:event(up, 40, 40, 0)];
@@ -482,6 +484,7 @@ static int surfaceProbe() {
   s.desired = NSMakeSize(540, 400);
   s.edges = 2;
   moved[@"geometry"] = @8;
+  moved[@"avc"] = @NO;
   moved[@"width"] = @530;
   moved[@"track"] = @33;
   [s update:[moved copy]];

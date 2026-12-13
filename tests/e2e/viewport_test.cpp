@@ -128,6 +128,14 @@ int main() {
         }
   const auto requested = ResizePreview::Requested;
   const auto holding = ResizePreview::Holding;
+  for (bool avc : {false, true}) {
+    if (resizeHoldMs(surfaceChange(source, resized, requested), avc) !=
+            (avc ? 850u : 450u) ||
+        resizeHoldMs(surfaceChange(source, moved, requested), avc) ||
+        resizeHoldMs(surfaceChange(source, resized), avc) ||
+        resizeHoldMs(surfaceChange(source, resized, holding), avc))
+      return 22;
+  }
   if (surfaceChange(source, moved) != FrameChange::Reposition ||
       surfaceChange(source, resized, requested) != FrameChange::AwaitResize ||
       surfaceChange(source, resized) != FrameChange::Clear ||
