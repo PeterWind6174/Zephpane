@@ -1453,6 +1453,8 @@ void Viewer::tick() {
       update = true;
     if (e.kind == zeph::Event::Fault) {
       auto error = QString::fromStdString(e.text);
+      if (!connected() && !peerKey.isEmpty() && error == "peer closed")
+        error = "配对已结束，尚未开始共享";
       disconnectHost();
       note = error;
       emit changed();
@@ -1476,6 +1478,14 @@ void Viewer::tick() {
     if (e.kind == zeph::Event::Control) {
       const auto j =
           QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
+      if (!connected() && !peerKey.isEmpty() && j.size() == 1 &&
+          (j["type"] == "consentExpired" || j["type"] == "consentDenied")) {
+        disconnectHost();
+        note = j["type"] == "consentExpired" ? "Windows 端确认超时"
+                                             : "Windows 端已拒绝连接";
+        emit changed();
+        return;
+      }
       if (j["type"] != "pointer" && j["type"] != "pulse" &&
           !(j["type"] == "ack" && j["action"] == "move"))
         update = true;

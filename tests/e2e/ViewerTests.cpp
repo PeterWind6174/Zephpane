@@ -1012,6 +1012,9 @@ void ViewerTests::livePreparation() {
     QVERIFY(!v.peer && !v.connected() && v.agents.empty() &&
             v.sources.isEmpty());
     qInfo() << "consent-ended-ms" << consent.elapsed();
+    QCOMPARE(v.status(), which == "expired"
+                             ? QStringLiteral("Windows 端确认超时")
+                             : QStringLiteral("Windows 端已拒绝连接"));
     if (which == "expired")
       QVERIFY(consent.elapsed() > 88000 && consent.elapsed() < 100000);
     else

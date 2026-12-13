@@ -2606,6 +2606,7 @@ public:
         TIMER_MODIFY_STATE | SYNCHRONIZE)};
     LocalApproval approval;
     bool confirmed = false, rememberMac = false, supportsPulse = false;
+    bool supportsConsentResult = false;
     uint64_t fileVersion = 0;
     uint32_t savedRights = 0;
     auto checkTrust = Clock::now();
@@ -2744,6 +2745,7 @@ public:
           fileVersion = number(confirm, L"fileVersion");
           separatePointer = number(confirm, L"pointerVersion") == 1;
           supportsPulse = number(confirm, L"inputHeartbeat") == 1;
+          supportsConsentResult = number(confirm, L"consentResult") == 1;
           selectCodec(confirm);
           rememberMac = workspace && !account &&
                         confirm.GetNamedBoolean(L"remember", false);
@@ -2772,9 +2774,14 @@ public:
         flushSelection();
       }
       if (approval.pending()) {
-        if (approval.expired() || approval.decision() == IDNO) {
-          std::cout << (approval.expired() ? "consent=expired\n"
-                                           : "consent=denied\n");
+        const bool expired = approval.expired();
+        if (expired || approval.decision() == IDNO) {
+          std::cout << (expired ? "consent=expired\n" : "consent=denied\n");
+          // The confirmed, authenticated peer opted into a terminal result.
+          // No capabilities, device metadata or window records are sent.
+          if (confirmed && supportsConsentResult)
+            peer.finish(expired ? R"({"type":"consentExpired"})"
+                                : R"({"type":"consentDenied"})");
           return 0;
         }
         if (confirmed && (approval.decision() == IDYES || savedRights)) {

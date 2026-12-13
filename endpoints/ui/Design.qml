@@ -123,6 +123,9 @@ QtObject {
         case "鼠标下的窗口已变化，请重新选择": return t(s,"指標下的視窗已變更，請重新選取","The window under the pointer changed. Select it again.")
         case "Windows 指针无法到达该位置": return t(s,"Windows 指標無法移至此位置","The Windows pointer cannot reach that spot.")
         case "Windows 未确认鼠标操作，请先检查窗口状态": return t(s,"Windows 未確認滑鼠操作，請先檢查視窗狀態","Windows could not confirm the mouse action. Check the window first.")
+        case "配对已结束，尚未开始共享": return t(s,"配對已結束，尚未開始共享","Pairing ended before sharing started.")
+        case "Windows 端确认超时": return t(s,"Windows 端確認逾時","Confirmation timed out on Windows.")
+        case "Windows 端已拒绝连接": return t(s,"Windows 端已拒絕連線","The connection was declined on Windows.")
         case "peer closed": return t("对方已断开连接","對方已中斷連線","The other device disconnected.")
         case "Enter a local IPv4 address and port": return t("请输入局域网 IPv4 地址和端口","請輸入區域網路 IPv4 位址與連接埠",s)
         case "missing DTLS fingerprint": case "invalid remote SDP": case "SDP delivery failed": case "invalid message size":
