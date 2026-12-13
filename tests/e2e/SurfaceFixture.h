@@ -236,6 +236,34 @@ static int surfaceProbe() {
     return 33;
   [w setFrame:before display:NO];
   [s update:prior];
+  NSMutableDictionary *pointer = [s.meta mutableCopy];
+  pointer[@"inputVersion"] = @4;
+  pointer[@"shape"] = @(int(zeph::PointerShape::Text));
+  pointer[@"observing"] = @NO;
+  [s receivePointer:pointer];
+  if (s.pointerShape != zeph::PointerShape::Text || s.remoteMarker)
+    return 34;
+  pointer[@"track"] = @1;
+  pointer[@"shape"] = @(int(zeph::PointerShape::Link));
+  [s receivePointer:pointer];
+  if (s.pointerShape != zeph::PointerShape::Text)
+    return 35;
+  [s clearPointer];
+  s.config = @{@"inputVersion" : @5, @"canControl" : @YES, @"paused" : @YES};
+  pointer[@"track"] = s.meta[@"track"];
+  pointer[@"inputVersion"] = @5;
+  pointer[@"observing"] = @YES;
+  pointer[@"x"] = @0.5;
+  pointer[@"y"] = @0.1;
+  [s receivePointer:pointer];
+  if (!s.remoteMarker || s.remoteMarker.hidden ||
+      fabs(s.remoteMarker.position.x - 320) > .01 ||
+      fabs(s.remoteMarker.position.y - 360) > .01)
+    return 36;
+  [s clearPointer];
+  if (!s.remoteMarker.hidden || s.pointerShape != zeph::PointerShape::Arrow)
+    return 37;
+  s.config = @{@"inputVersion" : @6, @"canControl" : @YES};
   [s.sent removeAllObjects];
   NSMutableData *frame = [NSMutableData dataWithLength:640 * 400 * 4];
   [s frameData:frame width:640 height:400];

@@ -163,6 +163,69 @@ private slots:
     QVERIFY(v.agents.empty());
     QVERIFY(v.sources.isEmpty());
   }
+  void cursorOwnership() {
+    Viewer v;
+    v.timer.stop();
+    v.epoch = 10;
+    v.inputVersion = 3;
+    v.isFusion = true;
+    v.rights = zeph::standard;
+    v.sources[2] = {
+        {"id", 2}, {"epoch", 10}, {"app", "A"}, {"track", 12}, {"geometry", 4}};
+    v.sources[3] = {
+        {"id", 3}, {"epoch", 10}, {"app", "B"}, {"track", 17}, {"geometry", 4}};
+    QJsonObject cursor{{"type", "pointer"}, {"id", 2},
+                       {"inputVersion", 3}, {"track", 12},
+                       {"geometry", 4},     {"epoch", 10},
+                       {"shape", 1},        {"observing", false}};
+    QVERIFY(!v.validPointer(cursor));
+    v.separatePointer = true;
+    QVERIFY(v.validPointer(cursor));
+    for (auto field :
+         {"id", "track", "geometry", "epoch", "shape", "inputVersion"}) {
+      auto stale = cursor;
+      stale[field] = 781;
+      QVERIFY(!v.validPointer(stale));
+    }
+    auto crossing = cursor;
+    crossing["id"] = 3;
+    QVERIFY(!v.validPointer(crossing));
+    v.parked.insert("A");
+    QVERIFY(!v.validPointer(cursor));
+    v.parked.clear();
+    v.solo = "B";
+    QVERIFY(!v.validPointer(cursor));
+    v.solo.clear();
+    v.interest[12] = 0;
+    QVERIFY(!v.validPointer(cursor));
+    v.interest[12] = 3;
+    cursor["x"] = .25;
+    cursor["y"] = .75;
+    QVERIFY(!v.validPointer(cursor));
+    cursor["observing"] = true;
+    QVERIFY(!v.validPointer(cursor));
+    v.suspended = true;
+    QVERIFY(v.validPointer(cursor));
+    cursor["x"] = 1.;
+    QVERIFY(!v.validPointer(cursor));
+    cursor["x"] = .5;
+    v.suspended = false;
+    v.rights = zeph::Fusion;
+    QVERIFY(v.validPointer(cursor));
+    v.hiddenView = true;
+    QVERIFY(!v.validPointer(cursor));
+    v.hiddenView = false;
+    v.isFusion = false;
+    QVERIFY(!v.validPointer(cursor));
+    v.sources[2]["app"] = "";
+    QVERIFY(!v.validPointer(cursor));
+    v.rights = zeph::Desktop;
+    QVERIFY(v.validPointer(cursor));
+    v.retiredForWake.insert(12);
+    QVERIFY(!v.validPointer(cursor));
+    v.disconnectHost();
+    QVERIFY(!v.validPointer(cursor));
+  }
   void inputStatusAndPause() {
     Viewer v;
     v.timer.stop();

@@ -1,5 +1,6 @@
 // Each process owns the NSWindows of exactly one remote app. The parent
 // alone owns the WebRTC session. Pipes close when either process exits.
+#include "CursorStyle.h"
 #include "FrameMemory.h"
 #include "KeyBindings.h"
 #include "RemoteAccessibility.h"
@@ -85,6 +86,11 @@ enum class DeskKey : NSInteger {
 @property(nonatomic, copy) NSDictionary *config;
 @property(nonatomic, copy) NSString *marked;
 @property(nonatomic, strong) CALayer *pixels;
+@property(nonatomic, strong) CALayer *remoteMarker;
+@property(nonatomic) NSPoint remotePoint;
+@property(nonatomic) zeph::PointerShape pointerShape;
+- (void)clearPointer;
+- (void)receivePointer:(NSDictionary *)event;
 @property(nonatomic, strong) NSTextField *waiting;
 @property(nonatomic, strong) NSTimer *resizeTimer;
 @property(nonatomic) BOOL ready, applying, localDrag, pendingFocus;
@@ -184,6 +190,78 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     ]];
   }
   return self;
+}
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  if (!self.ready || [self.config[@"paused"] boolValue] ||
+      ![self.config[@"canControl"] boolValue] ||
+      [self.meta[@"restricted"] boolValue])
+    return;
+  auto area = [self viewport];
+  auto frame = NSIntersectionRect(
+      self.visibleRect, NSMakeRect(area.x, area.y, area.width, area.height));
+  if (!NSIsEmptyRect(frame))
+    [self addCursorRect:frame cursor:zeph::surfaceCursor(self.pointerShape)];
+}
+- (void)placeMarker {
+  if (!self.remoteMarker || self.remoteMarker.hidden)
+    return;
+  auto area = [self viewport];
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  self.remoteMarker.position =
+      CGPointMake(area.x + self.remotePoint.x * area.width,
+                  area.y + (1 - self.remotePoint.y) * area.height);
+  [CATransaction commit];
+}
+- (void)clearPointer {
+  self.remoteMarker.hidden = YES;
+  if (self.pointerShape != zeph::PointerShape::Arrow) {
+    self.pointerShape = zeph::PointerShape::Arrow;
+    [self.window invalidateCursorRectsForView:self];
+  }
+}
+- (void)receivePointer:(NSDictionary *)event {
+  if (!self.ready || ![event[@"epoch"] isEqual:self.meta[@"epoch"]] ||
+      ![event[@"id"] isEqual:self.meta[@"id"]] ||
+      ![event[@"track"] isEqual:self.meta[@"track"]] ||
+      ![event[@"geometry"] isEqual:self.meta[@"geometry"]] ||
+      ![event[@"inputVersion"] isEqual:self.config[@"inputVersion"]])
+    return;
+  const bool observing = [self.config[@"paused"] boolValue] ||
+                         ![self.config[@"canControl"] boolValue] ||
+                         [self.meta[@"restricted"] boolValue];
+  const int role = [event[@"shape"] intValue];
+  if (!zeph::validPointerShape(role) ||
+      observing != bool([event[@"observing"] boolValue]))
+    return;
+  if (!observing) {
+    self.remoteMarker.hidden = YES;
+    if (self.pointerShape != zeph::PointerShape(role)) {
+      self.pointerShape = zeph::PointerShape(role);
+      [self.window invalidateCursorRectsForView:self];
+    }
+    return;
+  }
+  const double x = [event[@"x"] doubleValue], y = [event[@"y"] doubleValue];
+  if (!event[@"x"] || !event[@"y"] || !zeph::validPointerPosition(x, y))
+    return;
+  // A colored location marker, not a second interactive mouse arrow.
+  if (!self.remoteMarker) {
+    self.remoteMarker = [CALayer layer];
+    self.remoteMarker.bounds = CGRectMake(0, 0, 13, 13);
+    self.remoteMarker.cornerRadius = 6.5;
+    self.remoteMarker.borderWidth = 2;
+    self.remoteMarker.borderColor = NSColor.whiteColor.CGColor;
+    self.remoteMarker.backgroundColor = NSColor.systemBlueColor.CGColor;
+    self.remoteMarker.shadowOpacity = .45;
+    self.remoteMarker.shadowRadius = 2;
+    self.remoteMarker.shadowOffset = CGSizeMake(0, -1);
+    [self.layer addSublayer:self.remoteMarker];
+  }
+  self.remotePoint = NSMakePoint(x, y);
+  self.remoteMarker.hidden = NO;
+  [self placeMarker];
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
   if (!self.ready || !self.meta || [self.config[@"paused"] boolValue] ||
@@ -503,6 +581,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   self.pixels.frame =
       NSMakeRect(visible.x, visible.y, visible.width, visible.height);
   self.layer.masksToBounds = YES;
+  [self placeMarker];
   [self placeTools];
   [CATransaction commit];
   [self.waiting sizeToFit];
@@ -584,6 +663,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
       (![self.config[@"scaleMode"] isEqual:options[@"scaleMode"]] ||
        ![self.config[@"zoom"] isEqual:options[@"zoom"]]);
   if (reset) {
+    [self clearPointer];
     [self expireResizeHold];
     [self action:@"blur" extras:@{}];
     [self clearInteraction];
@@ -727,6 +807,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     return;
   }
   BOOL resizing = self.issued.width > 0;
+  [self clearPointer];
   auto continuingDrag = self.edges;
   [self clearInteraction];
   self.edges = continuingDrag;
@@ -800,8 +881,10 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   const BOOL firstFrame = !self.ready;
   self.ready = YES;
   ++_holdToken;
-  if (firstFrame)
+  if (firstFrame) {
     [self refreshRestriction];
+    [self.window invalidateCursorRectsForView:self];
+  }
   [self reportInterest];
   if (self.pendingFocus) {
     self.pendingFocus = NO;
@@ -891,6 +974,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   [self reportInterest];
 }
 - (void)windowDidMiniaturize:(NSNotification *)n {
+  [self clearPointer];
   [self reportInterest];
 }
 - (void)windowDidDeminiaturize:(NSNotification *)n {
@@ -1993,6 +2077,10 @@ static zk::Chord chord(NSEvent *e) {
     return;
   }
 #endif
+  if ([t isEqual:@"pointer"]) {
+    [(Surface *)w.contentView receivePointer:j];
+    return;
+  }
   if ([t isEqual:@"accessibility"]) {
     [(Surface *)w.contentView receiveAX:j];
     return;
@@ -2077,6 +2165,8 @@ static zk::Chord chord(NSEvent *e) {
     return;
   }
   if ([t isEqual:@"local"]) {
+    if ([j[@"kind"] isEqual:@"clearPointer"])
+      [(Surface *)w.contentView clearPointer];
     if ([j[@"kind"] isEqual:@"invalidateAX"])
       [(Surface *)w.contentView invalidateAX];
     if ([j[@"kind"] isEqual:@"fit"])

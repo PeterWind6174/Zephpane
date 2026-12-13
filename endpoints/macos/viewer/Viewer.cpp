@@ -1,5 +1,6 @@
 #include "Viewer.h"
 #include "Viewport.h"
+#include "pointer.h"
 #include "policy.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -13,6 +14,7 @@
 #include <QNetworkInterface>
 #include <QXmlStreamWriter>
 #include <QtEndian>
+#include <utility>
 bool yieldToAgent(int pid);
 std::shared_ptr<void> presentationActivity();
 QString searchWords(const QString &);
@@ -105,6 +107,8 @@ void Viewer::stopAgent(const QString &key) {
   agents.erase(it);
 }
 void Viewer::clear() {
+  pointerTarget = 0;
+  separatePointer = false;
   considered.clear();
   plannedDisplay.clear();
   layoutOp = choiceEpoch = 0;
@@ -409,6 +413,8 @@ void Viewer::applyAccess(const QJsonObject &j) {
     layoutDue = QDeadlineTimer(900);
   scheduling = true;
   if (suspended || wasSuspended || priorVersion != inputVersion) {
+    if (pointerTarget)
+      localAction("clearPointer", std::exchange(pointerTarget, 0));
     ignoreInputThrough = sequence;
     launchOp = 0;
     activationOp = 0;
@@ -682,6 +688,10 @@ void Viewer::source(const QJsonObject &j) {
   if (!id || j["epoch"].toInteger() != qint64(epoch))
     return;
   const auto prior = sources.value(id);
+  if (pointerTarget == id &&
+      (prior["geometry"] != j["geometry"] || prior["track"] != j["track"] ||
+       prior["app"] != j["app"]))
+    localAction("clearPointer", std::exchange(pointerTarget, 0));
   // The selected minimized view wakes on a fresh track. Only carry the
   // unsent request over that exact replacement. Never replay a sent op.
   const bool waking = !activationOp && !prior.isEmpty() &&
@@ -900,6 +910,47 @@ void Viewer::frame(zeph::Frame f) {
     return;
   }
 }
+bool Viewer::validPointer(const QJsonObject &j) const {
+  if (!separatePointer || hiddenView ||
+      j["inputVersion"].toInteger(-1) != inputVersion ||
+      j["epoch"].toInteger() != qint64(epoch))
+    return false;
+  const int id = j["id"].toInt(-1);
+  if (!id)
+    return true;
+  const auto row = sources.value(id);
+  if (id < 0 || row.isEmpty() || !row["track"].toInteger() ||
+      row["track"] != j["track"] || row["geometry"] != j["geometry"] ||
+      !zeph::validPointerShape(j["shape"].toInt(-1)) ||
+      !j["observing"].isBool() || !interest.value(j["track"].toInteger(), 2) ||
+      retiredForWake.contains(j["track"].toInteger()))
+    return false;
+  const auto app = row["app"].toString();
+  if (app.isEmpty() ? !(rights & zeph::Desktop) || (isFusion && !isPreview)
+                    : !(rights & zeph::Fusion) || !isFusion || filtered(app) ||
+                          parked.contains(app))
+    return false;
+  const bool observing =
+      suspended || !(rights & zeph::Input) || row["restricted"].toBool();
+  return observing == j["observing"].toBool() &&
+         (observing ? zeph::validPointerPosition(j["x"].toDouble(-1),
+                                                 j["y"].toDouble(-1))
+                    : !j.contains("x") && !j.contains("y"));
+}
+void Viewer::pointerUpdate(const QJsonObject &j) {
+  if (!validPointer(j))
+    return;
+  const int id = j["id"].toInt();
+  if (pointerTarget && pointerTarget != id)
+    localAction("clearPointer", std::exchange(pointerTarget, 0));
+  if (!id)
+    return;
+  auto it = agents.find(sources.value(id)["app"].toString());
+  if (it == agents.end())
+    return;
+  pointerTarget = id;
+  write(*it->second, wire(j));
+}
 void Viewer::receive(QJsonObject j) {
   auto t = j["type"].toString();
   auto next = j["revision"].toInteger();
@@ -925,6 +976,7 @@ void Viewer::receive(QJsonObject j) {
       return;
     }
     epoch = j["epoch"].toInteger();
+    separatePointer = j["pointerVersion"].toInt() == 1;
     ignoreInputThrough = sequence;
     isFusion = j["mode"] == "fusion";
     if (isFusion)
@@ -944,6 +996,8 @@ void Viewer::receive(QJsonObject j) {
   } else if (t == "report" || t == "videoStats" || t == "resumeVideo" ||
              t == "still" || t == "detailReset") {
     mediaEvent(j);
+  } else if (t == "pointer") {
+    pointerUpdate(j);
   } else if (t == "sound") {
     soundCenter.event(j);
   } else if (t == "agentScopeChanged") {
@@ -984,6 +1038,8 @@ void Viewer::receive(QJsonObject j) {
       int id = key.mid(1).toInt();
       windowKeywords.remove(id);
       const auto removed = sources.take(id);
+      if (pointerTarget == id)
+        pointerTarget = 0;
       retireVideo(removed["track"].toInteger());
       if (removed.isEmpty())
         return;
@@ -1047,10 +1103,11 @@ void Viewer::receive(QJsonObject j) {
       if (it != agents.end())
         write(*it->second, wire(j));
     }
-    qInfo() << "op" << j["op"].toInteger() << j["action"].toString()
-            << j["ok"].toBool() << "source" << j["id"].toInt() << "target"
-            << j["target"].toInt() << "gesture" << j["gesture"].toInteger()
-            << "reason" << j["reason"].toString().left(40);
+    if (j["action"] != "move" || !j["ok"].toBool())
+      qInfo() << "op" << j["op"].toInteger() << j["action"].toString()
+              << j["ok"].toBool() << "source" << j["id"].toInt() << "target"
+              << j["target"].toInt() << "gesture" << j["gesture"].toInteger()
+              << "reason" << j["reason"].toString().left(40);
     const auto action = j["action"].toString();
     const auto op = j["op"].toInteger();
     const bool ok = j["ok"].toBool();
@@ -1126,7 +1183,8 @@ void Viewer::tick() {
   for (auto &e : service ? service->pump(*peer) : peer->poll()) {
     if (!peer)
       return;
-    update = true;
+    if (e.kind != zeph::Event::Control)
+      update = true;
     if (e.kind == zeph::Event::Fault) {
       auto error = QString::fromStdString(e.text);
       disconnectHost();
@@ -1149,9 +1207,14 @@ void Viewer::tick() {
       emit changed();
       return;
     }
-    if (e.kind == zeph::Event::Control)
-      receive(
-          QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object());
+    if (e.kind == zeph::Event::Control) {
+      const auto j =
+          QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
+      if (j["type"] != "pointer" &&
+          !(j["type"] == "ack" && j["action"] == "move"))
+        update = true;
+      receive(j);
+    }
   }
   if (!peer)
     return;

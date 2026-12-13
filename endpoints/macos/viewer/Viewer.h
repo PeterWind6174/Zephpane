@@ -264,6 +264,8 @@ private:
   bool manualPause{};
   quint64 ignoreInputThrough{};
   uint32_t rights{}, inputVersion{};
+  bool separatePointer{};
+  int pointerTarget{};
   QString displayedScreen;
   QString movedDisplay;
   bool privateOverlay{};
@@ -338,6 +340,8 @@ private:
   void stopAgent(const QString &key);
   Agent *ensureAgent(const QString &key);
   void source(const QJsonObject &j);
+  bool validPointer(const QJsonObject &j) const;
+  void pointerUpdate(const QJsonObject &j);
   void frame(zeph::Frame f);
   void pump(Agent &);
   void readAgent(Agent &);

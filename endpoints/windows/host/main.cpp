@@ -1,6 +1,7 @@
 #include "automation.h"
 #include "capture.h"
 #include "catalog.h"
+#include "cursor.h"
 #include "detail.h"
 #include "documents.h"
 #include "exchange.h"
@@ -110,6 +111,9 @@ class Host {
   std::map<std::wstring, std::wstring> cache;
   uint64_t serial = 0, epoch = 0, lastControl = 0, revision = 0;
   bool approved = false, fusion = false, dirty = true;
+  bool separatePointer = false;
+  zeph::PointerState lastPointer;
+  Clock::time_point pollPointer{}, repeatPointer{};
   bool linked = false, fastEntry = false;
   bool preview = false, allScreens = false;
   std::wstring display, device;
@@ -527,6 +531,8 @@ class Host {
     l.presented = false;
   }
   void reset() {
+    lastPointer = {};
+    pollPointer = {};
     resetAudio();
     automation.cancel();
     release("reset");
@@ -538,6 +544,7 @@ class Host {
     dirty = true;
   }
   void stateFields(J &j) {
+    num(j, L"pointerVersion", separatePointer ? 1 : 0);
     num(j, L"protocol", 2);
     num(j, L"mediaVersion", 2);
     // A closed desktop keeps files and port listeners only. Independent
@@ -756,7 +763,8 @@ class Host {
         l.restricted = zeph::uia::higherIntegrity(s.pid);
       if (!l.capture && l.interest && Clock::now() >= l.retry) {
         try {
-          l.capture = std::make_unique<Capture>(s.window, s.monitor);
+          l.capture =
+              std::make_unique<Capture>(s.window, s.monitor, !separatePointer);
           if (!l.track) {
             l.track = zp_bind(state.get(), id, l.geometry);
             l.avc = wantsHardware(l);
@@ -1634,6 +1642,75 @@ class Host {
     send(report);
   }
   Clock::time_point nextBackgroundStart{};
+  zeph::PointerState samplePointer() const {
+    CURSORINFO info{sizeof(info)};
+    if (background || !GetCursorInfo(&info) || info.flags != CURSOR_SHOWING)
+      return {};
+    const auto point = info.ptScreenPos;
+    const HWND hit = GetAncestor(WindowFromPoint(point), GA_ROOT);
+    if (!hit || panel.owns(hit))
+      return {};
+    // A monitor preview and a window can cover the same point. Prefer the
+    // focused monitor during desktop control, otherwise the exact top window.
+    const Live *choice = nullptr;
+    for (const auto &[id, l] : live) {
+      const auto &s = l.source;
+      if (!l.track || !l.capture || !l.presented || !l.interest ||
+          !PtInRect(&s.rect, point))
+        continue;
+      if (s.window) {
+        if (!fusion || !(rights & zeph::Fusion) || hit != s.window ||
+            !current(s) || !apps.contains(s.app) ||
+            !options.allowsView(apps.at(s.app)) ||
+            blocked(apps.at(s.app), rules))
+          continue;
+      } else if ((fusion && !preview) || !(rights & zeph::Desktop) ||
+                 (!allScreens && display != s.display)) {
+        continue;
+      }
+      if (id == inputSource) {
+        choice = &l;
+        break;
+      }
+      if (!choice || s.window)
+        choice = &l;
+    }
+    if (!choice)
+      return {};
+    const auto &r = choice->source.rect;
+    return zeph::pointerState(
+        choice->id, choice->track, choice->geometry, gate.version(),
+        zeph::systemPointer(info.hCursor),
+        gate.paused() || !(rights & zeph::Input) ||
+            choice->restricted.value_or(false),
+        (double(point.x - r.left) + .5) / (r.right - r.left),
+        (double(point.y - r.top) + .5) / (r.bottom - r.top));
+  }
+  void sendPointer() {
+    const auto now = Clock::now();
+    if (!separatePointer || now < pollPointer)
+      return;
+    pollPointer = now + 32ms;
+    const auto current = samplePointer();
+    if (current == lastPointer && (!current.id || now < repeatPointer))
+      return;
+    repeatPointer = now + 1s;
+    lastPointer = current;
+    auto j = message(L"pointer");
+    num(j, L"inputVersion", gate.version());
+    num(j, L"id", current.id);
+    if (current.id) {
+      num(j, L"track", current.track);
+      num(j, L"geometry", current.geometry);
+      num(j, L"shape", unsigned(current.shape));
+      j.Insert(L"observing", JsonValue::CreateBooleanValue(current.observing));
+      if (current.observing) {
+        num(j, L"x", current.x);
+        num(j, L"y", current.y);
+      }
+    }
+    send(j);
+  }
   void feedVideo() {
     const bool crowded =
         std::count_if(live.begin(), live.end(), [](const auto &it) {
@@ -2064,6 +2141,7 @@ public:
             return 1;
           confirmed = true;
           fileVersion = number(confirm, L"fileVersion");
+          separatePointer = number(confirm, L"pointerVersion") == 1;
           selectCodec(confirm);
           rememberMac = workspace && !account &&
                         confirm.GetNamedBoolean(L"remember", false);
@@ -2138,8 +2216,10 @@ public:
         automation.poll(target ? &*target : nullptr,
                         [this](J value) { send(value); });
       }
-      if (approved)
+      if (approved) {
         feedVideo();
+        sendPointer();
+      }
       if (!approved || background) {
         std::this_thread::sleep_for(15ms);
       } else {
