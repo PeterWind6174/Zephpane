@@ -112,6 +112,30 @@ def check(viewer, host, expect=None):
     return result
 
 
+def confirm_probe(data, log):
+    """Check the independent record of native down, up, and BN_CLICKED."""
+    routes = ["click"] * 4 + ["local-moved"] + ["click"] * 2
+    require([row["kind"] for row in data] == routes, "expected six clicks and a local drag")
+    require(all(row.get("same_child", True) for row in data), "release on different control")
+    lines = [s.strip() for s in log.splitlines() if "click_probe=" in s]
+    require(len(lines) == 20 and lines[0] == "click_probe=ready"
+            and lines[-1] == "click_probe=pass actions=6", "native probe did not finish exactly once")
+    previous = 0
+    for n, control in enumerate((1, 2, 1, 3, 1, 4)):
+        stamps = []
+        for step in range(3):
+            row = lines[1 + 3*n + step]
+            item = re.fullmatch(
+                rf"click_probe=edge control={control} step={step} ordinal={n+1} tick=(\d+)", row)
+            require(item is not None, f"wrong native event at click {n+1} step {step}")
+            tick = int(item.group(1))
+            require(tick >= previous, "native event clock moved backwards")
+            previous = tick
+            stamps.append(tick)
+        # These are native Windows tick differences, not end-to-end latency.
+        data[n if n < 4 else n+1]["native_down_to_action_ms"] = stamps[2]-stamps[0]
+
+
 def self_test(binary):
     def sample(role, setting="1"):
         env = dict(os.environ)
@@ -145,7 +169,30 @@ def self_test(binary):
         except ValueError:
             continue
         raise ValueError(f"accepted failing case {index}")
-    print(f"pointer trace OK, 4 disabled settings and {len(cases)} negative cases")
+    rows = ["click_probe=ready"]
+    for n, button in enumerate((1, 2, 1, 3, 1, 4)):
+        for step in range(3):
+            rows.append(f"click_probe=edge control={button} step={step} ordinal={n+1} tick={n*100+step*10}")
+    rows.append("click_probe=pass actions=6")
+    log = "\n".join(rows)
+    events = [result[i].copy() for i in (0, 0, 0, 0, 1, 0, 0)]
+    confirm_probe(events, log)
+    require(events[5]["native_down_to_action_ms"] == 20 and
+            "native_down_to_action_ms" not in events[4], "wrong local measurement")
+    faults = [(events[:-1], log), (events[::-1], log),
+              (events, log.replace("control=4", "control=3", 1)),
+              (events, log.replace("tick=110", "tick=99")),
+              (events, log+"\n"+rows[-1]), (events, "\n".join(rows[1:])),
+              (events, "\n".join(rows[:7]+rows[8:])),
+              (events, log.replace("pass", "incomplete")),
+              ([dict(events[0], same_child=False)] + events[1:], log)]
+    for i, (trial, record) in enumerate(faults):
+        try:
+            confirm_probe(trial, record)
+        except ValueError:
+            continue
+        raise ValueError(f"accepted failing native control case {i}")
+    print(f"pointer trace OK, 4 disabled settings, {len(cases)} trace and {len(faults)} native negative cases")
 
 
 if __name__ == "__main__":
@@ -153,6 +200,7 @@ if __name__ == "__main__":
     parser.add_argument("viewer", nargs="?", type=Path)
     parser.add_argument("host", nargs="?", type=Path)
     parser.add_argument("--expect", help="comma-separated routes, e.g. click,local-moved")
+    parser.add_argument("--probe", type=Path, help="click_probe native control log for the clicks scenario")
     parser.add_argument("--self-test", type=Path, metavar="POINTER_TEST")
     args = parser.parse_args()
     try:
@@ -161,6 +209,8 @@ if __name__ == "__main__":
         elif args.viewer and args.host:
             data = check(args.viewer.read_text(errors="replace"),
                          args.host.read_text(errors="replace"), args.expect)
+            if args.probe:
+                confirm_probe(data, args.probe.read_text(encoding="utf-8-sig", errors="replace"))
             print(json.dumps(data, indent=2))
         else:
             parser.error("provide viewer and host logs or --self-test")

@@ -2036,6 +2036,9 @@ static zk::Chord chord(NSEvent *e) {
   [self configure:self.config];
 }
 @end
+#ifdef ZP_AX_FIXTURE
+#include "../../../tests/e2e/ClickFixture.h"
+#endif
 @interface Agent : NSObject <NSApplicationDelegate>
 @property(nonatomic) BOOL confirmingActivation;
 @property(nonatomic) long long activationOp;
@@ -2253,6 +2256,10 @@ static zk::Chord chord(NSEvent *e) {
   RemoteWindow *w = key ? self.windows[key] : nil;
   NSString *t = j[@"type"];
 #ifdef ZP_AX_FIXTURE
+  if ([t isEqual:@"fixturePointer"]) {
+    exerciseClickFixture(w, j);
+    return;
+  }
   // Only the test agent exercises the selector against its signed-in fixture.
   if ([t isEqual:@"fixtureAX"] &&
       [w.title isEqual:@"Zephpane UIA synthetic clear"]) {

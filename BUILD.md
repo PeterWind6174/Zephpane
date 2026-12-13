@@ -85,6 +85,19 @@ python3 tests/e2e/check_pointer.py viewer.log host.log --expect click,local-move
 
 脚本按会话代际、来源、轨道、几何版本、输入版本、手势和操作序号配对。单击应恰好入队一次按下和一次抬起，标题拖动应零次入队且 Mac 原点改变。每台设备只比较本机单调时钟。下一个图像提交或图层更新可能是已在传输的帧，同一子窗口也可承载多个控件。是否真正点击目标、Windows 矩形是否未变，仍需对照应用状态。诊断不自动重试操作。新增 `pointer_trace` 行不含坐标、标题、正文、路径、句柄或密钥。其他应用日志应留在本机。
 
+Windows 的 `win_hittest_test.exe` 只建消息窗口，自测嵌套标题、标签、负坐标、越界、目标变化、命中错误和无响应。不会显示窗口或移动指针。
+
+另有需要接管双端桌面的 `clicks` 专项，不随 CTest 自动运行。Windows 启动 `click_probe.exe <本次随机的 6～24 位小写十六进制串>` 并单独保存标准输出。只用测试账号和空白文档，无须打开或保存真实文件。两端仅本次进程设置 `ZP_TRACE_POINTER=1` 并分别保存诊断输出。Mac 运行下方命令，Windows 端连接并核对本次配对，只授权默认整屏、融合、键鼠和应用启动。结束前不要干预测试窗口。需要提前停止时在测试进程工作目录创建 `stop-<本次串>.txt`。日志需保存在专用测试目录，切勿外传配对码。
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ZP_TRACE_POINTER=1 \
+  ZP_TEST_PREP_ADDRESS="listen@${MAC_LAN}:48732" ZP_TEST_CASE=clicks \
+  ZP_TEST_TOKEN="$TOKEN" build/mac/viewer_test livePreparation >viewer.log 2>&1
+python3 -B tests/e2e/check_pointer.py viewer.log host.log --probe click-probe.log
+```
+
+测试专用 Mac 代理只在指定的 `click_probe.exe` 和匹配的标题、轨道、代际上生成固定手势。经实际输入链路送达 Windows 原生按钮，依次验证刚输入后的关闭及取消、切窗后的关闭及保存、拖动 Mac 标题后的关闭及不保存。成功需六组按下、抬起和按钮通知各一次，标题拖动仅改变 Mac 位置，Windows 原窗口的矩形与视频轨保持不变。这个用例不能代替真实记事本或资源管理器操作。测试代理和测试窗口程序不进发行包。
+
 对照编码与响应时间时，在下表 load_test 两端命令最后追加同一个参数。使用 `--vp8` 或 `--avc` 发送 30 秒 1080p 合成画面。使用 `--vp8-active30`、`--avc-active30`、`--vp8-active60` 或 `--avc-active60` 加入控制路径和图内标记。echo 统计指令往返，decode 从 Mac 发出指令计到第一张携带新标记的解码画面。均用 Mac 单调时钟，未涉及 WGC、实际输入注入或屏幕显示。无这些参数的 load_test 会打开真实测试窗口。
 
 将 `active` 改为 `paced` 会在画面持续积压时反馈给发送端，临时降低提交频率。日志的 submitted 是发送端真实提交帧数，missed 是没有单独看到的操作标记数，backlog 是基于 RTP 时钟的相对积压估计。缺少任何标记会在正常结束握手后报告失败。没有触发反馈的试次不能用于判断限帧是否有效。

@@ -13,6 +13,7 @@
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QTcpServer>
 #include <QtTest>
 class ViewerTests : public QObject {
@@ -696,18 +697,28 @@ void ViewerTests::livePreparation() {
   const auto token = qEnvironmentVariable("ZP_TEST_TOKEN");
   const auto which = qEnvironmentVariable("ZP_TEST_CASE", "all");
   QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
-  QVERIFY(QStringList({"all",         "desktop",     "focus",        "recover",
-                       "edge",        "stop",        "expired",      "abandon",
-                       "rejected",    "drop",        "views",        "cycles",
-                       "media",       "browserload", "browserclose", "priority",
-                       "readonly",    "agent",       "ax",           "layout",
-                       "layout-drop", "layout-crash"})
-              .contains(which));
+  QVERIFY(
+      QStringList({"all",         "desktop",      "focus",        "recover",
+                   "edge",        "stop",         "expired",      "abandon",
+                   "rejected",    "drop",         "views",        "cycles",
+                   "media",       "browserload",  "browserclose", "priority",
+                   "readonly",    "agent",        "ax",           "layout",
+                   "layout-drop", "layout-crash", "clicks"})
+          .contains(which));
   const auto title = "Zephpane QA " + token;
+  const auto previousFixture = qgetenv("ZP_AX_TEST");
+  const auto restoreFixture = qScopeGuard([previousFixture] {
+    if (previousFixture.isNull())
+      qunsetenv("ZP_AX_TEST");
+    else
+      qputenv("ZP_AX_TEST", previousFixture);
+  });
   Viewer v;
   const auto videoCodec = qEnvironmentVariable("ZP_TEST_VIDEO", "auto");
   if (which == "media")
     v.setPreference("codec", videoCodec);
+  if (which == "clicks")
+    qputenv("ZP_AX_TEST", "1");
   QMap<quint64, QJsonObject> acks;
   connect(&v, &Viewer::operationFinished, this,
           [&](const QJsonObject &ack) { acks[ack["op"].toInteger()] = ack; });
@@ -1113,6 +1124,92 @@ void ViewerTests::livePreparation() {
   if (which != "desktop") {
     v.switchMode();
     QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && !v.agents.contains(""), 15000);
+  }
+  if (which == "clicks") {
+    // A signed fixture agent exercises the normal mouseDown/drag/up path.
+    // Only click_probe.exe with this run's exact title may receive events.
+    QCOMPARE(v.grants(), int(zeph::standard));
+    auto fixture = [&](int id, const QString &suffix) {
+      auto row = v.sources.value(id);
+      return id && ready(id) && row["title"].toString() == title + suffix &&
+             row["app"].toString().endsWith("\\click_probe.exe",
+                                            Qt::CaseInsensitive);
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(fixture(find(title + " click 0"), " click 0") &&
+                                 fixture(find(title + " focus"), " focus"),
+                             20000);
+    const auto doc = find(title + " click 0"), other = find(title + " focus");
+    const auto original = v.sources.value(doc);
+    auto stable = [&] {
+      const auto now = v.sources.value(doc);
+      for (auto k : {"x", "y", "width", "height", "geometry", "track", "epoch"})
+        if (now[k] != original[k])
+          return false;
+      return true;
+    };
+    auto gesture = [&](int id, QString suffix, QString target) {
+      if (!fixture(id, suffix) || !stable() || v.suspended)
+        return false;
+      const auto row = v.sources.value(id);
+      auto before = v.sequence;
+      QJsonObject command{{"type", "fixturePointer"},
+                          {"target", target},
+                          {"inputVersion", int(v.inputVersion)}};
+      for (auto k : {"id", "track", "geometry", "epoch", "title"})
+        command[k] = row[k];
+      auto &instance = *v.agents.at(row["app"].toString());
+      v.write(instance, QJsonDocument(command).toJson(QJsonDocument::Compact));
+      auto edges = [&] {
+        QList<QJsonObject> result;
+        for (auto it = acks.upperBound(before); it != acks.end(); ++it)
+          if (it.value()["action"] == "down" || it.value()["action"] == "up")
+            result.push_back(it.value());
+        return result;
+      };
+      if (!QTest::qWaitFor([&] { return edges().size() >= 2 || !v.peer; },
+                           6000))
+        return false;
+      QTest::qWait(400);
+      const auto got = edges();
+      if (got.size() != 2 || got[0]["action"] != "down" ||
+          got[1]["action"] != "up" || !got[0]["gesture"].toInteger() ||
+          got[0]["gesture"] != got[1]["gesture"])
+        return false;
+      for (const auto &ack : got)
+        if (!ack["ok"].toBool() || ack["id"].toInt() != id ||
+            ack["track"] != row["track"] ||
+            ack["geometry"] != row["geometry"] || ack["button"].toInt(-1) != 0)
+          return false;
+      qInfo() << "click-probe" << target << "paired"
+              << got[0]["gesture"].toInteger();
+      return stable();
+    };
+    QVERIFY(choose(doc, doc));
+    QVERIFY(fixture(doc, " click 0") && mark(original, "A2"));
+    QTRY_VERIFY_WITH_TIMEOUT(fixture(doc, " typed"), 6000);
+    QString suffix = " typed";
+    int index = 0;
+    for (const auto &verb : {"cancel", "save", "discard"}) {
+      if (index == 1) {
+        QVERIFY(choose(other, other));
+        QVERIFY(choose(doc, doc));
+      }
+      if (index == 2)
+        QVERIFY(gesture(doc, suffix, "caption"));
+      QVERIFY(gesture(doc, suffix, "tab"));
+      QTRY_VERIFY_WITH_TIMEOUT(fixture(find(title + " prompt"), " prompt"),
+                               12000);
+      const auto modal = find(title + " prompt");
+      QCOMPARE(v.sources.value(modal)["owner"].toInt(), doc);
+      QVERIFY(gesture(modal, " prompt", verb));
+      suffix = " click " + QString::number(++index);
+      QTRY_VERIFY_WITH_TIMEOUT(
+          !v.sources.contains(modal) && fixture(doc, suffix), 6000);
+      QVERIFY(stable());
+    }
+    v.disconnectHost();
+    QVERIFY(!v.peer && v.agents.empty());
+    return;
   }
   if (which == "browserload" || which == "browserclose") {
     QCOMPARE(v.grants(), int(zeph::standard));

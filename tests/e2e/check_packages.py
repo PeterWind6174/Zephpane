@@ -56,9 +56,18 @@ def inspect(zip_path, build, mac):
             prefix = "Zephpane.app/Contents/"
             manifest = plistlib.loads(bundle.read(prefix + "Info.plist"))
             require(manifest["CFBundleIdentifier"] == "org.zephpane.viewer", "Mac identity")
-            for exe in ("Zephpane", "ZephpaneAgent", "ZephpaneShortcut"):
+            executables = {"Zephpane", "ZephpaneAgent", "ZephpaneShortcut"}
+            folder = prefix + "MacOS/"
+            names = {item.filename.removeprefix(folder) for item in items
+                     if item.filename.startswith(folder) and not item.is_dir()}
+            require(names <= executables | {"._" + name for name in executables},
+                    "unexpected Mac executable")
+            for exe in sorted(executables):
                 entry = bundle.getinfo(prefix + "MacOS/" + exe)
                 require((entry.external_attr >> 16) & 0o111, "non-executable helper")
+                image = bundle.read(entry)
+                require(not any(flag in image for flag in (b"fixturePointer", b"fixtureAX", b"ZP_AX_TEST")),
+                        "Mac test fixture in release")
             for n in notices | {"Qt-LICENSE.txt", "Qt-Copyright.txt"}:
                 require(bundle.getinfo(prefix + "Resources/Notices/" + n).file_size, "notice")
             binary = prefix + "MacOS/Zephpane"
