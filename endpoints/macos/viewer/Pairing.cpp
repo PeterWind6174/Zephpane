@@ -116,11 +116,10 @@ bool Viewer::acceptKey(QString code) {
 void Viewer::confirmPeer() {
   if (!checkCodes() || pairTimeout.hasExpired())
     return;
-  const QJsonObject confirm{{"action", "confirm"},
-                            {"version", 2},
-                            {"codec", codecChoice()},
-                            {"remember", persistentKey},
-                            {"quick", quickPair}};
+  const QJsonObject confirm{
+      {"action", "confirm"},       {"version", 2},
+      {"fileVersion", 5},          {"codec", codecChoice()},
+      {"remember", persistentKey}, {"quick", quickPair}};
   if (!peer->send(QJsonDocument(confirm)
                       .toJson(QJsonDocument::Compact)
                       .toStdString())) {

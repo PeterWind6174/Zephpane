@@ -83,13 +83,36 @@ void ViewerTests::testTransfer(bool live) {
         host->port(Stream::Files), true, grant,
         QDir(files.path()).canonicalPath().toStdString(), true);
     QVERIFY(host->send(
-        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":62991,"writeback":true,"fileVersion":4,"openDocuments":true})"));
+        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":62991,"writeback":true,"fileVersion":5,"selectedFolder":true,"openDocuments":true})"));
   }
   QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.peer; }, 108000));
   QVERIFY2(v.connected(), qPrintable(v.status()));
   QCOMPARE(v.rights & fileRights, live ? uint32_t(FileSend) : fileRights);
   QCOMPARE(model.state()["writeback"].toBool(), !live);
+  QCOMPARE(model.state()["selectedFolder"].toBool(), !live);
   if (!live) {
+    // A selectable root is only available on a compatible peer. Changes to
+    // its scope must not carry over a previous grant or edit privilege.
+    TransferCenter scope;
+    scope.bind(v.peer.get(), standard | fileRights, true, files.path(), 4,
+               true);
+    QVERIFY(!scope.state()["allowed"].toBool());
+    scope.bind(v.peer.get(), standard | FileSend, true, files.path(), 5, true);
+    QVERIFY(scope.state()["selectedFolder"].toBool() &&
+            scope.state()["download"].toBool() &&
+            !scope.state()["upload"].toBool() &&
+            !scope.state()["writeback"].toBool());
+    scope.bind(v.peer.get(), standard | FileReceive, true, files.path(), 5,
+               true);
+    QVERIFY(scope.state()["selectedFolder"].toBool() &&
+            !scope.state()["download"].toBool() &&
+            scope.state()["upload"].toBool() &&
+            !scope.state()["writeback"].toBool());
+    scope.bind(v.peer.get(), standard | fileRights, true, files.path(), 5,
+               false);
+    QVERIFY(!scope.state()["selectedFolder"].toBool() &&
+            scope.state()["writeback"].toBool());
+    scope.close();
     // The diagnostics preview and the file on disk must both exclude the
     // endpoint, user titles and injected strings, even in numeric fields.
     v.supportsMedia = true;
@@ -244,6 +267,9 @@ void ViewerTests::testTransfer(bool live) {
   }
   if (!live) {
     auto *page = w->findChild<QQuickItem *>("dataPage");
+    auto *remoteRoot = w->findChild<QObject *>("remoteRootLabel");
+    QVERIFY(remoteRoot);
+    QCOMPARE(remoteRoot->property("text").toString(), "Shared folder");
     QVERIFY(page && page->setProperty("tab", 3));
     QTest::qWait(70);
     if (!captures.isEmpty())
@@ -331,6 +357,7 @@ void ViewerTests::testTransfer(bool live) {
     auto stale = model.syncState()["token"].toString();
     v.applyAccess({{"rights", int(standard)}});
     QVERIFY(model.syncState().isEmpty() && !model.applySync(stale, true));
+    QVERIFY(!model.state()["selectedFolder"].toBool());
     QVERIFY(v.documentCenter.items().isEmpty() &&
             v.documentCenter.offer().isEmpty());
     QVERIFY(!firstRule()["on"].toBool());

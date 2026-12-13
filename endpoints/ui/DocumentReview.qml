@@ -59,7 +59,7 @@ Popup {
             hint: chooser.offered ? chooser.rows.length + d.t(" 个项目"," 個項目",chooser.rows.length === 1 ? " item" : " items") : "" }
         ZText { d: chooser.d; Layout.fillWidth: true; wrap: true; visible: !chooser.offered; text: chooser.warning() }
         ZText { d: chooser.d; Layout.fillWidth: true; muted: true; visible: chooser.offered; elide: Text.ElideMiddle
-            text: "Windows   /   Exchange" + (chooser.item.remote ? " / " + chooser.item.remote : "") + (chooser.mode === "temporary" ? " / Temporary" : chooser.item.recursive ? " / Projects" : "") }
+            text: "Windows   /   " + d.windowsFolder + (chooser.item.remote ? " / " + chooser.item.remote : "") + (chooser.mode === "temporary" ? " / Temporary" : chooser.item.recursive ? " / Projects" : "") }
         ListView {
             Layout.fillWidth: true; Layout.preferredHeight: Math.min(105, count*35); clip: true
             visible: chooser.offered; model: chooser.rows

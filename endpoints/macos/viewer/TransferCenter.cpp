@@ -24,9 +24,9 @@ TransferCenter::TransferCenter() {
   update();
 }
 void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
-                          int version) {
+                          int version, bool selected) {
   auto grant = sanitize(bits) & fileRights;
-  if (!grant || !peer) {
+  if (!grant || !peer || (selected && version < 5)) {
     if (connection)
       close();
     return;
@@ -35,7 +35,8 @@ void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
   const bool compare = version >= 2 && (grant & FileSend);
   const bool restores = version >= 3 && edit;
   if (connection == peer && grant == allowed && canEdit == edit &&
-      canCompare == compare && canRestore == restores && folder == root)
+      canCompare == compare && canRestore == restores && folder == root &&
+      selectedFolder == selected)
     return;
   close();
   connection = peer;
@@ -44,6 +45,7 @@ void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
   canEdit = edit;
   canCompare = compare;
   canRestore = restores;
+  selectedFolder = selected;
   update();
 }
 void TransferCenter::close() {
@@ -55,7 +57,7 @@ void TransferCenter::close() {
   folder.clear();
   connection = nullptr;
   allowed = 0;
-  canEdit = canCompare = canRestore = false;
+  canEdit = canCompare = canRestore = selectedFolder = false;
   backups.clear();
   documentRoots.clear();
   clearReview();
@@ -231,6 +233,7 @@ void TransferCenter::clearHistory() {
 void TransferCenter::update() {
   auto p = exchange ? exchange->progress() : FileProgress{};
   QVariantMap next{{"allowed", bool(allowed)},
+                   {"selectedFolder", selectedFolder},
                    {"download", bool(allowed & FileSend)},
                    {"upload", bool(allowed & FileReceive)},
                    {"writeback", canEdit},

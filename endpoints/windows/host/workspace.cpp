@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <commctrl.h>
+#include <future>
 #include <iostream>
 #include <iphlpapi.h>
 #include <netioapi.h>
@@ -499,6 +500,10 @@ constexpr std::array<unsigned, 5> delays{1, 3, 5, 10, 30};
 void homeText(HWND h, Workspace &model) {
   const auto tr = model.prefs.tr;
   const bool listening = checked(h, 312);
+  set(h, 346, tr(L"本次共享目录…", L"本次共享目錄…", L"Share folder…"));
+  set(h, 347, model.folder ? model.folder.path().native() : L"Exchange");
+  set(h, 348, tr(L"重置", L"重設", L"Reset"));
+  EnableWindow(GetDlgItem(h, 348), bool(model.folder));
   set(h, 345,
       model.prefs.tr(L"自建服务与协助…", L"自建服務與協助…",
                      L"Server & assistance…"));
@@ -531,6 +536,14 @@ void homeText(HWND h, Workspace &model) {
       listening ? tr(L"等待连接", L"等候連線", L"Listen")
                 : tr(L"连接", L"連線", L"Connect"));
   set(h, 320, tr(L"退出", L"結束", L"Quit"));
+  if (model.folder) {
+    set(h, 319,
+        tr(L"所选目录只用于本次连接。核对代码时，另选发送、接收或写回。",
+           L"所選目錄只用於本次連線。核對代碼時，另選傳送、接收或寫回。",
+           L"One connection only. Choose read, receive or writeback when "
+           L"verifying the codes."));
+    return;
+  }
   set(h, 319,
       model.failed
           ? tr(L"连接已结束，请检查两端地址和版本。",
@@ -624,6 +637,25 @@ INT_PTR CALLBACK home(HWND h, UINT msg, WPARAM w, LPARAM param) noexcept {
       return TRUE;
     }
     const auto tr = model->prefs.tr;
+    if (id == 346) {
+      const auto choice = model->folder.choose(h, tr, model->state);
+      if (choice == SessionFolder::Result::Selected)
+        homeText(h, *model);
+      if (choice == SessionFolder::Result::Invalid)
+        set(h, 319,
+            tr(L"未更改目录。请选择本地普通文件夹，避开系统目录、用户根目录、应"
+               L"用配置和链接。",
+               L"未更改目錄。請選取本機一般資料夾，避開系統、使用者根目錄、應用"
+               L"設定和連結。",
+               L"Folder unchanged. Select a local folder outside system and "
+               L"settings folders. No links or profile roots."));
+      return TRUE;
+    }
+    if (id == 348) {
+      model->folder = {};
+      homeText(h, *model);
+      return TRUE;
+    }
     if (id == 345) {
       if (connectAccount(h, *model)) {
         model->address = L"selfhost";
@@ -809,9 +841,18 @@ bool Workspace::show() {
   cancel = false;
   account.reset();
   address.clear();
+  folder = {};
+  // FileOpenDialog and the workspace window must share an STA. No host,
+  // capture or approval loop is running while the workspace is modal.
   auto response =
-      DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(105), nullptr,
-                      home, reinterpret_cast<LPARAM>(this));
+      std::async(std::launch::async, [this] {
+        winrt::init_apartment(winrt::apartment_type::single_threaded);
+        struct Apartment {
+          ~Apartment() { winrt::uninit_apartment(); }
+        } sta;
+        return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(105),
+                               nullptr, home, reinterpret_cast<LPARAM>(this));
+      }).get();
   std::cout << "workspace=closed result=" << response << "\n";
   if (response != IDOK && response != IDCANCEL)
     throw std::runtime_error("host window unavailable");
@@ -849,6 +890,7 @@ void setApprovalLanguage(HWND h, const Language &tr) {
   set(h, 211, tr(L"", L"剪貼簿檔案", L"Clipboard files"));
   set(h, 129, tr(L"", L"允許寫回", L"Allow writeback"));
   set(h, 132, tr(L"", L"開啟收到的文件", L"Open received files"));
+  set(h, 133, tr(L"", L"本次檔案目錄", L"Session folder"));
   set(h, 125,
       tr(L"", L"本機操作優先。於主螢幕右上角暫停或結束。",
          L"Local input first. Pause or stop at top right."));

@@ -23,7 +23,7 @@ ColumnLayout {
         }
         switch (item.opening) {
         case "waiting": return d.t("等待 Windows 打开","正在等候 Windows 開啟","Waiting for Windows")
-        case "unavailable": return d.t("已传输，应用无法打开。可在交换目录中手动打开。","已傳送，應用程式無法開啟。可在交換目錄手動開啟。","Transferred. Open manually in the Windows Exchange folder.")
+        case "unavailable": return d.t("已传输，应用无法打开。可在 Windows 目标目录手动打开。","已傳送，應用程式無法開啟。可在 Windows 目標目錄手動開啟。","Transferred. Open manually in the destination folder on Windows.")
         case "unknown": return d.t("已传输，未确认是否打开","已傳送，未確認是否開啟","Transferred. Open status unknown.")
         case "launched": return d.t("已交给 Windows 应用","已交給 Windows 應用程式","Sent to the Windows application")
         }
@@ -56,7 +56,7 @@ ColumnLayout {
                         onClicked: panel.api.remove(record.row.id) }
                 }
                 ZText { d: panel.d; muted: true; px: 12; Layout.fillWidth: true; elide: Text.ElideMiddle
-                    text: "Windows  /  Exchange  /  " + record.row.target }
+                    text: "Windows  /  " + d.windowsFolder + "  /  " + record.row.target }
                 ZText { d: panel.d; wrap: true; Layout.fillWidth: true
                     color: record.row.status ? d.danger : record.row.phase === "conflict" || record.row.opening === "unavailable" ? d.warning : d.accent
                     text: panel.status(record.row) }

@@ -42,13 +42,17 @@ Rectangle {
         RowLayout {
             Glyph { name: pane.host ? "pc" : "devices"; size: 17; ink: pane.d.accent }
             ZText { d: pane.d; text: pane.host ? "Windows" : "Mac"; strong: true; px: 15; Layout.fillWidth: true }
+            ZText { d: pane.d; visible: pane.host && pane.info.selectedFolder; muted: true; px: 11
+                text: !pane.info.download ? d.t("仅新建","僅新增","Create only") : !pane.info.upload ? d.t("只读","唯讀","Read only")
+                    : pane.info.writeback ? d.t("读写","讀寫","Read & write") : d.t("可新建","可新增","Add files") }
             ZButton { d: pane.d; glyph: "up"; small: true; quiet: true; enabled: pane.readable && !!pane.path && !pane.info.loading
                 hint: d.t("上级目录","上層目錄","Parent folder")
                 onClicked: pane.visit(pane.path.split("/").slice(0,-1).join("/")) }
             ZButton { d: pane.d; glyph: "refresh"; small: true; quiet: true; enabled: pane.readable && !pane.info.loading
                 hint: d.t("刷新","重新整理","Refresh"); onClicked: pane.visit(pane.path) }
         }
-        ZText { d: pane.d; text: "Exchange" + (pane.path ? " / " + pane.path : ""); px: 12; muted: true
+        ZText { d: pane.d; objectName: pane.host ? "remoteRootLabel" : "localRootLabel"
+            text: (pane.host ? d.windowsFolder : "Exchange") + (pane.path ? " / " + pane.path : ""); px: 12; muted: true
             Layout.fillWidth: true; elide: Text.ElideLeft }
         Rectangle { color: pane.d.line; implicitHeight: 1; Layout.fillWidth: true }
         ListView {
@@ -61,7 +65,7 @@ Rectangle {
                 width: Math.max(20, parent.width-26); anchors.centerIn: parent; wrap: true
                 text: !pane.readable ? d.t("仅允许向此目录发送文件","僅允許傳送至此目錄","Upload only. File listing is off.")
                   : pane.info.loading ? d.t("正在读取…","正在讀取…","Loading…")
-                  : (pane.host ? d.t("在 Windows 共享条打开交换目录，添加文件后刷新。","在 Windows 共享列開啟交換目錄，加入檔案後重新整理。","Open Exchange on the Windows sharing bar. Add files and refresh.")
+                  : (pane.host ? d.t("从 Windows 共享条打开目录，添加文件后刷新。","從 Windows 共享列開啟目錄，加入檔案後重新整理。","Open the folder on the Windows sharing bar. Add files and refresh.")
                      : d.t("在 Finder 打开交换目录，添加文件后刷新。","在 Finder 開啟交換目錄，加入檔案後重新整理。","Use Show in Finder to add items, then refresh."))
             }
             delegate: RowLayout {

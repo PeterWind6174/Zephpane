@@ -252,7 +252,7 @@ class Host {
   }
   std::filesystem::path exchangeFolder;
   bool allowWriteback = false;
-  bool allowDocuments{};
+  bool allowDocuments{}, sharedFolder{};
   struct Opening {
     uint64_t op{}, epoch{}, version{};
     std::wstring app;
@@ -330,7 +330,7 @@ class Host {
                                 L"App audio · Stop data")
                    : options.tr(L"系统声音 · 停止共享", L"系統音訊 · 停止共享",
                                 L"System audio · Stop data");
-    panel.data(exchangeFolder, notice);
+    panel.data(exchangeFolder, notice, sharedFolder);
   }
   void beginData(zeph::Targets targets) {
     if (rights & zeph::Audio) {
@@ -351,19 +351,28 @@ class Host {
     }
     if (rights & zeph::fileRights) {
       try {
-        auto dir =
-            std::filesystem::absolute(ruleFile).parent_path() / L"Exchange";
-        std::filesystem::create_directory(dir);
+        const bool chosen = workspace && workspace->folder;
+        auto dir = chosen ? workspace->folder.path()
+                          : std::filesystem::absolute(ruleFile).parent_path() /
+                                L"Exchange";
+        if (!chosen)
+          std::filesystem::create_directory(dir);
         files = std::make_unique<zeph::Exchange>(
             peer.port(zeph::Stream::Files), true, rights,
             to_string(dir.wstring()), allowWriteback);
         exchangeFolder = dir;
+        sharedFolder = chosen;
       } catch (...) {
         rights &= ~(zeph::fileRights | zeph::ClipFile);
         allowWriteback = false;
+        allowDocuments = false;
         std::cout << "exchange=folder-unavailable\n";
       }
     }
+    // Keep the directory pinned until the transfer grant owns it. A failed
+    // grant must never substitute a different root.
+    if (workspace)
+      workspace->folder = {};
     if (rights & zeph::clipboardRights) {
       try {
         board = windowsClipboard(panel.clipboardOwner(), exchangeFolder);
@@ -389,6 +398,7 @@ class Host {
       files->revoke();
     files.reset();
     exchangeFolder.clear();
+    sharedFolder = false;
     rights &= ~zeph::dataRights;
     allowWriteback = false;
   }
@@ -403,6 +413,8 @@ class Host {
         clearClipboardLink();
       files.reset();
       exchangeFolder.clear();
+      sharedFolder = false;
+      allowDocuments = false;
       rights &= ~(zeph::fileRights | zeph::ClipFile);
       allowWriteback = false;
       dataPanel();
@@ -524,7 +536,8 @@ class Host {
     num(j, L"mediaVersion", 2);
     num(j, L"rights", rights);
     j.Insert(L"writeback", JsonValue::CreateBooleanValue(allowWriteback));
-    num(j, L"fileVersion", 4);
+    num(j, L"fileVersion", 5);
+    j.Insert(L"selectedFolder", JsonValue::CreateBooleanValue(sharedFolder));
     j.Insert(L"openDocuments",
              JsonValue::CreateBooleanValue(allowDocuments &&
                                            (rights & zeph::FileReceive)));
@@ -1802,7 +1815,7 @@ public:
         nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
         TIMER_MODIFY_STATE | SYNCHRONIZE)};
     LocalApproval approval;
-    bool confirmed = false, rememberMac = false;
+    bool confirmed = false, rememberMac = false, supportsSelectedFolder = false;
     uint32_t savedRights = 0;
     auto checkTrust = Clock::now();
     auto permission = [this]() {
@@ -1890,7 +1903,10 @@ public:
             workspace->paired();
           approval.show(to_hstring(e.text).c_str(), options.tr,
                         workspace != nullptr && !account,
-                        account ? account->ceiling() : zeph::knownRights);
+                        account ? account->ceiling() : zeph::knownRights,
+                        workspace && workspace->folder
+                            ? workspace->folder.path()
+                            : std::filesystem::path{});
           std::cout << "consent=pending\n";
         }
         if (e.kind == zeph::Event::Control && !approved) {
@@ -1901,12 +1917,14 @@ public:
               number(confirm, L"version") != 2)
             return 1;
           confirmed = true;
+          supportsSelectedFolder = number(confirm, L"fileVersion") >= 5;
           selectCodec(confirm);
           rememberMac = workspace && !account &&
                         confirm.GetNamedBoolean(L"remember", false);
           if (!rememberMac)
             approval.oneTime();
-          else if (confirm.GetNamedBoolean(L"quick", false))
+          else if (workspace && !workspace->folder &&
+                   confirm.GetNamedBoolean(L"quick", false))
             savedRights = permission();
           std::cout << "peer=verified\n";
           continue;
@@ -1946,6 +1964,11 @@ public:
           fusion = !(rights & zeph::Desktop);
           allowWriteback = !fastEntry && approval.writeback();
           allowDocuments = !fastEntry && approval.openDocuments();
+          if (workspace && workspace->folder && !supportsSelectedFolder) {
+            rights &= ~(zeph::fileRights | zeph::ClipFile);
+            allowDocuments = allowWriteback = false;
+            std::cout << "exchange=viewer-missing-shared-folder-support\n";
+          }
           auto targets = fastEntry ? zeph::Targets{} : approval.targets();
           approval.close();
           panel.show();

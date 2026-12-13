@@ -176,7 +176,8 @@ class LocalApproval {
 
 public:
   void show(const wchar_t *codes, Language tr = {}, bool offerTrust = false,
-            uint32_t ceiling = zeph::knownRights) {
+            uint32_t ceiling = zeph::knownRights,
+            const std::filesystem::path &folder = {}) {
     maximum = zeph::sanitize(ceiling & supported);
     lang = tr;
     if (dialog || result)
@@ -187,6 +188,16 @@ public:
     if (!dialog || !SetDlgItemTextW(dialog, 102, codes))
       throw std::runtime_error("cannot display pairing codes");
     setApprovalLanguage(dialog, tr);
+    SetDlgItemTextW(dialog, 134, folder.empty() ? L"Exchange" : folder.c_str());
+    if (!folder.empty()) {
+      SetDlgItemTextW(dialog, 123,
+                      tr(L"额外权限 · 文件操作作用于下方所选目录",
+                         L"額外權限 · 檔案操作會套用至下方所選目錄",
+                         L"Additional grants · Files in the selected folder"));
+      SetDlgItemTextW(dialog, 212, tr(L"读取文件", L"讀取檔案", L"Read files"));
+      SetDlgItemTextW(dialog, 213,
+                      tr(L"新建文件", L"新增檔案", L"Create files"));
+    }
     for (auto label :
          {tr(L"只看", L"僅檢視", L"View only"), tr(L"办公", L"辦公", L"Office"),
           tr(L"办公与查询", L"辦公與查詢", L"Office + query"),
@@ -411,10 +422,14 @@ public:
     return old;
   }
   bool takeRevoke() { return std::exchange(revokeRequested, false); }
-  void data(const std::filesystem::path &folder, const std::wstring &notice) {
+  void data(const std::filesystem::path &folder, const std::wstring &notice,
+            bool shared = false) {
     if (localFolder == folder && dataNotice == notice)
       return;
     localFolder = folder;
+    SetWindowTextW(exchangeFolder,
+                   shared ? tr(L"共享目录", L"共享目錄", L"Shared folder")
+                          : tr(L"交换目录", L"交換目錄", L"Exchange"));
     dataNotice = notice;
     arrange();
   }

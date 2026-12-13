@@ -50,7 +50,7 @@ Item {
             ZText { d: dataPage.d; px: 16; strong: true
                 text: d.t("恢复备份？","回復備份？","Restore backup?") }
             ZText { d: dataPage.d; Layout.fillWidth: true; wrap: true; maximumLineCount: 3
-                text: (restore.record.down ? "Mac   " : "Windows   ") + (restore.record.directory ? restore.record.directory + "/" : "Exchange/") + (restore.record.target ?? "")
+                text: (restore.record.down ? "Mac   " : "Windows   ") + (restore.record.directory ? restore.record.directory + "/" : (restore.record.down ? "Exchange" : d.windowsFolder) + "/") + (restore.record.target ?? "")
                 HoverHandler { id: hoverRestore }
                 ToolTip.visible: hoverRestore.hovered && truncated; ToolTip.text: text }
             ZText { d: dataPage.d; Layout.fillWidth: true; muted: true; wrap: true; maximumLineCount: 3; text: restore.record.backup ?? "" }
@@ -113,10 +113,11 @@ Item {
                 Rectangle { Layout.alignment: Qt.AlignHCenter; implicitWidth: 60; implicitHeight: 60; radius: 18; color: dataPage.d.active
                     Glyph { anchors.centerIn: parent; name: "transfer"; size: 30; ink: dataPage.d.accent } }
                 ZText { d: dataPage.d; px: 19; strong: true; Layout.alignment: Qt.AlignHCenter
-                    text: d.t("两台电脑，两个交换目录","兩台電腦，兩個交換目錄","A folder on each computer") }
+                    text: dataPage.info.selectedFolder ? d.t("Windows 已选定本次共享目录","Windows 已選取本次共享目錄","Windows selected a shared folder")
+                        : d.t("两台电脑，两个交换目录","兩台電腦，兩個交換目錄","A folder on each computer") }
                 ZText { d: dataPage.d; wrap: true; muted: true; horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true
                     text: dataPage.info.allowed ? d.t("仅传输所选文件与目录。重名文件保留两份，重新选择中断的任务可校验续传。","只傳送選取的檔案與目錄。同名檔案保留兩份，重新選取可續傳。","Only the items you select are copied. Both copies are kept on a name conflict. Select the same file again to resume.")
-                        : d.t("连接时在 Windows 勾选「发送文件」或「接收文件」。只能访问 Exchange 目录，切换画面不会中断传输。","連線時在 Windows 勾選「傳送檔案」或「接收檔案」。只能存取 Exchange 目錄，切換畫面不會中斷傳輸。","Allow Send files or Receive files on Windows when connecting. Transfers stay within the Exchange folders and continue across view changes.") }
+                        : d.t("在 Windows 连接时选择文件权限。默认使用 Exchange，也可以在连接前选择本次共享目录。切换画面不影响传输。","請在 Windows 連線時選取檔案權限。預設使用 Exchange，也可以先選取本次共享目錄。切換畫面不影響傳送。","Choose file access on Windows. Use Exchange or select one shared folder before connecting. Transfers continue across view changes.") }
                 ZButton { d: dataPage.d; objectName: "startFiles"; primary: true; Layout.topMargin: 7; Layout.alignment: Qt.AlignHCenter
                     enabled: dataPage.info.allowed
                     text: d.t("打开传输中心","開啟傳輸中心","Open transfers")

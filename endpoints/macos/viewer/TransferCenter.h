@@ -18,7 +18,7 @@ class TransferCenter final : public QObject {
 public:
   TransferCenter();
   void bind(zeph::Peer *peer, uint32_t rights, bool writeback, QString root,
-            int version = 0);
+            int version = 0, bool selected = false);
   void close();
   QVariantMap state() const { return info; }
   QVariantList local() const { return panes[0].entries; }
@@ -60,7 +60,7 @@ private:
   QHash<QString, Original> originals;
   zeph::Peer *connection = nullptr;
   uint32_t allowed{};
-  bool canEdit{}, canCompare{}, canRestore{};
+  bool canEdit{}, canCompare{}, canRestore{}, selectedFolder{};
   QHash<QString, zeph::FileJob> backups;
   // Local-only display paths. Never attach them to a wire request.
   QHash<quint64, QString> documentRoots;

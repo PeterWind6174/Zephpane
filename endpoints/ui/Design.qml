@@ -30,6 +30,7 @@ QtObject {
     readonly property color end: dark ? "#1e343c" : "#e3f8f7"
     function t(c: string, tw: string, en: string): string { return lang === "en" ? en : lang === "zh-Hant" ? tw : c }
     function allowed(bits: int): bool { return session.connected && (session.grants & bits) === bits }
+    readonly property string windowsFolder: session.transfers.state.selectedFolder ? t("本次共享目录","本次共享目錄","Shared folder") : "Exchange"
     readonly property string modeTitle: session.fusion ? t("返回整屏", "返回整個桌面", "Return to desktop")
                                                        : t("进入融合", "進入融合", "Enter Fusion")
     readonly property string stopTitle: t("断开", "中斷連線", "Disconnect")

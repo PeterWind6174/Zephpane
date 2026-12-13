@@ -60,7 +60,7 @@ ColumnLayout {
                 required property string modelData
                 required property int index
                 d: panel.d; px: 12; muted: true; Layout.fillWidth: true; Layout.preferredWidth: 260; elide: Text.ElideMiddle
-                text: modelData + "  /  Exchange" + ((index ? panel.info.remote : panel.info.local) ? " / " + (index ? panel.info.remote : panel.info.local) : "")
+                text: modelData + "  /  " + (index ? panel.d.windowsFolder : "Exchange") + ((index ? panel.info.remote : panel.info.local) ? " / " + (index ? panel.info.remote : panel.info.local) : "")
             }
         }
     }

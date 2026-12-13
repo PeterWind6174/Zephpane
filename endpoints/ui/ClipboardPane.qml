@@ -66,7 +66,7 @@ PageFlow {
             text: d.t("图片","圖片","Images"); onUpdateValue: value => pane.allow(1024,value) }
         ZToggle { d: pane.d; Layout.fillWidth: true; enabled: !!(pane.granted & 2048); on: !!(pane.formats & 2048)
             text: d.t("文件与文件夹","檔案與資料夾","Files and folders")
-            caption: d.t("仅限 Exchange 内同一目录的项目，在这里粘贴才传输。","僅限 Exchange 內同一目錄的項目，在此貼上才傳送。","Copy items from one Exchange folder. Transfer starts when you paste here.")
+            caption: d.t("仅限已授权的同一目录，在这里粘贴才传输。","僅限已授權的同一目錄，在此貼上才傳送。","Copy items from one authorized folder. Transfer starts when you paste here.")
             onUpdateValue: value => pane.allow(2048,value) }
         RowLayout {
             visible: pane.sessionInfo.files > 0

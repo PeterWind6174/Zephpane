@@ -1,5 +1,6 @@
 #pragma once
 #include "catalog.h"
+#include "session-folder.h"
 #include "uia/frame.h"
 #include <filesystem>
 #include <memory>
@@ -55,6 +56,7 @@ struct Workspace {
     savedLanguage = prefs.tr.value;
   }
   std::wstring address;
+  SessionFolder folder;
   bool failed = false;
   HWND waiting{};
   std::shared_ptr<zeph::ServiceClient> account;
