@@ -17,6 +17,7 @@
 #include "api/video_codecs/video_encoder_factory_template_libvpx_vp8_adapter.h"
 #include "avc.h"
 #include "frame-pacing.h"
+#include "ice-gathering.h"
 #include "ice-routing.h"
 #include "interactive.h"
 #include "libyuv.h"
@@ -435,12 +436,10 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   std::map<uint64_t, Publication> publications;
   std::shared_ptr<MediaSample> media = std::make_shared<MediaSample>();
   std::map<std::string, std::unique_ptr<Sink>> sinks; // signaling thread
-  bool host, initial = true, waiting = false, dirty = false,
-             localPending = false;
+  bool host, initial = true, waiting = false, dirty = false;
   using Clock = std::chrono::steady_clock;
-  Clock::time_point gatherBy = Clock::time_point::max(),
-                    connectBy = Clock::time_point::max();
-  bool haveLocal = false, sawRelay = false;
+  Clock::time_point connectBy = Clock::time_point::max();
+  ice::Gathering gathering;
   bool localPair = false;
   bool external = false, receivedSignal = false, forcedRelay = false;
   Bytes32 remoteHash{};
@@ -555,13 +554,11 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     factory = nullptr;
   }
   void setLocal() {
-    if (initial) {
-      haveLocal = false;
-      gatherBy = Clock::now() + std::chrono::seconds(external ? 8 : 5);
-      if (external)
-        connectBy = Clock::now() + std::chrono::seconds(35);
-    }
-    localPending = true;
+    const auto now = Clock::now();
+    gathering.begin(initial, forcedRelay,
+                    now + std::chrono::seconds(external ? 8 : 5));
+    if (initial && external)
+      connectBy = now + std::chrono::seconds(35);
     waiting = host;
     pc->SetLocalDescription(w::make_ref_counted<LocalDone>(q));
   }
@@ -709,14 +706,14 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       std::lock_guard lock(q->mutex);
       items.swap(q->queue);
     }
-    if (initial && localPending && Clock::now() >= gatherBy)
+    if (gathering.due(Clock::now()))
       items.emplace_back('D', std::string{});
     for (auto &[type, s] : items) {
       if (std::getenv("ZP_TRACE"))
         std::cerr << (host ? "host " : "viewer ") << type
                   << " bytes=" << s.size()
                   << " gather=" << pc->ice_gathering_state()
-                  << " pending=" << localPending << "\n";
+                  << " pending=" << gathering.pending() << "\n";
       if (type == '!') {
         if (s == "peer closed" && auth.complete()) {
           failed = true;
@@ -754,26 +751,17 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         else
           setLocal();
       }
-      if (type == 'L')
-        haveLocal = true;
-      if (type == 'T' && !sawRelay) {
-        sawRelay = true;
-        if (forcedRelay)
-          gatherBy =
-              std::min(gatherBy, Clock::now() + std::chrono::milliseconds(750));
-      }
-      if ((type == 'D' || type == 'L' || type == 'G') && localPending &&
-          haveLocal &&
-          (!initial || type == 'D' ||
-           pc->ice_gathering_state() == PC::kIceGatheringComplete)) {
-        if (initial && forcedRelay && !sawRelay)
-          return fail("TURN unavailable");
+      const auto result = gathering.observe(type, Clock::now());
+      if (result == ice::Gathering::Result::MissingRelay)
+        return fail("TURN unavailable");
+      if (result == ice::Gathering::Result::MissingLocal)
+        return fail("local SDP unavailable");
+      if (result == ice::Gathering::Result::Publish) {
         std::string desc;
         signaling->BlockingCall([&] {
           if (auto *local = pc->local_description())
             local->ToString(&desc);
         });
-        localPending = false;
         if (external && initial) {
           if (desc.empty() || desc.size() > 256 * 1024)
             return fail("invalid external SDP");

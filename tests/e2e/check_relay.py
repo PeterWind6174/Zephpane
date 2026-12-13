@@ -106,6 +106,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("turnserver")
     parser.add_argument("relay_test")
+    parser.add_argument("--batched", action="store_true",
+                        help="consume early WebRTC events at 150 ms intervals")
     args = parser.parse_args()
     peer = pathlib.Path(args.relay_test).resolve(strict=True)
     with relay(args.turnserver) as (port, secret):
@@ -116,7 +118,8 @@ def main():
             ).decode()
             url = f"turn:127.0.0.1:{port}?transport={transport}"
             result = subprocess.run(
-                [str(peer), "--turn"], capture_output=True, text=True, timeout=65,
+                [str(peer), "--turn-batched" if args.batched else "--turn"],
+                capture_output=True, text=True, timeout=65,
                 input=f"{url}\n{user}\n{password}\n",
             )
             routes = result.stdout.strip().splitlines()

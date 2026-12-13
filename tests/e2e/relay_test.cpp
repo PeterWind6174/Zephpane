@@ -1,3 +1,4 @@
+#include "ice-gathering.h"
 #include "peer.h"
 #include "route-selection.h"
 #include <chrono>
@@ -8,6 +9,48 @@ using namespace zeph;
 static void require(bool x, const char *error) {
   if (!x)
     throw std::runtime_error(error);
+}
+static void gathering() {
+  using zeph::ice::Gathering;
+  using enum Gathering::Result;
+  const Gathering::Time now{};
+  Gathering state;
+  // One publish regardless of the order, polling delay or duplicate events.
+  std::string order = "GLT";
+  do {
+    state.begin(true, true, now + 8s);
+    for (int i = 0; i < 3; ++i) {
+      require(state.observe(order[i], now) == (i == 2 ? Publish : Wait),
+              "forced gathering order");
+      require(state.observe(order[i], now) == Wait, "duplicate callback");
+    }
+    require(!state.pending() && !state.due(now + 9s), "repeat publish");
+  } while (std::next_permutation(order.begin(), order.end()));
+  state.begin(true, true, now + 8s);
+  require(state.observe('L', now) == Wait && state.observe('G', now) == Wait &&
+              state.observe('D', now + 7s) == Wait &&
+              state.observe('D', now + 8s) == MissingRelay &&
+              state.observe('T', now + 9s) == Wait,
+          "forced mode must never fall back to direct");
+  state.begin(true, true, now + 8s);
+  require(state.observe('T', now) == Wait && state.observe('L', now) == Wait &&
+              state.observe('T', now + 300ms) == Wait &&
+              !state.due(now + 749ms) && state.due(now + 750ms) &&
+              state.observe('D', now + 750ms) == Publish,
+          "relay candidate grace period");
+  state.begin(true, false, now + 5s);
+  require(state.observe('L', now) == Wait && state.observe('G', now) == Publish,
+          "direct gathering");
+  state.begin(true, false, now + 5s);
+  require(state.observe('L', now) == Wait &&
+              state.observe('D', now + 5s) == Publish,
+          "direct deadline");
+  state.begin(true, false, now + 5s);
+  require(state.observe('G', now) == Wait &&
+              state.observe('D', now + 5s) == MissingLocal,
+          "missing local SDP");
+  state.begin(false, true, now + 8s);
+  require(state.observe('L', now) == Publish, "renegotiation");
 }
 static void selection() {
   using namespace zeph::ice;
@@ -45,7 +88,7 @@ static Bytes32 publicBytes(const DeviceKey &device) {
 // two SDP blobs after verifying the signed grant and encrypted signaling.
 static void transfer(const std::string &url, const std::string &user,
                      const std::string &password, bool badKey = false,
-                     bool fallback = false) {
+                     bool fallback = false, bool batch = false) {
   DeviceKey first, second;
   ServiceRoute a, b;
   a.remoteDevice = publicBytes(second);
@@ -131,13 +174,17 @@ static void transfer(const std::string &url, const std::string &user,
                 << " video=192x108 digest=red dtls_ack=ok" << std::endl;
       return;
     }
-    std::this_thread::sleep_for(6ms);
+    // Exercise a controller that receives local-SDP, candidate and gather
+    // notifications together, as happens with a slower transport to the UI.
+    std::this_thread::sleep_for(batch && !published ? 150ms : 6ms);
   }
   throw std::runtime_error("media timeout");
 }
 int main(int argc, char **argv) try {
+  gathering();
   selection();
-  if (argc == 2 && std::string(argv[1]) == "--turn") {
+  const bool batch = argc == 2 && std::string(argv[1]) == "--turn-batched";
+  if (batch || (argc == 2 && std::string(argv[1]) == "--turn")) {
     std::string url, user, password;
     std::getline(std::cin, url);
     std::getline(std::cin, user);
@@ -145,8 +192,8 @@ int main(int argc, char **argv) try {
     require(url.starts_with("turn:127.0.0.1:") && !user.empty() &&
                 !password.empty(),
             "missing test relay");
-    transfer(url, user, password);
-    transfer(url, user, password, false, true);
+    transfer(url, user, password, false, false, batch);
+    transfer(url, user, password, false, true, batch);
     transfer("", "", "");
   } else {
     DeviceKey first, second;
