@@ -1,0 +1,130 @@
+"""Fail closed on incomplete or internally inconsistent long-run samples."""
+
+import unittest
+
+from check_stream import check
+
+
+def fixture(side):
+    viewer = side == "viewer"
+    a, b = ("a" * 64, "b" * 64) if viewer else ("b" * 64, "a" * 64)
+    lines = [f"local={a} accepted={b}", "ice=host/udp"]
+    total = 0
+    for i in range(360):
+        n = (1, 3, 9)[min(i, 2)]
+        total += 10 * n
+        data = ("decoded_n=2 decoded_p50=11 decoded_p95=22 decoded_peak=33 "
+                f"gap_n={9 * n} gap_p50=14 gap_p95=25 gap_peak=36" if viewer else
+                "echo_n=4 echo_p50=1 echo_p95=2 echo_peak=3")
+        lines.append(f"phase={i} windows={n} seconds={(i + 1) * 120} count={10 * n} "
+                     f"min=10 total={total} stale=0 accepted={(i + 1) * 3} "
+                     f"rejected=5 obsolete=5 pauses=4 rss_kib=100 cpu_s={i} {data}")
+        if i == 4:
+            if viewer:
+                lines.extend(["viewer_hold=1 elapsed_ms=601000 utc_ms=901000 remote_token=0",
+                              "viewer_hold=0 elapsed_ms=603250 utc_ms=903250 remote_token=13"])
+            else:
+                lines.extend(["host_hold=1 utc_ms=1001000", "host_hold=0 utc_ms=1003000"])
+    lines.append(f"done=1 side={side} phases=360 total={total} fresh=1080 discarded=5 "
+                 f"decoded={720 if viewer else 0} after_recovery={719 if viewer else 0}")
+    return lines
+
+
+class SoakEvidenceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pair = [fixture("viewer"), fixture("host")]
+
+    def run_variant(self, side, line, values):
+        rows = [list(log) for log in self.pair]
+        row = dict(part.split("=") for part in rows[side][line].split())
+        self.assertTrue(values.keys() <= row.keys())
+        self.assertTrue(any(row[k] != str(v) for k, v in values.items()))
+        row.update(values)
+        rows[side][line] = " ".join(f"{k}={v}" for k, v in row.items())
+        with self.subTest(side=side, line=line, change=values), self.assertRaises(ValueError):
+            check(*("\n".join(log) for log in rows), "soak")
+
+    def test_complete_pair(self):
+        result = check(*("\n".join(log) for log in self.pair), "soak")
+        self.assertEqual((result["fresh"], result["decoded"], result["obsolete"]),
+                         (1080, 720, 5))
+        self.assertEqual((result["viewer_holds"], result["host_holds"], result["hold_ms"]),
+                         (1, 1, [2250]))
+
+    def test_missing_recovery_evidence(self):
+        for i in (0, 1):
+            for start, stop in ((7, 8), (8, 9), (7, 9)):
+                rows = [list(log) for log in self.pair]
+                del rows[i][start:stop]
+                with self.subTest(side=i, deleted=(start, stop)), self.assertRaises(ValueError):
+                    check(*("\n".join(log) for log in rows), "soak")
+            rows = [list(log) for log in self.pair]
+            rows[i].append(rows[i][7])
+            with self.assertRaisesRegex(ValueError, "after session end"):
+                check(*("\n".join(log) for log in rows), "soak")
+            self.run_variant(i, 7, {"utc_ms": -99})
+        self.run_variant(0, 7, {"elapsed_ms": -1})
+        self.run_variant(0, 7, {"elapsed_ms": 1000})
+        self.run_variant(0, 8, {"elapsed_ms": 600500})
+        self.run_variant(0, 8, {"elapsed_ms": 900000})
+        self.run_variant(0, 8, {"remote_token": 0})
+        self.run_variant(0, 7, {"remote_token": 13})
+
+    def test_timing_summary_and_asymmetric_holds(self):
+        viewer, host = (list(log) for log in self.pair)
+        viewer[-2:-2] = [
+            "viewer_hold=1 elapsed_ms=43197000 utc_ms=43200000 remote_token=17",
+            "viewer_hold=0 elapsed_ms=43199000 utc_ms=43202000 remote_token=19",
+        ]
+        viewer.insert(-1, "timeouts=2 recovered=2 longest_hold_ms=2250 "
+                      "last_hold_ms=2000 heartbeat_gap_ms=3352")
+        result = check("\n".join(viewer), "\n".join(host), "soak")
+        self.assertEqual((result["viewer_holds"], result["host_holds"], result["hold_ms"],
+                          result["heartbeat_gap_ms"]), (2, 1, [2250, 2000], 3352))
+        for key in ("timeouts", "recovered", "longest_hold_ms", "last_hold_ms",
+                    "heartbeat_gap_ms"):
+            changed = viewer.copy()
+            fields = dict(token.split("=") for token in changed[-2].split())
+            fields[key] = "-1"
+            changed[-2] = " ".join(f"{k}={v}" for k, v in fields.items())
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check("\n".join(changed), "\n".join(host), "soak")
+
+    def test_recovery_after_final_interval(self):
+        viewer, host = (list(log) for log in self.pair)
+        viewer[-1:-1] = [
+            "viewer_hold=1 elapsed_ms=43200000 utc_ms=43500000 remote_token=0",
+            "viewer_hold=0 elapsed_ms=43202250 utc_ms=43502250 remote_token=43",
+        ]
+        with self.assertRaisesRegex(ValueError, "after final interval"):
+            check("\n".join(viewer), "\n".join(host), "soak")
+
+    def test_bad_interval(self):
+        for side, key in enumerate(("decoded", "echo")):
+            for field, value in [
+                ("total", 999), ("min", 1), ("min", 11), ("windows", 0),
+                ("phase", 5), ("count", 100), ("stale", -1), ("accepted", 12),
+                ("rejected", 4), ("obsolete", 6), ("pauses", -1), ("cpu_s", "nan"),
+                ("seconds", "inf"), ("rss_kib", 0), (key + "_p95", -1),
+                (key + "_n", 0), (key + "_peak", "inf"), (key + "_p50", 300),
+            ]:
+                self.run_variant(side, 6, {field: value})
+            self.run_variant(side, 2, {"min": 8})
+        for field, value in [("gap_n", 0), ("gap_n", 89), ("gap_peak", "nan"),
+                             ("decoded_n", 100), ("decoded_n", 20)]:
+            self.run_variant(0, 6, {field: value})
+
+    def test_bad_summary(self):
+        for side in (0, 1):
+            for field in ("decoded", "fresh", "discarded", "after_recovery",
+                          "total", "phases", "done"):
+                self.run_variant(side, -1, {field: 1000000})
+            logs = ["\n".join(rows) for rows in self.pair]
+            logs[side] = logs[side].rsplit("\n", 1)[0]
+            with self.assertRaises(ValueError):
+                check(*logs, "soak")
+
+
+if __name__ == "__main__":
+    unittest.main()

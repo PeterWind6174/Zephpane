@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -153,6 +154,83 @@ def check_office(sides, mode, summary):
                 first_command_ms=float(ready["first_command_ms"]))
 
 
+def check_soak_phases(side, phases, end):
+    """Verify counters in every interval, not only the final 12-hour total."""
+    require(side in ("viewer", "host") and phases, "missing soak intervals")
+    total = markers = 0
+    previous = {}
+    for row in phases:
+        windows, count = int(row["windows"]), int(row["count"])
+        total += count
+        require(windows > 0 and 2 <= int(row["min"]) <= count // windows and
+                (windows != 1 or int(row["min"]) == count) and
+                int(row["total"]) == total, "inconsistent phase frame counts")
+        for field in ("seconds", "cpu_s", "stale", "accepted", "rejected",
+                      "obsolete", "pauses"):
+            parse = float if field in ("seconds", "cpu_s") else int
+            value = parse(row[field])
+            require(math.isfinite(value) and value >= previous.get(field, 0),
+                    f"{side} invalid cumulative {field}")
+            if field in ("accepted", "seconds"):
+                require(value > previous.get(field, 0), f"no progress in {field}")
+            previous[field] = value
+        require(int(row["obsolete"]) <= int(row["rejected"]) and
+                int(row["rss_kib"]) > 0, "invalid rejection or memory reading")
+        for key in (("decoded", "gap") if side == "viewer" else ("echo",)):
+            n = int(row[key + "_n"])
+            times = [float(row[key + "_" + k]) for k in ("p50", "p95", "peak")]
+            require(n > 0 and 0 <= times[0] <= times[1] <= times[2] and
+                    math.isfinite(times[2]), f"invalid {key} distribution")
+            if key == "gap":
+                # Each source in the phase starts with no previous frame.
+                require(n == count - windows, "incomplete per-track intervals")
+            if key == "decoded":
+                require(n <= count, "more matching markers than frames")
+                markers += n
+                require(markers <= previous["accepted"], "unconfirmed markers")
+    require(int(end["decoded"]) == markers and
+            0 <= int(end["after_recovery"]) <= markers and
+            int(end["discarded"]) == previous["obsolete"] and
+            int(end["fresh"]) == previous["accepted"], "inconsistent soak summary")
+
+
+def check_soak_holds(side, lines):
+    """Even old --soak logs without a timer summary must prove recovery."""
+    name = side + "_hold"
+    active = False
+    count = last_ms = last_token = phase_ms = 0
+    finished = False
+    for line in lines:
+        if line.startswith("done="):
+            finished = True
+        if not line.startswith((name + "=", "phase=")):
+            continue
+        require(not finished, "event after session end")
+        row = dict(field.split("=", 1) for field in line.split() if "=" in field)
+        if line.startswith("phase="):
+            phase_ms = 1000 * float(row["seconds"])
+            # The stream fixture prints cumulative seconds to six significant digits.
+            require(last_ms <= phase_ms + 100, "hold outside reported interval")
+            continue
+        require(row[name] == ("0" if active else "1") and int(row["utc_ms"]) > 0,
+                f"{side} invalid hold event")
+        if side == "viewer":
+            stamp, token = int(row["elapsed_ms"]), int(row["remote_token"])
+            require(stamp >= last_ms and stamp >= phase_ms - 100,
+                    "hold time out of order")
+            # observe() can detect a timeout with a probe in hand. Only a
+            # fresh probe can release a hold. Do not compare the two UTC clocks.
+            require(token >= 0 and (not active or token > last_token),
+                    "missing fresh recovery probe")
+            last_token = max(last_token, token)
+            last_ms = stamp
+        active = not active
+        count += int(active)
+    require(count and not active, f"{side} missing hold or recovery")
+    require(last_ms <= phase_ms + 100, "hold after final interval")
+    return count
+
+
 def check(viewer, host, mode):
     sides = {"host": host.splitlines(), "viewer": viewer.splitlines()}
     require("stream check failed" not in host + viewer, "fixture failed")
@@ -205,6 +283,9 @@ def check(viewer, host, mode):
                     "shorter than requested")
         require(sum(int(row["count"]) for row in phases) == int(end["total"]),
                 "missing or duplicate frames in totals")
+        if mode == "soak":
+            check_soak_phases(side, phases, end)
+            result[side + "_holds"] = check_soak_holds(side, rows)
         result[side] = dict(frames=int(end["total"]), seconds=float(phases[-1]["seconds"]),
                             rejected=int(phases[-1]["rejected"]), stale=int(phases[-1]["stale"]))
     local = endings["viewer"]
@@ -240,19 +321,22 @@ def check(viewer, host, mode):
                 "recovery not demonstrated")
     transitions = records(sides["viewer"], "viewer_hold")
     holds = [r["viewer_hold"] for r in transitions]
-    if records(sides["viewer"], "timeouts"):
-        timing = one(sides["viewer"], "timeouts")
+    has_timing = bool(records(sides["viewer"], "timeouts"))
+    if has_timing or mode == "soak":
         require(holds == ["1", "0"] * (len(holds) // 2) + ["1"] * (len(holds) % 2),
                 "input hold order")
-        require(int(timing["timeouts"]) == holds.count("1") and
-                int(timing["recovered"]) == holds.count("0"), "input hold counts")
         times = [int(row["elapsed_ms"]) for row in transitions]
-        require(times == sorted(times), "local clock order")
+        require(times == sorted(times) and all(t >= 0 for t in times), "local clock order")
         spans = [end - start for start, end in zip(times[::2], times[1::2])]
-        require(int(timing["longest_hold_ms"]) == max(spans, default=0) and
-                int(timing["last_hold_ms"]) == (spans[-1] if spans else 0),
-                "input hold durations")
-        result.update(hold_ms=spans, heartbeat_gap_ms=int(timing["heartbeat_gap_ms"]))
+        result.update(hold_ms=spans)
+        if has_timing:
+            timing = one(sides["viewer"], "timeouts")
+            require(int(timing["timeouts"]) == holds.count("1") and
+                    int(timing["recovered"]) == holds.count("0"), "input hold counts")
+            require(int(timing["longest_hold_ms"]) == max(spans, default=0) and
+                    int(timing["last_hold_ms"]) == (spans[-1] if spans else 0) and
+                    int(timing["heartbeat_gap_ms"]) >= 0, "input hold durations")
+            result.update(heartbeat_gap_ms=int(timing["heartbeat_gap_ms"]))
     if mode == "duplex":
         require(len(holds) >= 4 and holds == ["1", "0"] * (len(holds) // 2),
                 "missing viewer hold and recovery")
@@ -272,6 +356,6 @@ if __name__ == "__main__":
     try:
         print(json.dumps(check(args.viewer.read_text(encoding="utf-8-sig"),
                                args.host.read_text(encoding="utf-8-sig"), args.mode)))
-    except (KeyError, ValueError, OSError) as exc:
+    except (KeyError, ValueError, OverflowError, OSError) as exc:
         print("Incomplete or invalid stream run:", exc, file=sys.stderr)
         sys.exit(1)
