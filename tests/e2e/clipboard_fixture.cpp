@@ -29,6 +29,11 @@ struct MemoryClipboard final : ClipboardDevice {
     ++reads;
     return item;
   }
+  std::optional<Clip> readDelivery() override {
+    if (!sensitive && writes)
+      return item;
+    return {};
+  }
   bool write(const Clip &c) override {
     ++writes;
     copy(c);
@@ -88,12 +93,21 @@ struct Side {
         } else if (!host && e.text == "{\"one\":1}") {
           check(stage == 4 && board.writes == 1, "unidirectional");
           requested = true;
+        } else if (!host && e.text == "{\"drop\":1}") {
+          check(stage == 5 && board.writes == 1, "one-way drop");
+          const auto n = board.revision;
+          check(!clipboard->submitDrop(board, Clip{"old"}, 1) &&
+                    !clipboard->submitDrop(board, picture(), 2) &&
+                    clipboard->submitDrop(board, Clip{"explicit drop"}, 2) &&
+                    board.revision == n && board.item.text == sample().text,
+                "explicit drop");
+          stage = 8;
         } else if (!host && e.text == "{\"stop\":1}") {
-          check(stage == 5 && board.writes == 1, "no echo");
+          check(stage == 8 && board.writes == 1, "no echo");
           check(clipboard->configure(ClipboardOff, 0), "off");
           stage = 6;
         } else if (host && e.text == "{\"end\":1}") {
-          check(stage == 4 && board.writes == 2, "host writes");
+          check(stage == 4 && board.writes == 3, "host writes");
           clipboard->revoke();
           check(!clipboard->configure(BothWays, ClipText) &&
                     !clipboard->poll(board),
@@ -135,6 +149,12 @@ struct Side {
         check(board.item.html.empty() && board.item.rtf.empty() &&
                   board.item.text == sample().text,
               "plain");
+        signal("{\"drop\":1}");
+        stage = 8;
+      } else if (stage == 8 && board.writes == 3) {
+        check(board.item.text == "explicit drop" &&
+                  !clipboard->submitDrop(board, Clip{"not viewer"}, 2),
+              "delivered drop");
         signal("{\"stop\":1}");
         stage = 4;
       }
@@ -151,10 +171,15 @@ struct Side {
         check(board.item.bgra == picture().bgra && board.item.width == 1024 &&
                   s.sent == 1,
               "image");
+        const auto last = clipboard->dragDelivery(board);
+        check(last && last->bgra == board.item.bgra && board.writes == 1,
+              "received drag offer");
         signal("{\"list\":1}");
         stage = 3;
       } else if (stage == 3 && !clipboard->files().empty()) {
-        check(clipboard->files().size() == 2 && clipboard->fromHost() &&
+        check(!clipboard->hasDelivery(board) &&
+                  !clipboard->dragDelivery(board) &&
+                  clipboard->files().size() == 2 && clipboard->fromHost() &&
                   board.writes == 1,
               "offer");
         check(clipboard->configure(ToHost, ClipText) &&
@@ -169,7 +194,8 @@ struct Side {
       } else if (stage == 6 && s.epoch == 3) {
         auto n = board.reads;
         board.copy(Clip{"off"});
-        check(clipboard->poll(board) && board.reads == n && s.mode == 0,
+        check(clipboard->poll(board) && board.reads == n && s.mode == 0 &&
+                  !clipboard->submitDrop(board, Clip{"off"}, 3),
               "disabled");
         signal("{\"end\":1}");
         stage = 7;
@@ -208,7 +234,8 @@ int clipboardFixture(std::string address, const std::string &role) try {
       if (!viewer)
         std::this_thread::sleep_for(250ms);
       std::cout << "clipboard ok: memory-only, no ambient read, rich, image, "
-                   "file offers, direction, off and revocation\n";
+                   "file offers, explicit drop, drag-out, direction, off and "
+                   "revocation\n";
       return 0;
     }
     std::this_thread::sleep_for(3ms);

@@ -106,6 +106,8 @@ bool DocumentCenter::canOpen(QString app) const {
 }
 bool DocumentCenter::inspect(QList<QUrl> urls, QString app,
                              QString pinnedDevice) {
+  if (!v.dropCenter.offer().isEmpty())
+    return false;
   if (!review.isEmpty()) {
     emit v.showWorkspace(4);
     emit presented();

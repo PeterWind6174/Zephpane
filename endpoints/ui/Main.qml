@@ -139,6 +139,7 @@ ApplicationWindow {
     }
     FusionChoice { d: design }
     DocumentReview { d: design }
+    ClipboardDrop { d: design; onToast: message => root.toast(message) }
     DropArea {
         id: incomingFiles
         anchors.fill: parent
@@ -149,7 +150,7 @@ ApplicationWindow {
             else drop.accepted = false
         }
         Rectangle {
-            visible: incomingFiles.containsDrag; anchors.fill: parent; anchors.margins: 7
+            visible: incomingFiles.containsDrag || !!root.session.drops.hovering; anchors.fill: parent; anchors.margins: 7
             radius: 13; color: "transparent"; border.color: design.focus; border.width: 3
         }
     }

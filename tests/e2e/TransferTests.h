@@ -1,5 +1,6 @@
 #pragma once
 #include "DocumentTests.h"
+#include "DropTests.h"
 #include "SyncTests.h"
 // Directory, writeback, cancel and revoke with a genuine Viewer and DTLS
 // connection. For liveFiles the only allowed target is a fresh test folder.
@@ -50,7 +51,8 @@ void ViewerTests::testTransfer(bool live) {
   else
     QVERIFY(v.status().contains(code));
   v.confirmPeer();
-  auto grant = uint32_t(standard | fileRights | Forward | Audio);
+  auto grant =
+      uint32_t(standard | fileRights | Forward | Audio | ClipText | ClipImage);
   std::unique_ptr<PortSharing> testPorts;
   QTimer tcpPoll;
   QTcpServer localSlot, destination;
@@ -81,7 +83,7 @@ void ViewerTests::testTransfer(bool live) {
         host->port(Stream::Files), true, grant,
         QDir(files.path()).canonicalPath().toStdString(), true);
     QVERIFY(host->send(
-        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":61455,"writeback":true,"fileVersion":4,"openDocuments":true})"));
+        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":62991,"writeback":true,"fileVersion":4,"openDocuments":true})"));
   }
   QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.peer; }, 108000));
   QVERIFY2(v.connected(), qPrintable(v.status()));
@@ -225,6 +227,7 @@ void ViewerTests::testTransfer(bool live) {
   QVERIFY(!engine.rootObjects().isEmpty());
   auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
   QVERIFY(w);
+  v.attachDrops(w);
   QTRY_VERIFY(w->isExposed());
   shell.show(4);
   auto *pane = w->findChild<QQuickItem *>("macFiles");
@@ -317,6 +320,9 @@ void ViewerTests::testTransfer(bool live) {
     original.close();
     shell.show(4);
     QTRY_VERIFY(w->findChild<QQuickItem *>("dataPage")->isVisible());
+    checkDrops(v, w, root, captures, *host);
+    if (QTest::currentTestFailed())
+      return;
     checkDocuments(model, v, w, root, QDir(files.path()).canonicalPath(),
                    captures, *exchange, *host);
     if (QTest::currentTestFailed())

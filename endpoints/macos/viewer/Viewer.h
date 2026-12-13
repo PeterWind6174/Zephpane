@@ -2,6 +2,7 @@
 #include "AgentBridge.h"
 #include "DataControls.h"
 #include "DocumentCenter.h"
+#include "DropCenter.h"
 #include "FrameMemory.h"
 #include "SoundCenter.h"
 #include "TransferCenter.h"
@@ -24,12 +25,14 @@
 class Viewer : public QObject {
   friend class ViewerTests;
   friend class DocumentCenter;
+  friend class DropCenter;
   Q_OBJECT
   Q_PROPERTY(QVariantMap video READ video NOTIFY videoChanged)
   Q_PROPERTY(QString diagnostics READ diagnostics NOTIFY videoChanged)
   Q_PROPERTY(QObject *sharing READ sharing CONSTANT)
   Q_PROPERTY(QObject *transfers READ transfers CONSTANT)
   Q_PROPERTY(QObject *documents READ documents CONSTANT)
+  Q_PROPERTY(QObject *drops READ drops CONSTANT)
   Q_PROPERTY(QString localAddress READ localAddress CONSTANT)
   Q_PROPERTY(QStringList nearby READ nearby NOTIFY changed)
   Q_PROPERTY(bool finding READ finding NOTIFY changed)
@@ -76,6 +79,8 @@ public:
   QObject *sharing() { return &dataControls; }
   QObject *transfers() { return &fileCenter; }
   QObject *documents() { return &documentCenter; }
+  QObject *drops() { return &dropCenter; }
+  void attachDrops(QWindow *window) { dropCenter.attach(window); }
   void receiveFiles(QList<QUrl> urls) {
     documentCenter.receiveFiles(std::move(urls));
   }
@@ -213,6 +218,7 @@ private:
   TransferCenter fileCenter;
   DocumentCenter documentCenter{*this};
   DataControls dataControls{fileCenter};
+  DropCenter dropCenter{*this};
   SoundCenter soundCenter;
   std::unique_ptr<zeph::StillReceiver> detail;
   QMap<qint64, qint64> held;

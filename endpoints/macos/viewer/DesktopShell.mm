@@ -157,6 +157,7 @@ bool DesktopShell::contrast() const {
 bool DesktopShell::hotkeyReady() const { return native->ready; }
 QString DesktopShell::build() const { return QString::fromUtf8(ZP_BUILD); }
 void DesktopShell::attach(QWindow *window) {
+  model.attachDrops(window);
   if (!window || QGuiApplication::platformName() != "cocoa")
     return;
   main = window;

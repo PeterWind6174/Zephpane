@@ -41,6 +41,19 @@ PageFlow {
             text: !pane.granted ? d.t("连接时在 Windows 分项允许剪贴板后，才能在此开启。","連線時在 Windows 個別允許剪貼簿後，才能在此開啟。","Allow individual clipboard types on Windows when connecting.")
              : d.t("只同步双方确认后新复制的内容。接收会替换系统剪贴板，已标为保密的内容会跳过。","只同步雙方確認後新複製的內容。接收會取代系統剪貼簿，已標為保密的內容會略過。","Only new copies after confirmation are shared. Incoming items replace the clipboard. Marked confidential items are skipped.") }
     }
+    Rectangle {
+        visible: !!pane.sessionInfo.canDrag
+        Layout.fillWidth: true; implicitHeight: 49; color: pane.d.active; radius: 10
+        objectName: "receivedDrag"
+        ZText { d: pane.d; anchors.fill: parent; anchors.margins: 10; color: d.accent; strong: true
+            text: d.t("从这里拖出刚接收的文字或图片","從此處拖出剛接收的文字或圖片","Drag the latest received text or image from here") }
+        HoverHandler { cursorShape: Qt.OpenHandCursor }
+        DragHandler {
+            target: null
+            onActiveChanged: if (active && !pane.d.session.drops.dragReceived())
+                pane.toast(pane.d.t("内容已变化","內容已變更","Clipboard changed"))
+        }
+    }
     Box {
         d: pane.d; gap: 7
         ZToggle { d: pane.d; Layout.fillWidth: true; enabled: !!(pane.granted & 512); on: !!(pane.formats & 512)

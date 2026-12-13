@@ -88,10 +88,24 @@ bool DataControls::synchronize(int mode, int formats, bool rich) {
     return false;
   }
 }
+ClipboardStatus DataControls::clipboardStatus() const {
+  return clipboard ? clipboard->status() : ClipboardStatus{};
+}
+bool DataControls::submitDrop(Clip item, uint32_t generation) {
+  return clipboard && clipboardDevice &&
+         clipboard->submitDrop(*clipboardDevice, std::move(item), generation);
+}
+std::optional<Clip> DataControls::dragDelivery() {
+  if (!clipboard || !clipboardDevice)
+    return {};
+  return clipboard->dragDelivery(*clipboardDevice);
+}
 void DataControls::refreshClipboard() {
-  auto s = clipboard ? clipboard->status() : ClipboardStatus{};
+  const auto s = clipboardStatus();
   QVariantMap next{{"grants", int(scope & clipboardRights)},
                    {"ready", s.ready},
+                   {"canDrag", clipboard && clipboardDevice &&
+                                   clipboard->hasDelivery(*clipboardDevice)},
                    {"mode", int(s.mode)},
                    {"formats", int(s.rights)},
                    {"rich", s.rich},
@@ -127,6 +141,8 @@ void DataControls::update() {
       clipboardDevice.reset();
     }
     if (!clipboard || old != clipboard->status() ||
+        clipView["canDrag"].toBool() !=
+            clipboard->hasDelivery(*clipboardDevice) ||
         clipView.value("files").toInt() != int(clipboard->files().size()))
       refreshClipboard();
   }

@@ -9,6 +9,7 @@
 #include <QVariantMap>
 
 class TransferCenter;
+std::optional<zeph::Clip> dropImage(const QByteArray &bytes);
 std::unique_ptr<zeph::ClipboardDevice> macClipboard(const QString &folder);
 #ifdef ZP_FIXTURE_BINARY
 bool isolatedClipboardCheck();
@@ -29,6 +30,9 @@ public:
   QVariantMap clip() const { return clipView; }
   Q_INVOKABLE bool synchronize(int mode, int formats, bool rich);
   Q_INVOKABLE bool pasteFiles();
+  zeph::ClipboardStatus clipboardStatus() const;
+  bool submitDrop(zeph::Clip item, uint32_t generation);
+  std::optional<zeph::Clip> dragDelivery();
 signals:
   void clipboardChanged();
   void portsChanged();

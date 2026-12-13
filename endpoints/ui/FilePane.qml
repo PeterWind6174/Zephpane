@@ -75,6 +75,15 @@ Rectangle {
                     selected: pane.selected.includes(row.modelData.path); text: row.modelData.name
                     hint: row.modelData.path; detail: row.modelData.folder ? "" : pane.center.bytes(row.modelData.size)
                     onClicked: pane.toggle(row.modelData)
+                    DragHandler {
+                        target: null; enabled: !pane.host && !pane.info.loading
+                        onActiveChanged: {
+                            if (!active) return
+                            const files = pane.selected.includes(row.modelData.path) ? pane.selected : [row.modelData.path]
+                            if (!pane.d.session.drops.dragFiles(files))
+                                pane.center.toast(pane.d.t("请刷新后重新选择，最多 32 项。","請重新整理後選取，最多 32 項。","Refresh and select up to 32 items."))
+                        }
+                    }
                 }
                 ZButton { d: pane.d; visible: row.modelData.folder; small: true; quiet: true; glyph: "chevron"
                     hint: d.t("打开 ","開啟 ","Open ") + row.modelData.name; enabled: !pane.info.loading

@@ -268,6 +268,8 @@ void Viewer::configure(Agent &a) {
   j["paused"] = suspended;
   j["canControl"] = bool(rights & zeph::Input);
   j["canReceiveFiles"] = bool(rights & zeph::FileReceive);
+  j["dropText"] = bool(dropCenter.formats() & zeph::ClipText);
+  j["dropImage"] = bool(dropCenter.formats() & zeph::ClipImage);
   j["preview"] = isPreview;
   j["screens"] = QJsonArray::fromStringList(displays);
   j["display"] = displayedScreen;
@@ -700,6 +702,15 @@ void Viewer::readAgent(Agent &a) {
     if (j["type"] == "modalNotice") {
       note = "请先处理 Windows 应用的弹窗，再收起这个应用";
       emit changed();
+      continue;
+    }
+    if (j["type"] == "dropContent") {
+      const auto row = sources.value(j["id"].toInt());
+      if (!row.isEmpty() && row["app"].toString() == a.app &&
+          row["epoch"] == j["epoch"] && row["geometry"] == j["geometry"] &&
+          row["track"] == j["track"] &&
+          j["inputVersion"].toInteger() == inputVersion)
+        dropCenter.fromSurface(j, a.app);
       continue;
     }
     if (j["type"] == "dropFiles") {

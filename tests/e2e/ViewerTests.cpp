@@ -16,6 +16,8 @@
 class ViewerTests : public QObject {
   Q_OBJECT
   void testTransfer(bool live);
+  void checkDrops(Viewer &v, QQuickWindow *w, QString root, QString captures,
+                  zeph::Peer &peer);
   void checkDocuments(TransferCenter &model, Viewer &v, QQuickWindow *w,
                       QString root, QString remote, QString captures,
                       zeph::Exchange &host, zeph::Peer &control);

@@ -56,9 +56,12 @@ public:
   virtual uint64_t sequence() const = 0;
   virtual std::optional<Clip> read(uint32_t rights, bool rich) = 0;
   virtual bool write(const Clip &clip) = 0;
+  // Only for an intentional drag of our last delivered text/image on the
+  // receiving machine. Never substitute the general clipboard reader.
+  virtual std::optional<Clip> readDelivery() { return {}; }
 };
 class ClipboardSync {
-  uint64_t seen{};
+  uint64_t seen{}, delivered{};
   uint32_t epoch{};
   bool host;
   ClipboardLink channel;
@@ -69,10 +72,14 @@ public:
   ClipboardSync(DataPort &port, bool isHost, uint32_t rights)
       : host(isHost), channel(port, isHost, rights) {}
   bool poll(ClipboardDevice &device);
+  bool submitDrop(ClipboardDevice &device, Clip clip, uint32_t expectedEpoch);
+  bool hasDelivery(const ClipboardDevice &device) const;
+  std::optional<Clip> dragDelivery(ClipboardDevice &device);
   bool configure(unsigned mode, uint32_t formats, bool rich = false);
   ClipboardStatus status() const { return channel.status(); }
   void revoke() {
     offered.clear();
+    delivered = 0;
     channel.revoke();
   }
   const std::vector<std::string> &files() const { return offered; }

@@ -14,6 +14,10 @@ Item {
         target: dataPage.d.session.documents
         function onShowDocuments() { dataPage.tab = 6 }
     }
+    Connections {
+        target: dataPage.d.session.drops
+        function onShowClipboard() { dataPage.tab = 2 }
+    }
     signal toast(string text)
     function bytes(n: real): string {
         let i = 0

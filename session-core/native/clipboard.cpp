@@ -527,7 +527,38 @@ bool ClipboardSync::configure(unsigned mode, uint32_t formats, bool rich) {
   if (!channel.configure(mode, formats, rich))
     return false;
   offered.clear();
+  delivered = 0;
   return true;
+}
+bool ClipboardSync::submitDrop(ClipboardDevice &device, Clip clip,
+                               uint32_t expectedEpoch) {
+  // Explicit user action, never overwrite the source clipboard. In
+  // particular, changing direction after review invalidates this offer.
+  const auto s = channel.status();
+  if (host || !channel.sends() || !expectedEpoch || epoch != expectedEpoch ||
+      s.epoch != epoch || !seen || device.sequence() != seen ||
+      (clip.right() != ClipText && clip.right() != ClipImage) ||
+      !(clip.right() & s.rights) || !clip.valid())
+    return false;
+  if (!channel.publish(std::move(clip)))
+    return false;
+  offered.clear();
+  return true;
+}
+bool ClipboardSync::hasDelivery(const ClipboardDevice &device) const {
+  return !host && delivered && delivered == seen &&
+         epoch == channel.status().epoch && channel.receives() &&
+         device.sequence() == delivered;
+}
+std::optional<Clip> ClipboardSync::dragDelivery(ClipboardDevice &device) {
+  if (!hasDelivery(device))
+    return {};
+  auto c = device.readDelivery();
+  if (!c || !hasDelivery(device) || !c->valid() ||
+      !(c->right() & channel.status().rights) ||
+      (c->right() != ClipText && c->right() != ClipImage))
+    return {};
+  return c;
 }
 bool ClipboardSync::poll(ClipboardDevice &device) {
   if (!channel.poll())
@@ -541,10 +572,12 @@ bool ClipboardSync::poll(ClipboardDevice &device) {
   if (info.epoch != epoch) {
     seen = current; // never import content copied before enabling
     epoch = info.epoch;
+    delivered = 0;
     offered.clear();
   }
   const bool changed = current != seen;
   if (changed) {
+    delivered = 0;
     seen = current;
     offered.clear();
     if (channel.sends()) {
@@ -560,6 +593,7 @@ bool ClipboardSync::poll(ClipboardDevice &device) {
     }
   }
   if (auto received = channel.take()) {
+    delivered = 0;
     if (!channel.receives() || (changed && host) || device.sequence() != seen)
       channel.skip();
     else if (received->right() == ClipFile) {
@@ -572,7 +606,7 @@ bool ClipboardSync::poll(ClipboardDevice &device) {
     } else {
       offered.clear();
       if (device.write(*received))
-        seen = device.sequence();
+        delivered = seen = device.sequence();
       else
         channel.skip();
     }

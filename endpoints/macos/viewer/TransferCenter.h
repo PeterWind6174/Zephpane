@@ -9,6 +9,7 @@
 class TransferCenter final : public QObject {
   Q_OBJECT
   friend class DocumentCenter;
+  friend class DropCenter;
   Q_PROPERTY(QVariantMap state READ state NOTIFY changed)
   Q_PROPERTY(QVariantList local READ local NOTIFY listsChanged)
   Q_PROPERTY(QVariantList remote READ remote NOTIFY listsChanged)
