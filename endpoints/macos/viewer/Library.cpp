@@ -246,10 +246,17 @@ void Viewer::catalogItem(QJsonObject item) {
   auto app = item["app"].toString();
   if (app.isEmpty())
     return;
-  if (!apps.contains(app) || apps.value(app)["icon"] != item["icon"])
+  const bool changedIcon =
+      !apps.contains(app) || apps.value(app)["icon"] != item["icon"];
+  if (changedIcon)
     icons[app] = iconData(item["icon"].toString());
-  keywords[app] = searchWords(item["title"].toString());
+  if (!apps.contains(app) || apps.value(app)["title"] != item["title"])
+    keywords[app] = searchWords(item["title"].toString());
   apps[app] = std::move(item);
+  if (changedIcon) {
+    if (auto it = agents.find(app); it != agents.end())
+      sendIcon(*it->second);
+  }
   catalogDirty = true;
 }
 QVariantList Viewer::entries() const {

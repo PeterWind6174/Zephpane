@@ -166,6 +166,7 @@ class Host {
   std::unique_ptr<Session, decltype(&zp_session_free)> state{zp_session(),
                                                              zp_session_free};
   std::map<std::wstring, App> apps;
+  std::unique_ptr<AppIcons> appIcons;
   std::set<std::wstring> rules;
   std::set<std::wstring> agentAllow, agentDeny, agentCapture;
   Automation automation;
@@ -729,7 +730,9 @@ class Host {
       display = screens.front().display;
       reset();
     }
-    auto rows = windows(apps, rules);
+    auto rows = windows(apps, rules, appIcons.get());
+    if (appIcons)
+      appIcons->collect(apps);
     timing.completed("catalog");
     if (layout.active()) {
       std::set<std::wstring> excluded;
@@ -745,7 +748,7 @@ class Host {
         panel.status(layout.summary());
         gate.invalidate();
         updateAccess();
-        rows = windows(apps, rules);
+        rows = windows(apps, rules, appIcons.get());
       }
     }
     panel.status(layout.summary());
@@ -2800,7 +2803,11 @@ public:
           lastVersion = gate.version();
           std::cout << "grants=" << rights << "\n";
           std::cout << "consent=approved\n";
-          apps = applications();
+          timing.completed("approval");
+          if (rights & zeph::Fusion)
+            appIcons = std::make_unique<AppIcons>();
+          apps = applications(appIcons.get());
+          timing.completed("app-list");
           reset();
           refresh();
           if (supportsPulse && (rights & zeph::Input)) {
@@ -2877,9 +2884,12 @@ int wmain(int argc, wchar_t **argv) {
       return 0;
     }
     if (argc == 2 && !wcscmp(argv[1], L"--probe")) {
-      auto apps = applications();
+      AppIcons icons;
+      auto apps = applications(&icons);
       auto count = apps.size();
-      auto rows = windows(apps, {});
+      auto rows = windows(apps, {}, &icons);
+      icons.finish();
+      icons.collect(apps);
       std::cout << "displays=" << displays().size()
                 << " launch_catalog=" << count << " windows=" << rows.size()
                 << "\n";

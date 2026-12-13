@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -17,6 +18,20 @@ struct App {
     return rules.contains(id) ||
            (!legacyId.empty() && rules.contains(legacyId));
   }
+};
+struct IShellItem;
+// One per approved session. Only the directory thread touches App entries.
+// The worker receives a copy of an absolute shell ID or executable path.
+class AppIcons {
+  struct Queue;
+  std::unique_ptr<Queue> queue;
+
+public:
+  AppIcons();
+  ~AppIcons();
+  void request(const App &, IShellItem *item = nullptr);
+  void collect(std::map<std::wstring, App> &);
+  void finish(); // Only the diagnostic probe waits for all icons.
 };
 struct Source {
   HWND window{};
@@ -41,9 +56,10 @@ inline bool sameWindowGrid(const Source &before, const Source &after) {
 }
 std::wstring lower(std::wstring);
 std::vector<Source> displays();
-std::map<std::wstring, App> applications();
+std::map<std::wstring, App> applications(AppIcons *icons = nullptr);
 std::vector<Source> windows(std::map<std::wstring, App> &apps,
-                            const std::set<std::wstring> &blacklist);
+                            const std::set<std::wstring> &blacklist,
+                            AppIcons *icons = nullptr);
 bool blocked(const App &, const std::set<std::wstring> &);
 void checkWindowImage(App &, const std::wstring &,
                       const std::set<std::wstring> &);

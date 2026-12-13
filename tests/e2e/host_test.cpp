@@ -109,6 +109,44 @@ static bool localPreferences() {
   }
   return false;
 }
+static bool lateIcons() {
+  wchar_t path[32768];
+  const auto n = GetModuleFileNameW(nullptr, path, DWORD(std::size(path)));
+  if (!n || n >= std::size(path))
+    return false;
+  std::map<std::wstring, App> apps;
+  AppIcons icons;
+  for (auto key :
+       {L"current", L"removed", L"renamed", L"retargeted", L"other-file"}) {
+    auto &a = apps[key];
+    a = {key, L"Test", path, L"original", {}};
+    icons.request(a);
+  }
+  apps.erase(L"removed");
+  apps.at(L"renamed").name = L"Another name";
+  apps.at(L"retargeted").launch = L"another";
+  apps.at(L"other-file").exe = L"other";
+  auto &entry = apps.at(L"current");
+  // Learning a process exclusion while Shell is loading must not be undone.
+  entry.deniedImage = L"secret.exe";
+  entry.legacyId = L"legacy";
+  icons.finish();
+  if (!entry.icon.empty())
+    return false;
+  icons.collect(apps);
+  icons.collect(apps);
+  if (apps.size() != 4 || entry.icon.size() != 5464 ||
+      !blocked(entry, {L"secret.exe"}) || !blocked(entry, {L"legacy"}))
+    return false;
+  for (const auto &[key, app] : apps)
+    if (key != L"current" && !app.icon.empty())
+      return false;
+  // A quick disconnect must not wait for the entire pending list.
+  AppIcons interrupted;
+  for (int i = 0; i < 12; ++i)
+    interrupted.request(entry);
+  return true;
+}
 int main() {
   // Build the actual events without sending input to any live desktop.
   if (!passivePopupStyle(WS_POPUP, WS_EX_NOACTIVATE) ||
@@ -192,6 +230,8 @@ int main() {
         return 20;
   }
   winrt::init_apartment(winrt::apartment_type::multi_threaded);
+  if (!lateIcons())
+    return 34;
   if (!localPreferences())
     return 18;
   App desktop{L"c:\\windows\\notepad.exe",

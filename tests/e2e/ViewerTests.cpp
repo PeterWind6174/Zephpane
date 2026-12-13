@@ -15,6 +15,7 @@
 #include <QQuickWindow>
 #include <QScopeGuard>
 #include <QTcpServer>
+#include <QtEndian>
 #include <QtTest>
 class ViewerTests : public QObject {
   Q_OBJECT
@@ -394,6 +395,43 @@ private slots:
     v.disconnectHost();
     QVERIFY(v.agents.empty());
     QVERIFY(v.sources.isEmpty());
+  }
+  void lateIcon() {
+    Viewer v;
+    v.timer.stop();
+    const QString key = "icon-test";
+    auto &a =
+        *v.agents.emplace(key, std::make_unique<Viewer::Agent>()).first->second;
+    a.app = key;
+    a.process.start("/bin/cat");
+    QVERIFY(a.process.waitForStarted());
+    const auto pid = a.process.processId();
+    QJsonObject app{{"app", key}, {"title", "Title"}, {"icon", ""}};
+    v.catalogItem(app);
+    QVERIFY(v.icons.value(key).isEmpty());
+    app["icon"] = "invalid";
+    v.catalogItem(app);
+    QVERIFY(v.icons.value(key).isEmpty());
+    const auto image = QString::fromLatin1(QByteArray(4096, 'A').toBase64());
+    v.catalogItem({{"app", "other"}, {"title", "Other"}, {"icon", image}});
+    app["icon"] = image;
+    v.catalogItem(app);
+    QVERIFY(v.icons.value(key).startsWith("data:image/png;base64,"));
+    auto keywords = v.keywords.value(key);
+    v.catalogItem(app);
+    app["title"] = "Updated";
+    v.catalogItem(app);
+    QVERIFY(v.keywords.value(key) != keywords);
+    QCOMPARE(a.process.processId(), pid);
+    a.process.closeWriteChannel();
+    QVERIFY(a.process.waitForFinished());
+    // A late icon must update only the matching running agent, once.
+    auto payload = a.process.readAllStandardOutput();
+    QVERIFY(payload.size() > 4);
+    QCOMPARE(qFromBigEndian<quint32>(payload.constData()), payload.size() - 4);
+    auto message = QJsonDocument::fromJson(payload.mid(4)).object();
+    QCOMPARE(message["type"].toString(), QString("identity"));
+    QCOMPARE(message["icon"].toString(), image);
   }
   void frameTurns() {
     Viewer v;

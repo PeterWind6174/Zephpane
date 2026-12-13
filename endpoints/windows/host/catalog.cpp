@@ -2,11 +2,16 @@
 #include "uia/frame.h"
 #include <algorithm>
 #include <appmodel.h>
+#include <condition_variable>
+#include <deque>
 #include <dwmapi.h>
 #include <filesystem>
+#include <mutex>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <thread>
+#include <type_traits>
 
 #include <propkey.h>
 #include <wincrypt.h>
@@ -45,6 +50,101 @@ static std::wstring iconData(HICON icon) {
   DeleteDC(dc);
   return result;
 }
+struct AppIcons::Queue {
+  struct Request {
+    App identity;
+    std::unique_ptr<std::remove_pointer_t<PIDLIST_ABSOLUTE>,
+                    decltype(&CoTaskMemFree)>
+        pidl{nullptr, CoTaskMemFree};
+  };
+  std::mutex mutex;
+  std::condition_variable_any wake;
+  std::deque<Request> pending;
+  std::vector<App> ready;
+  bool finish{};
+  // Declared last so cancellation and join precede destruction of the queue.
+  std::jthread worker{[this](std::stop_token stop) {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)))
+      return;
+    try {
+      load(stop);
+    } catch (...) {
+      // The catalogue remains usable without optional artwork.
+    }
+    CoUninitialize();
+  }};
+  void load(std::stop_token stop) {
+    while (!stop.stop_requested()) {
+      Request job;
+      {
+        std::unique_lock lock(mutex);
+        wake.wait(lock, stop, [&] { return finish || !pending.empty(); });
+        if (stop.stop_requested() || pending.empty())
+          break;
+        job = std::move(pending.front());
+        pending.pop_front();
+      }
+      SHFILEINFOW info{};
+      auto resource = job.pidl ? reinterpret_cast<LPCWSTR>(job.pidl.get())
+                               : job.identity.exe.c_str();
+      if (SHGetFileInfoW(resource, 0, &info, sizeof(info),
+                         SHGFI_ICON | (job.pidl ? SHGFI_PIDL : 0))) {
+        std::unique_ptr<std::remove_pointer_t<HICON>, decltype(&DestroyIcon)>
+            icon(info.hIcon, DestroyIcon);
+        job.identity.icon = iconData(icon.get());
+        std::lock_guard lock(mutex);
+        ready.push_back(std::move(job.identity));
+      }
+    }
+  }
+};
+AppIcons::AppIcons() : queue(std::make_unique<Queue>()) {}
+AppIcons::~AppIcons() = default;
+void AppIcons::request(const App &app, IShellItem *item) {
+  Queue::Request job;
+  job.identity = app;
+  if (item) {
+    PIDLIST_ABSOLUTE pidl{};
+    if (FAILED(SHGetIDListFromObject(item, &pidl)) || !pidl)
+      return;
+    job.pidl.reset(pidl);
+  } else if (app.exe.empty())
+    return;
+  {
+    std::lock_guard lock(queue->mutex);
+    if (queue->finish)
+      return;
+    // A new window needs its icon before the rest of the start menu.
+    if (item)
+      queue->pending.push_back(std::move(job));
+    else
+      queue->pending.push_front(std::move(job));
+  }
+  queue->wake.notify_one();
+}
+void AppIcons::collect(std::map<std::wstring, App> &apps) {
+  std::vector<App> icons;
+  {
+    std::lock_guard lock(queue->mutex);
+    icons.swap(queue->ready);
+  }
+  for (auto &result : icons) {
+    auto i = apps.find(result.id);
+    if (i != apps.end() && i->second.id == result.id &&
+        i->second.exe == result.exe && i->second.launch == result.launch &&
+        i->second.name == result.name)
+      i->second.icon = std::move(result.icon);
+  }
+}
+void AppIcons::finish() {
+  {
+    std::lock_guard lock(queue->mutex);
+    queue->finish = true;
+  }
+  queue->wake.notify_one();
+  if (queue->worker.joinable())
+    queue->worker.join();
+}
 static std::wstring itemString(IShellItem2 *item, PROPERTYKEY key) {
   PWSTR value = nullptr;
   if (FAILED(item->GetString(key, &value)) || !value)
@@ -74,7 +174,7 @@ void matchExplorer(std::map<std::wstring, App> &apps, const std::wstring &exe) {
       return;
     }
 }
-std::map<std::wstring, App> applications() {
+std::map<std::wstring, App> applications(AppIcons *icons) {
   std::map<std::wstring, App> out;
   com_ptr<IShellItem> folder;
   com_ptr<IEnumShellItems> items;
@@ -92,18 +192,10 @@ std::map<std::wstring, App> applications() {
         SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &display))) {
       auto exe = itemString(i.get(), PKEY_Link_TargetParsingPath);
       auto id = lower(exe.empty() ? launch : exe);
-      std::wstring icon;
-      PIDLIST_ABSOLUTE pidl = nullptr;
-      if (SUCCEEDED(SHGetIDListFromObject(item.get(), &pidl))) {
-        SHFILEINFOW info{};
-        if (SHGetFileInfoW(reinterpret_cast<LPCWSTR>(pidl), 0, &info,
-                           sizeof(info), SHGFI_PIDL | SHGFI_ICON)) {
-          icon = iconData(info.hIcon);
-          DestroyIcon(info.hIcon);
-        }
-        CoTaskMemFree(pidl);
-      }
-      out[id] = {id, display, exe, launch, icon};
+      auto &app = out[id];
+      app = {id, display, exe, launch, {}};
+      if (icons)
+        icons->request(app, item.get());
       CoTaskMemFree(display);
     }
     item = nullptr;
@@ -172,6 +264,7 @@ std::vector<Source> displays() {
 struct Directory {
   std::map<std::wstring, App> &apps;
   const std::set<std::wstring> &rules;
+  AppIcons *icons;
   std::vector<Source> rows;
 };
 static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
@@ -261,12 +354,10 @@ static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
   }
   if (i == d.apps.end()) {
     auto file = std::filesystem::path(exe);
-    SHFILEINFOW info{};
-    SHGetFileInfoW(path, 0, &info, sizeof(info), SHGFI_ICON);
-    App app{s.app, file.stem().wstring(), exe, {}, iconData(info.hIcon)};
-    if (info.hIcon)
-      DestroyIcon(info.hIcon);
+    App app{s.app, file.stem().wstring(), exe, {}, {}};
     i = d.apps.emplace(s.app, std::move(app)).first;
+    if (d.icons)
+      d.icons->request(i->second);
   }
   // The shell often resolves Terminal and Notepad to a package without
   // an executable. Enforce filename rules against the real process too.
@@ -302,8 +393,9 @@ static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
   return TRUE;
 }
 std::vector<Source> windows(std::map<std::wstring, App> &apps,
-                            const std::set<std::wstring> &rules) {
-  Directory d{apps, rules, {}};
+                            const std::set<std::wstring> &rules,
+                            AppIcons *icons) {
+  Directory d{apps, rules, icons, {}};
   EnumWindows(includeWindow, reinterpret_cast<LPARAM>(&d));
   // A later window may have identified an excluded image for a shell ID
   // that was also attached to an earlier window in this enumeration.

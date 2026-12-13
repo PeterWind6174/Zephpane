@@ -380,4 +380,5 @@ private:
   void pump(Agent &);
   void readAgent(Agent &);
   static void write(Agent &, QByteArray data);
+  void sendIcon(Agent &);
 };

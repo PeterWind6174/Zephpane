@@ -687,6 +687,12 @@ void Viewer::write(Agent &a, QByteArray data) {
   a.process.write(reinterpret_cast<const char *>(&n), 4);
   a.process.write(data);
 }
+void Viewer::sendIcon(Agent &a) {
+  // Only a validated 32 x 32 image should change a running Dock item.
+  if (!icons.value(a.app).isEmpty() && a.process.state() == QProcess::Running)
+    write(a, wire({{"type", "identity"},
+                   {"icon", apps.value(a.app)["icon"].toString()}}));
+}
 Viewer::Agent *Viewer::ensureAgent(const QString &key) {
   auto it = agents.find(key);
   const bool restarting = it != agents.end();
@@ -793,8 +799,7 @@ Viewer::Agent *Viewer::ensureAgent(const QString &key) {
   a->shared.closeDescriptor();
   agents.emplace(key, std::move(agent));
   configure(*a);
-  write(*a, wire({{"type", "identity"},
-                  {"icon", apps.value(key)["icon"].toString()}}));
+  sendIcon(*a);
   if (restarting)
     for (const auto &row : std::as_const(sources))
       if (row["app"].toString() == key)
