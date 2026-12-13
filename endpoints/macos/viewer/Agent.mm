@@ -145,6 +145,7 @@ enum class DeskKey : NSInteger {
 @property(nonatomic, copy) NSDictionary *meta;
 @property(nonatomic, copy) NSDictionary *config;
 @property(nonatomic, copy) NSString *marked;
+@property(nonatomic) BOOL usedLocalIME;
 @property(nonatomic, strong) CALayer *pixels;
 @property(nonatomic, strong) CALayer *remoteMarker;
 @property(nonatomic) NSPoint remotePoint;
@@ -820,11 +821,21 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
 - (BOOL)isDesktop {
   return [self.meta[@"app"] length] == 0;
 }
+- (void)cancelComposition {
+  // A pause or a mode change resets all surfaces. Do not instantiate a
+  // text input context for every background window. A local key can still
+  // be pending before the first marked string (for example, a dead key).
+  const BOOL discard = self.usedLocalIME || self.marked != nil;
+  self.usedLocalIME = NO;
+  self.marked = nil;
+  self.caretAt = 0;
+  if (discard)
+    [self.inputContext discardMarkedText];
+}
 - (void)clearInteraction {
   deskKey = DeskKey::Default;
   [self refreshControl];
   [self.held removeAllObjects];
-  self.marked = nil;
   self.pendingFocus = NO;
   self.pressedButtons = 0;
   captionRequest = {};
@@ -834,7 +845,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.panning = NO;
   self.edges = 0;
   self.pinch = self.wheelX = self.wheelY = 0;
-  [self.inputContext discardMarkedText];
+  [self cancelComposition];
 }
 - (void)expireResizeHold {
   ++_holdToken;
@@ -1927,9 +1938,7 @@ static zk::Chord chord(NSEvent *e) {
   case DeskKey::Raw:
   case DeskKey::Mac:
   case DeskKey::Windows:
-    [self.inputContext discardMarkedText];
-    self.marked = nil;
-    self.caretAt = 0;
+    [self cancelComposition];
     deskKey = key == deskKey ? DeskKey::Default : key;
     [self refreshControl];
     [self showTools];
@@ -1988,6 +1997,7 @@ static zk::Chord chord(NSEvent *e) {
     }
     return;
   }
+  self.usedLocalIME = YES;
   [self interpretKeyEvents:@[ e ]];
 }
 - (void)keyUp:(NSEvent *)e {

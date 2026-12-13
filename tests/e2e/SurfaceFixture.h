@@ -17,6 +17,60 @@
 }
 @end
 
+// Resetting every window on pause should not ask the input service about
+// inactive surfaces. Block external IME calls even on the failure path.
+@interface CompositionProbe : SurfaceProbe
+@property(nonatomic) NSUInteger contextReads, localKeys;
+@end
+@implementation CompositionProbe
+- (NSTextInputContext *)inputContext {
+  ++_contextReads;
+  return nil;
+}
+- (void)interpretKeyEvents:(NSArray<NSEvent *> *)events {
+  _localKeys += events.count;
+}
+@end
+
+static int compositionProbe() {
+  auto s = [[CompositionProbe alloc] initWithFrame:NSMakeRect(0, 0, 640, 400)];
+  s.meta = @{@"app" : @"synthetic"};
+  s.ready = YES;
+  s.config = @{@"canControl" : @YES};
+  s.contextReads = 0;
+  for (int i = 0; i < 16; ++i)
+    [s clearInteraction];
+  if (s.contextReads)
+    return 117;
+  [s setMarkedText:@"pin"
+         selectedRange:NSMakeRange(3, 0)
+      replacementRange:NSMakeRange(NSNotFound, 0)];
+  [s clearInteraction];
+  [s clearInteraction];
+  if (s.hasMarkedText || s.contextReads != 1)
+    return 118;
+  // Dead keys and composition start can precede the first marked range.
+  auto key = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                              location:NSZeroPoint
+                         modifierFlags:0
+                             timestamp:1
+                          windowNumber:0
+                               context:nil
+                            characters:@"a"
+           charactersIgnoringModifiers:@"a"
+                             isARepeat:NO
+                               keyCode:0];
+  [s keyDown:key];
+  [s clearInteraction];
+  [s clearInteraction];
+  if (s.localKeys != 1 || s.contextReads != 2)
+    return 119;
+  s.config = @{@"canControl" : @YES, @"rawKeys" : @YES};
+  [s keyDown:key];
+  [s clearInteraction];
+  return s.localKeys == 1 && s.contextReads == 2 ? 0 : 120;
+}
+
 // Explicitly interactive. Toggle only this fixture's own window, with an
 // independent timeout so a failed transition cannot hold a test desktop.
 static int fullscreenProbe() {
@@ -339,6 +393,8 @@ static int panelProbe() {
 }
 
 static int surfaceProbe() {
+  if (int error = compositionProbe())
+    return error;
   if (int error = panelProbe())
     return error;
   SurfaceProbe *s =
