@@ -13,21 +13,27 @@ static void check(HRESULT hr) {
   if (FAILED(hr))
     throw hr;
 }
-// Interactive desktop test. The system loopback path is only initialized.
+#include "AudioProbe.h"
+// With no arguments the system loopback path is only initialized.
 // Only this test process renders (all zeros) and is selected for capture.
-int main() try {
+int main(int argc, char **argv) try {
+  const std::string_view arg = argc > 1 ? argv[1] : "";
+  if (argc > 2 || (argc == 2 && arg != "--probe-a" && arg != "--probe-b"))
+    return 7;
   check(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
-  WindowsSound::prepareOnly();
-  std::cout << "multimedia render endpoint initialized, never started"
-            << std::endl;
-  bool denied = false;
-  try {
-    WindowsSound invalid(0);
-  } catch (...) {
-    denied = true;
+  if (argc == 1) {
+    WindowsSound::prepareOnly();
+    std::cout << "multimedia render endpoint initialized, never started"
+              << std::endl;
+    bool denied = false;
+    try {
+      WindowsSound invalid(0);
+    } catch (...) {
+      denied = true;
+    }
+    if (!denied)
+      return 1;
   }
-  if (!denied)
-    return 1;
   ComPtr<IMMDeviceEnumerator> devices;
   ComPtr<IMMDevice> endpoint;
   ComPtr<IAudioClient> playback;
@@ -45,6 +51,8 @@ int main() try {
   check(playback->GetService(IID_PPV_ARGS(&render)));
   UINT32 size{};
   check(playback->GetBufferSize(&size));
+  if (argc == 2)
+    return probe::run(arg == "--probe-b", playback.Get(), render.Get(), size);
   WindowsSound source(GetCurrentProcessId());
   int received = 0;
   auto start = std::chrono::steady_clock::now();

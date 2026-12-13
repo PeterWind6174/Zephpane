@@ -10,6 +10,7 @@ PageFlow {
     readonly property bool fusion: !!d.session.fusion
     property bool low: false
     signal toast(string text)
+    function db(n: int): string { return n <= -90 ? "−∞" : String(n) }
     function status(s: string): string {
         switch (s) {
         case "live": return d.t("正在共享","正在共享","Sharing")
@@ -74,6 +75,11 @@ PageFlow {
                     palette.highlight: page.d.accent
                 }
                 ZText { d: page.d; text: (line.ch.level ?? 0) + "%"; Layout.preferredWidth: 41; horizontalAlignment: Text.AlignRight }
+            }
+            ZText {
+                d: page.d; px: 12; muted: true; Layout.fillWidth: true; visible: line.ch.state === "live"
+                text: d.t("接收电平","接收電平","Input peaks") + "    L  " + page.db(line.ch.leftDb ?? -96)
+                      + "    R  " + page.db(line.ch.rightDb ?? -96) + "  dBFS"
             }
             ZText {
                 d: page.d; px: 12; wrap: true; Layout.fillWidth: true

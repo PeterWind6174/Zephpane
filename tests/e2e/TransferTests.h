@@ -404,6 +404,18 @@ void ViewerTests::testTransfer(FileTest test) {
     QCOMPARE(channel()["level"].toInt(), 39);
     QVERIFY(sound.push(token, {}));
     QTRY_COMPARE(channel()["frames"].toInt(), 1);
+    QCOMPARE(channel()["leftDb"].toInt(), -96);
+    QCOMPARE(channel()["rightDb"].toInt(), -96);
+    // A signal on the left must reach the meter before local gain. Wait
+    // for the codec delay and verify silence resets the display.
+    Stereo signal{};
+    for (size_t i = 0; i < signal.size(); i += 2)
+      signal[i] = (i / 48) % 2 ? 6200 : -6200;
+    for (int i = 0; i < 5; ++i)
+      QVERIFY(sound.push(token, signal));
+    QTRY_VERIFY(channel()["leftDb"].toInt() > -26);
+    QVERIFY(channel()["rightDb"].toInt() < channel()["leftDb"].toInt() - 12);
+    QTRY_COMPARE(channel()["leftDb"].toInt(), -96);
     QVERIFY(page->setProperty("tab", 4));
     QTest::qWait(70);
     if (!captures.isEmpty())

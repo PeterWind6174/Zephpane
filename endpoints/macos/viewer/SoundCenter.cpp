@@ -3,6 +3,7 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <QDeadlineTimer>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -97,6 +98,31 @@ struct SoundCenter::Channel {
   int level = 60;
   bool low{};
   zeph::SoundStats last;
+  // Peak before the per-stream volume. Keep levels only, never PCM history.
+  struct Meter {
+    int peak{};
+    QElapsedTimer hold;
+    void sample(int value) {
+      if (value > peak || !hold.isValid() || hold.elapsed() >= 800) {
+        peak = value;
+        hold.start();
+      }
+    }
+    int db() const {
+      if (!peak || !hold.isValid() || hold.elapsed() >= 800)
+        return -96;
+      return int(std::lround(20. * std::log10(peak / 32768.)));
+    }
+  } left, right;
+  void measure(const zeph::Stereo &block) {
+    int l = 0, r = 0;
+    for (size_t i = 0; i < block.size(); i += 2) {
+      l = std::max(l, std::abs(int(block[i])));
+      r = std::max(r, std::abs(int(block[i + 1])));
+    }
+    left.sample(l);
+    right.sample(r);
+  }
 };
 SoundCenter::SoundCenter() {
   timer.setInterval(10);
@@ -175,6 +201,7 @@ void SoundCenter::end(Channel &ch, QString state, bool request) {
       command({{"action", "soundStop"}, {"token", qint64(ch.token)}});
   }
   ch.speaker.reset();
+  ch.left = ch.right = {};
   ch.token = 0;
   ch.state = state;
 }
@@ -263,6 +290,8 @@ void SoundCenter::refresh() {
                             {"state", c->state},
                             {"low", c->low},
                             {"bytes", qint64(c->last.bytes)},
+                            {"leftDb", c->left.db()},
+                            {"rightDb", c->right.db()},
                             {"frames", qint64(c->last.frames)},
                             {"skipped", qint64(c->last.skipped)}});
   }
@@ -279,8 +308,11 @@ void SoundCenter::poll() {
     return;
   if (!audio->poll([this](auto token, const auto &samples) {
         for (auto &[id, ch] : channelsById)
-          if (ch->token == token && ch->speaker)
-            ch->speaker->submit(samples);
+          if (ch->token == token && ch->state == "live") {
+            ch->measure(samples);
+            if (ch->speaker)
+              ch->speaker->submit(samples);
+          }
       })) {
     for (auto &[id, ch] : channelsById)
       if (ch->token)
