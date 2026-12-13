@@ -6,6 +6,8 @@ import re
 import sys
 from pathlib import Path
 
+from ice_evidence import valid_route
+
 
 def require(ok, message):
     if not ok:
@@ -160,8 +162,8 @@ def check(viewer, host, mode):
     require(a != b and identities["host"]["accepted"] == b
             and identities["viewer"]["accepted"] == a, "different sessions")
     routes = [[r["ice"] for r in records(rows, "ice")] for rows in sides.values()]
-    require(all(routes) and all(re.fullmatch("[a-z0-9-]+/[a-z0-9-]+", route)
-                                for path in routes for route in path), "missing ICE route")
+    require(all(routes) and all(valid_route(route) for path in routes for route in path),
+            "missing or invalid ICE route")
     result = {"mode": mode, "routes": dict(zip(sides, routes))}
     if mode == "detail":
         result.update(check_detail(sides))

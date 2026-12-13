@@ -7,6 +7,8 @@ import re
 import sys
 from pathlib import Path
 
+from ice_evidence import valid_route
+
 SAMPLES = {
     512: "df529354fadd4d57672bb298fc391f754c1e64c39bcac60ed4c0eec26f34bddd",
     768: "fa80fbb423516b8bc109e1f92d7c3529f01a4809289e8d414d3a2c86b277d03d",
@@ -117,7 +119,7 @@ def compare(viewer, host, mode, require_timing=False, require_quality=False):
         identity = identities[role] = one(log, "local=")
         require(re.fullmatch("[a-fA-F0-9]{64}", identity["local"]), "invalid key")
         routes = [row["ice"] for row in rows(log, "ice=")]
-        require(routes and all(re.fullmatch(r"[a-z0-9-]+/[a-z0-9-]+", r) for r in routes),
+        require(routes and all(valid_route(r) for r in routes),
                 "missing ICE route")
         result = one(log, "result ")
         pacing = one(log, "pacing ")

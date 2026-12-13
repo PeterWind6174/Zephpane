@@ -10,6 +10,8 @@ import re
 import sys
 from pathlib import Path
 
+from ice_evidence import trial_routes
+
 
 def require(condition, message):
     if not condition:
@@ -20,10 +22,8 @@ def check(mac, host, probe, case, masked=""):
     require("0 failed, 0 skipped" in mac and "FAIL!" not in mac, "QtTest incomplete")
     require("PASS   : ViewerTests::livePreparation()" in mac, "missing live test")
     require("consent=pending" in host, "missing consent request")
-    route = re.search(r'ICE "(\S+) (\S+) -> ([^"]+)"', mac)
-    require(route and f"ICE {route[1]} {route[3]} -> {route[2]}" in host,
-            "mismatched ICE pair")
-    result = {"case": case, "route": route[1]}
+    routes = trial_routes(mac, host)
+    result = {"case": case, "route": routes[-1], "routes": routes}
     if case in ("expired", "denied", "abandoned"):
         require(f"consent={case}" in host, "wrong consent disposition")
         require(not re.search(r"consent=approved|\bsource=|\bop=", host), "activity without consent")
