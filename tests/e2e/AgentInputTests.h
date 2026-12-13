@@ -54,6 +54,21 @@ void ViewerTests::agentInput() {
                       {"track", 100 + id},
                       {"geometry", 4}};
   v.supportsMedia = true;
+  v.held[108] = 31;
+  v.held[109] = 32;
+  const auto resume = [&](int track, int serial) {
+    v.mediaEvent(
+        {{"type", "resumeVideo"}, {"track", track}, {"serial", serial}});
+  };
+  resume(108, 0);
+  resume(108, 30);
+  resume(108, 32);
+  QCOMPARE(v.held.value(108), 31);
+  QCOMPARE(v.held.value(109), 32);
+  resume(109, 32);
+  QVERIFY(!v.held.contains(109) && v.held.contains(108));
+  resume(108, 31);
+  QVERIFY(v.held.empty());
   Viewer::Agent input;
   input.app = app;
   input.process.start("/bin/cat");

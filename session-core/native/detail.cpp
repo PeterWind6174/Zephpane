@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <future>
 #include <map>
 #include <stdexcept>
@@ -15,6 +16,7 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr size_t maxDecoded = 16777216u * 4;
 constexpr size_t maxRetained = 128u * 1024 * 1024;
+constexpr size_t maxTracks = 48;
 constexpr size_t maxEncoded = maxDecoded + 128 * 1024;
 constexpr size_t blockSize = DataPort::maxPacket - 29;
 constexpr uint8_t wireVersion = 1;
@@ -169,7 +171,7 @@ bool StillPublisher::observe(uint64_t id, int w, int h, const uint8_t *bgra,
     forget(id);
   auto it = p->entries.find(id);
   if (it == p->entries.end()) {
-    if (p->retained + n > maxRetained || p->entries.size() >= 48)
+    if (p->retained + n > maxRetained || p->entries.size() >= maxTracks)
       return true;
     it = p->entries.try_emplace(id).first;
     it->second.w = w;
@@ -225,7 +227,8 @@ StillStats StillPublisher::stats(uint64_t id) const {
 }
 struct StillReceiver::Impl {
   DataPort &port;
-  Image receiving, waiting;
+  Image receiving;
+  std::deque<Image> waiting;
   size_t total{};
   uint64_t highest{};
   std::future<Image> decoding;
@@ -235,6 +238,29 @@ struct StillReceiver::Impl {
       throw std::runtime_error("still channel unavailable");
   }
   ~Impl() { port.end(); }
+  void dropThrough(StillId key) {
+    auto obsolete = [key](StillId id) {
+      return id.track == key.track && id.revision <= key.revision;
+    };
+    if (obsolete(receiving.key))
+      receiving = {};
+    if (obsolete(pending))
+      pending = {};
+    std::erase_if(waiting, [&](const Image &i) { return obsolete(i.key); });
+  }
+  void retain(Image image) {
+    // A different track can arrive before the control channel confirms
+    // this one. Bound unconfirmed pixels by the same budget as the sender.
+    auto bytes = image.bytes.size();
+    for (auto &old : waiting)
+      bytes += old.bytes.size();
+    while (!waiting.empty() &&
+           (bytes > maxRetained || waiting.size() >= maxTracks)) {
+      bytes -= waiting.front().bytes.size();
+      waiting.pop_front();
+    }
+    waiting.push_back(std::move(image));
+  }
   bool tick(const Permit &allow, const std::function<void(StillId)> &verify) {
     if (!port.online())
       return false;
@@ -244,8 +270,9 @@ struct StillReceiver::Impl {
       auto image = decoding.get();
       if (image.key.track && image.key == pending &&
           allow(image.key.track, image.width, image.height)) {
-        waiting = std::move(image);
-        verify(waiting.key);
+        const auto key = image.key;
+        retain(std::move(image));
+        verify(key);
       }
       pending = {};
     }
@@ -267,7 +294,7 @@ struct StillReceiver::Impl {
           continue;
         highest = key.revision;
         receiving = {};
-        waiting = {};
+        dropThrough(key);
         if (!allow(key.track, w, h))
           continue;
         receiving = {key, w, h, {}};
@@ -303,25 +330,21 @@ bool StillReceiver::tick(const Permit &permit,
   return false;
 }
 Frame StillReceiver::commit(StillId key, const Permit &allow) {
-  if (!key.track || p->waiting.key != key)
+  const auto it = std::find_if(p->waiting.begin(), p->waiting.end(),
+                               [key](const Image &i) { return i.key == key; });
+  if (!key.track || it == p->waiting.end())
     return {};
-  auto image = std::move(p->waiting);
-  p->waiting = {};
+  auto image = std::move(*it);
+  p->waiting.erase(it);
   if (!allow(key.track, image.width, image.height))
     return {};
   return {key.track, image.width, image.height, std::move(image.bytes)};
 }
-void StillReceiver::forget(uint64_t id) {
-  if (p->receiving.key.track == id)
-    p->receiving = {};
-  if (p->waiting.key.track == id)
-    p->waiting = {};
-  if (p->pending.track == id)
-    p->pending = {};
-}
+void StillReceiver::resume(StillId key) { p->dropThrough(key); }
+void StillReceiver::forget(uint64_t id) { p->dropThrough({id, UINT64_MAX}); }
 void StillReceiver::clear() {
   p->receiving = {};
-  p->waiting = {};
+  p->waiting.clear();
   p->pending = {};
 }
 } // namespace zeph

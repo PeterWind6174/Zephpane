@@ -40,6 +40,8 @@ public:
   using Permit = std::function<bool(uint64_t, int, int)>;
   bool tick(const Permit &, const std::function<void(StillId)> &verify);
   Frame commit(StillId key, const Permit &);
+  // A delayed return to video must not cancel a newer still of this track.
+  void resume(StillId);
   void forget(uint64_t track);
   void clear();
 };

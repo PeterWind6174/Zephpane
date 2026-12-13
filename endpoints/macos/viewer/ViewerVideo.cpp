@@ -230,11 +230,11 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       delays.remove(track);
       frame(std::move(f));
     }
-  } else if (type == "resumeVideo") {
+  } else if (type == "resumeVideo" && track > 0 && serial > 0) {
     if (held.value(track) == serial)
       held.remove(track);
     if (detail)
-      detail->forget(track);
+      detail->resume({uint64_t(track), uint64_t(serial)});
   } else if (type == "detailReset") {
     held.clear();
     if (detail)

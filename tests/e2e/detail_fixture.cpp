@@ -59,6 +59,101 @@ struct BadChannel : DataPort {
     return std::exchange(bad, Bytes{});
   }
 };
+// Control and lossless image data travel on different ordered channels.
+// Let another window finish on the image channel before delivering the
+// confirmation for the previous window on the control channel.
+struct StillPipe : BadChannel {
+  Delivery send(std::span<const uint8_t> bytes) override {
+    if (!bad.empty())
+      return Delivery::Busy;
+    bad.assign(bytes.begin(), bytes.end());
+    return Delivery::Queued;
+  }
+};
+void checkInterleaved() {
+  StillPipe pipe;
+  StillPublisher host(pipe);
+  StillReceiver viewer(pipe);
+  host.profile(100, 4096);
+  constexpr Image first{107, 59, 4}, second{111, 61, 5};
+  auto permit = [&](auto track, int w, int h) {
+    return (track == 1 && w == first.w && h == first.h) ||
+           (track == 2 && w == second.w && h == second.h);
+  };
+  auto publish = [&](uint64_t id, Image img) {
+    auto bytes = img.make();
+    require(host.observe(id, img.w, img.h, bytes.data(), img.stride()),
+            "publish pending image");
+  };
+  std::vector<StillId> confirms, resumes;
+  auto deliver = [&](size_t total) {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (confirms.size() < total) {
+      require(std::chrono::steady_clock::now() < deadline, "pending timeout");
+      require(host.tick([&](auto key) { resumes.push_back(key); }),
+              "overlap publish");
+      require(viewer.tick(permit,
+                          [&](auto key) {
+                            require(host.confirm(key), "overlap verify");
+                            confirms.push_back(key);
+                          }),
+              "overlap receive");
+      std::this_thread::sleep_for(1ms);
+    }
+  };
+  publish(1, first);
+  publish(2, second);
+  deliver(2);
+  require(confirms[0].track == 1 && confirms[1].track == 2 &&
+              first.matches(viewer.commit(confirms[0], permit)),
+          "another window discarded the first confirmation");
+  require(second.matches(viewer.commit(confirms[1], permit)) &&
+              !viewer.commit(confirms[0], permit).track,
+          "overlap commit once");
+
+  auto a = first, b = second;
+  ++a.seed;
+  ++b.seed;
+  publish(1, a);
+  publish(2, b);
+  deliver(4);
+  require(resumes.size() == 2 && resumes[0] == confirms[0] &&
+              resumes[1] == confirms[1],
+          "resumed generation");
+  viewer.resume(resumes[0]);
+  viewer.forget(2);
+  require(a.matches(viewer.commit(confirms[2], permit)) &&
+              !viewer.commit(confirms[3], permit).track,
+          "late resume or retirement");
+
+  publish(1, first);
+  publish(2, second);
+  deliver(6);
+  viewer.resume(confirms[4]);
+  require(!viewer.commit(confirms[4], permit).track &&
+              !viewer.commit(confirms[5], [](auto, int, int) { return false; })
+                   .track &&
+              !viewer.commit(confirms[5], permit).track,
+          "resume or revoke during confirmation");
+
+  publish(1, a);
+  publish(2, b);
+  deliver(8);
+  publish(1, first);
+  deliver(9);
+  require(!viewer.commit(confirms[6], permit).track &&
+              b.matches(viewer.commit(confirms[7], permit)) &&
+              first.matches(viewer.commit(confirms[8], permit)),
+          "newer image for one window");
+  publish(1, a);
+  publish(2, second);
+  deliver(11);
+  viewer.clear();
+  require(!viewer.commit(confirms[9], permit).track &&
+              !viewer.commit(confirms[10], permit).track,
+          "clear during confirmation");
+  std::cout << "interleaved=11 windows=2 late_resume=1 retired=1 revoked=1\n";
+}
 void checkLimits() {
   auto speed = chooseVideo(2, true, false, 0, 0, true);
   auto power = chooseVideo(6, true, true, 0, 0, true);
@@ -91,6 +186,7 @@ void checkLimits() {
 } // namespace
 int detailFixture(std::string address, const std::string &role) try {
   checkLimits();
+  checkInterleaved();
   std::unique_ptr<Peer> host, viewer;
   if (role != "viewer")
     host = std::make_unique<Peer>(true, address);
