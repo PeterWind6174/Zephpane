@@ -1,0 +1,169 @@
+"""Check a single pair of private Zephpane click traces without echoing log lines."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+LOCAL = {"local-still", "local-moved", "local-fit", "local-minimize"}
+MAC = LOCAL | {"event", "dispatch", "sent", "ack", "layer", "rejected",
+               "discarded", "unsent"}
+WIN = {"received", "queued", "caption", "same-child", "other-child", "push"}
+WITHOUT_OP = LOCAL | {"event", "dispatch", "layer", "discarded", "unsent"}
+ROW = re.compile(
+    r"pointer_trace=([a-z-]+) edge=(down|up) epoch=(\d+) source=(\d+)"
+    r" track=(\d+) geometry=(\d+) version=(\d+) gesture=(\d+) op=(\d+) us=(\d+)"
+)
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def read(text, allowed, samples):
+    for line in text.splitlines():
+        if "pointer_trace=" not in line:
+            continue
+        match = ROW.fullmatch(line.strip())
+        require(match is not None, "incomplete or mixed trace record")
+        stage, edge, *fields = match.groups()
+        require(stage in allowed, "unknown stage or reversed files")
+        *key, op, time = map(int, fields)
+        require(all(0 < x < 2**53 for x in key) and op < 2**53,
+                "invalid gesture metadata")
+        require((stage in WITHOUT_OP) == (op == 0), "invalid operation number")
+        if stage in LOCAL:
+            require(edge == "down", "local action without down")
+        if stage in {"push", "layer", "same-child", "other-child"}:
+            require(edge == "up", "unexpected stage before release")
+        events = samples.setdefault(tuple(key), {"down": {}, "up": {}})[edge]
+        require(stage not in events, f"duplicate {edge} {stage}")
+        events[stage] = (op, time)
+
+
+def check_edge(events, edge, used):
+    for stage in ("discarded", "unsent", "rejected"):
+        require(stage not in events, f"{edge} {stage}")
+    for stage in ("event", "dispatch", "sent", "received", "ack"):
+        require(stage in events, f"{edge} missing {stage}")
+    route = {"queued", "caption"} & events.keys()
+    require(len(route) == 1, f"{edge} missing or ambiguous Windows route")
+    route = route.pop()
+    op = events["sent"][0]
+    require(all(n == op or n == 0 for n, _ in events.values()), "operation mismatch")
+    require(op not in used, "operation reused")
+    used.add(op)
+    times = {k: v[1] for k, v in events.items()}
+    # Never subtract timestamps from different computers.
+    require(times["event"] <= times["dispatch"] <= times["sent"] <= times["ack"],
+            f"{edge} Mac order")
+    require(times["received"] <= times[route], f"{edge} Windows order")
+    if "layer" in times:
+        require(times["layer"] >= times["dispatch"], "premature layer")
+    if "push" in times:
+        require(route == "queued" and times["push"] >= times[route], "premature push")
+    return route, times
+
+
+def check(viewer, host, expect=None):
+    samples = {}
+    read(viewer, MAC, samples)
+    read(host, WIN, samples)
+    require(samples, "empty traces")
+    result = []
+    used = set()
+    for i, pair in enumerate(samples.values(), 1):
+        try:
+            route, down = check_edge(pair["down"], "down", used)
+            end, up = check_edge(pair["up"], "up", used)
+            require(route == end, "down/up routed differently")
+            require(pair["down"]["sent"][0] < pair["up"]["sent"][0] and
+                    down["event"] <= up["event"] and down[route] <= up["received"],
+                    "release before press")
+            child = {"same-child", "other-child"} & up.keys()
+            local = LOCAL & down.keys()
+            if route == "queued":
+                require(len(child) == 1 and not local, "inconsistent click delivery")
+                kind = "click"
+            else:
+                require(not child and len(local) <= 1, "inconsistent caption delivery")
+                kind = next(iter(local), "caption")
+            record = {"kind": kind, "edges_queued": 2 if route == "queued" else 0}
+            if child:
+                record["same_child"] = "same-child" in child
+            for name, points in (("down", down), ("up", up)):
+                record[name + "_to_ack_ms"] = (points["ack"] - points["event"]) / 1000
+                record[name + "_host_ms"] = (points[route] - points["received"]) / 1000
+            if "push" in up:
+                record["up_to_next_push_ms"] = (up["push"] - up[route]) / 1000
+            if "layer" in up:
+                record["up_to_next_layer_ms"] = (up["layer"] - up["event"]) / 1000
+            result.append(record)
+        except ValueError as error:
+            raise ValueError(f"gesture {i} {error}") from error
+    if expect:
+        require([r["kind"] for r in result] == expect.split(","),
+                "unexpected number or type of gestures")
+    return result
+
+
+def self_test(binary):
+    def sample(role, setting="1"):
+        env = dict(os.environ)
+        if setting:
+            env["ZP_TRACE_POINTER"] = setting
+        else:
+            env.pop("ZP_TRACE_POINTER", None)
+        return subprocess.run([str(binary.resolve()), "--trace-" + role],
+                              env=env, check=True, capture_output=True, text=True).stderr
+
+    for setting in ("", "0", "yes", "10"):
+        require(not sample("viewer", setting), "trace must explicitly opt in")
+    viewer, host = sample("viewer"), sample("host")
+    result = check(viewer, host, "click,local-moved")
+    require(result[0]["same_child"] and result[1]["edges_queued"] == 0, "wrong route")
+    cases = [
+        ("", "", None), (host, viewer, None), (viewer, "", None),
+        (viewer, host + host, None), (viewer + viewer, host, None),
+        (viewer.replace("=ack ", "=rejected ", 1), host, None),
+        (viewer, host.replace("op=14 ", "op=15 ", 1), None),
+        (viewer, host.replace("source=6 ", "source=7 ", 1), None),
+        (viewer, host.replace("=queued ", "=caption ", 1), None),
+        (viewer, host.replace("=caption ", "=queued "), None),
+        (viewer, host.replace("edge=up", "edge=down"), None),
+        (viewer, host.replace("version=2 ", "version=1 "), None),
+        (viewer, host, "click"), (viewer, host[:-5] + "!", None),
+    ]
+    for index, case in enumerate(cases):
+        try:
+            check(*case)
+        except ValueError:
+            continue
+        raise ValueError(f"accepted failing case {index}")
+    print(f"pointer trace OK, 4 disabled settings and {len(cases)} negative cases")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("viewer", nargs="?", type=Path)
+    parser.add_argument("host", nargs="?", type=Path)
+    parser.add_argument("--expect", help="comma-separated routes, e.g. click,local-moved")
+    parser.add_argument("--self-test", type=Path, metavar="POINTER_TEST")
+    args = parser.parse_args()
+    try:
+        if args.self_test:
+            self_test(args.self_test)
+        elif args.viewer and args.host:
+            data = check(args.viewer.read_text(errors="replace"),
+                         args.host.read_text(errors="replace"), args.expect)
+            print(json.dumps(data, indent=2))
+        else:
+            parser.error("provide viewer and host logs or --self-test")
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        print("pointer check failed", exc, file=sys.stderr)
+        sys.exit(1)

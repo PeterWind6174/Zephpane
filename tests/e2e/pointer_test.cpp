@@ -1,9 +1,48 @@
+#include "pointer-trace.h"
 #include "pointer.h"
 #include <iostream>
 #include <limits>
 
-int main() {
+// Synthetic records only. Never open windows, send input or read the desktop.
+static int sample(bool host) {
+  for (unsigned gesture : {7, 8}) {
+    for (bool down : {true, false}) {
+      zeph::PointerTrace t{1, 6, 17, 3, 2, gesture, 0, down};
+      if (!host) {
+        t.record("event");
+        t.record("dispatch");
+      }
+      t.op = 2 * gesture + (down ? 0 : 1);
+      if (host) {
+        t.record("received");
+        t.record(gesture == 7 ? "queued" : "caption");
+        if (!down && gesture == 7) {
+          t.record("same-child");
+          t.record("push");
+        }
+      } else {
+        t.record("sent");
+        t.record("ack");
+        t.op = 0;
+        if (!down && gesture == 7)
+          t.record("layer");
+        if (down && gesture == 8)
+          t.record("local-moved");
+      }
+    }
+  }
+  zeph::PointerTrace{}.record("no-gesture");
+  return 0;
+}
+
+int main(int argc, char **argv) {
   using namespace zeph;
+  if (argc == 2 && std::string_view(argv[1]) == "--trace-viewer")
+    return sample(false);
+  if (argc == 2 && std::string_view(argv[1]) == "--trace-host")
+    return sample(true);
+  if (argc != 1)
+    return 7;
   using Shape = PointerShape;
   const auto active = pointerState(3, 42, 9, 1, Shape::Text, false, .3, .8);
   if (active.x || active.y || active.observing || active.id != 3 ||

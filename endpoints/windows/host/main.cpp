@@ -11,6 +11,7 @@
 #include "layout.h"
 #include "mouse-input.h"
 #include "peer.h"
+#include "pointer-trace.h"
 #include "selection-input.h"
 #include "service.h"
 #include "session.h"
@@ -55,6 +56,15 @@ static uint64_t number(const J &j, const wchar_t *k) {
   double v = j.GetNamedNumber(k, 0);
   return v >= 0 && v <= 9007199254740991. && v == floor(v) ? uint64_t(v) : 0;
 }
+static zeph::PointerTrace clickTrace(const J &j, std::wstring_view action) {
+  if (!zeph::PointerTrace::enabled() ||
+      (action != L"down" && action != L"up") || !number(j, L"gesture"))
+    return {};
+  return {number(j, L"epoch"),        number(j, L"id"),
+          number(j, L"track"),        number(j, L"geometry"),
+          number(j, L"inputVersion"), number(j, L"gesture"),
+          number(j, L"op"),           action == L"down"};
+}
 static J message(const wchar_t *kind) {
   J j;
   str(j, L"type", kind);
@@ -79,6 +89,7 @@ struct Live {
   bool configured{}, avc{}, softwareFallback{}, videoConfirmed{};
   Clock::time_point videoDeadline{}, operated{}, responsiveUntil{};
   double inputToFrame{-1};
+  zeph::PointerTrace nextPush;
   zeph::CapturePacing pacing;
   uint64_t delayReports{};
   std::string cornerInsets;
@@ -474,6 +485,7 @@ class Host {
     Clock::time_point start{};
     unsigned moves{};
     bool captured{};
+    HWND pressedLeaf{};
   } drag;
   struct Launch {
     uint64_t operation;
@@ -544,6 +556,7 @@ class Host {
     l.operated = {};
     l.responsiveUntil = {};
     l.inputToFrame = -1;
+    l.nextPush = {};
     l.pacing = {};
     l.delayReports = 0;
     l.cornerInsets.clear();
@@ -1111,8 +1124,10 @@ class Host {
       selection.forget();
     if (localGesture && localGesture == h &&
         (action == L"up" || action == L"move")) {
-      if (action == L"up")
+      if (action == L"up") {
+        clickTrace(j, action).record("caption");
         localGesture = nullptr;
+      }
       return true;
     }
     if (action == L"down" || action == L"up" || action == L"move" ||
@@ -1175,6 +1190,7 @@ class Host {
           return refuse(L"hit-changed");
         if (zeph::captionControl(hitCode)) {
           localGesture = h;
+          clickTrace(j, action).record("caption");
           auto local = message(L"local");
           num(local, L"id", l.id);
           num(local, L"gesture", number(j, L"gesture"));
@@ -1298,13 +1314,17 @@ class Host {
         release("button-failed");
         return refuse(L"button");
       }
+      const auto trace = clickTrace(j, action);
+      trace.record("queued");
       if (down) {
         buttons.insert(unsigned(which));
         if (!which)
-          drag = {Clock::now()};
+          drag = {Clock::now(), 0, false, leaf};
       } else {
         buttons.erase(unsigned(which));
         if (!which) {
+          trace.record(leaf == drag.pressedLeaf ? "same-child" : "other-child");
+          l.nextPush = trace;
           auto now = Clock::now();
           if (drag.moves)
             std::cout << "drag moves=" << drag.moves << " ms="
@@ -1882,6 +1902,12 @@ class Host {
             l.operated = {};
           }
           peer.push(l.track, width, height, pixels, stride);
+          if (l.nextPush.gesture) {
+            if (l.nextPush.geometry == l.geometry &&
+                l.nextPush.track == l.track)
+              l.nextPush.record("push");
+            l.nextPush = {};
+          }
           updated = true;
           ++l.pushed;
         });
@@ -1990,6 +2016,8 @@ class Host {
     pollLink();
     auto action = std::wstring(j.GetNamedString(L"action", L""));
     auto op = number(j, L"op"), e = number(j, L"epoch");
+    const bool edge = action == L"down" || action == L"up";
+    clickTrace(j, action).record("received");
     inputFailure = nullptr;
     bool ok = false;
     if (op > lastControl && e == epoch) {
@@ -2025,6 +2053,8 @@ class Host {
       }
       const bool mayControl =
           gate.accepts(number(j, L"inputVersion")) && (rights & zeph::Input);
+      if (edge && !mayControl)
+        inputFailure = (rights & zeph::Input) ? L"input-changed" : L"view-only";
       if (mayControl && action != L"blur" && automation.writing())
         automation.cancel();
       const bool staleView =
@@ -2145,6 +2175,8 @@ class Host {
           if (action != L"blur")
             gate.human(GetTickCount64());
           ok = operate(it->second, j, action);
+          if (!ok && edge && !inputFailure)
+            inputFailure = L"pointer-invalid";
           if (ok && (action == L"down" || action == L"key" ||
                      action == L"text" || action == L"wheel")) {
             auto &l = it->second;
@@ -2158,7 +2190,10 @@ class Host {
               l.operated = now;
             l.responsiveUntil = now + 450ms;
           }
-        }
+        } else if (edge)
+          inputFailure = it == live.end() || !it->second.presented
+                             ? L"source-unavailable"
+                             : L"mapping-changed";
         if (!ok && action == L"activate" && buttons.empty())
           release("activation-rejected");
         if (!ok && id == inputSource &&
@@ -2166,7 +2201,8 @@ class Host {
              (action == L"key" && !j.GetNamedBoolean(L"down", false))))
           release("invalid-release");
       }
-    }
+    } else if (edge)
+      inputFailure = e != epoch ? L"epoch-changed" : L"operation-order";
     auto ack = message(L"ack");
     num(ack, L"op", op);
     num(ack, L"id", number(j, L"id"));
@@ -2177,7 +2213,7 @@ class Host {
       num(ack, L"targetGeometry", actual.geometry);
     }
     str(ack, L"action", action);
-    if (action == L"down" || action == L"up") {
+    if (edge) {
       num(ack, L"gesture", number(j, L"gesture"));
       num(ack, L"track", number(j, L"track"));
       num(ack, L"geometry", number(j, L"geometry"));

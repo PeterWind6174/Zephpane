@@ -62,6 +62,14 @@ Mac 在「设备」页选择「由 Windows 发起」（已有记录时先点「�
 
 两端脚本支持 `ZP_NONINTERACTIVE=1`，在 CTest 中排除标为 interactive 的用例。Mac 的 viewer_noninteractive 和 Windows 的 windows_workspace_model 使用 offscreen 和隔离配置。单独执行完整 viewer_test 即使选择 offscreen 仍会启动 AppKit 代理。不要在有人使用电脑时运行完整交互集。
 
+单击诊断的离线自检为 `python3 tests/e2e/check_pointer.py --self-test build/mac/pointer_test`，使用合成记录，不会发送鼠标事件。需要现场诊断时，仅在该次 Zephpane 和 ZephpaneHost 进程设置 `ZP_TRACE_POINTER=1`，两端各自重定向标准错误到专用私有日志。Mac 代理继承主程序的环境，标准输出保留给窗口通信。取同一会话的一段，按顺序做一次左键单击和一次标题栏拖动后，可用以下命令核对。省略 `--expect` 时列出各次手势结果。
+
+```sh
+python3 tests/e2e/check_pointer.py viewer.log host.log --expect click,local-moved
+```
+
+脚本按会话代际、来源、轨道、几何版本、输入版本、手势和操作序号配对。单击应恰好入队一次按下和一次抬起，标题拖动应零次入队且 Mac 原点改变。每台设备只比较本机单调时钟。下一个图像提交或图层更新可能是已在传输的帧，同一子窗口也可承载多个控件。是否真正点击目标、Windows 矩形是否未变，仍需对照应用状态。诊断不自动重试操作。新增 `pointer_trace` 行不含坐标、标题、正文、路径、句柄或密钥。其他应用日志应留在本机。
+
 对照编码与响应时间时，在下表 load_test 两端命令最后追加同一个参数。使用 `--vp8` 或 `--avc` 发送 30 秒 1080p 合成画面。使用 `--vp8-active30`、`--avc-active30`、`--vp8-active60` 或 `--avc-active60` 加入控制路径和图内标记。echo 统计指令往返，decode 从 Mac 发出指令计到第一张携带新标记的解码画面。均用 Mac 单调时钟，未涉及 WGC、实际输入注入或屏幕显示。无这些参数的 load_test 会打开真实测试窗口。
 
 将 `active` 改为 `paced` 会在画面持续积压时反馈给发送端，临时降低提交频率。日志的 submitted 是发送端真实提交帧数，missed 是没有单独看到的操作标记数，backlog 是基于 RTP 时钟的相对积压估计。缺少任何标记会在正常结束握手后报告失败。没有触发反馈的试次不能用于判断限帧是否有效。

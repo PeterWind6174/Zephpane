@@ -7,6 +7,7 @@
 #include "KeyBindings.h"
 #include "RemoteAccessibility.h"
 #include "Viewport.h"
+#include "pointer-trace.h"
 #include "window-corners.h"
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -192,6 +193,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
 @implementation Surface {
   zk::KeyMap bindings;
   zeph::CaptionGesture captionRequest;
+  zeph::PointerTrace nextLayer;
   DeskKey deskKey;
   zeph::AccessibilityRefresh ax;
 }
@@ -689,6 +691,18 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   [self.waiting sizeToFit];
   [self.waiting setFrameOrigin:NSMakePoint(12, 12)];
 }
+- (zeph::PointerTrace)clickTrace:(BOOL)down {
+  if (!zeph::PointerTrace::enabled())
+    return {};
+  return {[self.meta[@"epoch"] unsignedLongLongValue],
+          [self.meta[@"id"] unsignedLongLongValue],
+          [self.meta[@"track"] unsignedLongLongValue],
+          [self.meta[@"geometry"] unsignedLongLongValue],
+          [self.config[@"inputVersion"] unsignedLongLongValue],
+          self.gesture,
+          0,
+          bool(down)};
+}
 - (void)action:(NSString *)name extras:(NSDictionary *)extras {
   if (!self.ready || (([self.meta[@"restricted"] boolValue] ||
                        [self.config[@"paused"] boolValue] ||
@@ -704,6 +718,13 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   } mutableCopy];
   j[@"inputVersion"] = self.config[@"inputVersion"] ?: @0;
   [j addEntriesFromDictionary:extras];
+  if ([extras[@"gesture"] unsignedLongLongValue] &&
+      zeph::PointerTrace::enabled()) {
+    const auto trace = [self clickTrace:[name isEqual:@"down"]];
+    trace.record("dispatch");
+    if (!trace.down)
+      nextLayer = trace;
+  }
   emitJSON(j);
   if ([name isEqual:@"down"] || [name isEqual:@"up"] ||
       [name isEqual:@"text"] || [name isEqual:@"key"] ||
@@ -721,6 +742,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.pendingFocus = NO;
   self.pressedButtons = 0;
   captionRequest = {};
+  nextLayer = {};
   ++_gesture;
   self.localDrag = NO;
   self.panning = NO;
@@ -979,6 +1001,11 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.pixels.contents = (__bridge id)img;
   [CATransaction commit];
   CGImageRelease(img);
+  if (nextLayer.gesture) {
+    // The first subsequent layer update may contain an in-flight frame.
+    nextLayer.record("layer");
+    nextLayer = {};
+  }
   if (!self.ready && self.geometryAt > 0) {
     fprintf(stderr, "metric=geometry_to_layer_ms id=%lld track=%lld ms=%.2f\n",
             [self.meta[@"id"] longLongValue],
@@ -1295,6 +1322,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     if (self.edges)
       return;
   }
+  [self clickTrace:YES].record("event");
   [self pointer:e action:@"down" right:NO];
 }
 - (void)moveFromStart {
@@ -1308,6 +1336,12 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   return hypot(self.dragPoint.x - self.lastMouse.x,
                self.dragPoint.y - self.lastMouse.y);
 }
+- (void)traceCaptionPosition {
+  [self clickTrace:YES].record(
+      NSEqualPoints(self.window.frame.origin, self.dragStart.origin)
+          ? "local-still"
+          : "local-moved");
+}
 - (void)applyCaption:(zeph::Caption)kind {
   if (kind == zeph::Caption::None || !self.ready || self.edges ||
       [self isDesktop] || self.localDrag ||
@@ -1320,10 +1354,15 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   if (kind == zeph::Caption::Move) {
     self.localDrag = self.pressedButtons == 1;
     [self moveFromStart];
-  } else if (kind == zeph::Caption::Fit)
+    if (!self.localDrag)
+      [self traceCaptionPosition];
+  } else if (kind == zeph::Caption::Fit) {
+    [self clickTrace:YES].record("local-fit");
     [self fitWindow:nil];
-  else if (kind == zeph::Caption::Minimize)
+  } else if (kind == zeph::Caption::Minimize) {
+    [self clickTrace:YES].record("local-minimize");
     [self.window miniaturize:nil];
+  }
 }
 - (void)receiveCaption:(NSDictionary *)reply {
   if (![reply[@"id"] isEqual:self.meta[@"id"]] ||
@@ -1396,9 +1435,12 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     [self requestSize];
     return;
   }
+  if (self.localDrag && (self.pressedButtons & 1))
+    [self traceCaptionPosition];
   self.localDrag = NO;
   // Option-drag never sent a remote button-down.
   if (self.pressedButtons & 1) {
+    [self clickTrace:NO].record("event");
     [self pointer:e action:@"up" right:NO];
     [self
         applyCaption:captionRequest.release(self.gesture, CACurrentMediaTime(),

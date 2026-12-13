@@ -10,7 +10,8 @@ if(WIN32)
   # /showIncludes prefix Ninja cannot parse. Never link a stale project ABI.
   file(GLOB_RECURSE native_headers CONFIGURE_DEPENDS
     "endpoints/windows/host/*.h" "session-core/native/*.h" "tests/e2e/*.h"
-    "endpoints/macos/viewer/Viewport.h" "endpoints/macos/viewer/AccessibilityRefresh.h")
+    "endpoints/macos/viewer/Viewport.h" "endpoints/macos/viewer/CaptionGesture.h"
+    "endpoints/macos/viewer/AccessibilityRefresh.h")
   file(GLOB_RECURSE native_sources CONFIGURE_DEPENDS
     "endpoints/windows/host/*.cpp" "session-core/native/*.cpp" "tests/e2e/*.cpp")
   set_property(SOURCE ${native_sources} APPEND PROPERTY OBJECT_DEPENDS "${native_headers}")

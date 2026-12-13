@@ -1,5 +1,6 @@
 #include "Viewer.h"
 #include "Viewport.h"
+#include "pointer-trace.h"
 #include "pointer.h"
 #include "policy.h"
 #include <QCoreApplication>
@@ -26,6 +27,19 @@ static uint64_t inputClock() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
       .count();
+}
+static zeph::PointerTrace clickTrace(const QJsonObject &j) {
+  if (!zeph::PointerTrace::enabled() || j["gesture"].toInteger() <= 0 ||
+      (j["action"] != "down" && j["action"] != "up"))
+    return {};
+  return {quint64(j["epoch"].toInteger()),
+          quint64(j["id"].toInteger()),
+          quint64(j["track"].toInteger()),
+          quint64(j["geometry"].toInteger()),
+          quint64(j["inputVersion"].toInteger()),
+          quint64(j["gesture"].toInteger()),
+          quint64(j["op"].toInteger()),
+          j["action"] == "down"};
 }
 Viewer::Viewer() {
   soundCenter.command = [this](QJsonObject request) { return send(request); };
@@ -885,18 +899,22 @@ void Viewer::readAgent(Agent &a) {
       continue;
     }
     auto row = sources.value(j["id"].toInt());
+    auto trace = clickTrace(j);
     if (row.isEmpty() || row["app"].toString() != a.app ||
         row["track"] != j["track"] || row["geometry"] != j["geometry"] ||
         row["epoch"] != j["epoch"] ||
         j["inputVersion"].toInteger() != inputVersion ||
-        (suspended && j["action"] != "blur"))
+        (suspended && j["action"] != "blur")) {
+      trace.record("discarded");
       continue;
+    }
     if (j["action"] == "down" || j["action"] == "activate") {
       launchOp = 0;
       pendingActivation = {};
       activationOp = 0;
     }
-    send(j);
+    trace.op = send(j);
+    trace.record(trace.op ? "sent" : "unsent");
   }
 }
 void Viewer::pump(Agent &a) {
@@ -1142,6 +1160,7 @@ void Viewer::receive(QJsonObject j) {
     if (it != agents.end())
       write(*it->second, wire(j));
   } else if (t == "ack") {
+    clickTrace(j).record(j["ok"].toBool() ? "ack" : "rejected");
     documentCenter.reply(j);
     if (layoutOp && layoutOp == quint64(j["op"].toInteger())) {
       layoutOp = 0;
