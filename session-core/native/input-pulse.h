@@ -22,6 +22,8 @@ public:
     probes = {};
   }
   bool enabled() const { return interval != 0; }
+  uint64_t confirmed() const { return seen; }
+  unsigned timeoutMs() const { return expiry; }
 
   // Check before draining every batch, and again before each command in a
   // long batch. Expiring both generations prevents an old up/down pair from
@@ -54,6 +56,54 @@ public:
     seen = token;
     gate.holdForLink(false, now);
     return true;
+  }
+};
+
+// The viewer can lose all incoming traffic and never see the host pause
+// notification. Count a round trip from the time this viewer first received
+// a probe. The host confirms the echo on a later probe. No clock sync, extra
+// packets, or changes to the host's authority are needed.
+class ViewerPulse {
+  struct Receipt {
+    uint64_t token{}, received{};
+  };
+  std::array<Receipt, 8> receipts{};
+  uint64_t latest{}, verified{}, last{};
+  unsigned expiry{};
+  bool held{};
+
+public:
+  bool waiting() const { return held; }
+  bool overdue(uint64_t now) const {
+    return held || (expiry && (now < last || now - last >= expiry));
+  }
+  void poll(uint64_t now) {
+    if (!held && overdue(now)) {
+      held = true;
+      receipts = {};
+    }
+  }
+  void observe(uint64_t now, uint64_t token, uint64_t confirmed,
+               unsigned timeoutMs) {
+    poll(now);
+    // Older hosts send just the token. Keep echoing it, but don't wait
+    // for an acknowledgement they cannot send.
+    if (token <= latest || confirmed >= token ||
+        (timeoutMs != 1500 && timeoutMs != 2500))
+      return;
+    if (!expiry) {
+      expiry = timeoutMs;
+      last = now;
+    }
+    const auto &receipt = receipts[confirmed % receipts.size()];
+    if (confirmed > verified && receipt.token == confirmed &&
+        now >= receipt.received && now - receipt.received < expiry) {
+      verified = confirmed;
+      last = receipt.received;
+      held = false;
+    }
+    latest = token;
+    receipts[token % receipts.size()] = {token, now};
   }
 };
 } // namespace zeph

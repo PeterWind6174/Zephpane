@@ -267,7 +267,7 @@ if(APPLE)
   set_tests_properties(viewer_model_and_signed_agents appkit_shortcuts appkit_surface
       PROPERTIES LABELS interactive)
   add_test(NAME viewer_noninteractive COMMAND viewer_test
-      navigation inputStatusAndPause cursorOwnership delaySampling clipboardImageCodec
+      navigation inputStatusAndPause viewerLinkRecovery cursorOwnership delaySampling clipboardImageCodec
       mcpScopeAndRevocation repeatedWaitAndRealCollision)
   set_tests_properties(viewer_noninteractive PROPERTIES
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")

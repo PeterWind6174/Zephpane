@@ -8,6 +8,7 @@
 #include "TransferCenter.h"
 #include "detail.h"
 #include "frame-pacing.h"
+#include "input-pulse.h"
 #include "peer.h"
 #include "service.h"
 #include <QDeadlineTimer>
@@ -141,7 +142,9 @@ public:
   bool preview() const { return isPreview; }
   bool paused() const { return suspended; }
   bool manuallyPaused() const { return suspended && manualPause; }
-  bool linkPaused() const { return suspended && linkPause && !manualPause; }
+  bool linkPaused() const {
+    return suspended && (linkPause || viewerPulse.waiting()) && !manualPause;
+  }
   int grants() const { return int(rights); }
   bool allScreens() const { return multi; }
   QString selectedScreen() const { return displayedScreen; }
@@ -271,7 +274,8 @@ private:
   bool fileView = false, supportsFileView = false;
   void closeDesktop();
   bool isPreview = false, suspended = false, multi = false;
-  bool manualPause{}, linkPause{};
+  bool hostPaused{}, manualPause{}, linkPause{};
+  zeph::ViewerPulse viewerPulse;
   quint64 ignoreInputThrough{};
   uint32_t rights{}, inputVersion{};
   bool separatePointer{};
@@ -321,6 +325,9 @@ private:
   std::unique_ptr<zeph::DeviceKey> memoryKey;
 #endif
   void applyAccess(const QJsonObject &j);
+  void applyInputBoundary(bool wasSuspended, uint32_t priorVersion);
+  void checkPulse(uint64_t now, uint64_t token = 0, uint64_t confirmed = 0,
+                  unsigned timeoutMs = 0);
   quint64 layoutAction(int id, QString screen, bool automatic);
   void autoLayout();
   int nextMovable(const QString &screen) const;

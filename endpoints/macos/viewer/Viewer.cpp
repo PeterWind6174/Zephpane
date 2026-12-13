@@ -14,12 +14,18 @@
 #include <QNetworkInterface>
 #include <QXmlStreamWriter>
 #include <QtEndian>
+#include <chrono>
 #include <utility>
 bool yieldToAgent(int pid);
 std::shared_ptr<void> presentationActivity();
 QString searchWords(const QString &);
 static QByteArray wire(const QJsonObject &j) {
   return QJsonDocument(j).toJson(QJsonDocument::Compact);
+}
+static uint64_t inputClock() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
+      .count();
 }
 Viewer::Viewer() {
   soundCenter.command = [this](QJsonObject request) { return send(request); };
@@ -159,6 +165,8 @@ void Viewer::disconnectHost() {
   isFusion = false;
   fileView = supportsFileView = hiddenView = false;
   isPreview = suspended = manualPause = linkPause = multi = false;
+  viewerPulse = {};
+  hostPaused = false;
   ignoreInputThrough = 0;
   rights = inputVersion = 0;
   displayedScreen.clear();
@@ -185,6 +193,16 @@ QString Viewer::localAddress() const {
 quint64 Viewer::send(QJsonObject j) {
   if (!peer || !epoch)
     return 0;
+  // A queued IPC event may be delivered before the next timer tick. Never
+  // enqueue a new operation while the previous image could be frozen.
+  if (viewerPulse.overdue(inputClock())) {
+    const auto action = j["action"].toString();
+    if (action != "pulse" && action != "blur" && action != "agentCancel" &&
+        action != "soundStop" && action != "media" && action != "visibility" &&
+        action != "videoSeen" && action != "videoFallback" &&
+        action != "videoDelay" && action != "report" && action != "verifyStill")
+      return 0;
+  }
   j["op"] = qint64(++sequence);
   j["epoch"] = qint64(epoch);
   j["inputVersion"] = qint64(inputVersion);
@@ -381,9 +399,10 @@ void Viewer::applyAccess(const QJsonObject &j) {
       j["fileVersion"].toInt() >= 4 && j["openDocuments"].toBool();
   dataControls.bind(peer.get(), rights, folder, &settings,
                     peerKey.isEmpty() ? QString{} : deviceKey());
-  suspended = j["paused"].toBool();
-  manualPause = suspended && j["manual"].toBool();
-  linkPause = suspended && j["linkPaused"].toBool();
+  hostPaused = j["paused"].toBool();
+  suspended = hostPaused || viewerPulse.waiting();
+  manualPause = hostPaused && j["manual"].toBool();
+  linkPause = hostPaused && j["linkPaused"].toBool();
   if (!(rights & zeph::Inspect)) {
     if (!broker.clients().isEmpty())
       broker.revoke();
@@ -412,6 +431,26 @@ void Viewer::applyAccess(const QJsonObject &j) {
   localRestore = j["localRestore"].toBool();
   if (localRestore)
     stopLayout = true;
+  applyInputBoundary(wasSuspended, priorVersion);
+}
+void Viewer::checkPulse(uint64_t now, uint64_t token, uint64_t confirmed,
+                        unsigned timeoutMs) {
+  const bool waiting = viewerPulse.waiting();
+  if (token)
+    viewerPulse.observe(now, token, confirmed, timeoutMs);
+  else
+    viewerPulse.poll(now);
+  if (waiting == viewerPulse.waiting())
+    return;
+  const bool wasSuspended = suspended;
+  suspended = hostPaused || viewerPulse.waiting();
+  if (suspended && pending.writing)
+    cancelAutomation("interrupted");
+  applyInputBoundary(wasSuspended, inputVersion);
+  qInfo() << "viewer input waiting for link" << viewerPulse.waiting();
+  emit changed();
+}
+void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
   if (wasSuspended && !suspended)
     layoutDue = QDeadlineTimer(900);
   scheduling = true;
@@ -1002,8 +1041,11 @@ void Viewer::receive(QJsonObject j) {
     mediaEvent(j);
   } else if (t == "pulse") {
     auto token = j["token"].toInteger();
-    if (token > 0 && confirmedPair && connected())
+    if (token > 0 && confirmedPair && connected()) {
+      checkPulse(inputClock(), token, j["confirmed"].toInteger(),
+                 j["timeoutMs"].toInt());
       send({{"action", "pulse"}, {"token", token}});
+    }
   } else if (t == "pointer") {
     pointerUpdate(j);
   } else if (t == "sound") {
@@ -1166,6 +1208,7 @@ void Viewer::receive(QJsonObject j) {
   }
 }
 void Viewer::tick() {
+  checkPulse(inputClock());
   const bool realtime = peer && supportsMedia && !hiddenView && !suspended &&
                         std::any_of(interest.cbegin(), interest.cend(),
                                     [](int level) { return level >= 2; });

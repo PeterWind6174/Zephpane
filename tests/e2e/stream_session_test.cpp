@@ -24,6 +24,7 @@ struct Profile {
   int width, height;
   unsigned focusRate, otherRate;
   bool simulate;
+  bool bothDirections{};
 };
 struct Sample {
   std::vector<double> data;
@@ -87,6 +88,7 @@ struct Endpoint {
   zeph::Peer peer;
   zeph::ControlGate gate;
   zeph::InputPulse pulse;
+  zeph::ViewerPulse viewerPulse;
   std::array<Time, 64> sent{};
   std::vector<Window> windows;
   Sample echo, change, gap;
@@ -96,14 +98,17 @@ struct Endpoint {
   uint64_t serial{6100}, oldVersion{}, actions{}, accepted{}, rejected{},
       pauses{}, crossed{}, skipped{}, frames{};
   uint16_t tag{};
-  unsigned phase{};
+  unsigned phase{}, holds{}, recoveries{};
+  bool delayedDownlink{};
   bool paired{}, opening{true}, closing{}, done{}, retried{};
   double cpu{};
   Endpoint(bool h, Profile p, const std::string &address)
       : host(h), config(p), peer(host, address, key) {}
-  void send(char code, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0) {
+  void send(char code, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0,
+            uint64_t confirmed = 0, unsigned ttl = 0) {
     auto payload = std::string("{") + code + " " + std::to_string(a) + " " +
-                   std::to_string(b) + " " + std::to_string(c) + "}";
+                   std::to_string(b) + " " + std::to_string(c) + " " +
+                   std::to_string(confirmed) + " " + std::to_string(ttl) + "}";
     if (thaw != Time{}) {
       check(delayed.size() < 128, "delayed control bound");
       delayed.push_back(payload);
@@ -163,15 +168,35 @@ struct Endpoint {
     if (!token)
       return;
     sent[token % sent.size()] = now;
-    send('P', token, gate.version(), gate.waitingForLink());
+    send('P', token, gate.version(), gate.waitingForLink(), pulse.confirmed(),
+         pulse.timeoutMs());
   }
-  void probe(uint64_t token, uint64_t version, bool held, Time now) {
+  void watch(Time now, uint64_t token = 0, uint64_t confirmed = 0,
+             unsigned ttl = 0) {
+    bool held = viewerPulse.waiting();
+    auto stamp = uint64_t(ms(now - start));
+    if (token)
+      viewerPulse.observe(stamp, token, confirmed, ttl);
+    else
+      viewerPulse.poll(stamp);
+    if (held != viewerPulse.waiting()) {
+      if (held)
+        ++recoveries;
+      else
+        ++holds;
+      std::cout << "viewer_hold=" << !held << " elapsed_ms=" << stamp
+                << " remote_token=" << token << std::endl;
+    }
+  }
+  void probe(uint64_t token, uint64_t version, bool held, Time now,
+             uint64_t confirmed, unsigned ttl) {
+    watch(now, token, confirmed, ttl);
     if (config.simulate && !oldVersion && token >= 5 && !held) {
       oldVersion = version;
       thaw = now + 3s; // queue only this fixture's outgoing control for 3s
     }
     send('E', token);
-    if (held) {
+    if (held || viewerPulse.waiting()) {
       ++pauses;
       return;
     }
@@ -196,6 +221,10 @@ struct Endpoint {
     if (config.simulate)
       check(crossed >= 2 && rejected >= crossed && pauses && retried,
             "missed stale-command or recovery check");
+    if (config.simulate && !host)
+      check(holds >= (config.bothDirections ? 2u : 1u) &&
+                recoveries >= (config.bothDirections ? 2u : 1u),
+            "missing viewer hold or recovery");
     std::cout << "done=1 side=" << (host ? "host" : "viewer")
               << " phases=" << phase + 1 << " fresh=" << accepted
               << " discarded=" << crossed << " total=" << frames
@@ -207,9 +236,10 @@ struct Endpoint {
     check(!opening && s.size() <= 90, "bad control");
     std::istringstream in(s);
     char head, kind, tail;
-    uint64_t a, b, c;
-    check((in >> head >> kind >> a >> b >> c >> tail) && head == '{' &&
-              tail == '}' && in.peek() == EOF,
+    uint64_t a, b, c, confirmed;
+    unsigned ttl;
+    check((in >> head >> kind >> a >> b >> c >> confirmed >> ttl >> tail) &&
+              head == '{' && tail == '}' && in.peek() == EOF,
           "control format");
     if (host) {
       if (kind == 'K' && closing) {
@@ -244,7 +274,7 @@ struct Endpoint {
     } else if (kind == 'T') {
       advance(unsigned(a), now);
     } else if (kind == 'P') {
-      probe(a, b, c != 0, now);
+      probe(a, b, c != 0, now, confirmed, ttl);
     } else if (kind == 'A') {
       if (a)
         ++accepted;
@@ -255,7 +285,7 @@ struct Endpoint {
       check(phase + 1 == config.phases && delayed.empty(), "early close");
       report(now);
       finish();
-      check(peer.finish("{K 0 0 0}"), "close reply");
+      check(peer.finish("{K 0 0 0 0 0}"), "close reply");
     } else
       check(false, "unexpected viewer control");
   }
@@ -293,13 +323,22 @@ struct Endpoint {
     }
   }
   uint64_t decoded{}, afterRecovery{};
-  void observe(Time now) {
+  void prepare(Time now) {
+    if (!host)
+      watch(now);
+    if (config.bothDirections && host && !delayedDownlink &&
+        now - start >= 8s) {
+      delayedDownlink = true;
+      thaw = now + 3s;
+    }
     if (thaw != Time{} && now >= thaw) {
       thaw = {};
       for (auto &row : delayed)
         check(peer.send(row), "flush delayed control");
       delayed.clear();
     }
+  }
+  void observe(Time now) {
     for (auto &frame : peer.frames()) {
       auto match = std::find_if(windows.begin(), windows.end(), [&](auto &w) {
         return frame.track == w.track;
@@ -329,6 +368,8 @@ struct Endpoint {
   void tick() {
     if (done)
       return;
+    if (!opening)
+      prepare(Clock::now());
     for (auto &event : peer.poll()) {
       if (done)
         return;
@@ -367,8 +408,10 @@ struct Endpoint {
 
 int main(int argc, char **argv) try {
   std::string mode = argc == 4 ? argv[3] : argc == 2 ? argv[1] : "";
-  bool both = argc == 2 && mode == "--loopback";
+  bool both = argc == 2 && (mode == "--loopback" || mode == "--duplex");
   Profile p{2400ms, 4, 320, 180, 15, 5, true};
+  if (mode == "--duplex")
+    p = {6s, 3, 320, 180, 15, 5, true, true};
   if (!both) {
     if (argc != 4)
       return 2;
@@ -376,7 +419,7 @@ int main(int argc, char **argv) try {
       p = {20s, 4, 960, 540, 30, 12, false};
     else if (mode == "--soak")
       p = {120s, 360, 320, 180, 8, 2, true};
-    else if (mode != "--stall")
+    else if (mode != "--stall" && mode != "--duplex")
       return 2;
   }
   std::string address = both ? "127.0.0.1:48775" : argv[1];

@@ -42,17 +42,57 @@ int main() {
   for (bool lan : {true, false}) {
     ControlGate gate;
     InputPulse pulse;
+    ViewerPulse viewer;
     const uint64_t step = lan ? 300 : 500, start = 5000;
+    // Old hosts do not acknowledge the echo. They must remain usable.
+    viewer.observe(start, 1, 0, 0);
+    viewer.poll(start + 20000);
+    if (viewer.waiting() || viewer.overdue(start + 30000))
+      return 16;
     if (pulse.poll(gate, start) || pulse.echo(gate, 1, start))
       return 6;
     pulse.begin(lan, start);
     const auto a = pulse.poll(gate, start);
+    auto ttl = pulse.timeoutMs();
+    if (ttl != 5 * step || pulse.confirmed())
+      return 17;
+    viewer.observe(start, a, pulse.confirmed(), ttl);
     auto before = gate.version();
     if (!a || pulse.poll(gate, start + step - 1) ||
         pulse.echo(gate, a + 1, start + 1) ||
         !pulse.echo(gate, a, start + 30) || pulse.echo(gate, a, start + 31))
       return 7;
     auto late = pulse.poll(gate, start + step);
+    if (pulse.confirmed() != a)
+      return 18;
+    viewer.observe(start + step, late, pulse.confirmed(), ttl);
+    if (viewer.overdue(start + ttl - 1) || !viewer.overdue(start + ttl))
+      return 19;
+    // Complete loss and late acknowledgements. The first new message
+    // cannot release the viewer. No pre-timeout receipt may be reused.
+    viewer.observe(start + ttl, 3, late, ttl);
+    if (!viewer.waiting())
+      return 20;
+    viewer.observe(start + ttl + 10, 4, late, ttl);
+    viewer.observe(start + ttl + 15, 4, 3, ttl);
+    viewer.observe(start + ttl + 20, 5, 5, ttl);
+    if (!viewer.waiting())
+      return 21;
+    viewer.observe(start + ttl + step, 6, 3, ttl);
+    if (viewer.waiting())
+      return 22;
+    // A stream of fresh requests with no confirmed return path is a
+    // unidirectional outage, even though traffic keeps arriving.
+    for (uint64_t i = 2; i <= 5; ++i)
+      viewer.observe(start + ttl + i * step, 5 + i, 3, ttl);
+    if (!viewer.waiting())
+      return 23;
+    viewer.observe(start + 2 * ttl + 10, 11, 10, ttl);
+    if (viewer.waiting())
+      return 24;
+    viewer.poll(start);
+    if (!viewer.waiting())
+      return 25;
     auto valid = pulse.poll(gate, start + 2 * step);
     if (!pulse.echo(gate, valid, start + 3 * step) ||
         pulse.echo(gate, late, start + 3 * step))

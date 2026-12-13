@@ -626,6 +626,8 @@ class Host {
       updateAccess();
       auto request = message(L"pulse");
       num(request, L"token", token);
+      num(request, L"confirmed", pulse.confirmed());
+      num(request, L"timeoutMs", pulse.timeoutMs());
       send(request);
     }
   }

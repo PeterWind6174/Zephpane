@@ -318,6 +318,57 @@ private slots:
     v.disconnectHost();
     QVERIFY(!v.validPointer(cursor));
   }
+  void viewerLinkRecovery() {
+    Viewer v;
+    v.timer.stop();
+    v.epoch = 7;
+    v.isFusion = true;
+    v.sequence = 37;
+    int revision = 0;
+    auto access = [&](bool manual, bool local = false) {
+      v.receive({{"type", "access"},
+                 {"epoch", 7},
+                 {"revision", ++revision},
+                 {"rights", int(zeph::standard)},
+                 {"inputVersion", revision},
+                 {"paused", manual || local},
+                 {"manual", manual}});
+    };
+    access(false);
+    v.activationOp = 12;
+    v.pendingActivation = {{"id", 42}};
+    v.checkPulse(1000, 1, 0, 1500);
+    v.checkPulse(1300, 2, 1, 1500);
+    v.checkPulse(2499);
+    QVERIFY(!v.paused() && v.activationOp);
+    v.checkPulse(2500);
+    QVERIFY(v.paused() && v.linkPaused() && !v.manuallyPaused());
+    QVERIFY(!v.activationOp && v.pendingActivation.isEmpty());
+    QCOMPARE(v.ignoreInputThrough, quint64(37));
+    QCOMPARE(v.status(), "网络延迟，已暂停远程操作");
+    access(false);
+    QVERIFY(v.linkPaused());
+    v.checkPulse(3200, 3, 2, 1500);
+    QVERIFY(v.linkPaused());
+    access(true);
+    QVERIFY(v.manuallyPaused() && !v.linkPaused());
+    v.checkPulse(3500, 4, 3, 1500);
+    QVERIFY(v.manuallyPaused() && !v.linkPaused());
+    access(false, true);
+    QVERIFY(v.paused() && !v.manuallyPaused() && !v.linkPaused());
+    v.checkPulse(4700);
+    QVERIFY(v.linkPaused());
+    v.checkPulse(4900, 5, 4, 1500);
+    v.checkPulse(5200, 6, 5, 1500);
+    QVERIFY(v.paused() && !v.linkPaused());
+    access(false);
+    QVERIFY(!v.paused() && v.status().contains("重新点击"));
+    v.checkPulse(7000);
+    QVERIFY(v.linkPaused());
+    v.disconnectHost();
+    v.checkPulse(9000);
+    QVERIFY(!v.paused() && !v.viewerPulse.overdue(9000));
+  }
   void inputStatusAndPause() {
     Viewer v;
     v.timer.stop();
