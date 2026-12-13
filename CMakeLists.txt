@@ -273,6 +273,10 @@ if(APPLE)
       mcpScopeAndRevocation repeatedWaitAndRealCollision lanPairing scopedWriteback agentInput)
   set_tests_properties(viewer_noninteractive PROPERTIES
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+  add_test(NAME viewer_transfer_isolated COMMAND viewer_test transferCenter)
+  set_tests_properties(viewer_transfer_isolated PROPERTIES
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;ZP_TEST_MEMORY_BOARD=1"
+      ENVIRONMENT_MODIFICATION "ZP_TEST_FINDER=unset:;ZP_CAPTURE_WORKSPACE=unset:")
 endif()
 if(WIN32)
   add_executable(desktop_probe tests/e2e/desktop_probe.cpp)

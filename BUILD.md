@@ -62,6 +62,8 @@ Mac 在「设备」页选择「由 Windows 发起」（已有记录时先点「�
 
 两端脚本支持 `ZP_NONINTERACTIVE=1`，在 CTest 中排除标为 interactive 的用例。Mac 的 viewer_noninteractive 和 Windows 的 windows_workspace_model 使用 offscreen 和隔离配置。单独执行完整 viewer_test 即使选择 offscreen 仍会启动 AppKit 代理。不要在有人使用电脑时运行完整交互集。
 
+Mac 可用 `ctest --test-dir build/mac -R '^viewer_(noninteractive|transfer_isolated)$' --output-on-failure` 单独复测。传入自定义构建目录时替换 `build/mac`。前者用本地回环验证配对、回写和窗口代理管道的事件顺序。后者运行传输工作区，使用临时文件、内存剪贴板与合成声道，不启用播放，并从测试环境移除启动 Finder 和截图的开关。两项均不能替代真实窗口、系统剪贴板和听感验收。
+
 自建服务登录、签名公钥错误、设备批准、拒绝连接与单次协助可用独立试验。Mac 先构建 `server/deploy/qa.sh` 与 `service_test`，Windows 构建 `win_workspace_test`。最后两个参数是 `ssh win` 登录目录下的相对路径。仅临时转发两端回环端口，使用随机生成的账号和隔离的 Windows 设备密钥目录。单独运行 CTest 时跳过 `isolatedServer`。联测在核对会话票据和权限上限后结束，未连接桌面。媒体、续期与撤销另见 [check_service.py](tests/e2e/check_service.py)。
 
 ```sh

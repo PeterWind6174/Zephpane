@@ -256,6 +256,16 @@ void ViewerTests::testTransfer(FileTest test) {
     QTRY_COMPARE(model.local().size(), 2);
     QCOMPARE(model.copyItems(false, {"../test"}), 0);
     model.limit(512);
+    // An automatic directory refresh must not keep a desktop alive or
+    // inflate its transfer queue. Pause to make this race deterministic.
+    model.pause(true);
+    QVERIFY(model.browse(false, "") && model.browse(true, ""));
+    QVERIFY(model.state()["loading"].toBool());
+    QVERIFY(!model.hasWork());
+    QVERIFY(!model.state()["active"].toBool());
+    QCOMPARE(model.state()["pending"].toInt(), 0);
+    model.pause(false);
+    QTRY_VERIFY(!model.state()["loading"].toBool());
     model.pause(true);
     QCOMPARE(model.copyItems(false, {"Notes.txt", "Empty"}), 2);
     QTest::qWait(135);
@@ -327,6 +337,9 @@ void ViewerTests::testTransfer(FileTest test) {
       return;
     QCOMPARE(model.history().size(), 2);
     QCOMPARE(v.rights, grant);
+    // The two completed uploads may produce consecutive refreshes. The
+    // Copy button remains disabled until both pane reads have settled.
+    QTRY_VERIFY(!model.state()["loading"].toBool());
     QTRY_COMPARE(model.remote().size(), 3);
     QVERIFY(!model.writeBack("Notes.txt"));
   }

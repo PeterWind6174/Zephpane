@@ -89,9 +89,11 @@ constexpr bool isBin(FileOp op) {
   return op == FileOp::PreviewRecycle || op == FileOp::Recycle ||
          op == FileOp::UndoRecycle;
 }
+constexpr bool isBrowse(FileOp op) {
+  return op == FileOp::LocalList || op == FileOp::RemoteList;
+}
 constexpr bool isList(FileOp op) {
-  return op == FileOp::LocalList || op == FileOp::RemoteList ||
-         op == FileOp::Compare;
+  return isBrowse(op) || op == FileOp::Compare;
 }
 bool digest(const std::string &hash) {
   return hash.size() == 64 &&
@@ -787,6 +789,7 @@ struct Exchange::Impl {
     usingSelection = current.job.selection;
     pending.pop_front();
     current.progress.id = current.id;
+    current.progress.listing = isBrowse(current.job.op);
     current.progress.name = current.job.source;
     report = current.progress;
     pace = Time::now();
@@ -948,6 +951,12 @@ FileProgress Exchange::progress() const {
   std::lock_guard guard(p->lock);
   auto state = p->report;
   state.pending = static_cast<unsigned>(p->pending.size());
+  state.queuedTransfers = static_cast<unsigned>(std::ranges::count_if(
+      p->pending, [](const auto &r) { return !isBrowse(r.second.op); }));
+  // Do not drop a completed transfer in the interval before the UI has
+  // received its result (including a conflict, backup or undo receipt).
+  state.awaitingResult = std::ranges::any_of(
+      p->finished, [](const auto &r) { return !isBrowse(r.job.op); });
   state.paused = p->paused;
   return state;
 }

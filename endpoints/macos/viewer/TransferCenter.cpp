@@ -180,8 +180,8 @@ bool TransferCenter::paste(bool fromHost, const QStringList &paths) {
 bool TransferCenter::hasWork() const {
   if (!exchange || !exchange->active())
     return false;
-  auto p = exchange->progress();
-  return p.id || p.pending || mutationId || syncId || !pastePending.isEmpty();
+  return exchange->progress().hasWork() || mutationId || syncId ||
+         !pastePending.isEmpty();
 }
 bool TransferCenter::idle() const {
   if (!exchange || !exchange->active() || previewId || panes[0].request ||
@@ -286,8 +286,11 @@ void TransferCenter::cancel() {
     cancelling = true;
     tasks.clear();
     exchange->cancel(syncId);
-  } else if (exchange)
-    exchange->cancel(exchange->progress().id);
+  } else if (exchange) {
+    const auto p = exchange->progress();
+    if (p.transferring())
+      exchange->cancel(p.id);
+  }
   update();
 }
 void TransferCenter::limit(int kib) {
@@ -358,13 +361,13 @@ void TransferCenter::update() {
       {"local", panes[0].directory},
       {"remote", panes[1].directory},
       {"loading", bool(panes[0].request || panes[1].request)},
-      {"active", bool(p.id)},
+      {"active", p.transferring()},
       {"bytes", qint64(p.bytes)},
       {"total", qint64(p.total)},
       {"resumed", qint64(p.resumed)},
-      {"pending", int(p.pending)},
+      {"pending", int(p.queuedTransfers)},
       {"paused", p.paused},
-      {"name", str(p.name)},
+      {"name", p.transferring() ? str(p.name) : QString{}},
       {"limit", cap},
       {"error", lastError}};
   if (next != info) {

@@ -184,7 +184,7 @@ struct Fixture {
                             "locked file changed");
                     std::cout << "in-use-original=preserved\n";
                   }
-                  require(host->send(done), "done");
+                  require(host->finish(done) && !host->send(pong), "done");
                   serverDone = true;
                 }
               } else if (e.text == ready)
@@ -215,6 +215,36 @@ struct Fixture {
         local = std::make_unique<Exchange>(viewer->port(Stream::Files), false,
                                            FileSend | FileReceive,
                                            utf8(mac.root), true, true);
+        // Pause before enqueueing to cover both pane refreshes, a mixed
+        // queue and the time between cancellation and collecting a result.
+        local->pause(true);
+        const auto left = local->submit({FileOp::LocalList});
+        const auto right = local->submit({FileOp::RemoteList});
+        auto state = local->progress();
+        require(left && right && state.pending == 2 && !state.hasWork(),
+                "pane refresh counted as transfer");
+        const auto compare = local->submit({FileOp::Compare});
+        const auto copy =
+            local->submit({FileOp::Download, "sample.bin", "unused.bin"});
+        state = local->progress();
+        require(compare && copy && state.pending == 4 &&
+                    state.queuedTransfers == 2 && state.hasWork(),
+                "paused jobs not retained");
+        for (const auto id : {left, right, compare, copy})
+          local->cancel(id);
+        state = local->progress();
+        require(!state.pending && state.hasWork() && state.awaitingResult,
+                "uncollected results not retained");
+        const auto cancelled = local->results();
+        require(cancelled.size() == 4 &&
+                    std::ranges::all_of(cancelled,
+                                        [](const auto &result) {
+                                          return result.status ==
+                                                 ZP_FILE_STOPPED;
+                                        }) &&
+                    !local->progress().hasWork(),
+                "finished jobs not released");
+        local->pause(false);
         require(!local->submit({FileOp::Download, "../sample.bin", "test"}) &&
                     !local->submit(
                         {FileOp::Upload, "sheet/zero", std::string("x\0y", 3)}),
@@ -271,8 +301,12 @@ struct Fixture {
           if (r.status != 0)
             std::cout << "step=" << step << " status=" << r.status << "\n";
           auto submit = [&](FileJob job) {
+            const bool browsing =
+                job.op == FileOp::LocalList || job.op == FileOp::RemoteList;
             current = local->submit(std::move(job));
             require(current, "queue");
+            require(local->progress().hasWork() == !browsing,
+                    "wrong session retention");
           };
           switch (step++) {
           case 0: {
@@ -554,7 +588,7 @@ struct Fixture {
           local->cancel(current);
         if (closing) {
           local->revoke();
-          require(viewer->send(finish), "finish");
+          require(viewer->finish(finish) && !viewer->send(ping), "finish");
         }
       }
       if (ack) {

@@ -25,7 +25,7 @@ bool TransferCenter::compareFolders() {
       panes[1].request || !pastePending.isEmpty())
     return false;
   auto p = exchange->progress();
-  if (p.id || p.pending || p.paused)
+  if (p.hasWork() || p.paused)
     return false;
   clearReview();
   syncId = exchange->submit({FileOp::Compare, panes[0].directory.toStdString(),
@@ -106,7 +106,7 @@ bool TransferCenter::applySync(QString token, bool confirmReplacements) {
       (review.value("up").toInt() && !(allowed & FileReceive)))
     return false;
   auto p = exchange->progress();
-  if (p.id || p.pending || p.paused)
+  if (p.hasWork() || p.paused)
     return false;
   tasks = diff.jobs();
   diff = {};

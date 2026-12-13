@@ -1,4 +1,5 @@
 #pragma once
+#include "MemoryBoard.h"
 #include <QBuffer>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -9,21 +10,7 @@ void ViewerTests::checkDrops(Viewer &v, QQuickWindow *w, QString root,
   using namespace zeph;
   auto &drop = v.dropCenter;
   auto &data = v.dataControls;
-  struct Scratch final : ClipboardDevice {
-    uint64_t number = 1;
-    int writes{};
-    Clip item{"before"};
-    uint64_t sequence() const override { return number; }
-    std::optional<Clip> read(uint32_t, bool) override { return item; }
-    bool write(const Clip &value, uint64_t expected) override {
-      if (number != expected)
-        return false;
-      item = value;
-      ++writes;
-      ++number;
-      return true;
-    }
-  } board;
+  MemoryBoard board;
   ClipboardSync host(peer.port(Stream::Clipboard), true, v.rights);
   bool failed = false;
   QTimer timer;

@@ -46,6 +46,14 @@ struct FileProgress {
   unsigned pending{};
   bool paused{};
   std::string name;
+  // Pane refreshes also run on the file worker. Keep their raw request
+  // IDs for cancellation but don't count them as user transfers.
+  unsigned queuedTransfers{};
+  bool listing{}, awaitingResult{};
+  bool transferring() const { return id && !listing; }
+  bool hasWork() const {
+    return transferring() || queuedTransfers || awaitingResult;
+  }
 };
 struct FileResult {
   uint64_t id{};

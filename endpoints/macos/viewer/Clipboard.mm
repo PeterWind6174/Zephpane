@@ -1,4 +1,7 @@
 #include "DataControls.h"
+#ifdef ZP_FIXTURE_BINARY
+#include "../../../tests/e2e/MemoryBoard.h"
+#endif
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 #include <QBuffer>
@@ -233,6 +236,8 @@ std::optional<zeph::Clip> dropImage(const QByteArray &bytes) {
 }
 std::unique_ptr<zeph::ClipboardDevice> macClipboard(const QString &folder) {
 #ifdef ZP_FIXTURE_BINARY
+  if (qEnvironmentVariableIntValue("ZP_TEST_MEMORY_BOARD") == 1)
+    return std::make_unique<MemoryBoard>();
   return std::make_unique<Board>(folder, true);
 #else
   return std::make_unique<Board>(folder, false);
