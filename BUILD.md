@@ -122,6 +122,8 @@ build\win\load_test.exe dial@<Mac-IP>:48857 host --vp8-paced30-download-512 >hos
 
 逐条记录中，Windows 的 `wait_ms` 从取到指令计至第一张包含标记的合成图开始生成，`submit_ms` 包括画图、转换和推送调用。Mac 的 `echo_ms` 是控制往返，`decode_ms` 计至读到相应画面，`extra_ms` 是相对本轨最快到达的额外时间估计。用同一条指令和帧号匹配两端，避免跨电脑直接相减时间戳。检查器还会重新计算百分位。仅复核没有逐条记录的旧档案时可省去 `--require-timing`。
 
+无损补偿的独立联测在 Mac 执行 `build/mac/peer_test listen@<Mac-IP>:48735 viewer --detail`，Windows 执行 `build\win\peer_test.exe dial@<Mac-IP>:48735 host --detail`，两边分别留日志。测试刻意等第二张图解码后才确认第一张，检查两张图都能正确显示所需的像素。两端退出码为 0 后运行 `python3 -B tests/e2e/check_stream.py detail viewer.log host.log`，核对四种尺寸、交错确认、收发字节数、临时公钥和 ICE。未启动界面，也不检查显示器缩放。
+
 无桌面联测可用 `stream_session_test`。仅发送合成像素与计数器，无系统输入、桌面捕获和文件授权。先运行 Mac 命令，Windows 使用相同模式拨号。每次生成临时设备密钥，结束时交叉核对两端 local 与对侧 accepted 的公钥、实际 ICE 路径、退出码与 done=1。Windows 发送视频，Mac 发出模拟命令。两端各自统计耗时，不跨机相减。
 
 ```sh

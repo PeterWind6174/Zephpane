@@ -1,4 +1,4 @@
-"""Cross-check synthetic stream_session_test logs without printing device keys."""
+"""Cross-check stream_session_test or peer_test --detail logs without printing keys."""
 
 import argparse
 import json
@@ -25,6 +25,35 @@ def one(lines, name):
     return rows[0]
 
 
+def check_detail(sides):
+    sizes = [(939, 473), (1920, 1080), (3024, 1964), (5120, 2880)]
+    for side, rows in sides.items():
+        require(not any("channel error=" in row for row in rows), "channel error")
+        require(one(rows, "pending") == {"pending": "49", "retained": "48"},
+                "missing memory bound")
+        require(one(rows, "interleaved") == dict(interleaved="11", windows="2",
+                late_resume="1", retired="1", revoked="1"), "missing overlap tests")
+        done = one(rows, "lossless")
+        require(done["lossless"] == side and int(done["cases"]) == len(sizes) and
+                0 < int(done["time-ms"]) <= 60000, "wrong side or incomplete run")
+    host, viewer = sides["host"], sides["viewer"]
+    require(one(host, "delayed_commit") == {"delayed_commit": "1", "verified": "2"},
+            "missing delayed confirmation")
+    require(not records(viewer, "delayed_commit") and not records(viewer, "detail")
+            and not records(host, "exact"), "conflicting sides")
+    sent = records(host, "detail")
+    require([int(r["detail"]) for r in sent] == [1, 2, 3, 4] and
+            [int(r["duplicate"]) for r in sent] == [2, 1, 1, 1] and
+            all(int(r["sent"]) > 0 for r in sent), "missing sender confirmation")
+    total = sum(int(r["sent"]) for r in sent)
+    require(int(one(host, "lossless")["sent"]) == total and
+            int(one(viewer, "lossless")["sent"]) == 0, "inconsistent byte total")
+    require(records(viewer, "exact") ==
+            [dict(exact=f"{w}x{h}", bytes=str(w * h * 4)) for w, h in sizes],
+            "wrong pixel dimensions or content")
+    return dict(images=len(sizes), sent=total, decoded=sum(w * h * 4 for w, h in sizes))
+
+
 def check(viewer, host, mode):
     sides = {"host": host.splitlines(), "viewer": viewer.splitlines()}
     require("stream check failed" not in host + viewer, "fixture failed")
@@ -37,6 +66,9 @@ def check(viewer, host, mode):
     require(all(routes) and all(re.fullmatch("[a-z0-9-]+/[a-z0-9-]+", route)
                                 for path in routes for route in path), "missing ICE route")
     result = {"mode": mode, "routes": dict(zip(sides, routes))}
+    if mode == "detail":
+        result.update(check_detail(sides))
+        return result
     if mode in ("lose-host", "lose-viewer"):
         terminating = mode[5:]
         for side, rows in sides.items():
@@ -126,7 +158,7 @@ def check(viewer, host, mode):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["stall", "duplex", "soak", "matrix", "matrix-fifo",
-                                         "lose-host", "lose-viewer"])
+                                         "lose-host", "lose-viewer", "detail"])
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", type=Path)
     args = parser.parse_args()

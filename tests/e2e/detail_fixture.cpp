@@ -183,19 +183,66 @@ void checkLimits() {
             "unbounded still");
   }
 }
+void checkPendingLimit() {
+  StillPipe pipe;
+  StillPublisher host(pipe);
+  StillReceiver viewer(pipe);
+  host.profile(100, 4096);
+  constexpr Image small{19, 13, 45};
+  const auto data = small.make();
+  auto publish = [&](int id) {
+    require(host.observe(id, small.w, small.h, data.data(), small.stride()),
+            "publish many");
+  };
+  auto permit = [&](auto track, int w, int h) {
+    return track > 0 && track <= 49 && w == small.w && h == small.h;
+  };
+  for (int id = 1; id <= 48; ++id)
+    publish(id);
+  std::vector<StillId> verified;
+  const auto deadline = std::chrono::steady_clock::now() + 12s;
+  while (verified.size() < 49) {
+    require(std::chrono::steady_clock::now() < deadline,
+            "many windows timeout");
+    require(host.tick([](auto) {}), "many windows sender");
+    require(viewer.tick(permit,
+                        [&](auto id) {
+                          require(host.confirm(id), "many windows verify");
+                          verified.push_back(id);
+                          if (verified.size() == 48) {
+                            // Drop the first track at the sender. Delay
+                            // delivery of the retirement, so the receiver must
+                            // enforce its own bound.
+                            host.forget(verified.front().track);
+                            publish(49);
+                          }
+                        }),
+            "many windows receiver");
+    std::this_thread::sleep_for(1ms);
+  }
+  require(!viewer.commit(verified.front(), permit).track,
+          "pending window limit");
+  for (size_t k = verified.size(); k > 1; --k)
+    require(small.matches(viewer.commit(verified[k - 1], permit)),
+            "premature pending eviction");
+  std::cout << "pending=49 retained=48\n";
+}
 } // namespace
 int detailFixture(std::string address, const std::string &role) try {
   checkLimits();
   checkInterleaved();
+  checkPendingLimit();
+  DeviceKey hostIdentity, viewerIdentity;
   std::unique_ptr<Peer> host, viewer;
   if (role != "viewer")
-    host = std::make_unique<Peer>(true, address);
+    host = std::make_unique<Peer>(true, address, hostIdentity);
   if (role != "host")
-    viewer = std::make_unique<Peer>(false, address);
+    viewer = std::make_unique<Peer>(false, address, viewerIdentity);
   std::unique_ptr<StillPublisher> out;
   std::unique_ptr<StillReceiver> in;
   bool start = false, changed = false, done = false, finished = false;
-  uint64_t step = 0, seen = 0, bytes = 0;
+  uint64_t step = 0, seen = 0, bytes = 0, delivered = 0;
+  std::array<StillId, cases.size()> verified{};
   auto begin = std::chrono::steady_clock::now(), until = begin + 60s;
   auto permit = [&](auto id, int w, int h) {
     return id && id <= cases.size() && cases[id - 1].w == w &&
@@ -219,6 +266,11 @@ int detailFixture(std::string address, const std::string &role) try {
           if (ev.kind == Event::Route)
             std::cout << "ice=" << ev.text.substr(0, ev.text.find(' '))
                       << std::endl;
+          if (ev.kind == Event::Open)
+            std::cout << "local="
+                      << (peer == host.get() ? hostIdentity : viewerIdentity)
+                             .publicId()
+                      << " accepted=" << peer->remoteKey() << std::endl;
           if (ev.kind == Event::Open && peer == host.get()) {
             out = std::make_unique<StillPublisher>(peer->port(Stream::Detail));
             out->profile(105, 7000);
@@ -235,7 +287,7 @@ int detailFixture(std::string address, const std::string &role) try {
             publish(++step, initial);
             start = true;
           } else if (ev.text == "{done}") {
-            require(seen == cases.size() && viewer->send("{bye}"), "finish");
+            require(seen == cases.size() && viewer->finish("{bye}"), "finish");
             finished = true;
           } else if (ev.text == "{bye}") {
             done = true;
@@ -243,7 +295,9 @@ int detailFixture(std::string address, const std::string &role) try {
             char tag = ev.text.at(1);
             StillId key;
             std::istringstream line(ev.text.substr(2));
-            require(bool(line >> key.track >> key.revision), "key");
+            require(bool(line >> key.track >> key.revision) && key.track &&
+                        key.track <= cases.size() && key.revision,
+                    "key");
             if (tag == 'a') {
               if (!changed) {
                 publish(1, cases[0]);
@@ -252,7 +306,19 @@ int detailFixture(std::string address, const std::string &role) try {
               } else {
                 require(out->confirm(key) && !out->confirm(key),
                         "confirm once");
-                require(host->send(code('c', key)), "send commit");
+                require(key.track == step, "verified track");
+                verified[step - 1] = key;
+                if (step == 1) {
+                  // Decode window 2 before the confirmation of window 1.
+                  publish(++step, cases[1]);
+                } else {
+                  if (step == 2) {
+                    require(host->send(code('c', verified[0])),
+                            "delayed commit");
+                    std::cout << "delayed_commit=1 verified=2\n";
+                  }
+                  require(host->send(code('c', key)), "send commit");
+                }
               }
             } else if (tag == 'c') {
               auto frame = in->commit(key, permit);
@@ -264,20 +330,25 @@ int detailFixture(std::string address, const std::string &role) try {
                         << " bytes=" << frame.bgra.size() << std::endl;
               require(viewer->send(code('v', key)), "confirm delivery");
             } else if (tag == 'v') {
-              auto stats = out->stats(step);
+              require(key.track == ++delivered &&
+                          verified[key.track - 1] == key,
+                      "delivery does not match verification");
+              auto stats = out->stats(key.track);
               require(stats.held && stats.commits == 1 &&
                           stats.repeats == stats.changes && stats.bytes > 0,
                       "stats");
               bytes += stats.bytes;
-              std::cout << "detail sent=" << stats.bytes
+              std::cout << "detail=" << key.track << " sent=" << stats.bytes
                         << " duplicate=" << stats.repeats << std::endl;
-              out->forget(step);
+              out->forget(key.track);
               require(!out->confirm(key), "retired");
+              if (key.track < step)
+                continue;
               if (step < cases.size()) {
                 ++step;
                 publish(step, cases[step - 1]);
               } else {
-                require(host->send("{done}"), "done");
+                require(host->finish("{done}"), "done");
                 start = false;
               }
             } else
@@ -293,13 +364,12 @@ int detailFixture(std::string address, const std::string &role) try {
                        }),
               "receiver");
     if ((!viewer || finished) && (!host || done)) {
-      std::cout << "lossless cases=" << cases.size() << " sent=" << bytes
-                << " time-ms="
+      std::cout << "lossless=" << role << " cases=" << cases.size()
+                << " sent=" << bytes << " time-ms="
                 << std::chrono::duration_cast<std::chrono::milliseconds>(
                        std::chrono::steady_clock::now() - begin)
                        .count()
                 << std::endl;
-      std::this_thread::sleep_for(150ms);
       return 0;
     }
     std::this_thread::sleep_for(2ms);
