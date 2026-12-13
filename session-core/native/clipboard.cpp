@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cstdio>
 #include <deque>
+#include <functional>
 #include <stdexcept>
 
 namespace zeph {
@@ -523,9 +524,43 @@ std::optional<Clip> ClipboardLink::take() {
   p->delivered.reset();
   return clip;
 }
+ClipboardSync::Stamp ClipboardSync::Stamp::of(const Clip &clip, bool rich) {
+  Stamp stamp;
+  stamp.kind = clip.right();
+  if (stamp.kind != ClipText && stamp.kind != ClipImage)
+    return {};
+  std::hash<std::string_view> hash;
+  if (stamp.kind == ClipImage) {
+    stamp.width = clip.width;
+    stamp.height = clip.height;
+    stamp.length = clip.bgra.size();
+    stamp.content = hash(std::string_view(
+        reinterpret_cast<const char *>(clip.bgra.data()), stamp.length));
+  } else {
+    stamp.length = clip.text.size();
+    stamp.content = hash(clip.text);
+    if (rich) {
+      if (!clip.html.empty())
+        stamp.html = hash(clip.html);
+      if (!clip.rtf.empty())
+        stamp.rtf = hash(clip.rtf);
+    }
+  }
+  stamp.until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  return stamp;
+}
+bool ClipboardSync::Stamp::matches(const Stamp &next) const {
+  // A text-only mirror must not replace formatting, but an explicit new rich
+  // format with the same plain text should be sent.
+  return kind && kind == next.kind && width == next.width &&
+         height == next.height && length == next.length &&
+         content == next.content && (!next.html || next.html == html) &&
+         (!next.rtf || next.rtf == rtf);
+}
 bool ClipboardSync::configure(unsigned mode, uint32_t formats, bool rich) {
   if (!channel.configure(mode, formats, rich))
     return false;
+  recent = {};
   offered.clear();
   delivered = 0;
   return true;
@@ -540,8 +575,10 @@ bool ClipboardSync::submitDrop(ClipboardDevice &device, Clip clip,
       (clip.right() != ClipText && clip.right() != ClipImage) ||
       !(clip.right() & s.rights) || !clip.valid())
     return false;
+  auto stamp = Stamp::of(clip, s.rich);
   if (!channel.publish(std::move(clip)))
     return false;
+  recent = stamp;
   offered.clear();
   return true;
 }
@@ -561,9 +598,14 @@ std::optional<Clip> ClipboardSync::dragDelivery(ClipboardDevice &device) {
   return c;
 }
 bool ClipboardSync::poll(ClipboardDevice &device) {
-  if (!channel.poll())
+  if (!channel.poll()) {
+    recent = {};
     return false;
+  }
   auto info = channel.status();
+  if (!info.ready || !info.mode || epoch != info.epoch ||
+      std::chrono::steady_clock::now() >= recent.until)
+    recent = {};
   if (!info.ready || !info.mode)
     return true;
   auto current = device.sequence();
@@ -588,8 +630,14 @@ bool ClipboardSync::poll(ClipboardDevice &device) {
       else if (!host && local->right() == ClipFile) {
         offered = std::move(local->files);
         remote = false;
-      } else
-        channel.publish(std::move(*local));
+        recent = {};
+      } else {
+        auto stamp = Stamp::of(*local, info.rich);
+        if (recent.matches(stamp))
+          channel.skip();
+        else if (channel.publish(std::move(*local)))
+          recent = stamp;
+      }
     }
   }
   if (auto received = channel.take()) {
@@ -600,14 +648,16 @@ bool ClipboardSync::poll(ClipboardDevice &device) {
       if (host)
         channel.skip();
       else {
+        recent = {};
         offered = std::move(received->files);
         remote = true;
       }
     } else {
       offered.clear();
-      if (device.write(*received))
+      if (device.write(*received)) {
         delivered = seen = device.sequence();
-      else
+        recent = Stamp::of(*received, info.rich);
+      } else
         channel.skip();
     }
   }

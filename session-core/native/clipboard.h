@@ -67,6 +67,15 @@ class ClipboardSync {
   ClipboardLink channel;
   std::vector<std::string> offered;
   bool remote = false;
+  // Some clipboard bridges strip origin markers and write the same item
+  // straight back. Never keep a copy of user data to detect these echoes.
+  struct Stamp {
+    uint32_t kind{}, width{}, height{};
+    size_t length{}, content{}, html{}, rtf{};
+    std::chrono::steady_clock::time_point until{};
+    static Stamp of(const Clip &clip, bool rich);
+    bool matches(const Stamp &next) const;
+  } recent;
 
 public:
   ClipboardSync(DataPort &port, bool isHost, uint32_t rights)
@@ -80,6 +89,7 @@ public:
   void revoke() {
     offered.clear();
     delivered = 0;
+    recent = {};
     channel.revoke();
   }
   const std::vector<std::string> &files() const { return offered; }

@@ -1,6 +1,7 @@
 #include "clipboard.h"
 #include "peer.h"
 #include <chrono>
+#include <deque>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -52,6 +53,84 @@ Clip picture() {
   for (size_t i = 0; i < image.bgra.size(); i++)
     image.bgra[i] = uint8_t(i * 31 + unsigned(i / 512));
   return image;
+}
+// Some remote-desktop tools re-publish the current clipboard without the
+// origin marker. Exercise both OS revision counters, including the case
+// where only the sender notices the third-party re-publication.
+void clipboardEchoCheck() {
+  struct Wire : DataPort {
+    Wire *other{};
+    std::deque<Bytes> inbox;
+    bool begin() override { return true; }
+    void end() override { inbox.clear(); }
+    bool online() const override { return true; }
+    Delivery send(std::span<const uint8_t> data) override {
+      other->inbox.emplace_back(data.begin(), data.end());
+      return Delivery::Queued;
+    }
+    Bytes take(std::chrono::milliseconds) override {
+      if (inbox.empty())
+        return {};
+      auto value = std::move(inbox.front());
+      inbox.pop_front();
+      return value;
+    }
+  } a, b;
+  a.other = &b;
+  b.other = &a;
+  ClipboardSync mac(a, false, clipboardRights | fileRights);
+  ClipboardSync win(b, true, clipboardRights | fileRights);
+  MemoryClipboard m, w;
+  auto pump = [&] {
+    for (int i = 0; i < 8; ++i)
+      check(mac.poll(m) && win.poll(w), "echo wire");
+  };
+  check(mac.configure(ToHost, ClipText), "echo mode");
+  pump();
+  m.copy(sample());
+  pump();
+  check(w.writes == 1 && mac.status().sent == 1, "first copy");
+  for (int i = 0; i < 30; i++) {
+    m.copy(Clip{sample().text});
+    pump();
+  }
+  check(mac.status().sent == 1 && w.writes == 1, "repeated same text was sent");
+  m.copy(Clip{"new"});
+  pump();
+  m.copy(sample());
+  pump();
+  check(mac.status().sent == 3 && w.writes == 3,
+        "deliberate change and return");
+  check(mac.configure(BothWays, ClipText | ClipImage, true), "echo both");
+  pump();
+  m.copy(sample());
+  pump();
+  check(w.writes == 4 && !w.item.rtf.empty(), "new negotiation");
+  w.copy(Clip{sample().text});
+  pump();
+  check(!m.writes && !win.status().sent, "plain reflection of rich text");
+  auto change = sample();
+  change.html = "<u>new formatting</u>";
+  w.copy(change);
+  pump();
+  check(m.writes == 1 && m.item.html == change.html, "new formatting");
+  Clip image;
+  image.width = 1;
+  image.height = 1;
+  image.bgra = {3, 7, 41, 255};
+  w.copy(image);
+  pump();
+  m.copy(image);
+  pump();
+  check(m.writes == 2 && w.writes == 4 && !mac.hasDelivery(m),
+        "image reflection");
+  image.bgra[0]++;
+  m.copy(image);
+  pump();
+  check(w.writes == 5 && w.item.bgra == image.bgra, "new pixel");
+  check(mac.submitDrop(m, image, mac.status().epoch), "explicit repeat");
+  pump();
+  check(w.writes == 6, "explicit drop must deliver");
 }
 struct Side {
   bool host;
@@ -205,6 +284,7 @@ struct Side {
 };
 } // namespace
 int clipboardFixture(std::string address, const std::string &role) try {
+  clipboardEchoCheck();
   check(sample().valid() &&
             htmlFragment(windowsHtml(sample().html)) == sample().html,
         "CF_HTML");
