@@ -1,6 +1,6 @@
 # 第一阶段构建与运行
 
-本版采用已登录 Windows 11 x64 作为主机，Apple Silicon Mac 作为控制端。两端均以 `--version` 输出相同的源文件内容编号。内部样包的操作步骤和预期画面见[人工测试清单](tests/e2e/README.md)。
+本版使用已登录、已解锁的 Windows 11 x64 主机和 Apple Silicon Mac 控制端。两端用 `--version` 输出相同的源文件内容编号。最新试用包、实测范围、回退办法见[晨间交付](tests/e2e/2026-12-13-handoff.md)，连接步骤见[集中人工清单](tests/e2e/2026-12-13-acceptance.md)。
 
 ## Mac
 
@@ -42,11 +42,11 @@ $env:CARGO_HOME="$env:USERPROFILE\ZephpanePhase1\tools\cargo-cache"
 
 ## 双机传输、授权与停止
 
-Mac 界面默认显示“由 Windows 发起”，地址框填 Mac 局域网 IPv4 和端口。点“等待连接”，再在 Windows 当前登录桌面双击样包内的 Start-Host.cmd，输入该 Mac 的 IPv4。控制端显示两组会话证书指纹摘要，Windows 本地用户核对后点“是”。第一次授权进入主显示器的整屏视图。Windows 控制台按 Q 或 Mac 点“断开”结束，重新连接需重新核对。
+Mac 选择「由 Windows 发起」，确认地址为本机局域网 IPv4 和端口，点「等待连接」。在 Windows 登录桌面双击 ZephpaneHost.exe，选「连接到 Mac」，输入 Mac 显示的地址。也可用 Start-Host.cmd 输入 IPv4 走默认端口。两端核对两组代码，Mac 确认后在 Windows 分项授权。首次建议只用前四项。默认进入主屏。在 Windows 主屏的面板结束共享，或者 Mac 点「断开」。控制台模式也可按英文 Q。启用持久信任需双方选择，额外权限仍须按会话批准。
 
-信令默认端口为 TCP 48730，仅用于交换本次初始 SDP。控制和画面走单个原生 WebRTC PeerConnection，软件 VP8 视频轨和可靠 DTLS/SCTP 控制通道使用 ICE 选中的地址与协议。两端日志中的 ICE 行记录实际路径；本阶段未配置 STUN、TURN、SFU 或账号服务。也支持 Windows 运行 `ZephpaneHost.exe <Windows局域网IP>:48730 blacklist.txt`，Mac 选择“由 Mac 发起”，填 Windows 地址连接。后一种方式要求 Windows 允许传入信令。
+局域网模式独立运行。初始信令默认 TCP 48730。Windows 也可选「等待 Mac 连接」或运行 `ZephpaneHost.exe <Windows局域网IP>:48730 blacklist.txt`。Mac 选择「由 Mac 发起」并输入 Windows 地址，这时 Windows 需要允许对应入站信令。两端共享单个原生 WebRTC PeerConnection。视频使用 VP8，条件合适时可协商 Windows 硬件 H.264 编码和 Mac 硬件解码。控制与数据经 DTLS/SCTP 传送，查看实际 ICE 选中路径。另选自建模式需要独立实例、验证过的服务地址和公钥，见[部署说明](server/deploy/README.md)与[选路复测](tests/e2e/2026-12-13-trials.md)。
 
-应用列表和黑名单在主机裁决。UTF-8 的 blacklist.txt 每行填写一个应用 ID 或可执行文件名，行首 # 表示注释。可用 `ZephpaneHost.exe --apps` 查看本机目录，`--displays` 查看当前桌面显示器，`--probe` 打印样本应用和目录计数。设备标识保存在主机工作目录的 device-id.txt。Mac 代理按设备标识与应用标识生成独立 bundle ID，代理通过父进程管道共享会话。模式切换、撤权和断开回收视频绑定，窗口关闭请求单独发送到目标应用。
+应用列表和黑名单在主机裁决。UTF-8 的 blacklist.txt 每行填写一个应用 ID 或可执行文件名，行首 # 表示注释。可用 `ZephpaneHost.exe --apps` 查看本机目录，`--displays` 查看当前桌面显示器，`--probe` 打印样本应用和目录计数。图形主机默认状态目录为 `%LOCALAPPDATA%\Zephpane\Host`。控制台测试用单独的规则目录，设备标识位于规则文件旁的 device-id.txt。Mac 代理按设备标识与应用标识生成独立 bundle ID，代理通过父进程管道共享会话。模式切换、撤权和断开回收视频绑定，窗口关闭请求单独发送到目标应用。
 
 ## 自动化联测入口
 
