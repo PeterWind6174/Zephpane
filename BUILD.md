@@ -64,6 +64,8 @@ Mac 在「设备」页选择「由 Windows 发起」（已有记录时先点「�
 
 Mac 单项 `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software build/mac/viewer_test agentInput frameTurns framePipe` 验证代理事件、焦点顺序、调度和像素交接。仅使用合成帧、回环和管道进程。普通 CTest 的非交互组包含 `framePipe:pipe`。独立的 `framePipe:shared` 还要求当前进程能创建并立即取消命名的 POSIX 共享内存。受限环境无法创建映射时，须分别记录两条路径的结果。原生图层、点击和鼠标指针仍需另外验证。
 
+`image_link_test` 将实际图片编解码与内存设备配在一起，单独链接图片格式代码，不调用系统剪贴板。常规 CTest 运行本机回环 `clipboard_image_link`。额外的双机大图测试在专用局域网地址运行，两端使用同一构建。先在 Mac 运行 `image_link_test listen@<Mac局域网IP>:49003 viewer --large`，再在 Windows 运行 `image_link_test.exe dial@<Mac局域网IP>:49003 host --large`。确认双方路由、退出码和各自的 `sent=6 received=6 written=6 skipped=0`。覆盖 Mac PNG、Windows CF_DIBV5 和白底 CF_DIB 的往返、双向交替和撤权。最大单图 4096 × 2160。真实粘贴目标的格式选择及其他软件改写仍需现场测试。
+
 Mac 可用 `ctest --test-dir build/mac -R '^viewer_(noninteractive|transfer_isolated)$' --output-on-failure` 单独复测。传入自定义构建目录时替换 `build/mac`。前者用本地回环验证配对、回写和窗口代理管道的事件顺序。后者运行传输工作区，使用临时文件、内存剪贴板与合成声道，不启用播放，并从测试环境移除启动 Finder 和截图的开关。两项均不能替代真实窗口、系统剪贴板和听感验收。
 
 自建服务登录、签名公钥错误、设备批准、拒绝连接与单次协助可用独立试验。Mac 先构建 `server/deploy/qa.sh` 与 `service_test`，Windows 构建 `win_workspace_test`。最后两个参数是 `ssh win` 登录目录下的相对路径。仅临时转发两端回环端口，使用随机生成的账号和隔离的 Windows 设备密钥目录。单独运行 CTest 时跳过 `isolatedServer`。联测在核对会话票据和权限上限后结束，未连接桌面。媒体、续期与撤销另见 [check_service.py](tests/e2e/check_service.py)。
