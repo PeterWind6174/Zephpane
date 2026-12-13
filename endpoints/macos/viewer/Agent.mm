@@ -1624,6 +1624,13 @@ static int virtualKey(NSEvent *e) {
       ((Surface *)w.contentView).localDrag = YES;
     if ([j[@"kind"] isEqual:@"minimize"])
       [w miniaturize:nil];
+    if ([j[@"kind"] isEqual:@"reveal"] && w) {
+      if (NSApp.hidden)
+        [NSApp unhideWithoutActivation];
+      if (w.miniaturized)
+        [w deminiaturize:nil];
+      [(Surface *)w.contentView reportInterest];
+    }
     return;
   }
   if (![t isEqual:@"source"])

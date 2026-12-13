@@ -103,20 +103,28 @@ void ViewerTests::testTransfer(bool live) {
     auto originalPath = v.path;
     v.path = "host/udp 10.88.16.13:4777 -> 10.24.0.1:8000";
     auto hostCpu = [&](int tick, QJsonValue cpu) {
+      v.lastReport -= 1000;
       v.mediaEvent({{"type", "videoStats"}, {"time", tick}, {"cpuMs", cpu}});
       return v.video()["hostCpu"].toDouble();
     };
     QCOMPARE(hostCpu(1, 125.25), -1.);
+    // A burst must neither create a zero-duration CPU sample nor overwrite
+    // the baseline used by the next valid interval.
+    v.mediaEvent({{"type", "videoStats"}, {"time", 501}, {"cpuMs", 251.5}});
+    QCOMPARE(v.lastHostTime, 1);
+    QCOMPARE(v.video()["series"].toList().size(), 1);
     QCOMPARE(hostCpu(1001, 281.5), 15.625);
     QCOMPARE(hostCpu(2001, 300.0), 1.85);
     QCOMPARE(hostCpu(3001, 3.25), -1.);
     QCOMPARE(hostCpu(4001, QJsonValue::Null), -1.);
     QCOMPARE(hostCpu(5001, 900), -1.);
     QCOMPARE(hostCpu(5001, 920), -1.);
-    for (int i = 0; i < 94; ++i)
+    for (int i = 0; i < 94; ++i) {
+      v.lastReport -= 1000;
       v.mediaEvent({{"type", "videoStats"},
                     {"time", i * 1000},
                     {"rows", QJsonArray{stream}}});
+    }
     QCOMPARE(v.video()["series"].toList().size(), 90);
     QCOMPARE(v.video()["rows"].toList().first().toMap()["label"].toString(),
              QString("PrivateWindow42"));

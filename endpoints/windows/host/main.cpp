@@ -65,7 +65,7 @@ struct Live {
   Clock::time_point repeat{}, nextFrame{}, started{};
   unsigned interest = 2, target{};
   bool configured{}, avc{}, softwareFallback{}, videoConfirmed{};
-  Clock::time_point videoDeadline{}, operated{};
+  Clock::time_point videoDeadline{}, operated{}, responsiveUntil{};
   double inputToFrame{-1};
   uint64_t captures{}, pushed{}, repeated{};
 };
@@ -433,6 +433,7 @@ class Host {
     l.avc = l.videoConfirmed = false;
     l.videoDeadline = {};
     l.operated = {};
+    l.responsiveUntil = {};
     l.inputToFrame = -1;
     l.target = 0;
     l.captures = l.pushed = l.repeated = 0;
@@ -1457,7 +1458,9 @@ class Host {
         continue;
       }
       const bool starting = now - l.started < 1700ms;
-      unsigned fps = policy.foreground(l.interest, front);
+      unsigned fps = now < l.responsiveUntil && front
+                         ? policy.hz
+                         : policy.foreground(l.interest, front);
       if (starting && !paced)
         fps = std::max(24u, fps);
       l.target = fps;
@@ -1636,9 +1639,10 @@ class Host {
           if (ok && (action == L"down" || action == L"key" ||
                      action == L"text" || action == L"wheel")) {
             it->second.operated = Clock::now();
+            it->second.responsiveUntil = it->second.operated + 450ms;
             // Poll again for the next compositor update, including an input
             // which landed immediately after an unchanged capture.
-            if (it->second.interest >= 2 && policy.hz >= 30)
+            if (it->second.interest && policy.hz >= 30)
               it->second.nextFrame = {};
           }
         }

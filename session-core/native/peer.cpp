@@ -426,7 +426,8 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     w::scoped_refptr<w::RtpTransceiverInterface> transceiver;
   };
   Handshake auth;
-  bool failed = false, finishing = false;
+  bool failed = false;
+  std::atomic<bool> finishing{};
   std::map<uint64_t, Publication> publications;
   std::shared_ptr<MediaSample> media = std::make_shared<MediaSample>();
   std::map<std::string, std::unique_ptr<Sink>> sinks; // signaling thread
@@ -619,7 +620,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       q->put('O');
     if (channel->state() == w::DataChannelInterface::kClosed) {
       auto err = channel->error();
-      if (!err.ok())
+      if (!err.ok() && !(finishing && err.sctp_cause_code() == 12))
         std::cerr << (host ? "host" : "viewer")
                   << " channel error=" << int(err.type())
                   << " detail=" << int(err.error_detail())

@@ -214,7 +214,7 @@ private:
   QMap<qint64, quint64> shown;
   bool supportsMedia{};
   QElapsedTimer reportTime, controlTime, powerTime;
-  qint64 lastControlMs{-1}, lastCpu{}, lastHostTime{};
+  qint64 lastControlMs{-1}, lastCpu{}, lastHostTime{}, lastReport{};
   double lastHostCpu{-1};
   quint64 controlProbe{};
   QVariantList series;

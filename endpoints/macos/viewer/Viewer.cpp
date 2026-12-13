@@ -416,7 +416,12 @@ void Viewer::selectEntry(QVariantMap entry) {
           updateInterest(item, 2);
           write(*agent, wire(item));
         }
-    updateInterest(row, 3);
+    // AppKit alone owns the key-window hint. A request to activate may
+    // fail or leave the whole application in the background.
+    if (interest.value(row["track"].toInteger(), 2) == 0) {
+      localAction("reveal", id);
+      updateInterest(row, 2);
+    }
     pendingActivation = row;
     activationOp = 0;
     requestActivation();
@@ -633,6 +638,14 @@ void Viewer::source(const QJsonObject &j) {
   if (!id || j["epoch"].toInteger() != qint64(epoch))
     return;
   const auto prior = sources.value(id);
+  // The selected minimized view wakes on a fresh track. Only carry the
+  // unsent request over that exact replacement. Never replay a sent op.
+  const bool waking = !activationOp && !prior.isEmpty() &&
+                      pendingActivation == prior && prior["app"] == j["app"] &&
+                      prior["epoch"] == j["epoch"] &&
+                      prior["geometry"] == j["geometry"] &&
+                      j["track"].toInteger() > prior["track"].toInteger() &&
+                      retiredForWake.contains(prior["track"].toInteger());
   if (prior["track"] != j["track"])
     retireVideo(prior["track"].toInteger());
   if (prior["title"] != j["title"])
@@ -666,7 +679,7 @@ void Viewer::source(const QJsonObject &j) {
     a->displayed.remove(prior["track"].toInteger());
     a->decoded.remove(prior["track"].toInteger());
     if (pendingActivation.value("id") == j["id"]) {
-      pendingActivation = {};
+      pendingActivation = waking ? j : QJsonObject{};
       activationOp = 0;
     }
   }

@@ -204,8 +204,17 @@ void Viewer::mediaEvent(const QJsonObject &j) {
     if (detail)
       detail->clear();
   } else if (type == "videoStats") {
-    auto now = reportTime.isValid() ? reportTime.elapsed() : 0;
-    reportTime.start();
+    // Delayed reports can arrive back to back. Keep the last full set of
+    // counter baselines and fold the burst into the next usable interval.
+    // Layer timestamps are recorded independently, including the full stall.
+    const bool first = !reportTime.isValid();
+    if (first)
+      reportTime.start();
+    const auto tick = reportTime.elapsed();
+    const auto now = first ? 0 : tick - lastReport;
+    if (!first && now < 200)
+      return;
+    lastReport = tick;
     auto cpu = qint64(1000. * double(std::clock()) / CLOCKS_PER_SEC);
     // GetProcessTimes is in 100 ns units. JSON milliseconds are fractional.
     const double cpuHost = j["cpuMs"].toDouble(-1);

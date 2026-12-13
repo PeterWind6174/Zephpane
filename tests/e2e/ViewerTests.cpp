@@ -1050,7 +1050,7 @@ void ViewerTests::livePreparation() {
             << samples[24] << "p95" << samples[47] << "p99" << samples[49];
     QTRY_VERIFY_WITH_TIMEOUT(v.held.contains(track), 12000);
     QVERIFY(v.held[track] > seq);
-    v.updateInterest(row, 0);
+    v.localAction("minimize", id);
     QTRY_VERIFY_WITH_TIMEOUT(stats().value("interest", -1) == 0, 5500);
     auto prior = stats().value("captured").toLongLong();
     QTest::qWait(1400);
@@ -1059,7 +1059,8 @@ void ViewerTests::livePreparation() {
     QElapsedTimer wake;
     wake.start();
     QVERIFY(!ready(id));
-    v.updateInterest(row, 3);
+    auto beforeActivation = v.sequence;
+    v.selectEntry({{"id", id}, {"app", row["app"].toString()}});
     auto oldTrack = track;
     QVERIFY(QTest::qWaitFor(
         [&] {
@@ -1071,6 +1072,15 @@ void ViewerTests::livePreparation() {
     QVERIFY(track > oldTrack && !v.held.contains(oldTrack));
     qInfo() << "reactivation-ms" << wake.elapsed() << "fresh-track" << oldTrack
             << track;
+    auto reselected = [&] {
+      for (auto it = acks.upperBound(beforeActivation); it != acks.end(); ++it)
+        if ((*it)["action"] == "activate" && (*it)["ok"].toBool() &&
+            (*it)["target"].toInt() == id)
+          return true;
+      return false;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(reselected() && !v.activationOp, 4500);
+    qInfo() << "wake-activation-confirmed" << id;
     QTRY_VERIFY_WITH_TIMEOUT(v.held.contains(track), 12000);
     v.setPreference("quality", "economy");
     QTRY_VERIFY_WITH_TIMEOUT(
