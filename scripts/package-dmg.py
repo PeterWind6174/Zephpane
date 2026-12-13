@@ -84,12 +84,17 @@ def package(version):
         try:
             run(HDI, "attach", "-readonly", "-nobrowse", "-noautoopen",
                 "-mountpoint", mount, output)
+            if not mount.is_mount():
+                raise RuntimeError("The trial image did not mount at the requested path")
             try:
                 if (verify(mount / app.name) != original or
                         (mount / "Read me.txt").read_text(encoding="utf-8") != notice):
                     raise ValueError("Mounted contents do not match")
             finally:
-                run(HDI, "detach", mount)
+                # Never pass a normal workspace directory to diskutil.
+                # The image may have already been ejected during verification.
+                if mount.is_mount():
+                    run(DISK, "eject", mount)
         finally:
             if mount.exists() and not mount.is_mount():
                 mount.rmdir()
