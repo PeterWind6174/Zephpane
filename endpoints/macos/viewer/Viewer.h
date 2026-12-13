@@ -78,7 +78,7 @@ public:
   Viewer();
   ~Viewer();
   QObject *sound() { return &soundCenter; }
-  QVariantMap video() const { return videoView; }
+  QVariantMap video() const;
   QString diagnostics() const;
   Q_INVOKABLE bool exportStats();
   QObject *sharing() { return &dataControls; }

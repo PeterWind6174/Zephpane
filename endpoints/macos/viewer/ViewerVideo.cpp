@@ -368,8 +368,22 @@ void Viewer::mediaEvent(const QJsonObject &j) {
     emit videoChanged();
   }
 }
-QString Viewer::diagnostics() const {
+QVariantMap Viewer::video() const {
   auto view = videoView;
+  if (!view.isEmpty() && viewerPulse.enabled()) {
+    const auto &stats = viewerPulse.stats();
+    view["controlTimeouts"] = qint64(stats.timeouts);
+    view["maxProbeGapMs"] = qint64(stats.maxGapMs);
+    view["waitingForReply"] = viewerPulse.waiting();
+    if (stats.recovered) {
+      view["lastControlHoldMs"] = qint64(stats.lastHoldMs);
+      view["longestControlHoldMs"] = qint64(stats.longestHoldMs);
+    }
+  }
+  return view;
+}
+QString Viewer::diagnostics() const {
+  auto view = video();
   QVariantList streams;
   for (auto r : view.value("rows").toList()) {
     auto row = r.toMap();

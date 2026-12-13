@@ -47,7 +47,8 @@ int main() {
     // Old hosts do not acknowledge the echo. They must remain usable.
     viewer.observe(start, 1, 0, 0);
     viewer.poll(start + 20000);
-    if (viewer.waiting() || viewer.overdue(start + 30000))
+    if (viewer.waiting() || viewer.overdue(start + 30000) || viewer.enabled() ||
+        viewer.stats().timeouts || viewer.stats().maxGapMs)
       return 16;
     if (pulse.poll(gate, start) || pulse.echo(gate, 1, start))
       return 6;
@@ -79,7 +80,9 @@ int main() {
     if (!viewer.waiting())
       return 21;
     viewer.observe(start + ttl + step, 6, 3, ttl);
-    if (viewer.waiting())
+    if (viewer.waiting() || !viewer.enabled() || viewer.stats().timeouts != 1 ||
+        viewer.stats().recovered != 1 || viewer.stats().lastHoldMs != step ||
+        viewer.stats().maxGapMs != ttl - step)
       return 22;
     // A stream of fresh requests with no confirmed return path is a
     // unidirectional outage, even though traffic keeps arriving.
@@ -88,7 +91,10 @@ int main() {
     if (!viewer.waiting())
       return 23;
     viewer.observe(start + 2 * ttl + 10, 11, 10, ttl);
-    if (viewer.waiting())
+    if (viewer.waiting() || viewer.stats().timeouts != 2 ||
+        viewer.stats().recovered != 2 || viewer.stats().lastHoldMs != 10 ||
+        viewer.stats().longestHoldMs != step ||
+        viewer.stats().maxGapMs != ttl - step)
       return 24;
     viewer.poll(start);
     if (!viewer.waiting())

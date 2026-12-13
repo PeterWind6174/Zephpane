@@ -100,7 +100,21 @@ def check(viewer, host, mode):
     else:
         require(int(local["discarded"]) >= 2 and int(local["after_recovery"]) > 0,
                 "recovery not demonstrated")
-    holds = [r["viewer_hold"] for r in records(sides["viewer"], "viewer_hold")]
+    transitions = records(sides["viewer"], "viewer_hold")
+    holds = [r["viewer_hold"] for r in transitions]
+    if records(sides["viewer"], "timeouts"):
+        timing = one(sides["viewer"], "timeouts")
+        require(holds == ["1", "0"] * (len(holds) // 2) + ["1"] * (len(holds) % 2),
+                "input hold order")
+        require(int(timing["timeouts"]) == holds.count("1") and
+                int(timing["recovered"]) == holds.count("0"), "input hold counts")
+        times = [int(row["elapsed_ms"]) for row in transitions]
+        require(times == sorted(times), "local clock order")
+        spans = [end - start for start, end in zip(times[::2], times[1::2])]
+        require(int(timing["longest_hold_ms"]) == max(spans, default=0) and
+                int(timing["last_hold_ms"]) == (spans[-1] if spans else 0),
+                "input hold durations")
+        result.update(hold_ms=spans, heartbeat_gap_ms=int(timing["heartbeat_gap_ms"]))
     if mode == "duplex":
         require(len(holds) >= 4 and holds == ["1", "0"] * (len(holds) // 2),
                 "missing viewer hold and recovery")

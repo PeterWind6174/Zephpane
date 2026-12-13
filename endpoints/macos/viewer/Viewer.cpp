@@ -468,6 +468,7 @@ void Viewer::checkPulse(uint64_t now, uint64_t token, uint64_t confirmed,
     cancelAutomation("interrupted");
   applyInputBoundary(wasSuspended, inputVersion);
   qInfo() << "viewer input waiting for link" << viewerPulse.waiting();
+  emit videoChanged();
   emit changed();
 }
 void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {

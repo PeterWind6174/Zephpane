@@ -179,6 +179,31 @@ private slots:
     click("togglePairing");
     QTRY_VERIFY(!item("pairAddress")->isVisible());
     QVERIFY(!v.busy());
+    click("nav3");
+    auto *video = item("videoPanel"), *timeouts = item("controlTimeouts");
+    QVERIFY(video && timeouts);
+    video->setProperty("expanded", true);
+    v.videoView = {{"fps", 30}};
+    v.checkPulse(1, 1, 0, 1500);
+    Q_EMIT v.videoChanged();
+    QVERIFY(!timeouts->isVisible());
+    v.checkPulse(1601);
+    QTRY_VERIFY(timeouts->isVisible());
+    QTRY_VERIFY(timeouts->property("text").toString().contains("正在等待恢复"));
+    v.checkPulse(3001, 2, 1, 1500);
+    v.checkPulse(3301, 3, 2, 1500);
+    for (auto language : {"en", "zh-Hant", "zh-Hans"}) {
+      v.setPreference("language", language);
+      const auto phrase = QString(language) == "en" ? "Longest heartbeat gap"
+                          : QString(language) == "zh-Hant" ? "最長心跳間隔"
+                                                           : "最长心跳间隔";
+      QTRY_VERIFY(timeouts->property("text").toString().contains(phrase));
+      QTRY_VERIFY(timeouts->property("text").toString().contains("3000 ms"));
+      QTRY_VERIFY(timeouts->property("text").toString().contains("1700 ms"));
+      QVERIFY(!timeouts->property("text").toString().contains("undefined"));
+    }
+    v.disconnectHost();
+    QTRY_VERIFY(!timeouts->isVisible());
     QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
   }
   void transferCenter();
@@ -541,12 +566,21 @@ private slots:
     access(false);
     v.activationOp = 12;
     v.pendingActivation = {{"id", 42}};
+    v.videoView = {
+        {"fps", 30},
+        {"rows", QVariantList{QVariantMap{{"label", "secret-title"}}}}};
+    QVERIFY(!v.video().contains("controlTimeouts"));
     v.checkPulse(1000, 1, 0, 1500);
     v.checkPulse(1300, 2, 1, 1500);
+    QCOMPARE(v.video()["controlTimeouts"].toInt(), 0);
+    QCOMPARE(v.video()["maxProbeGapMs"].toInt(), 300);
     v.checkPulse(2499);
     QVERIFY(!v.paused() && v.activationOp);
     v.checkPulse(2500);
     QVERIFY(v.paused() && v.linkPaused() && !v.manuallyPaused());
+    QCOMPARE(v.video()["controlTimeouts"].toInt(), 1);
+    QVERIFY(v.video()["waitingForReply"].toBool());
+    QVERIFY(!v.video().contains("lastControlHoldMs"));
     QVERIFY(!v.activationOp && v.pendingActivation.isEmpty());
     QCOMPARE(v.ignoreInputThrough, quint64(37));
     QCOMPARE(v.status(), "网络延迟，已暂停远程操作");
@@ -558,6 +592,10 @@ private slots:
     QVERIFY(v.manuallyPaused() && !v.linkPaused());
     v.checkPulse(3500, 4, 3, 1500);
     QVERIFY(v.manuallyPaused() && !v.linkPaused());
+    QCOMPARE(v.video()["lastControlHoldMs"].toInt(), 1000);
+    QCOMPARE(v.video()["maxProbeGapMs"].toInt(), 1900);
+    QVERIFY(!v.video()["waitingForReply"].toBool());
+    QVERIFY(!v.diagnostics().contains("secret-title"));
     access(false, true);
     QVERIFY(v.paused() && !v.manuallyPaused() && !v.linkPaused());
     v.checkPulse(4700);
@@ -565,6 +603,16 @@ private slots:
     v.checkPulse(4900, 5, 4, 1500);
     v.checkPulse(5200, 6, 5, 1500);
     QVERIFY(v.paused() && !v.linkPaused());
+    const auto report =
+        QJsonDocument::fromJson(v.diagnostics().toUtf8()).object();
+    QCOMPARE(report["controlTimeouts"].toInt(), 2);
+    QCOMPARE(report["lastControlHoldMs"].toInt(), 500);
+    QCOMPARE(report["longestControlHoldMs"].toInt(), 1000);
+    QCOMPARE(report["maxProbeGapMs"].toInt(), 1900);
+    v.clearVideo(false);
+    QVERIFY(v.video().isEmpty());
+    v.videoView = {{"fps", 30}};
+    QCOMPARE(v.video()["controlTimeouts"].toInt(), 2);
     access(false);
     QVERIFY(!v.paused() && v.status().contains("重新点击"));
     v.checkPulse(7000);
@@ -572,6 +620,8 @@ private slots:
     v.disconnectHost();
     v.checkPulse(9000);
     QVERIFY(!v.paused() && !v.viewerPulse.overdue(9000));
+    QVERIFY(!v.viewerPulse.stats().timeouts &&
+            !v.video().contains("controlTimeouts"));
   }
   void inputStatusAndPause() {
     Viewer v;

@@ -325,6 +325,30 @@ static int surfaceProbe() {
     return 33;
   [w setFrame:before display:NO];
   [s update:prior];
+  if (!s.waiting.hidden)
+    return 61;
+  NSDictionary *regular = s.config;
+  s.config = @{
+    @"inputVersion" : @4,
+    @"paused" : @YES,
+    @"linkPaused" : @YES,
+    @"language" : @"en"
+  };
+  [s refreshNotice];
+  [s layoutSubtreeIfNeeded];
+  NSPoint notice =
+      NSMakePoint(NSMidX(s.waiting.frame), NSMidY(s.waiting.frame));
+  if (s.waiting.hidden ||
+      ![s.waiting.stringValue containsString:@"Input paused"] ||
+      [s hitTest:[s convertPoint:notice toView:s.superview]] != s)
+    return 62;
+  [s update:restricted];
+  if (s.waiting.hidden || ![s.waiting.stringValue containsString:@"View only"])
+    return 63;
+  s.config = regular;
+  [s update:prior];
+  if (!s.waiting.hidden)
+    return 64;
   NSMutableDictionary *pointer = [s.meta mutableCopy];
   pointer[@"inputVersion"] = @4;
   pointer[@"shape"] = @(int(zeph::PointerShape::Text));

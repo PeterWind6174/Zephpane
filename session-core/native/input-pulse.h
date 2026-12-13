@@ -64,6 +64,14 @@ public:
 // a probe. The host confirms the echo on a later probe. No clock sync, extra
 // packets, or changes to the host's authority are needed.
 class ViewerPulse {
+public:
+  // Local monotonic aggregates only. A quiet return channel can trigger a
+  // timeout even while probes continue to arrive at the normal interval.
+  struct Stats {
+    uint64_t timeouts{}, recovered{}, lastHoldMs{}, longestHoldMs{}, maxGapMs{};
+  };
+
+private:
   struct Receipt {
     uint64_t token{}, received{};
   };
@@ -71,8 +79,12 @@ class ViewerPulse {
   uint64_t latest{}, verified{}, last{};
   unsigned expiry{};
   bool held{};
+  uint64_t previousProbe{}, heldSince{};
+  Stats summary{};
 
 public:
+  const Stats &stats() const { return summary; }
+  bool enabled() const { return expiry != 0; }
   bool waiting() const { return held; }
   bool overdue(uint64_t now) const {
     return held || (expiry && (now < last || now - last >= expiry));
@@ -80,6 +92,8 @@ public:
   void poll(uint64_t now) {
     if (!held && overdue(now)) {
       held = true;
+      heldSince = now;
+      ++summary.timeouts;
       receipts = {};
     }
   }
@@ -94,12 +108,21 @@ public:
     if (!expiry) {
       expiry = timeoutMs;
       last = now;
+    } else if (now >= previousProbe) {
+      summary.maxGapMs = std::max(summary.maxGapMs, now - previousProbe);
     }
+    previousProbe = now;
     const auto &receipt = receipts[confirmed % receipts.size()];
     if (confirmed > verified && receipt.token == confirmed &&
         now >= receipt.received && now - receipt.received < expiry) {
       verified = confirmed;
       last = receipt.received;
+      if (held) {
+        ++summary.recovered;
+        summary.lastHoldMs = now >= heldSince ? now - heldSince : 0;
+        summary.longestHoldMs =
+            std::max(summary.longestHoldMs, summary.lastHoldMs);
+      }
       held = false;
     }
     latest = token;

@@ -263,6 +263,16 @@ struct Endpoint {
       check(holds >= (config.bothDirections ? 2u : 1u) &&
                 recoveries >= (config.bothDirections ? 2u : 1u),
             "missing viewer hold or recovery");
+    if (!host) {
+      const auto &stats = viewerPulse.stats();
+      check(holds == stats.timeouts && recoveries == stats.recovered,
+            "viewer timer accounting");
+      std::cout << "timeouts=" << stats.timeouts
+                << " recovered=" << stats.recovered
+                << " longest_hold_ms=" << stats.longestHoldMs
+                << " last_hold_ms=" << stats.lastHoldMs
+                << " heartbeat_gap_ms=" << stats.maxGapMs << std::endl;
+    }
     std::cout << "done=1 side=" << (host ? "host" : "viewer")
               << " phases=" << phase + 1 << " fresh=" << accepted
               << " discarded=" << crossed << " total=" << frames

@@ -24,7 +24,7 @@ Box {
     }
     PanelTitle {
         d: panel.d; glyph: "pc"; text: d.t("画质与性能","畫質與效能","Picture & performance")
-        hint: panel.live ? panel.stats.route : ""
+        hint: panel.live ? (panel.stats.route ?? "") : ""
     }
     Flow {
         id: modes
@@ -105,6 +105,16 @@ Box {
     ColumnLayout {
         visible: panel.live && panel.expanded
         Layout.fillWidth: true; spacing: 9
+        ZText {
+            objectName: "controlTimeouts"
+            d: panel.d; Layout.fillWidth: true; wrap: true; px: 12
+            visible: panel.stats.controlTimeouts > 0
+            color: panel.stats.waitingForReply ? d.warning : d.quiet
+            text: d.t("本次连接控制超时 %1 次","本次連線控制逾時 %1 次","Control timeouts this session  %1").arg(panel.num(panel.stats.controlTimeouts,0)) +
+                  "  ·  " + d.t("最长心跳间隔 ","最長心跳間隔 ","Longest heartbeat gap ") + panel.num(panel.stats.maxProbeGapMs,0) + " ms  ·  " +
+                  (panel.stats.waitingForReply ? d.t("正在等待恢复","正在等候恢復","Waiting for a reply") :
+                  d.t("上次暂停时长 ","上次暫停時間 ","Last input hold ") + panel.num(panel.stats.lastControlHoldMs,0) + " ms")
+        }
         ZText { d: panel.d; Layout.fillWidth: true; wrap: true; px: 12; muted: true
             text: "Windows  " + panel.num(panel.stats.hostCpu,1) + "% CPU  ·  " + panel.num(panel.stats.hostMB,0) +
                 " MiB        Mac  " + panel.num(panel.stats.macCpu,1) + "% CPU  ·  " + panel.num(panel.stats.macMB,0) + " MiB" }

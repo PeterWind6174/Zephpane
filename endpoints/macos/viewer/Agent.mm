@@ -388,6 +388,11 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)e {
   return YES;
 }
+- (NSView *)hitTest:(NSPoint)point {
+  // Status text is informational. It must not eat a local window drag.
+  NSView *hit = [super hitTest:point];
+  return hit && hit == self.waiting ? self : hit;
+}
 - (zeph::Viewport)viewport {
   return zeph::contain([self.meta[@"width"] doubleValue],
                        [self.meta[@"height"] doubleValue], NSWidth(self.bounds),
@@ -690,6 +695,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   [self placeTools];
   [CATransaction commit];
   [self.waiting sizeToFit];
+  self.waiting.frameSize = NSMakeSize(
+      MIN(NSWidth(self.waiting.frame), MAX(1., NSWidth(self.bounds) - 24)),
+      NSHeight(self.waiting.frame));
   [self.waiting setFrameOrigin:NSMakePoint(12, 12)];
 }
 - (zeph::PointerTrace)clickTrace:(BOOL)down {
@@ -764,19 +772,24 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     [CATransaction commit];
   }
 }
-- (void)refreshRestriction {
+- (void)refreshNotice {
   if (!self.ready)
     return;
   const BOOL restricted = [self.meta[@"restricted"] boolValue];
-  self.waiting.hidden = !restricted;
-  self.waiting.drawsBackground = restricted;
-  if (restricted) {
+  const BOOL slow = [self.config[@"linkPaused"] boolValue];
+  self.waiting.hidden = !restricted && !slow;
+  self.waiting.drawsBackground = restricted || slow;
+  if (restricted || slow) {
     self.waiting.stringValue =
-        word(self.config, @" 仅查看 · Windows 窗口权限较高 ",
-             @" 僅檢視 · Windows 視窗權限較高 ",
-             @" View only · Higher Windows privileges ");
+        restricted ? word(self.config, @" 仅查看 · Windows 窗口权限较高 ",
+                          @" 僅檢視 · Windows 視窗權限較高 ",
+                          @" View only · Higher Windows privileges ")
+                   : word(self.config, @" 网络延迟 · 输入已暂停 ",
+                          @" 網路延遲 · 輸入已暫停 ",
+                          @" Slow connection · Input paused ");
     self.waiting.backgroundColor = [NSColor colorWithWhite:0.12 alpha:0.9];
-    [self.waiting sizeToFit];
+    self.waiting.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.needsLayout = YES;
   }
 }
 - (void)configure:(NSDictionary *)options {
@@ -819,7 +832,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       !self.meta || [self.meta[@"track"] longLongValue]
           ? tr(@"等待远端画面", @"等待遠端畫面", @"Waiting for video")
           : tr(@"采集暂停", @"擷取暫停", @"Capture paused");
-  [self refreshRestriction];
+  [self refreshNotice];
   [self refreshControl];
   self.fitButton.title = tr(@"适配", @"符合視窗", @"Fit");
   self.fusionButton.title = [options[@"preview"] boolValue]
@@ -941,7 +954,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   }
   self.window.title = row[@"title"] ?: @"Windows";
   if (!changed) {
-    [self refreshRestriction];
+    [self refreshNotice];
     return;
   }
   BOOL resizing = self.issued.width > 0;
@@ -951,6 +964,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.edges = continuingDrag;
   self.caret = NSZeroPoint;
   if (change == zeph::FrameChange::Reposition) {
+    [self refreshNotice];
     self.sentInterest = -1;
     [self reportInterest];
     return;
@@ -1027,7 +1041,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   if (firstFrame) {
     self.needsLayout = YES;
     [self.window invalidateShadow];
-    [self refreshRestriction];
+    [self refreshNotice];
     [self.window invalidateCursorRectsForView:self];
   }
   [self reportInterest];
