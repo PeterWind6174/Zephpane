@@ -16,7 +16,7 @@ struct CaptionResult {
   LRESULT root{HTCLIENT}, child{HTCLIENT};
   bool responsive{true};
   LRESULT effective() const {
-    if (!responsive)
+    if (!responsive || child == HTERROR)
       return HTERROR;
     if (captionPassThrough(root) && child == HTCAPTION)
       return HTCAPTION;
@@ -28,18 +28,24 @@ inline CaptionResult captionAt(HWND root, HWND leaf, POINT point) {
   if (!root || !leaf || GetAncestor(leaf, GA_ROOT) != root ||
       point.x < -32768 || point.x > 32767 || point.y < -32768 ||
       point.y > 32767)
-    return result;
+    return {HTERROR};
   const auto param = MAKELPARAM(point.x, point.y);
-  auto probe = [param](HWND h, LRESULT &out, unsigned timeout) {
+  // Share the root's budget across the entire path. A slow child can
+  // consume the remaining time, but cannot multiply the maximum wait.
+  const auto start = GetTickCount64();
+  auto probe = [param, start](HWND h, LRESULT &out) {
+    const auto elapsed = GetTickCount64() - start;
+    if (elapsed >= 80)
+      return false;
     DWORD_PTR value{};
     if (!SendMessageTimeoutW(h, WM_NCHITTEST, 0, param,
-                             SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, timeout,
-                             &value))
+                             SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                             UINT(80 - elapsed), &value))
       return false;
     out = LRESULT(value);
     return true;
   };
-  result.responsive = probe(root, result.root, 80);
+  result.responsive = probe(root, result.root);
   if (!result.responsive || !captionPassThrough(result.root))
     return result;
   DWORD pid{};
@@ -49,9 +55,10 @@ inline CaptionResult captionAt(HWND root, HWND leaf, POINT point) {
     if (!GetWindowThreadProcessId(leaf, &current) || current != pid ||
         !IsChild(root, leaf))
       break;
-    // A slow child should not turn a normal application click into a
-    // local gesture. Do not send to the child's owner or another process.
-    if (!probe(leaf, result.child, 12) || !captionPassThrough(result.child))
+    // Never reinterpret a failed probe as a successful client hit. The
+    // control could have disappeared or started a modal transition.
+    result.responsive = probe(leaf, result.child);
+    if (!result.responsive || !captionPassThrough(result.child))
       break;
     leaf = GetAncestor(leaf, GA_PARENT);
   }

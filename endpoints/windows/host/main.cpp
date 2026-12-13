@@ -1199,6 +1199,8 @@ class Host {
                   << " gesture=" << number(j, L"gesture") << "\n";
         if (!probe.responsive)
           return refuse(L"hit-timeout");
+        if (hitCode == HTERROR)
+          return refuse(L"hit-unavailable");
         if (!beforeInjection(j) || !current(s) || GetForegroundWindow() != h ||
             GetAncestor(WindowFromPoint(point), GA_ROOT) != h)
           return refuse(L"hit-changed");

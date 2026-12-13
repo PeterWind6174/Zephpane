@@ -9,12 +9,14 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLoggingCategory>
 #include <QNetworkInterface>
 #include <QXmlStreamWriter>
 #include <QtEndian>
+#include <algorithm>
 #include <chrono>
 #include <utility>
 bool yieldToAgent(int pid);
@@ -1204,18 +1206,27 @@ void Viewer::receive(QJsonObject j) {
              action != "move" && action != "blur") {
       static const auto rejected =
           QStringLiteral("本次操作未执行，请重新选择窗口或等待新画面");
-      static const auto modal =
-          QStringLiteral("请先处理这个窗口的 Windows 弹窗");
-      static const auto restricted =
-          QStringLiteral("仅查看，目标窗口的 Windows 权限较高");
+      // Report the first reason for a refused press. Its unpaired release
+      // cannot tell the user anything more about the failed operation.
+      static const QHash<QString, QString> causes{
+          {"modal-owner", "请先处理这个窗口的 Windows 弹窗"},
+          {"restricted", "仅查看，目标窗口的 Windows 权限较高"},
+          {"foreground", "Windows 未切换到目标窗口，点击未发送"},
+          {"source-changed", "Windows 窗口状态已变化，请等待画面更新"},
+          {"mapping-changed", "Windows 窗口状态已变化，请等待画面更新"},
+          {"hit-unavailable", "无法确认点击位置，请等待窗口更新"},
+          {"hit-timeout", "Windows 窗口暂未响应，点击未发送"},
+          {"hit-changed", "鼠标下的窗口已变化，请重新选择"},
+          {"position", "Windows 指针无法到达该位置"},
+          {"button", "Windows 未确认鼠标操作，请先检查窗口状态"}};
+      const auto showingCause = [&] {
+        return std::find(causes.cbegin(), causes.cend(), note) != causes.cend();
+      };
       if (!ok) {
         const auto reason = j["reason"].toString();
-        if (reason == "restricted")
-          note = restricted;
-        else if (reason == "modal-owner")
-          note = modal;
-        else if (reason == "unpaired-up" &&
-                 (note == modal || note == restricted)) {
+        if (causes.contains(reason))
+          note = causes.value(reason);
+        else if (reason == "unpaired-up" && showingCause()) {
           // The corresponding down already showed the more useful reason.
         } else if (action == "activate")
           note = "窗口激活未确认，请重新选择";
@@ -1224,7 +1235,7 @@ void Viewer::receive(QJsonObject j) {
           note = rejected;
       } else if ((action == "down" || action == "activate" ||
                   action == "text" || action == "key") &&
-                 (note == rejected || note == modal || note == restricted ||
+                 (note == rejected || showingCause() ||
                   note == "已交还操作，请重新点击目标" ||
                   note == "窗口激活未确认，请重新选择"))
         note = isFusion ? "融合视图" : "传统桌面";

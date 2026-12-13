@@ -542,7 +542,13 @@ private slots:
     QCOMPARE(v.status(), "传统桌面");
     QCOMPARE(replies.size(), 17);
     int pointerOp = 17;
-    for (auto why : {"modal-owner", "restricted"}) {
+    const QHash<QString, QString> causes{
+        {"modal-owner", "弹窗"},         {"restricted", "仅查看"},
+        {"foreground", "切换"},          {"source-changed", "画面更新"},
+        {"mapping-changed", "画面更新"}, {"hit-unavailable", "点击位置"},
+        {"hit-timeout", "暂未响应"},     {"hit-changed", "鼠标下"},
+        {"position", "无法到达"},        {"button", "鼠标操作"}};
+    for (const auto &[why, clue] : causes.asKeyValueRange()) {
       v.receive({{"type", "ack"},
                  {"op", ++pointerOp},
                  {"id", 8},
@@ -552,8 +558,7 @@ private slots:
                  {"reason", why},
                  {"ok", false}});
       auto reason = v.status();
-      QVERIFY(
-          reason.contains(why == QByteArray("restricted") ? "仅查看" : "弹窗"));
+      QVERIFY2(reason.contains(clue), qPrintable(why));
       v.receive({{"type", "ack"},
                  {"op", ++pointerOp},
                  {"id", 8},
@@ -566,7 +571,7 @@ private slots:
       receipt("down", true, ++pointerOp);
       QCOMPARE(v.status(), "传统桌面");
     }
-    QCOMPARE(replies.size(), 23);
+    QCOMPARE(replies.size(), 17 + 3 * causes.size());
     access(6, true, true);
     v.disconnectHost();
     QCOMPARE(v.status(), "已断开");

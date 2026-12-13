@@ -99,6 +99,13 @@ QtObject {
         case "本次操作未执行，请重新选择窗口或等待新画面": return t(s,"這次操作未執行，請重新選取視窗或等候新畫面","Action not applied. Select the window again or wait for the next frame.")
         case "请先处理这个窗口的 Windows 弹窗": return t(s,"請先處理這個視窗的 Windows 對話框","Respond to the Windows dialog first.")
         case "仅查看，目标窗口的 Windows 权限较高": return t(s,"僅檢視，目標視窗的 Windows 權限較高","View only. This window has higher Windows privileges.")
+        case "Windows 未切换到目标窗口，点击未发送": return t(s,"Windows 未切換到目標視窗，未傳送點按","Windows could not focus the window. Click withheld.")
+        case "Windows 窗口状态已变化，请等待画面更新": return t(s,"Windows 視窗狀態已變更，請等候畫面更新","The remote window changed. Wait for the next frame.")
+        case "无法确认点击位置，请等待窗口更新": return t(s,"無法確認點按位置，請等候視窗更新","Could not verify the click target. Wait for the window to update.")
+        case "Windows 窗口暂未响应，点击未发送": return t(s,"Windows 視窗暫未回應，未傳送點按","The Windows app did not respond. Click withheld.")
+        case "鼠标下的窗口已变化，请重新选择": return t(s,"指標下的視窗已變更，請重新選取","The window under the pointer changed. Select it again.")
+        case "Windows 指针无法到达该位置": return t(s,"Windows 指標無法移至此位置","The Windows pointer cannot reach that spot.")
+        case "Windows 未确认鼠标操作，请先检查窗口状态": return t(s,"Windows 未確認滑鼠操作，請先檢查視窗狀態","Windows could not confirm the mouse action. Check the window first.")
         case "peer closed": return t("对方已断开连接","對方已中斷連線","The other device disconnected.")
         case "Enter a local IPv4 address and port": return t("请输入局域网 IPv4 地址和端口","請輸入區域網路 IPv4 位址與連接埠",s)
         case "missing DTLS fingerprint": case "invalid remote SDP": case "SDP delivery failed": case "invalid message size":
