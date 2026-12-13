@@ -33,6 +33,20 @@ public:
 
 using FrameClock = std::chrono::steady_clock;
 
+// Spread the first keyframes across several capture turns. For a small
+// batch of ordinary software-encoded windows on a fast LAN, avoid adding
+// a full 80 ms to every window. Large displays and slow paths retain the
+// conservative interval. A foreground source never enters this queue.
+constexpr std::chrono::milliseconds
+backgroundStartDelay(bool local, unsigned visible, unsigned hz, unsigned kbps,
+                     bool avc, uint64_t pixels) {
+  using namespace std::chrono_literals;
+  return local && visible > 4 && visible <= 9 && hz >= 60 && kbps >= 12000 &&
+                 !avc && pixels && pixels < 1920u * 1080u
+             ? 40ms
+             : 80ms;
+}
+
 inline std::chrono::milliseconds videoRepeatDelay(bool starting, bool paced,
                                                   bool resumed) {
   using namespace std::chrono_literals;

@@ -2108,7 +2108,11 @@ class Host {
         timing.completed("frame");
         if (updated) {
           if (paced && !l.presented)
-            nextBackgroundStart = Clock::now() + 80ms;
+            nextBackgroundStart =
+                Clock::now() +
+                zeph::backgroundStartDelay(peer.localNetwork(), visible,
+                                           policy.hz, policy.kbps, l.avc,
+                                           uint64_t(width) * height);
           l.presented = true;
           l.lastFrame = Clock::now();
           l.repeat =

@@ -132,6 +132,17 @@ int main() {
     return 12;
   if (!captureOrder())
     return 13;
+  constexpr auto area = 1362u * 1041u;
+  if (backgroundStartDelay(true, 9, 60, 30000, false, area) != 40ms ||
+      backgroundStartDelay(true, 9, 60, 30000, false, 1920u * 1080u) != 80ms ||
+      backgroundStartDelay(true, 9, 60, 30000, true, area) != 80ms ||
+      backgroundStartDelay(true, 4, 60, 30000, false, area) != 80ms ||
+      backgroundStartDelay(true, 9, 60, 30000, false, 0) != 80ms ||
+      backgroundStartDelay(true, 10, 60, 30000, false, area) != 80ms ||
+      backgroundStartDelay(true, 9, 30, 30000, false, area) != 80ms ||
+      backgroundStartDelay(true, 9, 60, 8500, false, area) != 80ms ||
+      backgroundStartDelay(false, 9, 60, 30000, false, area) != 80ms)
+    return 16;
   if (videoRepeatDelay(false, false, true) != 100ms ||
       videoRepeatDelay(true, false, true) != 100ms ||
       videoRepeatDelay(false, false, false) != 700ms ||
