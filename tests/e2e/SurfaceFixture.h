@@ -81,6 +81,33 @@ static int surfaceProbe() {
   [s receiveAX:reply(s.axSerial, @"current")];
   if (![[s.controlRoots.firstObject accessibilityLabel] isEqual:@"current"])
     return 9;
+  // Retire the pre-action value before an application can query it again.
+  RemoteElement *invoked = s.controlRoots.firstObject;
+  if (![invoked accessibilityPerformPress] || !s.axPending || s.controlRoots ||
+      invoked.node || invoked.surface || invoked.accessibilityLabel ||
+      [invoked accessibilityPerformPress])
+    return 51;
+  NSMutableDictionary *acted = [reply(s.axSerial, @"stale") mutableCopy];
+  [s receiveAX:acted]; // a tree does not complete a pending press
+  if (!s.axPending || s.controlRoots)
+    return 52;
+  acted[@"action"] = @"invoke";
+  acted[@"result"] = @{@"ok" : @YES};
+  [s receiveAX:acted];
+  if (!s.axTimer || s.axPending || s.controlRoots)
+    return 53;
+  [s.axTimer fire];
+  for (int i = 0; i < 2; ++i) {
+    NSMutableDictionary *busy = [reply(s.axSerial, @"busy") mutableCopy];
+    busy[@"result"] = @{@"ok" : @NO, @"error" : @"busy"};
+    [s receiveAX:busy];
+    if (!s.axTimer || s.axPending || s.controlRoots)
+      return 54;
+    [s.axTimer fire];
+  }
+  [s receiveAX:reply(s.axSerial, @"after")];
+  if (![[s.controlRoots.firstObject accessibilityLabel] isEqual:@"after"])
+    return 55;
   [s invalidateAX];
   [s.axTimer fire];
   NSDictionary *revoked = reply(s.axSerial, @"revoked");
@@ -104,7 +131,7 @@ static int surfaceProbe() {
     return 41;
   w.contentView = s;
   auto original = s.meta;
-  auto rounded = [s.meta mutableCopy];
+  NSMutableDictionary *rounded = [s.meta mutableCopy];
   rounded[@"cornerInsets"] = @"43212100";
   [s update:rounded];
   [s layoutSubtreeIfNeeded];

@@ -10,7 +10,7 @@ if(WIN32)
   # /showIncludes prefix Ninja cannot parse. Never link a stale project ABI.
   file(GLOB_RECURSE native_headers CONFIGURE_DEPENDS
     "endpoints/windows/host/*.h" "session-core/native/*.h" "tests/e2e/*.h"
-    "endpoints/macos/viewer/Viewport.h")
+    "endpoints/macos/viewer/Viewport.h" "endpoints/macos/viewer/AccessibilityRefresh.h")
   file(GLOB_RECURSE native_sources CONFIGURE_DEPENDS
     "endpoints/windows/host/*.cpp" "session-core/native/*.cpp" "tests/e2e/*.cpp")
   set_property(SOURCE ${native_sources} APPEND PROPERTY OBJECT_DEPENDS "${native_headers}")
@@ -81,6 +81,9 @@ add_test(NAME pointer_origin_and_bounds COMMAND pointer_test)
 add_executable(selection_input_test tests/e2e/selection_input_test.cpp)
 target_include_directories(selection_input_test PRIVATE session-core/native endpoints/windows/host)
 add_test(NAME selection_handoff_and_cancel COMMAND selection_input_test)
+add_executable(accessibility_refresh_test tests/e2e/accessibility_refresh_test.cpp)
+target_include_directories(accessibility_refresh_test PRIVATE endpoints/macos/viewer)
+add_test(NAME accessibility_refresh_and_revoke COMMAND accessibility_refresh_test)
 add_executable(frame_pacing_test tests/e2e/frame_pacing_test.cpp)
 target_include_directories(frame_pacing_test PRIVATE session-core/native)
 add_test(NAME frame_backlog_and_recovery COMMAND frame_pacing_test)

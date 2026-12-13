@@ -1,5 +1,6 @@
 // Each process owns the NSWindows of exactly one remote app. The parent
 // alone owns the WebRTC session. Pipes close when either process exits.
+#include "AccessibilityRefresh.h"
 #include "CursorStyle.h"
 #include "FrameMemory.h"
 #include "KeyBindings.h"
@@ -98,13 +99,12 @@ enum class DeskKey : NSInteger {
 - (BOOL)rawInput;
 @property(nonatomic, copy) NSDictionary<NSString *, RemoteElement *> *controls;
 @property(nonatomic, copy) NSArray *controlRoots;
-@property(nonatomic) BOOL axPending;
-@property(nonatomic) NSUInteger axSerial;
+@property(nonatomic, readonly) BOOL axPending;
+@property(nonatomic, readonly) NSUInteger axSerial;
 @property(nonatomic, strong) NSTimer *axTimer;
-@property(nonatomic) CFTimeInterval lastAXRead;
 - (void)invalidateAX;
 - (void)refreshAX;
-@property(nonatomic) CFTimeInterval nextAX, axTime, caretAt;
+@property(nonatomic) CFTimeInterval caretAt;
 - (void)discardNodes;
 - (void)receiveAX:(NSDictionary *)j;
 @property(nonatomic, copy) NSDictionary *meta;
@@ -192,6 +192,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
 @implementation Surface {
   zk::KeyMap bindings;
   DeskKey deskKey;
+  zeph::AccessibilityRefresh ax;
 }
 - (instancetype)initWithFrame:(NSRect)frame {
   if ((self = [super initWithFrame:frame])) {
@@ -394,23 +395,30 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
          [self.meta[@"inspectable"] boolValue] && ![self isDesktop] &&
          self.ready && self.window.visible && !self.window.miniaturized;
 }
-- (void)discardNodes {
-  // Replies already in the pipe must never repopulate a retired tree.
-  ++_axSerial;
-  [self.axTimer invalidate];
-  self.axTimer = nil;
-  self.lastAXRead = 0;
+- (BOOL)axPending {
+  return ax.pending();
+}
+- (NSUInteger)axSerial {
+  return ax.serial();
+}
+- (void)retirePublished {
   for (RemoteElement *e in self.controls.allValues) {
     e.surface = nil;
     e.node = nil;
+    e.accessibilityEnabled = NO;
+    e.accessibilityIdentifier = nil;
     e.accessibilityLabel = nil;
     e.accessibilityChildren = @[];
   }
   self.controls = nil;
   self.controlRoots = nil;
-  self.nextAX = 0;
-  self.axPending = NO;
-  self.axTime = 0;
+}
+- (void)discardNodes {
+  // Replies already in the pipe must never repopulate a retired tree.
+  ax.revoke();
+  [self.axTimer invalidate];
+  self.axTimer = nil;
+  [self retirePublished];
 }
 - (NSRect)elementFrame:(NSDictionary *)node {
   if (!node || ![self offersAX] || self.controls[node[@"element"]].node != node)
@@ -429,14 +437,24 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
                               convertRect:NSIntersectionRect(self.bounds, area)
                                    toView:nil]];
 }
+static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
+  using Kind = zeph::AccessibilityRefresh::Kind;
+  return [action isEqual:@"tree"]    ? Kind::Tree
+         : [action isEqual:@"caret"] ? Kind::Caret
+                                     : Kind::Action;
+}
 - (BOOL)sendAX:(NSDictionary *)request {
-  if (![self offersAX] || self.axPending)
+  if (![self offersAX])
     return NO;
-  self.axPending = YES;
-  self.nextAX = CACurrentMediaTime() + 1.5;
+  const auto kind = queryKind(request[@"action"]);
+  auto token = ax.start(kind, CACurrentMediaTime());
+  if (!token)
+    return NO;
+  if (!ax.published())
+    [self retirePublished];
   emitJSON(@{
     @"type" : @"accessibility",
-    @"query" : @(++_axSerial),
+    @"query" : @(token),
     @"request" : request,
     @"id" : self.meta[@"id"],
     @"geometry" : self.meta[@"geometry"],
@@ -450,7 +468,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   return node && [self offersAX] && [self.config[@"axInput"] boolValue] &&
          ![self.config[@"paused"] boolValue] && [node[@"enabled"] boolValue] &&
          self.controls[node[@"element"]].node == node &&
-         CACurrentMediaTime() - self.axTime < 45.;
+         ax.actionable(CACurrentMediaTime());
 }
 - (BOOL)performOnNode:(NSDictionary *)node
                action:(NSString *)action
@@ -462,33 +480,51 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
       [@{@"element" : node[@"element"], @"action" : action} mutableCopy];
   if (value)
     req[@"text"] = value;
+  ax.observe(CACurrentMediaTime());
   return [self sendAX:req];
 }
-- (void)invalidateAX {
-  // Cursor motion and video can be continuous. Only refresh controls that
-  // have actually been read, once an input burst has settled.
-  const CFTimeInterval read = self.lastAXRead;
-  if (!read && !self.controlRoots && !self.axPending)
-    return;
-  [self discardNodes];
-  if (!read || CACurrentMediaTime() - read > 15. || ![self offersAX])
-    return;
-  self.lastAXRead = read;
+- (void)scheduleAX:(CFTimeInterval)delay {
+  [self.axTimer invalidate];
   __weak Surface *weak = self;
-  self.axTimer = [NSTimer
-      scheduledTimerWithTimeInterval:.11
+  self.axTimer =
+      [NSTimer timerWithTimeInterval:delay
                              repeats:NO
                                block:^(NSTimer *timer) {
                                  Surface *surface = weak;
                                  if (!surface || surface.axTimer != timer)
                                    return;
                                  surface.axTimer = nil;
-                                 [surface refreshAX];
+                                 if (surface->ax.observed(CACurrentMediaTime()))
+                                   [surface refreshAX];
                                }];
+  [NSRunLoop.mainRunLoop addTimer:self.axTimer forMode:NSRunLoopCommonModes];
+}
+- (void)invalidateAX {
+  // Invalidate on local dispatch as well as on receipt. Never serve the
+  // preceding value during a round trip. Video and hover are not inputs.
+  const auto now = CACurrentMediaTime();
+  if (!ax.observed(now) && !self.controlRoots && !self.axPending &&
+      !self.axTimer)
+    return;
+  BOOL published = self.controlRoots != nil;
+  [self.axTimer invalidate];
+  self.axTimer = nil;
+  [self retirePublished];
+  if (ax.invalidate(now) && [self offersAX])
+    [self scheduleAX:.08];
+  if (published)
+    NSAccessibilityPostNotification(self,
+                                    NSAccessibilityLayoutChangedNotification);
 }
 - (void)refreshAX {
-  if (![self offersAX] || self.axPending || self.axTimer ||
-      self.nextAX > CACurrentMediaTime())
+  if (![self offersAX] || self.axTimer)
+    return;
+  const auto now = CACurrentMediaTime();
+  if (ax.expired(now)) {
+    ax.invalidate(now);
+    [self retirePublished];
+  }
+  if (!ax.shouldRead(now))
     return;
   [self sendAX:@{@"action" : @"tree", @"depth" : @10, @"limit" : @160}];
 }
@@ -506,17 +542,17 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     return NSAccessibilityUnignoredChildren(self.buttons.arrangedSubviews);
   if (![self offersAX])
     return @[];
-  self.lastAXRead = CACurrentMediaTime();
+  ax.observe(CACurrentMediaTime());
   [self refreshAX];
   return self.controlRoots ?: @[];
 }
 - (void)receiveAX:(NSDictionary *)j {
-  if (!self.axPending || ![j[@"query"] isEqual:@(self.axSerial)] ||
+  if (![j[@"query"] isEqual:@(self.axSerial)] ||
       ![self.meta[@"track"] isEqual:j[@"track"]] ||
       ![self.meta[@"geometry"] isEqual:j[@"geometry"]] ||
-      ![self.meta[@"epoch"] isEqual:j[@"epoch"]])
+      ![self.meta[@"epoch"] isEqual:j[@"epoch"]] ||
+      !ax.accept(self.axSerial, queryKind(j[@"action"]), CACurrentMediaTime()))
     return;
-  self.axPending = NO;
   if (![self offersAX]) {
     [self discardNodes];
     return;
@@ -541,10 +577,11 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     return;
   }
   if (![result[@"ok"] boolValue]) {
-    if (![result[@"error"] isEqual:@"busy"] ||
-        CACurrentMediaTime() - self.axTime > 5.)
-      [self discardNodes];
-    self.nextAX = CACurrentMediaTime() + .35;
+    [self retirePublished];
+    const auto delay = ax.readFailure([result[@"error"] isEqual:@"busy"],
+                                      CACurrentMediaTime());
+    if (delay)
+      [self scheduleAX:delay];
     return;
   }
   NSMutableDictionary *nodes = [NSMutableDictionary dictionary];
@@ -573,15 +610,10 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
       [roots addObject:element];
     nodes[token] = element;
   }
-  CFTimeInterval read = self.lastAXRead;
-  [self discardNodes];
-  self.lastAXRead = read;
+  [self retirePublished];
   self.controls = nodes;
   self.controlRoots = roots;
-  self.axTime = CACurrentMediaTime();
-  // External changes are refreshed on demand. Confirmed inputs invalidate
-  // immediately, without polling idle applications.
-  self.nextAX = self.axTime + 2.;
+  ax.publish(CACurrentMediaTime());
   NSAccessibilityPostNotification(self,
                                   NSAccessibilityLayoutChangedNotification);
 }
@@ -672,6 +704,10 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   j[@"inputVersion"] = self.config[@"inputVersion"] ?: @0;
   [j addEntriesFromDictionary:extras];
   emitJSON(j);
+  if ([name isEqual:@"down"] || [name isEqual:@"up"] ||
+      [name isEqual:@"text"] || [name isEqual:@"key"] ||
+      [name isEqual:@"wheel"] || [name isEqual:@"zoom"])
+    [self invalidateAX];
 }
 - (BOOL)isDesktop {
   return [self.meta[@"app"] length] == 0;
@@ -1054,6 +1090,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   [self reportInterest];
 }
 - (void)windowDidMiniaturize:(NSNotification *)n {
+  [self discardNodes];
   [self clearPointer];
   [self reportInterest];
 }

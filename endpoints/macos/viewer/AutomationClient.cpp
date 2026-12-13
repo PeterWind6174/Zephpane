@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPointer>
 #include <QtEndian>
 
 namespace {
@@ -185,10 +186,15 @@ void Viewer::readAX(Agent &a, J packet) {
     request[key] = row[key];
   automationCall(
       "AX:" + QString::number(id), request,
-      [this, app, id, row, action, query](J value) {
+      [this, app, id, row, action, query, version = inputVersion,
+       owner = QPointer<QProcess>(&a.process)](J value) {
         auto it = agents.find(app);
         auto actual = sources.value(id);
-        if (it == agents.end() || actual["geometry"] != row["geometry"] ||
+        // A replacement agent can start its local query counter at 1 for
+        // the very same window, geometry and session. Bind to its lifetime.
+        if (!owner || it == agents.end() ||
+            &it->second->process != owner.data() || version != inputVersion ||
+            actual["geometry"] != row["geometry"] ||
             actual["track"] != row["track"] || actual["epoch"] != row["epoch"])
           return;
         if (automationPaused || !(rights & zeph::Inspect) ||
