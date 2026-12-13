@@ -904,6 +904,11 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
           @"y" : @(y),
           @"button" : @(button),
           @"count" : @(click ? e.clickCount : 0),
+          @"shift" : @(click && !button &&
+                       (e.modifierFlags & NSEventModifierFlagShift)),
+          @"ctrl" : @(click && !button &&
+                      (e.modifierFlags & (NSEventModifierFlagControl |
+                                          NSEventModifierFlagCommand))),
           @"gesture" : @(click && !button ? self.gesture : 0)
         }];
 }

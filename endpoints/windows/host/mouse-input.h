@@ -3,6 +3,16 @@
 #include <windows.h>
 
 namespace zeph {
+// These modifiers belong only to the left press. Do not release a modifier
+// owned by the keyboard (e.g. Ctrl+click following Ctrl+A).
+struct ClickModifiers {
+  bool shift{}, ctrl{};
+  bool any() const { return shift || ctrl; }
+};
+inline ClickModifiers clickModifiers(unsigned button, bool shift, bool ctrl,
+                                     bool heldShift, bool heldCtrl) {
+  return {!button && shift && !heldShift, !button && ctrl && !heldCtrl};
+}
 // Use the centre of the pixel in the virtual desktop's [0,65536) grid.
 // Coordinates can be negative on secondary displays. A larger desktop is
 // not addressable exactly. Never wrap an out-of-range drag to another screen.

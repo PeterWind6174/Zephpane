@@ -122,6 +122,7 @@ bool normalize(std::wstring &text) {
 struct AppRow {
   std::wstring key, label, path;
   bool live{}, framed{}, configured{};
+  std::wstring legacyId{};
 };
 class ApplicationDialog {
   HostOptions working;
@@ -154,7 +155,8 @@ class ApplicationDialog {
       if (!real || !added.insert(s.app + L"\n" + real->path).second)
         continue;
       apps.push_back({s.app, entry.name, real->path, true,
-                      real->content.window != nullptr, picked(real->path)});
+                      real->content.window != nullptr, picked(real->path),
+                      entry.legacyId});
     }
     for (const auto &[id, a] : catalog)
       if (!a.launch.empty() &&
@@ -166,7 +168,8 @@ class ApplicationDialog {
              {},
              false,
              false,
-             working.hide.contains(id) || working.noLaunch.contains(id)});
+             a.listedIn(working.hide) || a.listedIn(working.noLaunch),
+             a.legacyId});
     // Keep grants for removed apps visible and revocable, with no ability to
     // grant new access via arbitrary paths or an unverified old selection.
     for (auto source :
@@ -202,7 +205,8 @@ class ApplicationDialog {
       const auto &app = apps[index];
       if (!query.empty() && lower(app.label).find(query) == query.npos &&
           app.path.find(query) == query.npos &&
-          app.key.find(query) == query.npos)
+          app.key.find(query) == query.npos &&
+          app.legacyId.find(query) == query.npos)
         continue;
       std::wstring label = app.live         ? L"●  "
                            : app.configured ? L"◇  "
@@ -233,18 +237,30 @@ class ApplicationDialog {
     const auto &id = item->key, &path = item->path;
     const bool denied = working.agentDeny.contains(path);
     const bool allowed = working.agentAllow.contains(path) && !denied;
-    mark(hwnd, 325, working.hide.contains(id));
-    mark(hwnd, 326, working.noLaunch.contains(id));
+    bool oldHide = !item->legacyId.empty() && item->legacyId != id &&
+                   working.hide.contains(item->legacyId);
+    bool oldLaunch = !item->legacyId.empty() && item->legacyId != id &&
+                     working.noLaunch.contains(item->legacyId);
+    mark(hwnd, 325, working.hide.contains(id) || oldHide);
+    mark(hwnd, 326, working.noLaunch.contains(id) || oldLaunch);
     mark(hwnd, 327, denied);
     mark(hwnd, 328, allowed);
     mark(hwnd, 329, allowed && working.agentCapture.contains(path));
-    EnableWindow(GetDlgItem(hwnd, 325), !id.empty());
-    EnableWindow(GetDlgItem(hwnd, 326), !id.empty());
+    EnableWindow(GetDlgItem(hwnd, 325), !id.empty() && !oldHide);
+    EnableWindow(GetDlgItem(hwnd, 326), !id.empty() && !oldLaunch);
     EnableWindow(GetDlgItem(hwnd, 327), item->live || denied);
     EnableWindow(GetDlgItem(hwnd, 328), !denied && (item->live || allowed));
     EnableWindow(GetDlgItem(hwnd, 329),
                  allowed && !item->framed &&
                      (item->live || working.agentCapture.contains(path)));
+    if (oldHide || oldLaunch) {
+      set(hwnd, 330,
+          tr(L"旧版限制仍适用。请先在以下路径对应的条目中修改 ",
+             L"舊版限制仍適用。請先在以下路徑對應的項目中修改 ",
+             L"An older restriction applies. Edit the entry for ") +
+              item->legacyId);
+      return;
+    }
     set(hwnd, 330,
         !item->live
             ? tr(L"先打开应用并刷新以验证进程。已保存的旧授权可在此撤销。",

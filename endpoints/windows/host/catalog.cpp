@@ -52,6 +52,27 @@ static std::wstring itemString(IShellItem2 *item, PROPERTYKEY key) {
   CoTaskMemFree(value);
   return s;
 }
+static const std::wstring &explorerImage() {
+  static const std::wstring path = []() -> std::wstring {
+    wchar_t dir[MAX_PATH]{};
+    auto n = GetWindowsDirectoryW(dir, MAX_PATH);
+    if (!n || n >= MAX_PATH)
+      return {};
+    return lower(std::wstring(dir, n) + L"\\explorer.exe");
+  }();
+  return path;
+}
+// Shell shortcuts such as the Windows SDK folder can also point at
+// explorer.exe. Only the File Explorer namespace owns CabinetWClass.
+void matchExplorer(std::map<std::wstring, App> &apps, const std::wstring &exe) {
+  if (exe.empty())
+    return;
+  for (auto &[id, app] : apps)
+    if (lower(app.launch) == L"microsoft.windows.explorer") {
+      app.legacyId = lower(exe);
+      return;
+    }
+}
 std::map<std::wstring, App> applications() {
   std::map<std::wstring, App> out;
   com_ptr<IShellItem> folder;
@@ -86,10 +107,15 @@ std::map<std::wstring, App> applications() {
     }
     item = nullptr;
   }
+  matchExplorer(out, explorerImage());
   return out;
 }
 bool blocked(const App &app, const std::set<std::wstring> &rules) {
-  return rules.contains(lower(app.id)) || rules.contains(lower(app.launch)) ||
+  return app.listedIn(rules) || rules.contains(lower(app.id)) ||
+         rules.contains(lower(app.launch)) ||
+         (!app.legacyId.empty() &&
+          rules.contains(
+              std::filesystem::path(app.legacyId).filename().wstring())) ||
          rules.contains(
              lower(std::filesystem::path(app.exe).filename().wstring()));
 }
@@ -199,6 +225,17 @@ static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
     }
     PropVariantClear(&pv);
   }
+  if (!packaged && !s.app.empty() && s.app == explorerImage()) {
+    wchar_t rootClass[256]{};
+    if (GetClassNameW(root, rootClass, 256) &&
+        wcscmp(rootClass, L"CabinetWClass") == 0) {
+      for (const auto &[id, app] : d.apps)
+        if (app.legacyId == s.app) {
+          s.app = id;
+          break;
+        }
+    }
+  }
   auto i = d.apps.find(s.app);
   if (i == d.apps.end() && packaged) {
     i = std::find_if(d.apps.begin(), d.apps.end(), [&](const auto &e) {
@@ -246,6 +283,20 @@ std::vector<Source> windows(std::map<std::wstring, App> &apps,
     return s.owner && !allowed.contains(GetAncestor(s.owner, GA_ROOTOWNER));
   });
   return d.rows;
+}
+// A non-activating popup must not be made foreground. It can receive a
+// pointer only if it is still attached to the same foreground process.
+bool ownsForegroundPopup(const Source &s) {
+  if (!s.window || !s.owner || !s.pid ||
+      GetWindow(s.window, GW_OWNER) != s.owner ||
+      GetForegroundWindow() != s.owner || !IsWindowEnabled(s.owner) ||
+      !IsWindowEnabled(s.window) || !IsWindowVisible(s.owner) ||
+      IsIconic(s.owner))
+    return false;
+  DWORD ownerPid{};
+  return GetWindowThreadProcessId(s.owner, &ownerPid) && ownerPid == s.pid &&
+         passivePopupStyle(GetWindowLongPtrW(s.window, GWL_STYLE),
+                           GetWindowLongPtrW(s.window, GWL_EXSTYLE));
 }
 bool interactiveDesktop() {
   auto h =

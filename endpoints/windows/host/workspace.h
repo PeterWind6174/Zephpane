@@ -38,9 +38,9 @@ struct HostOptions {
   std::set<std::wstring> hide, noLaunch, agentAllow, agentDeny, agentCapture;
   static HostOptions load(const std::filesystem::path &state);
   bool store(const std::filesystem::path &state) const;
-  bool allowsView(const App &app) const { return !hide.contains(app.id); }
+  bool allowsView(const App &app) const { return !app.listedIn(hide); }
   bool allowsLaunch(const App &app) const {
-    return allowsView(app) && !noLaunch.contains(app.id) && !app.launch.empty();
+    return allowsView(app) && !app.listedIn(noLaunch) && !app.launch.empty();
   }
 };
 

@@ -450,6 +450,14 @@ class Host {
   DWORD focusPid{};
   HWND localGesture{};
   std::set<WORD> keys;
+  zeph::ClickModifiers pointerKeys;
+  void releasePointerKeys() {
+    if (pointerKeys.ctrl && !keys.contains(VK_CONTROL))
+      keyEvent(VK_CONTROL, false);
+    if (pointerKeys.shift && !keys.contains(VK_SHIFT))
+      keyEvent(VK_SHIFT, false);
+    pointerKeys = {};
+  }
   std::set<unsigned> buttons;
   struct Launch {
     uint64_t operation;
@@ -489,12 +497,13 @@ class Host {
       std::cout << "release=" << reason << " source=" << inputSource
                 << " keys=" << keys.size() << " buttons=" << buttons.size()
                 << "\n";
-    for (auto key : keys)
-      keyEvent(key, false);
-    keys.clear();
     for (auto which : buttons)
       button(false, which);
     buttons.clear();
+    releasePointerKeys();
+    for (auto key : keys)
+      keyEvent(key, false);
+    keys.clear();
     arm(0, nullptr);
     localGesture = nullptr;
   }
@@ -907,8 +916,9 @@ class Host {
       target = &it->second;
     }
     auto &s = target->source;
-    HWND h = s.menu ? s.owner : s.window;
-    if (!foreground(h))
+    bool passive = ownsForegroundPopup(s);
+    HWND h = s.menu || passive ? s.owner : s.window;
+    if (passive ? !ownsForegroundPopup(s) : !foreground(h))
       return false;
     if (!current(s) || !interactiveDesktop()) {
       std::cout << "activation=changed\n";
@@ -997,6 +1007,9 @@ class Host {
         RECT outer{};
         if (!GetWindowRect(h, &outer))
           return false;
+        std::cout << "resize=" << l.id << " requested=" << w << "x" << height
+                  << " prior=" << (s.rect.right - s.rect.left) << "x"
+                  << (s.rect.bottom - s.rect.top) << "\n";
         return SetWindowPos(
             h, nullptr, 0, 0,
             int(w) + (outer.right - outer.left) - (s.rect.right - s.rect.left),
@@ -1033,8 +1046,15 @@ class Host {
         return false;
       POINT point{s.rect.left + LONG(x * (s.rect.right - s.rect.left)),
                   s.rect.top + LONG(y * (s.rect.bottom - s.rect.top))};
-      if (action == L"down" && h && !s.menu &&
+      const bool passive = h && ownsForegroundPopup(s);
+      if (action == L"down" && h && !s.menu && !passive &&
           (!foreground(h) || !current(s))) {
+        if (s.owner)
+          std::cout << "popup=denied same_owner="
+                    << (GetForegroundWindow() == s.owner) << " noactivate="
+                    << !!(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_NOACTIVATE)
+                    << " popup="
+                    << !!(GetWindowLongPtrW(h, GWL_STYLE) & WS_POPUP) << "\n";
         release("foreground-denied");
         return false;
       }
@@ -1043,7 +1063,7 @@ class Host {
         release("hit-changed");
         return false;
       }
-      HWND target = s.menu ? s.owner : (h ? h : hit);
+      HWND target = s.menu || passive ? s.owner : (h ? h : hit);
       if (action == L"down" && (inputSource != l.id || focus != target))
         release("pointer-target");
       if (h && action == L"down" && !which) {
@@ -1125,9 +1145,35 @@ class Host {
         return false;
       const HWND previous = GetForegroundWindow();
       if (down) {
-        if (GetAncestor(WindowFromPoint(point), GA_ROOT) != hit)
+        if (GetAncestor(WindowFromPoint(point), GA_ROOT) != hit ||
+            (passive && (!current(s) || !ownsForegroundPopup(s)))) {
+          release("hit-changed");
+          return false;
+        }
+        if (buttons.contains(unsigned(which)))
+          return false;
+        auto mods = zeph::clickModifiers(
+            unsigned(which), j.GetNamedBoolean(L"shift", false),
+            j.GetNamedBoolean(L"ctrl", false), keys.contains(VK_SHIFT),
+            keys.contains(VK_CONTROL));
+        // Never send a modifier to another foreground application on an
+        // initial desktop click. Recheck after activating the target.
+        if (mods.any() && (GetForegroundWindow() != target ||
+                           GetAncestor(WindowFromPoint(point), GA_ROOT) != hit))
           return false;
         arm(l.id, target);
+        if (mods.shift) {
+          if (!keyEvent(VK_SHIFT, true))
+            return false;
+          pointerKeys.shift = true;
+        }
+        if (mods.ctrl) {
+          if (!keyEvent(VK_CONTROL, true)) {
+            releasePointerKeys();
+            return false;
+          }
+          pointerKeys.ctrl = true;
+        }
       }
       if (!button(down, unsigned(which))) {
         release("button-failed");
@@ -1135,8 +1181,11 @@ class Host {
       }
       if (down)
         buttons.insert(unsigned(which));
-      else
+      else {
         buttons.erase(unsigned(which));
+        if (!which)
+          releasePointerKeys();
+      }
       if (down && !h && previous != target) {
         // SendInput returns after queueing, not after WM_MOUSEACTIVATE.
         // A key can already be in this very same batch of control packets.

@@ -6,6 +6,13 @@
 #include <windows.h>
 struct App {
   std::wstring id, name, exe, launch, icon;
+  // Old versions matched File Explorer windows by exe rather than by the
+  // shell namespace. Preserve restrictions set against that older key.
+  std::wstring legacyId{};
+  bool listedIn(const std::set<std::wstring> &rules) const {
+    return rules.contains(id) ||
+           (!legacyId.empty() && rules.contains(legacyId));
+  }
 };
 struct Source {
   HWND window{};
@@ -23,5 +30,11 @@ std::map<std::wstring, App> applications();
 std::vector<Source> windows(std::map<std::wstring, App> &apps,
                             const std::set<std::wstring> &blacklist);
 bool blocked(const App &, const std::set<std::wstring> &);
+void matchExplorer(std::map<std::wstring, App> &apps, const std::wstring &exe);
 bool interactiveDesktop();
+inline bool passivePopupStyle(LONG_PTR style, LONG_PTR extra) {
+  return (style & WS_POPUP) && !(style & WS_CHILD) &&
+         (extra & WS_EX_NOACTIVATE);
+}
+bool ownsForegroundPopup(const Source &source);
 bool launchApp(const App &);

@@ -1,6 +1,6 @@
 # 候选包现场复测
 
-2026-12-13 · 上海 · Mac 控制 Windows 11 · 双端 `phase1-29fb5edafa0a`
+2026-12-13 · 上海 · Mac 控制 Windows 11 · 起始构建 `phase1-29fb5edafa0a`，末轮 `phase1-63899a5f4b38`。中间构建随段落标注。
 
 用户已明确同意用 Computer Use 代测及专用样本的真实写回。仅测试单次会话，未授予 30 天信任。UU 用于检查和操作 Windows 一侧，Mac 端检查实际应用、代理、辅助功能及界面。自动测试、现场操作和需要人判断的部分区分记录。[完整交付](2026-12-13-handoff.md) · [人工清单](2026-12-13-acceptance.md) · [夜间实测](2026-12-13-trials.md)。
 
@@ -148,3 +148,14 @@
 - 字符映射表 477 × 430。双击 A，右方向键和回车追加 B，显示 AB。字体下拉列表可打开，Esc 收起，仍为 Arial。未点复制。关闭应用和先前启动的屏幕键盘。
 - Windows 资源管理器能唤回，双击 current 下的 fixtures，标题同步为 fixtures。点 layout.html 后带 Ctrl 点 performance.html 只见第二项被选中。Alt+← 正确返回 current。代理名称错误显示为 Windows Software Development Kit。实查系统应用目录，SDK 的快捷入口目标是 explorer.exe，实际资源管理器入口是 Microsoft.Windows.Explorer 与 Shell 命名空间。
 - 终端新开 PowerShell 标签，收到标题改变。输入 1313，左移键后插入 9 得 13193。End 和五个退格回到空提示符。没有执行命令。关闭该标签，原有主机标签及会话保留。
+
+## 候选版 phase1-63899a5f4b38 复测
+
+16:07～16:29，macOS 控制 Windows 11。前一版收起临时桌面后保留融合，后台做新构建期间，约 16:13 发现连接已断。Mac 设备页显示 ICE disconnected，所有临时代理已退出。Windows 日志 gafter02 在 op 2933 后有 control delivery failed kind=report，ICE 状态 3、4，工作区回到本地连接页。未发现仍在共享。没有证据说明构建引起断线。保留为稳定性问题，不能视为完成真实长时办公。
+
+- 正常退出原版，在 Windows 归档 previous-phase1-9c410bfc5258-161524。新主机启动参数为 --workspace state，gafter04。用完整路径启动 Mac 新包，核对尾号 5f4b38，验证值逐组相符，只选默认四项、Windows 接收文件和本次打开收到的文档。grants=8207，未授 30 天信任、Agent、剪贴板、音频、写回和删除。实际路径为局域网 host/udp。Windows 两屏仍为主屏 2560 × 1440、96 DPI 和 Zako 3024 × 1890、144 DPI。
+- 应用目录重新识别。原来误标 SDK 的 current - 文件资源管理器现在归入「文件资源管理器」。包括真实路径、Shell 启动标识与旧排除项的回归测试在 Windows host_test 通过。未使用远端显示名或标题授权 Agent。
+- 临时桌面。原窗口继续显示旧目录项的 14:26 时间，刷新后为 16:15。双击进入 fixtures，Alt+← 返回 current。Ctrl 点不相邻的 fixtures 和 blacklist.txt 只有两项选中，Shift 连选三项。普通点击恢复单选。再测原失败的 layout.html、performance.html，Ctrl 和 ⌘ 加点击均高亮两项，普通点击恢复单项。一次从画图返回时首次双击没有进入，Mac 提示本次操作未执行，刷新后再试成功。日志有 foreground-lost，未把首次失败覆盖为成功。
+- 融合 Edge。右键打开 617 × 810 的同进程弹窗，操作前台所有者仍在时点击「复制标签页」，由 4 变 5，原版同一步被拒。只把新页拖出，原窗恢复 4 页，出现独立窗口。无需快捷键替代。关闭副本后原窗和四页均保留。
+- 在新窗右边向内 8 个截图像素处（约 4 个 Mac 点）连续五次改变宽度。Windows 日志 source 13，op 483、503、518、539、562。请求宽度依次为 996、852、645、1080、1362。实际宽度为 996、852、754、1080、1362，Windows 高度保持 1043。Mac 截图宽度为 1328、1136、1006、1440、1816。645 被应用限制在 754，故前次试图继续缩窄会回弹。段落换行和按钮位置随宽度改变，点击 (207,783) 和 (215,683)，计数 0 → 1 → 2。离外侧 6 个截图像素的另一次尝试没送出 resize，仍有命中问题。
+- H9 端到端。访达选中唯一的合成图片 ZPDib-1313.png，用文件菜单的「打开方式 → 其他」指定本构建的 Zephpane.app。「始终以此方式打开」为 0。确认页为本次 Windows Exchange、单一图片、独立副本、画图。主动发送后从「等待 Windows 打开」转为「已交给 Windows 应用」。应用目录出现 2034 × 1145 的 ZPDib-1313.png - 画图。临时桌面确认三色色块和 120 × 60 像素，再关闭未编辑样本。Mac shasum -a 256 和 Windows Get-FileHash 一致，221 字节，b807efefe6b26c1299370ff0a235486bcc6b5e9d8bb4362106824cf32db297e6。此项只证明文件传输并打开，不能替代系统剪贴板反向图片或跨屏连续拖动。
