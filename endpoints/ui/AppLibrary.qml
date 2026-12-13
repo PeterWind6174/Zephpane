@@ -200,7 +200,10 @@ Item {
         height: Math.min(apps.height, form.contentHeight + 38)
         padding: 20
         modal: true; focus: true
-        onAboutToShow: if (row) values = apps.s.appPreferences(row.app)
+        onAboutToShow: {
+            appKeys.clearDraft()
+            if (row) values = apps.s.appPreferences(row.app)
+        }
         function update(key: string, value) {
             if (!row) return
             apps.s.appPreference(row.app, key, value)
@@ -226,11 +229,15 @@ Item {
                 d: apps.d; Layout.fillWidth: true; text: d.t("高清融合时留在原屏","高畫質融合時留在原螢幕","Keep on original display in HD Fusion")
                 on: !!preferences.values.skipHD; onUpdateValue: v => preferences.update("skipHD", v)
             }
+            KeyBindings {
+                id: appKeys; d: apps.d; values: preferences.values; perApp: true
+                onEdit: (key, value) => preferences.update(key,value)
+            }
             ZToggle { d: apps.d; Layout.fillWidth: true; text: d.t("原样发送按键","原樣傳送按鍵","Raw keys"); on: !!preferences.values.rawKeys; onUpdateValue: v => preferences.update("rawKeys", v) }
             ZToggle { d: apps.d; Layout.fillWidth: true; text: d.t("显示 Dock 角标","顯示 Dock 角標","Dock badge"); on: !!preferences.values.badge; onUpdateValue: v => preferences.update("badge", v) }
             ZButton {
                 d: apps.d; small: true; text: d.t("恢复应用默认值","還原應用程式預設值","Use global defaults")
-                onClicked: { for (let key of ["scaleMode","rawKeys","badge","zoom","momentum","invertWheel","smooth","badgeStyle","skipHD"]) preferences.update(key, null) }
+                onClicked: { appKeys.clearDraft(); for (let key of ["scaleMode","rawKeys","keyProfile","keyBindings","badge","zoom","momentum","invertWheel","smooth","badgeStyle","skipHD"]) preferences.update(key, null) }
             }
             ZButton {
                 d: apps.d; glyph: "pin"; small: true

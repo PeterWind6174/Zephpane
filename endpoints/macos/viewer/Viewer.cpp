@@ -30,6 +30,8 @@ Viewer::Viewer() {
                              {"badge", true},
                              {"language", "zh-Hans"},
                              {"rawKeys", false},
+                             {"keyProfile", "office"},
+                             {"keyBindings", QVariantMap{}},
                              {"zoom", 1.},
                              {"reduceMotion", false},
                              {"toolbar", true},
@@ -59,8 +61,10 @@ Viewer::Viewer() {
                              {"singleApp", false},
                              {"listMode", false},
                              {"accent", "#1465e5"}};
-  for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
-    prefs[it.key()] = settings.value(it.key(), it.value());
+  for (auto it = defaults.cbegin(); it != defaults.cend(); ++it) {
+    auto value = settings.value(it.key(), it.value());
+    prefs[it.key()] = validateKeys(it.key(), value) ? value : it.value();
+  }
   timer.setTimerType(Qt::PreciseTimer);
   timer.setInterval(15);
   connect(&timer, &QTimer::timeout, this, &Viewer::tick);
@@ -282,7 +286,7 @@ void Viewer::configure(Agent &a) {
   write(a, wire(j));
 }
 void Viewer::setPreference(QString key, QVariant value) {
-  if (!prefs.contains(key))
+  if (!prefs.contains(key) || !validateKeys(key, value))
     return;
   if (key == "codec" &&
       !QStringList{"auto", "vp8", "avc"}.contains(value.toString()))

@@ -1,4 +1,5 @@
 #include "../../endpoints/windows/host/catalog.h"
+#include "../../endpoints/windows/host/key-input.h"
 #include "../../endpoints/windows/host/trust-store.h"
 #include "../../endpoints/windows/host/workspace.h"
 #include "session.h"
@@ -67,6 +68,20 @@ static bool localPreferences() {
   return false;
 }
 int main() {
+  // Build the actual events without sending input to any live desktop.
+  for (bool down : {false, true}) {
+    DWORD flags = down ? 0 : KEYEVENTF_KEYUP;
+    for (WORD vk : {VK_LEFT, VK_RIGHT, VK_END, VK_HOME, VK_PRIOR, VK_NEXT,
+                    VK_DELETE, VK_INSERT, VK_RMENU, VK_RCONTROL}) {
+      auto i = zeph::keyInput(vk, down);
+      if (i.type != INPUT_KEYBOARD || i.ki.wVk != vk ||
+          i.ki.dwFlags != (flags | KEYEVENTF_EXTENDEDKEY))
+        return 19;
+    }
+    for (WORD vk : {VK_NUMPAD4, VK_LMENU, VK_LCONTROL, VK_TAB, VK_F3, int('C')})
+      if (zeph::keyInput(vk, down).ki.dwFlags != flags)
+        return 20;
+  }
   winrt::init_apartment(winrt::apartment_type::multi_threaded);
   if (!localPreferences())
     return 18;

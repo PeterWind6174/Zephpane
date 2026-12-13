@@ -193,6 +193,7 @@ if(APPLE)
   target_compile_options(ZephpaneFixtureAgent PRIVATE -fobjc-arc)
   target_compile_definitions(ZephpaneFixtureAgent PRIVATE ZP_AX_FIXTURE=1)
   target_link_libraries(ZephpaneFixtureAgent PRIVATE "-framework AppKit" "-framework QuartzCore")
+  add_test(NAME appkit_shortcuts COMMAND ZephpaneFixtureAgent --key-probe)
   qt_add_executable(viewer_test tests/e2e/ViewerTests.cpp ${viewer_sources})
   # The dynamic Qt kit is deployed with scripts/deploy-qt.py, scanning
   # endpoints/ui only. A default scan here also visits every extracted QA app.

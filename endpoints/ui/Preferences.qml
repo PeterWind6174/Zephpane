@@ -128,6 +128,10 @@ PageFlow {
     Box {
         d: prefs.ui
         PanelTitle { d: prefs.ui; glyph: "keyboard"; text: d.t("键鼠与输入法","鍵盤、滑鼠與輸入法","Keyboard, mouse & input") }
+        KeyBindings {
+            objectName: "globalKeys"; d: prefs.ui; values: prefs.values
+            onEdit: (key, value) => prefs.update(key,value)
+        }
         ChoiceLine {
             setting: "desktopIme"; label: prefs.ui.t("整屏输入法","桌面輸入法","Desktop input method")
             items: [["windows","Windows"],["mac","macOS"]]
@@ -135,6 +139,10 @@ PageFlow {
         ZText {
             d: prefs.ui; Layout.fillWidth: true; muted: true; px: 12; wrap: true
             text: d.t("融合使用 macOS 输入法，候选词留在本地。直接捏合控制 Windows 应用，按住 ⌥ 捏合只放大本地画面。","融合使用 macOS 輸入法，候選字留在本機。直接捏合控制 Windows 應用程式，按住 ⌥ 捏合只放大本機畫面。","Fusion uses macOS input with local candidates. Pinch to zoom in Windows. Hold ⌥ and pinch to magnify just the Mac view.")
+        }
+        ZText {
+            d: prefs.ui; Layout.fillWidth: true; muted: true; px: 12; wrap: true
+            text: d.t("整屏的「键盘」菜单可临时切换输入法、直通按键或发送 Alt + Tab。按 ⌃⌥Esc 释放按键，再点击远端继续输入。","桌面的「鍵盤」選單可暫時切換輸入法、直通按鍵或傳送 Alt + Tab。按 ⌃⌥Esc 釋放按鍵，再點選遠端繼續輸入。","The desktop Keyboard menu can switch input methods, pass through keys, or send Alt + Tab. Press ⌃⌥Esc to release keys, then click the desktop to type again.")
         }
         SwitchLine { setting: "rawKeys"; text: d.t("原样发送普通按键","原樣傳送一般按鍵","Send raw keystrokes") }
         SwitchLine { setting: "momentum"; text: d.t("惯性滚动","慣性捲動","Inertial scrolling") }

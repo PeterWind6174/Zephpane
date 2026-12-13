@@ -158,6 +158,9 @@ public:
   Q_INVOKABLE void showDesktop(QString display, bool temporary, bool all);
   Q_INVOKABLE void hidePreview();
   Q_INVOKABLE void setPreference(QString key, QVariant value);
+  Q_INVOKABLE QString keyRuleError(QString from, QString to,
+                                   QVariantMap existing) const;
+  bool validateKeys(const QString &key, QVariant &value) const;
   Q_INVOKABLE void localAction(QString kind, int id);
   Q_INVOKABLE void selectEntry(QVariantMap entry);
 signals:

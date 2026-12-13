@@ -1,3 +1,4 @@
+#include "KeyBindings.h"
 #include "Viewer.h"
 #include "policy.h"
 #include "trust.h"
@@ -5,9 +6,43 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QImage>
+#include <QJSValue>
 #include <QJsonDocument>
 
 QString searchWords(const QString &text);
+namespace zk = zeph::keys;
+bool Viewer::validateKeys(const QString &key, QVariant &value) const {
+  if ((key == "keyBindings" || key == "keyProfile") &&
+      value.metaType() == QMetaType::fromType<QJSValue>())
+    value = value.value<QJSValue>().toVariant();
+  if (key == "keyProfile")
+    return value.typeId() == QMetaType::QString &&
+           zk::profile(value.toString().toStdString());
+  if (key != "keyBindings")
+    return true;
+  if (value.typeId() != QMetaType::QVariantMap)
+    return false;
+  zk::KeyMap check;
+  const auto rules = value.toMap();
+  for (auto it = rules.cbegin(); it != rules.cend(); ++it)
+    if (it.value().typeId() != QMetaType::QString ||
+        !check.bind(it.key().toStdString(),
+                    it.value().toString().toStdString()))
+      return false;
+  return true;
+}
+QString Viewer::keyRuleError(QString from, QString to,
+                             QVariantMap existing) const {
+  if (!zk::parse(from.toStdString(), true))
+    return "mac";
+  if (!zk::parse(to.toStdString(), false))
+    return "windows";
+  if (!existing.contains(from) && existing.size() >= int(zk::KeyMap::capacity))
+    return "limit";
+  existing.insert(from, to);
+  QVariant updated = existing;
+  return validateKeys("keyBindings", updated) ? QString() : "duplicate";
+}
 namespace {
 QString digest(const QString &text) {
   return QString::fromLatin1(
@@ -161,8 +196,9 @@ void Viewer::appPreference(QString app, QString key, QVariant value) {
   if (app.isEmpty() || !apps.contains(app) || !prefs.contains(key))
     return;
   static const QSet<QString> perApp = {
-      "scaleMode", "zoom",        "rawKeys", "badge",    "badgeStyle",
-      "fusionIme", "invertWheel", "smooth",  "momentum", "skipHD"};
+      "scaleMode",   "zoom",   "rawKeys",    "keyProfile",
+      "keyBindings", "badge",  "badgeStyle", "fusionIme",
+      "invertWheel", "smooth", "momentum",   "skipHD"};
   if (!perApp.contains(key))
     return;
   auto path = appKey(app) + "/" + key;
@@ -171,7 +207,7 @@ void Viewer::appPreference(QString app, QString key, QVariant value) {
   else {
     if (key == "zoom")
       value = qBound(.25, value.toDouble(), 4.);
-    if (key == "fusionIme" && value != "mac")
+    if ((key == "fusionIme" && value != "mac") || !validateKeys(key, value))
       return;
     settings.setValue(path, value);
   }
@@ -197,9 +233,13 @@ QVariantMap Viewer::appPreferences(QString app) const {
   if (app.isEmpty())
     return result;
   const auto prefix = appKey(app) + "/";
-  for (auto key : {"scaleMode", "zoom", "rawKeys", "badge", "badgeStyle",
-                   "fusionIme", "smooth", "momentum", "invertWheel", "skipHD"})
-    result[key] = settings.value(prefix + key, prefs.value(key));
+  for (auto key : {"scaleMode", "zoom", "rawKeys", "keyProfile", "keyBindings",
+                   "badge", "badgeStyle", "fusionIme", "smooth", "momentum",
+                   "invertWheel", "skipHD"}) {
+    auto value = settings.value(prefix + key, prefs.value(key));
+    if (validateKeys(key, value))
+      result[key] = value;
+  }
   return result;
 }
 void Viewer::catalogItem(QJsonObject item) {

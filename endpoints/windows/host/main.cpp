@@ -4,6 +4,7 @@
 #include "detail.h"
 #include "documents.h"
 #include "exchange.h"
+#include "key-input.h"
 #include "layout.h"
 #include "peer.h"
 #include "service.h"
@@ -86,10 +87,7 @@ static bool button(bool down, unsigned which) {
   return sendRemoteInput(1, &i) == 1;
 }
 static bool keyEvent(WORD k, bool down) {
-  INPUT i{};
-  i.type = INPUT_KEYBOARD;
-  i.ki.wVk = k;
-  i.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP;
+  auto i = zeph::keyInput(k, down);
   return sendRemoteInput(1, &i) == 1;
 }
 static bool textInput(const std::wstring &text) {

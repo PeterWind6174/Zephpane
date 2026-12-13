@@ -1,6 +1,7 @@
 // Each process owns the NSWindows of exactly one remote app. The parent
 // alone owns the WebRTC session. Pipes close when either process exits.
 #include "FrameMemory.h"
+#include "KeyBindings.h"
 #include "RemoteAccessibility.h"
 #include "Viewport.h"
 #import <AppKit/AppKit.h>
@@ -9,6 +10,7 @@
 #include <unistd.h>
 
 static zeph::FrameMemory sharedPixels;
+namespace zk = zeph::keys;
 static void emitJSON(NSDictionary *j) {
   NSData *data = [NSJSONSerialization dataWithJSONObject:j options:0 error:nil];
   if (!data)
@@ -53,8 +55,21 @@ static void workspace(NSInteger section) {
 }
 @end
 
-@interface Surface
-    : NSView <NSTextInputClient, NSWindowDelegate, RemoteAccessibilityOwner>
+enum class DeskKey : NSInteger {
+  Default = 31,
+  Raw,
+  Mac,
+  Windows,
+  Start,
+  Switch,
+  Tasks
+};
+@interface Surface : NSView <NSTextInputClient, NSWindowDelegate,
+                             NSMenuItemValidation, RemoteAccessibilityOwner>
+- (void)desktopKey:(NSMenuItem *)sender;
+- (void)refreshControl;
+- (BOOL)canUseDesktopKeys;
+- (BOOL)rawInput;
 @property(nonatomic, copy) NSDictionary<NSString *, RemoteElement *> *controls;
 @property(nonatomic, copy) NSArray *controlRoots;
 @property(nonatomic) BOOL axPending;
@@ -101,10 +116,45 @@ static void workspace(NSInteger section) {
 - (void)placeTools;
 - (void)showTools;
 @end
-@implementation Surface
+static NSMenu *desktopKeys(NSDictionary *options, id target) {
+  auto menu = [[NSMenu alloc]
+      initWithTitle:word(options, @"键盘", @"鍵盤", @"Keyboard")];
+  auto add = [&](DeskKey tag, NSString *zh, NSString *tw, NSString *en) {
+    auto item = [menu addItemWithTitle:word(options, zh, tw, en)
+                                action:@selector(desktopKey:)
+                         keyEquivalent:@""];
+    item.tag = NSInteger(tag);
+    item.target = target;
+  };
+  add(DeskKey::Default, @"释放按键并恢复默认设置", @"釋放按鍵並還原預設值",
+      @"Release Keys and Restore Defaults");
+  NSMenuItem *release = menu.itemArray.firstObject;
+  release.keyEquivalent = @"\033";
+  release.keyEquivalentModifierMask =
+      NSEventModifierFlagControl | NSEventModifierFlagOption;
+  add(DeskKey::Raw, @"临时直通普通按键", @"暫時直通一般按鍵",
+      @"Temporarily Pass Through Keystrokes");
+  add(DeskKey::Mac, @"临时使用 macOS 输入法", @"暫時使用 macOS 輸入法",
+      @"Use macOS Input Temporarily");
+  add(DeskKey::Windows, @"临时使用 Windows 输入法", @"暫時使用 Windows 輸入法",
+      @"Use Windows Input Temporarily");
+  [menu addItem:NSMenuItem.separatorItem];
+  add(DeskKey::Start, @"打开开始菜单  (Ctrl + Esc)",
+      @"開啟開始功能表  (Ctrl + Esc)", @"Open Start (Ctrl + Esc)");
+  add(DeskKey::Switch, @"切换应用  (Alt + Tab)", @"切換應用程式  (Alt + Tab)",
+      @"Switch App (Alt + Tab)");
+  add(DeskKey::Tasks, @"任务视图  (Win + Tab)", @"工作檢視  (Win + Tab)",
+      @"Task View (Win + Tab)");
+  return menu;
+}
+@implementation Surface {
+  zk::KeyMap bindings;
+  DeskKey deskKey;
+}
 - (instancetype)initWithFrame:(NSRect)frame {
   if ((self = [super initWithFrame:frame])) {
     self.wantsLayer = YES;
+    deskKey = DeskKey::Default;
     _zoom = 1.;
     _scale = 1.;
     self.layer.backgroundColor = NSColor.blackColor.CGColor;
@@ -435,6 +485,8 @@ static void workspace(NSInteger section) {
   return [self.meta[@"app"] length] == 0;
 }
 - (void)clearInteraction {
+  deskKey = DeskKey::Default;
+  [self refreshControl];
   [self.held removeAllObjects];
   self.marked = nil;
   self.pendingFocus = NO;
@@ -449,8 +501,13 @@ static void workspace(NSInteger section) {
   const bool reset =
       self.config &&
       (![self.config[@"inputVersion"] isEqual:options[@"inputVersion"]] ||
+       [self.config[@"paused"] boolValue] != [options[@"paused"] boolValue] ||
+       [self.config[@"canControl"] boolValue] !=
+           [options[@"canControl"] boolValue] ||
        ![self.config[@"desktopIme"] isEqual:options[@"desktopIme"]] ||
-       ![self.config[@"rawKeys"] isEqual:options[@"rawKeys"]]);
+       ![self.config[@"rawKeys"] isEqual:options[@"rawKeys"]] ||
+       ![self.config[@"keyProfile"] isEqual:options[@"keyProfile"]] ||
+       ![self.config[@"keyBindings"] isEqual:options[@"keyBindings"]]);
   const bool scale =
       self.config &&
       (![self.config[@"scaleMode"] isEqual:options[@"scaleMode"]] ||
@@ -463,6 +520,14 @@ static void workspace(NSInteger section) {
       ![self.config[@"axInput"] isEqual:options[@"axInput"]])
     [self discardNodes];
   self.config = options;
+  bindings = {};
+  NSDictionary *rules = options[@"keyBindings"];
+  for (NSString *from in rules) {
+    if (!bindings.bind(from.UTF8String, [rules[from] UTF8String])) {
+      bindings = {};
+      break;
+    }
+  }
   auto tr = [&](NSString *zh, NSString *tw, NSString *en) {
     return word(options, zh, tw, en);
   };
@@ -470,12 +535,7 @@ static void workspace(NSInteger section) {
       !self.meta || [self.meta[@"track"] longLongValue]
           ? tr(@"等待远端画面", @"等待遠端畫面", @"Waiting for video")
           : tr(@"采集暂停", @"擷取暫停", @"Capture paused");
-  self.controlState.stringValue =
-      [options[@"paused"] boolValue]
-          ? tr(@"本机优先", @"本機優先", @"Local control")
-          : ([options[@"canControl"] boolValue]
-                 ? tr(@"可操作", @"可操作", @"Control")
-                 : tr(@"仅查看", @"僅檢視", @"View only"));
+  [self refreshControl];
   self.fitButton.title = tr(@"适配", @"符合視窗", @"Fit");
   self.fusionButton.title = [options[@"preview"] boolValue]
                                 ? tr(@"收起", @"收起", @"Hide")
@@ -1091,32 +1151,142 @@ static int virtualKey(NSEvent *e) {
   else
     [self.held removeObject:@(vk)];
 }
+static zk::Chord chord(NSEvent *e) {
+  unsigned mods = 0;
+  auto flags = e.modifierFlags;
+  if (flags & NSEventModifierFlagShift)
+    mods |= zk::shift;
+  if (flags & NSEventModifierFlagControl)
+    mods |= zk::control;
+  if (flags & NSEventModifierFlagOption)
+    mods |= zk::option;
+  if (flags & NSEventModifierFlagCommand)
+    mods |= zk::command;
+  return {virtualKey(e), mods};
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
   if (e.type == NSEventTypeKeyDown &&
       e.modifierFlags & NSEventModifierFlagCommand) {
-    int k = virtualKey(e);
-    if (k && k != 'Q' && k != 'W' && k != 'M' && k != 'H' && k != 0xc0 &&
-        k != 9 && k != 32 && !(e.modifierFlags & NSEventModifierFlagControl)) {
+    if (!zk::local(chord(e))) {
       [self keyDown:e];
       return YES;
     }
   }
   return [super performKeyEquivalent:e];
 }
-- (void)syncModifiers:(NSEventModifierFlags)mods {
+- (void)syncModifiers:(unsigned)mods {
   for (NSNumber *key in @[ @16, @17, @18 ]) {
-    auto mask =
-        key.intValue == 16
-            ? NSEventModifierFlagShift
-            : (key.intValue == 17
-                   ? (NSEventModifierFlagControl | NSEventModifierFlagCommand)
-                   : NSEventModifierFlagOption);
+    auto mask = key.intValue == 16   ? zk::shift
+                : key.intValue == 17 ? zk::control
+                                     : zk::option;
     BOOL down = (mods & mask) != 0;
     if (down != [self.held containsObject:key])
       [self key:key.intValue down:down];
   }
 }
+- (BOOL)rawInput {
+  if ([self isDesktop]) {
+    if (deskKey != DeskKey::Default)
+      return deskKey != DeskKey::Mac;
+    if ([self.config[@"desktopIme"] isEqual:@"windows"])
+      return YES;
+  }
+  return [self.config[@"rawKeys"] boolValue];
+}
+- (void)refreshControl {
+  auto tr = [&](NSString *zh, NSString *tw, NSString *en) {
+    return word(self.config, zh, tw, en);
+  };
+  if ([self.config[@"paused"] boolValue])
+    self.controlState.stringValue =
+        tr(@"本机优先", @"本機優先", @"Local control");
+  else if (![self.config[@"canControl"] boolValue])
+    self.controlState.stringValue = tr(@"仅查看", @"僅檢視", @"View only");
+  else if (deskKey == DeskKey::Default)
+    self.controlState.stringValue = tr(@"可操作", @"可操作", @"Control");
+  else if (deskKey == DeskKey::Raw)
+    self.controlState.stringValue = tr(@"直通 ⌃⌥⎋", @"直通 ⌃⌥⎋", @"Raw ⌃⌥⎋");
+  else
+    self.controlState.stringValue =
+        deskKey == DeskKey::Mac ? @"Mac ⌃⌥⎋" : @"Win ⌃⌥⎋";
+  self.controlState.toolTip = tr(@"按 ⌃⌥Esc 释放按键。再次点击远端后继续输入。",
+                                 @"按 ⌃⌥Esc 釋放按鍵。再次點選遠端後繼續輸入。",
+                                 @"Press ⌃⌥Esc to release keys. Click the "
+                                 @"remote desktop to resume typing.");
+}
+- (BOOL)canUseDesktopKeys {
+  return self.ready && [self isDesktop] &&
+         ![self.config[@"paused"] boolValue] &&
+         [self.config[@"canControl"] boolValue] && self.window.isKeyWindow &&
+         self.window.firstResponder == self && !self.pointerHeld &&
+         !self.localDrag;
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+  if (item.action != @selector(desktopKey:))
+    return YES;
+  auto key = DeskKey(item.tag);
+  item.state = (key != DeskKey::Default && key == deskKey)
+                   ? NSControlStateValueOn
+                   : NSControlStateValueOff;
+  return key == DeskKey::Default ? [self isDesktop]
+                                 : [self canUseDesktopKeys] && !self.held.count;
+}
+- (void)releaseDesktopKeys {
+  if (![self isDesktop])
+    return;
+  [self action:@"blur" extras:@{}];
+  [self clearInteraction];
+}
+- (void)desktopKey:(NSMenuItem *)sender {
+  if (![self validateMenuItem:sender])
+    return;
+  auto key = DeskKey(sender.tag);
+  int modifier = 0;
+  int vk = 9;
+  switch (key) {
+  case DeskKey::Default:
+    [self releaseDesktopKeys];
+    return;
+  case DeskKey::Raw:
+  case DeskKey::Mac:
+  case DeskKey::Windows:
+    [self.inputContext discardMarkedText];
+    self.marked = nil;
+    self.caretAt = 0;
+    deskKey = key == deskKey ? DeskKey::Default : key;
+    [self refreshControl];
+    [self showTools];
+    return;
+  case DeskKey::Start:
+    modifier = 17;
+    vk = 27;
+    break;
+  case DeskKey::Switch:
+    modifier = 18;
+    break;
+  case DeskKey::Tasks:
+    modifier = 91;
+    break;
+  default:
+    return;
+  }
+  if (self.hasMarkedText)
+    return;
+  [self key:modifier down:YES];
+  [self key:vk down:YES];
+  [self key:vk down:NO];
+  [self key:modifier down:NO];
+}
 - (void)keyDown:(NSEvent *)e {
+  auto modifiers = e.modifierFlags &
+                   (NSEventModifierFlagCommand | NSEventModifierFlagOption |
+                    NSEventModifierFlagControl | NSEventModifierFlagShift);
+  if ([self isDesktop] && e.keyCode == 53 &&
+      modifiers == (NSEventModifierFlagControl | NSEventModifierFlagOption)) {
+    if (!e.isARepeat)
+      [self releaseDesktopKeys];
+    return;
+  }
   if (!self.ready || [self.config[@"paused"] boolValue] ||
       ![self.config[@"canControl"] boolValue] || self.issued.width > 0 ||
       self.desired.width > 0)
@@ -1124,16 +1294,19 @@ static int virtualKey(NSEvent *e) {
   if ((e.modifierFlags &
        (NSEventModifierFlagCommand | NSEventModifierFlagControl |
         NSEventModifierFlagOption)) ||
-      [self.config[@"rawKeys"] boolValue] ||
-      ([self isDesktop] && [self.config[@"desktopIme"] isEqual:@"windows"])) {
-    int k = virtualKey(e);
-    if (!k)
+      [self rawInput]) {
+    auto input = chord(e);
+    NSString *profile = self.config[@"keyProfile"] ?: @"office";
+    auto key = bindings.resolve(profile.UTF8String, input);
+    if (!key)
       return;
-    [self syncModifiers:e.modifierFlags];
-    [self key:k down:YES];
+    if ((input.mods & zk::command) && [self.held containsObject:@(key->vk)])
+      return;
+    [self syncModifiers:key->mods];
+    [self key:key->vk down:YES];
     // AppKit may consume keyUp for Command shortcuts.
-    if (e.modifierFlags & NSEventModifierFlagCommand) {
-      [self key:k down:NO];
+    if (input.mods & zk::command) {
+      [self key:key->vk down:NO];
       [self syncModifiers:0];
     }
     return;
@@ -1258,6 +1431,13 @@ static int virtualKey(NSEvent *e) {
   };
   item(0, @"网络与会话…", @"網路與連線…", @"Network & session…");
   item(3, @"显示与输入…", @"顯示與輸入…", @"Display & input…");
+  if ([self isDesktop]) {
+    auto keys = desktopKeys(self.config, self);
+    auto entry = [menu addItemWithTitle:keys.title
+                                 action:nil
+                          keyEquivalent:@""];
+    entry.submenu = keys;
+  }
   item(4, @"传输与声音…", @"傳輸與音訊…", @"Transfers & sound…");
   item(2, @"Agent 中心…", @"Agent 中心…", @"Agent center…");
   [menu addItem:NSMenuItem.separatorItem];
@@ -1865,6 +2045,11 @@ static int virtualKey(NSEvent *e) {
                        keyEquivalent:@"f"];
   full.keyEquivalentModifierMask =
       NSEventModifierFlagCommand | NSEventModifierFlagControl;
+  if (desktop) {
+    auto entry = [NSMenuItem new];
+    [bar addItem:entry];
+    entry.submenu = desktopKeys(self.options, nil);
+  }
   NSApp.mainMenu = bar;
   NSApp.windowsMenu = view;
 }
@@ -1894,12 +2079,19 @@ static int virtualKey(NSEvent *e) {
   });
 }
 @end
+#ifdef ZP_AX_FIXTURE
+#include "../../../tests/e2e/KeyEventFixture.h"
+#endif
 int main(int argc, char **argv) {
   @autoreleasepool {
     if (argc == 3 && !strcmp(argv[1], "--frame-fd") &&
         !sharedPixels.receive(atoi(argv[2])))
       return 2;
     [NSApplication sharedApplication];
+#ifdef ZP_AX_FIXTURE
+    if (argc == 2 && !strcmp(argv[1], "--key-probe"))
+      return keyProbe();
+#endif
     Agent *agent = [Agent new];
     NSApp.delegate = agent;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
