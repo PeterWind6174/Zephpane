@@ -23,6 +23,13 @@ int main() {
   static_assert(!preferAvc(PreferHardware, 1920, 1080, true, false, 2));
   static_assert(!preferAvc(Automatic, 1920, 1080, true, true, 0));
   static_assert(!preferAvc(Software, 1920, 1080, true, false, 0));
+  static_assert(avcGopFrames(60, 1920, 1080, true, true) == 240);
+  static_assert(avcGopFrames(30, 1080, 1920, true, true) == 120);
+  static_assert(avcGopFrames(60, 3840, 2160, false, true) == 120);
+  static_assert(avcGopFrames(60, 1920, 1080, true, false) == 120);
+  static_assert(avcGopFrames(60, 1920, 1078, true, true) == 120);
+  static_assert(avcGopFrames(15, 1920, 1080, true, true) == 30);
+  static_assert(avcGopFrames(120, 1920, 1080, true, true) == 240);
   ControlGate g;
   auto v = g.version();
   if (!g.accepts(v) || g.activity(30, false, 4) || g.activity(300, false, 4) ||

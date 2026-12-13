@@ -18,6 +18,15 @@ constexpr bool preferAvc(CodecChoice choice, int width, int height, bool lan,
   return choice == CodecChoice::PreferHardware ||
          (lan && pixels >= 1920u * 1080u);
 }
+// A large IDR can keep several following frames in the pacer. Only extend
+// the automatic interval for interactive HD video when an immediate key
+// frame can still be requested for recovery. The codec counts pictures.
+constexpr unsigned avcGopFrames(unsigned hz, unsigned width, unsigned height,
+                                bool interactive, bool canRequestKey) {
+  const bool longer = interactive && canRequestKey && hz >= 30 && hz <= 60 &&
+                      uint64_t(width) * height >= 1920u * 1080u;
+  return hz * (longer ? 4u : 2u);
+}
 struct VideoPolicy {
   unsigned hz, kbps, stillDelay, stillKiB;
   bool sharp;

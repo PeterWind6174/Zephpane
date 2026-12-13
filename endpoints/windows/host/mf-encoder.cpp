@@ -4,6 +4,7 @@
 #include "libyuv.h"
 #include "modules/video_coding/include/video_codec_interface.h"
 #include "modules/video_coding/include/video_error_codes.h"
+#include "video-policy.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -86,7 +87,12 @@ class HardwareEncoder final : public w::VideoEncoder {
       v.vt = VT_UI4;
       v.ulVal = value;
     }
-    return SUCCEEDED(options->SetValue(&name, &v));
+    // S_FALSE is a read-only property, not an applied setting.
+    return options->SetValue(&name, &v) == S_OK;
+  }
+  bool requestKey() {
+    return set(CODECAPI_AVEncVideoForceKeyFrame, 1) ||
+           set(CODECAPI_AVEncVideoForceKeyFrame, 1, true);
   }
   ComPtr<IMFMediaType> media(bool compressed) {
     ComPtr<IMFMediaType> result;
@@ -110,7 +116,7 @@ class HardwareEncoder final : public w::VideoEncoder {
     }
     return result;
   }
-  void start(IMFActivate *device) {
+  void start(IMFActivate *device, bool interactive, bool &extended) {
     operation = "activate";
     active = device;
     check(active->ActivateObject(IID_PPV_ARGS(&codec)));
@@ -124,7 +130,17 @@ class HardwareEncoder final : public w::VideoEncoder {
     set(CODECAPI_AVEncCommonRealTime, 1, true);
     set(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
     set(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-    set(CODECAPI_AVEncMPVGOPSize, fps * 2);
+    const bool forceSupported =
+        options &&
+        options->IsSupported(&CODECAPI_AVEncVideoForceKeyFrame) == S_OK;
+    unsigned gop =
+        avcGopFrames(fps, width, height, interactive, forceSupported);
+    bool applied = set(CODECAPI_AVEncMPVGOPSize, gop);
+    if (!applied && gop != fps * 2) {
+      gop = fps * 2;
+      applied = set(CODECAPI_AVEncMPVGOPSize, gop);
+    }
+    extended = applied && gop > fps * 2;
     operation = "output-type";
     auto out = media(true);
     check(codec->SetOutputType(0, out.Get(), 0));
@@ -135,9 +151,16 @@ class HardwareEncoder final : public w::VideoEncoder {
     operation = "begin";
     check(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
     check(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
+    operation = "first-key";
+    if (!requestKey() && extended)
+      throw HRESULT(E_FAIL);
     inputs = outputs = 0;
     first = true;
     accelerated.store(true);
+    std::cerr << "mft-encoder hardware=1 size=" << width << "x" << height
+              << " fps=" << fps << " gop_requested=" << gop
+              << " gop_set=" << applied << " force_supported=" << forceSupported
+              << "\n";
   }
   void close() {
     accelerated.store(false);
@@ -296,15 +319,22 @@ public:
                     MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
                     &input, &encoded, &devices.list, &devices.count));
     for (UINT32 i = 0; i < devices.count; ++i) {
-      try {
-        start(devices.list[i]);
-        std::cerr << "mft-encoder hardware=1 size=" << width << "x" << height
-                  << " fps=" << fps << "\n";
-        return WEBRTC_VIDEO_CODEC_OK;
-      } catch (HRESULT status) {
-        std::cerr << "mft skipped stage=" << operation << " status=" << status
-                  << "\n";
-        close();
+      bool interactive = cfg->mode == w::VideoCodecMode::kRealtimeVideo;
+      for (;;) {
+        bool extended = false;
+        try {
+          start(devices.list[i], interactive, extended);
+          return WEBRTC_VIDEO_CODEC_OK;
+        } catch (HRESULT status) {
+          std::cerr << "mft skipped stage=" << operation << " status=" << status
+                    << " retry_default=" << extended << "\n";
+          close();
+          if (!extended)
+            break;
+          // Some drivers accept a longer GOP but reject the media type
+          // or cannot request a key once streaming has begun.
+          interactive = false;
+        }
       }
     }
     throw HRESULT(MF_E_TOPO_CODEC_NOT_FOUND);
@@ -339,11 +369,10 @@ public:
     if (!yuv || yuv->width() != width || yuv->height() != height)
       return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
     wait(true);
-    if (first ||
-        (types && std::find(types->begin(), types->end(),
-                            w::VideoFrameType::kVideoFrameKey) != types->end()))
-      if (!set(CODECAPI_AVEncVideoForceKeyFrame, 1))
-        set(CODECAPI_AVEncVideoForceKeyFrame, 1, true);
+    if (!first && types &&
+        std::find(types->begin(), types->end(),
+                  w::VideoFrameType::kVideoFrameKey) != types->end())
+      requestKey();
     operation = "sample";
     DWORD bytes = width * height * 3 / 2;
     auto sample = storage(bytes);
