@@ -162,6 +162,87 @@ private slots:
     QVERIFY(v.agents.empty());
     QVERIFY(v.sources.isEmpty());
   }
+  void inputStatusAndPause() {
+    Viewer v;
+    v.timer.stop();
+    v.epoch = 7;
+    v.isFusion = true;
+    v.note = "融合视图";
+    int revision = 0;
+    QSignalSpy replies(&v, &Viewer::operationFinished);
+    auto receipt = [&](QString action, bool ok, int op) {
+      v.receive({{"type", "ack"},
+                 {"epoch", 7},
+                 {"revision", ++revision},
+                 {"action", action},
+                 {"op", op},
+                 {"id", 8},
+                 {"ok", ok}});
+    };
+    auto access = [&](int version, bool paused, bool manual) {
+      v.receive({{"type", "access"},
+                 {"epoch", 7},
+                 {"revision", ++revision},
+                 {"rights", int(zeph::standard)},
+                 {"inputVersion", version},
+                 {"paused", paused},
+                 {"manual", manual}});
+    };
+    access(1, false, false);
+    receipt("move", false, 1);
+    receipt("blur", false, 2);
+    QCOMPARE(v.status(), "融合视图");
+    receipt("text", false, 3);
+    QVERIFY(v.status().contains("未执行"));
+    QVERIFY(!v.paused());
+    receipt("move", true, 4);
+    QVERIFY(v.status().contains("未执行"));
+    receipt("down", true, 5);
+    QCOMPARE(v.status(), "融合视图");
+    receipt("activate", false, 6);
+    QVERIFY(v.status().contains("未确认"));
+    receipt("blur", false, 7);
+    QVERIFY(v.status().contains("未确认"));
+    receipt("text", true, 8);
+    QCOMPARE(v.status(), "融合视图");
+    receipt("layout", false, 9);
+    receipt("down", true, 10);
+    QVERIFY(v.status().contains("虚拟屏"));
+    v.sequence = 12;
+    v.activationOp = 11;
+    v.pendingActivation = {{"id", 8}};
+    access(2, true, false);
+    QVERIFY(v.paused() && !v.manuallyPaused());
+    QCOMPARE(v.status(), "Windows 本机正在操作");
+    QVERIFY(!v.activationOp && v.pendingActivation.isEmpty());
+    access(3, true, true);
+    QVERIFY(v.manuallyPaused());
+    v.apps["A"] = {{"app", "A"}, {"launchable", true}};
+    v.parked.insert("A");
+    v.selectEntry({{"app", "A"}});
+    QVERIFY(v.parked.contains("A") && v.launching.isEmpty());
+    receipt("activate", false, 11);
+    v.note = "本地窗口代理已退出，可从列表重新打开";
+    QCOMPARE(v.status(), "Windows 已暂停远程操作");
+    access(4, false, false);
+    QVERIFY(!v.manuallyPaused() && !v.paused());
+    receipt("down", true, 12);
+    QCOMPARE(v.status(), "已交还操作，请重新点击目标");
+    receipt("blur", false, 13);
+    receipt("key", false, 14);
+    QCOMPARE(v.status(), "已交还操作，请重新点击目标");
+    receipt("activate", true, 15);
+    QCOMPARE(v.status(), "融合视图");
+    v.isFusion = false;
+    receipt("down", false, 16);
+    receipt("key", true, 17);
+    QCOMPARE(v.status(), "传统桌面");
+    QCOMPARE(replies.size(), 17);
+    access(5, true, true);
+    v.disconnectHost();
+    QCOMPARE(v.status(), "已断开");
+    QVERIFY(!v.paused() && !v.manuallyPaused() && !v.ignoreInputThrough);
+  }
   void directoryReplayAndOwnership() {
     Viewer v;
     v.timer.stop();

@@ -32,7 +32,7 @@ Item {
         results.positionViewAtIndex(n, ListView.Contain)
     }
     function showItem(row) {
-        if (!ready || !row || !items.some(x => x.uid === row.uid)) return
+        if (!ready || s.paused || !row || !items.some(x => x.uid === row.uid)) return
         selectionKey = row.uid
         s.selectEntry(row)
     }
@@ -146,6 +146,7 @@ Item {
                     anchors.fill: parent; anchors.leftMargin: 13; anchors.rightMargin: 10; spacing: 7
                     AbstractButton {
                         id: action
+                        enabled: !apps.s.paused
                         Layout.fillWidth: true; Layout.fillHeight: true
                         focusPolicy: Qt.StrongFocus
                         Accessible.name: apps.d.openAction(row.modelData) + " " + row.modelData.title
@@ -185,7 +186,7 @@ Item {
                         onClicked: { apps.selectionKey = row.modelData.uid; apps.s.pinApp(row.modelData.app) }
                     }
                     ZButton { d: apps.d; small: true; quiet: true; glyph: "prefs"; hint: d.t("应用与高清设置","應用程式與高畫質設定","App & HD settings"); onClicked: apps.options(row.modelData) }
-                    ZButton { d: apps.d; small: true; text: d.openAction(row.modelData); onClicked: apps.showItem(row.modelData) }
+                    ZButton { d: apps.d; small: true; enabled: !apps.s.paused; text: d.openAction(row.modelData); onClicked: apps.showItem(row.modelData) }
                 }
             }
         }

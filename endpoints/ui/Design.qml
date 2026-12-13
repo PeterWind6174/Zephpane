@@ -84,7 +84,7 @@ QtObject {
         case "Windows 尚未返回可用窗口": return t(s,"Windows 尚未傳回可用視窗","Waiting for a window from Windows.")
         case "窗口未移动或恢复未完成，请检查虚拟屏、应用兼容性和 Windows 本机提示":
             return t(s,"視窗移動或還原未完成，請檢查虛擬螢幕與 Windows 提示","Window move or restore incomplete. Check the virtual display and the Windows notice.")
-        case "操作已暂停，请重新选择窗口或等待新画面": return t(s,"操作暫停，請重新選取視窗或等候新畫面","Paused. Select the window or wait for the next frame.")
+        case "本次操作未执行，请重新选择窗口或等待新画面": return t(s,"這次操作未執行，請重新選取視窗或等候新畫面","Action not applied. Select the window again or wait for the next frame.")
         case "peer closed": return t("对方已断开连接","對方已中斷連線","The other device disconnected.")
         case "Enter a local IPv4 address and port": return t("请输入局域网 IPv4 地址和端口","請輸入區域網路 IPv4 位址與連接埠",s)
         case "missing DTLS fingerprint": case "invalid remote SDP": case "SDP delivery failed": case "invalid message size":
@@ -99,7 +99,8 @@ QtObject {
         if (!session.connected)
             return session.busy ? t("等待确认", "等候確認", "Pending") : t("未连接","未連線","Disconnected")
         if (session.inBackground) return t("后台 Agent","背景 Agent","Background")
-        if (session.paused) return t("本机优先","本機優先","Local priority")
+        if (session.paused) return session.manuallyPaused
+            ? t("已暂停","已暫停","Paused") : t("本机优先","本機優先","Local priority")
         return session.fusion ? t("融合模式","融合模式","Fusion") : t("传统桌面","傳統桌面","Desktop")
     }
     function screen(m, i): string {

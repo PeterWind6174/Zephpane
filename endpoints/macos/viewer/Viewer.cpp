@@ -153,7 +153,8 @@ void Viewer::disconnectHost() {
   endpoint.clear();
   isFusion = false;
   hiddenView = false;
-  isPreview = suspended = multi = false;
+  isPreview = suspended = manualPause = multi = false;
+  ignoreInputThrough = 0;
   rights = inputVersion = 0;
   displayedScreen.clear();
   movedDisplay.clear();
@@ -345,6 +346,7 @@ void Viewer::applyAccess(const QJsonObject &j) {
   dataControls.bind(peer.get(), rights, folder, &settings,
                     peerKey.isEmpty() ? QString{} : deviceKey());
   suspended = j["paused"].toBool();
+  manualPause = suspended && j["manual"].toBool();
   if (!(rights & zeph::Inspect)) {
     if (!broker.clients().isEmpty())
       broker.revoke();
@@ -374,15 +376,13 @@ void Viewer::applyAccess(const QJsonObject &j) {
   if (wasSuspended && !suspended)
     layoutDue = QDeadlineTimer(900);
   scheduling = true;
-  if (suspended || priorVersion != inputVersion) {
+  if (suspended || wasSuspended || priorVersion != inputVersion) {
+    ignoreInputThrough = sequence;
     launchOp = 0;
     activationOp = 0;
     pendingActivation = {};
   }
-  if (suspended)
-    note = j["manual"].toBool() ? "Windows 已暂停远程操作"
-                                : "Windows 本机正在操作";
-  else if (wasSuspended)
+  if (wasSuspended && !suspended)
     note = "已交还操作，请重新点击目标";
   for (auto &[_, a] : agents)
     configure(*a);
@@ -390,7 +390,8 @@ void Viewer::applyAccess(const QJsonObject &j) {
 void Viewer::selectEntry(QVariantMap entry) {
   int id = entry.value("id").toInt();
   QString app = entry.value("app").toString();
-  if (!isFusion || !apps.contains(app) || app.isEmpty() || hiddenView)
+  if (!isFusion || suspended || !apps.contains(app) || app.isEmpty() ||
+      hiddenView)
     return;
   if (id && sources.value(id)["app"].toString() != app)
     return;
@@ -882,6 +883,7 @@ void Viewer::receive(QJsonObject j) {
       return;
     }
     epoch = j["epoch"].toInteger();
+    ignoreInputThrough = sequence;
     isFusion = j["mode"] == "fusion";
     if (isFusion)
       plannedDisplay = fusionTarget();
@@ -996,15 +998,33 @@ void Viewer::receive(QJsonObject j) {
     qInfo() << "op" << j["op"].toInteger() << j["action"].toString()
             << j["ok"].toBool() << "source" << j["id"].toInt() << "target"
             << j["target"].toInt();
-    if (j["action"] == "activate" &&
-        activationOp == quint64(j["op"].toInteger()))
+    const auto action = j["action"].toString();
+    const auto op = j["op"].toInteger();
+    const bool ok = j["ok"].toBool();
+    // Hover and focus-loss messages routinely cross a track change. Their
+    // rejection says nothing about the current right to control the desktop.
+    // Keep every receipt for diagnostics even when it predates a handover.
+    if (action == "activate" && activationOp && op == qint64(activationOp))
       confirmActivation(j);
-    else if ((j["action"] == "layout" || j["action"] == "restoreAll") &&
-             !j["ok"].toBool())
+    else if ((action == "layout" || action == "restoreAll") && !ok)
       note =
           "窗口未移动或恢复未完成，请检查虚拟屏、应用兼容性和 Windows 本机提示";
-    else if (!j["ok"].toBool())
-      note = "操作已暂停，请重新选择窗口或等待新画面";
+    else if (!suspended && op > qint64(ignoreInputThrough) &&
+             action != "move" && action != "blur") {
+      static const auto rejected =
+          QStringLiteral("本次操作未执行，请重新选择窗口或等待新画面");
+      if (!ok) {
+        if (action == "activate")
+          note = "窗口激活未确认，请重新选择";
+        else if (note != "已交还操作，请重新点击目标" &&
+                 note != "窗口激活未确认，请重新选择")
+          note = rejected;
+      } else if ((action == "down" || action == "activate" ||
+                  action == "text" || action == "key") &&
+                 (note == rejected || note == "已交还操作，请重新点击目标" ||
+                  note == "窗口激活未确认，请重新选择"))
+        note = isFusion ? "融合视图" : "传统桌面";
+    }
     emit operationFinished(j);
   }
 }

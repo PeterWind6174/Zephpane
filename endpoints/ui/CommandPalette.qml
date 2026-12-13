@@ -44,7 +44,7 @@ Popup {
     }
     function perform(key: string) {
         const act = results.find(item => item.key === key)
-        if (!act) return
+        if (!act || (act.kind === "app" && s.paused)) return
         close()
         switch (act.kind) {
         case "page": go(act.payload); break
@@ -90,6 +90,7 @@ Popup {
                 required property int index
                 d: picker.d; start: true; quiet: true; glyph: modelData.glyph
                 text: modelData.text; selected: index === picker.active
+                enabled: modelData.kind !== "app" || !picker.s.paused
                 detail: modelData.kind === "app" ? d.openAction(modelData.payload) : modelData.kind === "device" ? d.t("连接","連線","Connect") : ""
                 width: list.width - 9; height: 39
                 onClicked: picker.perform(modelData.key)
@@ -97,7 +98,7 @@ Popup {
         }
         ZText {
             d: picker.d; px: 11; muted: true; Layout.alignment: Qt.AlignRight
-            text: d.t("↑ ↓ 选择     ↵ 打开     Esc 关闭","↑ ↓ 選取     ↵ 開啟     Esc 關閉","↑ ↓ Navigate     ↵ Open     Esc Close")
+            text: picker.s.paused ? d.notice : d.t("↑ ↓ 选择     ↵ 打开     Esc 关闭","↑ ↓ 選取     ↵ 開啟     Esc 關閉","↑ ↓ Navigate     ↵ Open     Esc Close")
         }
     }
 }

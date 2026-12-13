@@ -292,6 +292,24 @@ void ViewerTests::workspace() {
   QTRY_VERIFY(query->hasActiveFocus());
   query->setProperty("text", "jsq");
   QTRY_COMPARE(list->property("count").toInt(), 2);
+  // A pause can arrive while either search surface already has a selection.
+  // Enter must neither activate a remote window nor dismiss the palette.
+  shell.show(10);
+  QTRY_VERIFY(search->hasActiveFocus());
+  search->setProperty("text", "jsq");
+  v.suspended = v.manualPause = true;
+  emit v.changed();
+  QTest::keyClick(w, Qt::Key_Return);
+  QTRY_VERIFY(search->hasActiveFocus());
+  QVERIFY(v.agents.empty() && v.pendingActivation.isEmpty());
+  capture("paused-search");
+  QTest::keyClick(w, Qt::Key_Escape);
+  QTRY_VERIFY(!search->hasActiveFocus());
+  query->forceActiveFocus();
+  QTest::keyClick(w, Qt::Key_Return);
+  QVERIFY(v.agents.empty() && v.pendingActivation.isEmpty());
+  v.suspended = v.manualPause = false;
+  emit v.changed();
   query->setProperty("text", "Example");
   QTRY_COMPARE(list->property("count").toInt(), 5);
   QTest::keyClick(w, Qt::Key_Down);

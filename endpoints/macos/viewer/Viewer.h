@@ -53,6 +53,7 @@ class Viewer : public QObject {
   Q_PROPERTY(bool fusion READ fusion NOTIFY changed)
   Q_PROPERTY(bool preview READ preview NOTIFY changed)
   Q_PROPERTY(bool paused READ paused NOTIFY changed)
+  Q_PROPERTY(bool manuallyPaused READ manuallyPaused NOTIFY changed)
   Q_PROPERTY(int grants READ grants NOTIFY changed)
   Q_PROPERTY(bool allScreens READ allScreens NOTIFY changed)
   Q_PROPERTY(QString selectedScreen READ selectedScreen NOTIFY changed)
@@ -92,7 +93,12 @@ public:
                             const QHostAddress &sender,
                             const QList<QNetworkAddressEntry> &local);
   static bool activeTrust(const QVariantMap &item, qint64 now);
-  QString status() const { return note; }
+  QString status() const {
+    if (suspended)
+      return manualPause ? QStringLiteral("Windows 已暂停远程操作")
+                         : QStringLiteral("Windows 本机正在操作");
+    return note;
+  }
   QString route() const { return path; }
   bool connected() const { return epoch != 0; }
   bool busy() const { return bool(peer) || loadingKey || service; }
@@ -128,6 +134,7 @@ public:
   bool fusion() const { return isFusion; }
   bool preview() const { return isPreview; }
   bool paused() const { return suspended; }
+  bool manuallyPaused() const { return suspended && manualPause; }
   int grants() const { return int(rights); }
   bool allScreens() const { return multi; }
   QString selectedScreen() const { return displayedScreen; }
@@ -249,6 +256,8 @@ private:
   QString note = QStringLiteral("等待连接"), path, device, endpoint;
   bool isFusion = false, hiddenView = false;
   bool isPreview = false, suspended = false, multi = false;
+  bool manualPause{};
+  quint64 ignoreInputThrough{};
   uint32_t rights{}, inputVersion{};
   QString displayedScreen;
   QString movedDisplay;
