@@ -873,6 +873,9 @@ class Host {
         if (s.owner && o.source.window == s.owner)
           owner = oid;
       num(j, L"owner", owner);
+      if (owner && !l.restricted.value_or(true) &&
+          live.at(owner).source.app == s.app && activeOwnedDialog(s))
+        j.Insert(L"activeDialog", JsonValue::CreateBooleanValue(true));
       if (l.restricted.value_or(false))
         j.Insert(L"restricted", JsonValue::CreateBooleanValue(true));
       if (s.window && (rights & zeph::Layout)) {
@@ -1049,6 +1052,21 @@ class Host {
       return refuse(L"restricted");
     if (action == L"activate")
       return h && activate(l);
+    if (action == L"followFocus") {
+      // The Mac observed a dialog opening or closing. Bind input only to
+      // the already focused window. A delayed hint may never raise a window,
+      // cancel a press or interrupt a local or accessibility operation.
+      if (!h || !fusion || !buttons.empty() || !keys.empty() ||
+          pointerKeys.any() || automation.writing() || !current(s) ||
+          (s.owner && !activeOwnedDialog(s)) || !beforeInjection(j) ||
+          GetForegroundWindow() != h || !IsWindowEnabled(h))
+        return false;
+      if (inputSource != l.id) {
+        selection.forget();
+        arm(l.id, h);
+      }
+      return focused();
+    }
     if (h) {
       if (!current(s))
         return refuse(L"source-changed");
@@ -2136,7 +2154,8 @@ class Host {
           gate.accepts(number(j, L"inputVersion")) && (rights & zeph::Input);
       if (edge && !mayControl)
         inputFailure = (rights & zeph::Input) ? L"input-changed" : L"view-only";
-      if (mayControl && action != L"blur" && automation.writing())
+      if (mayControl && action != L"blur" && action != L"followFocus" &&
+          automation.writing())
         automation.cancel();
       const bool staleView =
           pulse.enabled() && (gate.waitingForLink() ||
@@ -2253,7 +2272,7 @@ class Host {
         if (it != live.end() && it->second.presented &&
             zp_accept(state.get(), e, id, number(j, L"geometry"),
                       number(j, L"track"), op)) {
-          if (action != L"blur")
+          if (action != L"blur" && action != L"followFocus")
             gate.human(GetTickCount64());
           ok = operate(it->second, j, action);
           if (!ok && edge && !inputFailure)

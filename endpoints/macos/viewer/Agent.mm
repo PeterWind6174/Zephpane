@@ -51,6 +51,7 @@ static void workspace(NSInteger section) {
 }
 @interface RemoteWindow : NSWindow
 @property(nonatomic) BOOL restoreFusionEdges;
+@property(nonatomic, weak) RemoteWindow *dialogOwner;
 - (void)finishFullscreenResize;
 @end
 @implementation RemoteWindow
@@ -2221,6 +2222,59 @@ static zk::Chord chord(NSEvent *e) {
     NSMutableDictionary<NSNumber *, RemoteWindow *> *windows;
 @end
 @implementation Agent
+// Both sides must agree on the direct owner. Never use the last child as
+// evidence of modality: Office toolbars and menus also have owners.
+- (BOOL)canFollow:(RemoteWindow *)child owner:(RemoteWindow *)owner {
+  if (!owner || owner == child || child.parentWindow != owner ||
+      ![self.options[@"canControl"] boolValue] ||
+      [self.options[@"paused"] boolValue] || self.confirmingActivation)
+    return NO;
+  auto parent = (Surface *)owner.contentView;
+  auto view = (Surface *)child.contentView;
+  if ([parent isDesktop] || ![parent.meta[@"app"] isEqual:view.meta[@"app"]] ||
+      ![parent.meta[@"epoch"] isEqual:view.meta[@"epoch"]] ||
+      ![parent.meta[@"id"] isEqual:view.meta[@"owner"]])
+    return NO;
+  for (RemoteWindow *window in @[ owner, child ]) {
+    auto s = (Surface *)window.contentView;
+    if (!s.ready || !s.meta[@"id"] || self.windows[s.meta[@"id"]] != window ||
+        [s.meta[@"restricted"] boolValue] || s.pointerHeld || s.localDrag ||
+        s.edges || s.inLiveResize || s.changingSpace || s.issued.width ||
+        s.desired.width || s.held.count || window.miniaturized)
+      return NO;
+  }
+  return YES;
+}
+- (BOOL)followWindow:(RemoteWindow *)window {
+  if (!NSApp.active || NSApp.hidden || !window.visible ||
+      !window.onActiveSpace || window.miniaturized)
+    return NO;
+  [window makeKeyWindow];
+  if (!window.keyWindow)
+    return NO;
+  self.recent = window;
+  auto s = (Surface *)window.contentView;
+  s.pendingFocus = NO;
+  [s action:@"followFocus" extras:@{}];
+  return YES;
+}
+- (BOOL)followDialog {
+  RemoteWindow *owner = (RemoteWindow *)NSApp.keyWindow;
+  if (![owner isKindOfClass:RemoteWindow.class] || !owner.visible ||
+      !owner.onActiveSpace || !NSApp.active || NSApp.hidden)
+    return NO;
+  for (RemoteWindow *child in owner.childWindows) {
+    if (![child isKindOfClass:RemoteWindow.class] ||
+        ![((Surface *)child.contentView).meta[@"activeDialog"] boolValue] ||
+        ![self canFollow:child owner:owner])
+      continue;
+    if ([self followWindow:child]) {
+      child.dialogOwner = owner;
+      return YES;
+    }
+  }
+  return NO;
+}
 - (void)focus:(RemoteWindow *)w {
   Surface *s = (Surface *)w.contentView;
   if (!s || [s isDesktop] || s.pointerHeld || s.localDrag ||
@@ -2246,7 +2300,8 @@ static zk::Chord chord(NSEvent *e) {
     self.confirmingActivation = NO;
     return;
   }
-  [self focus:(RemoteWindow *)NSApp.keyWindow];
+  if (![self followDialog])
+    [self focus:(RemoteWindow *)NSApp.keyWindow];
 }
 - (void)applicationDidResignActive:(NSNotification *)n {
   self.confirmingActivation = NO;
@@ -2396,7 +2451,10 @@ static zk::Chord chord(NSEvent *e) {
         if (frame.pixels) {
           NSData *buffer = [NSData dataWithBytes:frame.pixels
                                           length:frame.length];
+          BOOL first = !s.ready;
           shown = [s frameData:buffer width:frame.width height:frame.height];
+          if (shown && first)
+            [self followDialog];
         }
         break;
       }
@@ -2493,10 +2551,17 @@ static zk::Chord chord(NSEvent *e) {
   if ([t isEqual:@"remove"]) {
     const BOOL next = w && w == self.closing.firstObject &&
                       self.closeUntil >= CACurrentMediaTime();
+    RemoteWindow *owner = w.dialogOwner;
+    const BOOL restore = owner && w.keyWindow && NSApp.active &&
+                         !NSApp.hidden && [self canFollow:w owner:owner];
+    if (w.parentWindow)
+      [w.parentWindow removeChildWindow:w];
     [w orderOut:nil];
     w.delegate = nil;
     [w close];
     [self.windows removeObjectForKey:key];
+    if (restore && (!NSApp.keyWindow || NSApp.keyWindow == owner))
+      [self followWindow:owner];
     if (next) {
       [self.closing removeObjectAtIndex:0];
       [self closeNext];
@@ -2558,6 +2623,9 @@ static zk::Chord chord(NSEvent *e) {
   }
   if (![t isEqual:@"source"])
     return;
+  BOOL activated =
+      [j[@"activeDialog"] boolValue] &&
+      ![((Surface *)w.contentView).meta[@"activeDialog"] boolValue];
   BOOL fresh = !w;
   if (fresh) {
     self.closing = nil;
@@ -2603,6 +2671,8 @@ static zk::Chord chord(NSEvent *e) {
                 factor);
     [child setFrameTopLeftPoint:top];
   }
+  if (activated)
+    [self followDialog];
 }
 - (void)installMenu {
   NSMenu *bar = [NSMenu new];
@@ -2722,6 +2792,8 @@ int main(int argc, char **argv) {
       return surfaceProbe();
     if (argc == 2 && !strcmp(argv[1], "--fullscreen-probe"))
       return fullscreenProbe();
+    if (argc == 2 && !strcmp(argv[1], "--dialog-probe"))
+      return dialogProbe();
 #endif
     Agent *agent = [Agent new];
     NSApp.delegate = agent;

@@ -298,6 +298,19 @@ bool ownsForegroundPopup(const Source &s) {
          passivePopupStyle(GetWindowLongPtrW(s.window, GWL_STYLE),
                            GetWindowLongPtrW(s.window, GWL_EXSTYLE));
 }
+// A toolbar, menu or modeless inspector must not take the editor's keyboard.
+// Check the direct owner, not a cached "last active" popup from another app.
+bool activeOwnedDialog(const Source &s) {
+  DWORD pid{};
+  return !s.menu && s.window && s.owner && s.pid &&
+         GetForegroundWindow() == s.window &&
+         GetWindow(s.window, GW_OWNER) == s.owner &&
+         GetWindowThreadProcessId(s.window, &pid) && pid == s.pid &&
+         IsWindowVisible(s.owner) && !IsIconic(s.owner) &&
+         !IsWindowEnabled(s.owner) && IsWindowVisible(s.window) &&
+         !IsIconic(s.window) && IsWindowEnabled(s.window) &&
+         !(GetWindowLongPtrW(s.window, GWL_EXSTYLE) & WS_EX_NOACTIVATE);
+}
 bool interactiveDesktop() {
   auto h =
       OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS | DESKTOP_SWITCHDESKTOP);

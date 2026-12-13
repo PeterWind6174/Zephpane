@@ -49,4 +49,5 @@ inline bool passivePopupStyle(LONG_PTR style, LONG_PTR extra) {
          (extra & WS_EX_NOACTIVATE);
 }
 bool ownsForegroundPopup(const Source &source);
+bool activeOwnedDialog(const Source &source);
 bool launchApp(const App &);

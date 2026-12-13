@@ -986,9 +986,9 @@ void Viewer::readAgent(Agent &a) {
     const auto action = j["action"].toString();
     // Only untyped surface input belongs on this path. Mode changes, file
     // actions, launches and session management have separate viewer checks.
-    static const QSet<QString> inputActions{"blur", "activate", "down",
-                                            "up",   "move",     "wheel",
-                                            "zoom", "key",      "text"};
+    static const QSet<QString> inputActions{
+        "blur", "activate", "followFocus", "down", "up",
+        "move", "wheel",    "zoom",        "key",  "text"};
     const bool windowAction =
         !a.app.isEmpty() && (action == "close" || action == "maximize" ||
                              (action == "resize" && resizeToken > 0));
@@ -1365,7 +1365,7 @@ void Viewer::receive(QJsonObject j) {
       note =
           "窗口未移动或恢复未完成，请检查虚拟屏、应用兼容性和 Windows 本机提示";
     else if (!suspended && op > qint64(ignoreInputThrough) &&
-             action != "move" && action != "blur") {
+             action != "move" && action != "blur" && action != "followFocus") {
       static const auto rejected =
           QStringLiteral("本次操作未执行，请重新选择窗口或等待新画面");
       // Report the first reason for a refused press. Its unpaired release

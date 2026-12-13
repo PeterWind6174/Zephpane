@@ -115,7 +115,7 @@ int main() {
       passivePopupStyle(WS_POPUP, 0) ||
       passivePopupStyle(WS_CHILD, WS_EX_NOACTIVATE) ||
       passivePopupStyle(WS_OVERLAPPEDWINDOW, WS_EX_NOACTIVATE) ||
-      ownsForegroundPopup({}))
+      ownsForegroundPopup({}) || activeOwnedDialog({}))
     return 28;
   const LONG dragX = GetSystemMetrics(SM_CXDRAG);
   const LONG dragY = GetSystemMetrics(SM_CYDRAG);

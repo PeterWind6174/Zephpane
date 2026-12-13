@@ -1403,6 +1403,17 @@ void ViewerTests::livePreparation() {
     QVERIFY(fixture(doc, " click 0") && mark(original, "A2"));
     QTRY_VERIFY_WITH_TIMEOUT(fixture(doc, " typed"), 6000);
     QString suffix = " typed";
+    // Only the agent may request this switch. Sending a focus request from
+    // the test itself would mask a key window that never followed the dialog.
+    auto followed = [&](quint64 after, int id) {
+      for (auto it = acks.upperBound(after); it != acks.end(); ++it) {
+        const auto &row = it.value();
+        if (row["id"].toInt() == id && row["action"] == "followFocus" &&
+            row["ok"].toBool())
+          return true;
+      }
+      return false;
+    };
     int index = 0;
     for (const auto &verb : {"cancel", "save", "discard"}) {
       if (index == 1) {
@@ -1411,15 +1422,23 @@ void ViewerTests::livePreparation() {
       }
       if (index == 2)
         QVERIFY(gesture(doc, suffix, "caption"));
+      const auto beforeOpen = v.sequence;
       QVERIFY(gesture(doc, suffix, "tab"));
       QTRY_VERIFY_WITH_TIMEOUT(fixture(find(title + " prompt"), " prompt"),
                                12000);
       const auto modal = find(title + " prompt");
       QCOMPARE(v.sources.value(modal)["owner"].toInt(), doc);
+      QTRY_VERIFY_WITH_TIMEOUT(v.sources.value(modal)["activeDialog"].toBool(),
+                               4000);
+      QVERIFY(!v.sources.value(doc)["activeDialog"].toBool());
+      QTRY_VERIFY_WITH_TIMEOUT(followed(beforeOpen, modal), 4000);
+      QVERIFY(accepted(post(v.sources.value(doc), "followFocus"), false));
+      const auto beforeClose = v.sequence;
       QVERIFY(gesture(modal, " prompt", verb));
       suffix = " click " + QString::number(++index);
       QTRY_VERIFY_WITH_TIMEOUT(
           !v.sources.contains(modal) && fixture(doc, suffix), 6000);
+      QTRY_VERIFY_WITH_TIMEOUT(followed(beforeClose, doc), 4000);
       QVERIFY(stable());
     }
     v.disconnectHost();

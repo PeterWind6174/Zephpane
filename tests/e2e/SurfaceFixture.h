@@ -123,6 +123,148 @@ static int fullscreenProbe() {
   return stage == 2 ? result : 65;
 }
 
+// Explicitly interactive. Test AppKit key-window routing and dismissal on
+// the fixture's own surfaces. No event posting or global cursor access.
+static int dialogProbe() {
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+  [NSApp finishLaunching];
+  Agent *agent = [Agent new];
+  agent.windows = [NSMutableDictionary dictionary];
+  agent.options = @{@"canControl" : @YES, @"inputVersion" : @9};
+  const auto make = ^RemoteWindow *(int number, int owner) {
+    auto w = makeRemoteWindow(
+        NO, NSMakeRect(100 + number * 25, 100 + number * 25, 420, 260));
+    SurfaceProbe *s = [[SurfaceProbe alloc] initWithFrame:w.contentView.bounds];
+    s.meta = @{
+      @"id" : @(number),
+      @"owner" : @(owner),
+      @"epoch" : @5,
+      @"app" : @"probe",
+      @"title" : @"Zephpane dialog test",
+      @"width" : @420,
+      @"height" : @260,
+      @"track" : @(number * 2),
+      @"geometry" : @1,
+      @"display" : @"fixture"
+    };
+    s.config = agent.options;
+    s.ready = YES;
+    s.sent = [NSMutableArray array];
+    s.layer.backgroundColor =
+        (owner ? NSColor.systemBlueColor : NSColor.windowBackgroundColor)
+            .CGColor;
+    w.contentView = s;
+    w.delegate = s;
+    w.title = s.meta[@"title"];
+    agent.windows[@(number)] = w;
+    [w orderFront:nil];
+    return w;
+  };
+  auto owner = make(1, 0);
+  auto other = make(2, 0);
+  auto child = make(3, 1);
+  [owner addChildWindow:child ordered:NSWindowAbove];
+  [NSApp activate];
+  [owner makeKeyAndOrderFront:nil];
+  const double end = CACurrentMediaTime() + 3;
+  while ((!NSApp.active || !owner.keyWindow) && CACurrentMediaTime() < end) {
+    @autoreleasepool {
+      if (auto e = [NSApp
+              nextEventMatchingMask:NSEventMaskAny
+                          untilDate:[NSDate dateWithTimeIntervalSinceNow:.02]
+                             inMode:NSDefaultRunLoopMode
+                            dequeue:YES])
+        [NSApp sendEvent:e];
+      [NSApp updateWindows];
+    }
+  }
+  auto p = (SurfaceProbe *)owner.contentView;
+  auto s = (SurfaceProbe *)child.contentView;
+  if (!NSApp.active || !owner.keyWindow || [agent followDialog])
+    return 101;
+  NSMutableDictionary *hint = [s.meta mutableCopy];
+  hint[@"activeDialog"] = @YES;
+  s.meta = hint;
+  for (NSDictionary *change in @[
+         @{@"app" : @"other"},
+         @{@"epoch" : @6},
+         @{@"owner" : @2},
+         @{@"restricted" : @YES},
+         @{@"id" : @33}
+       ]) {
+    NSMutableDictionary *invalid = [hint mutableCopy];
+    [invalid addEntriesFromDictionary:change];
+    s.meta = invalid;
+    if ([agent followDialog])
+      return 102;
+  }
+  s.meta = hint;
+  s.ready = NO;
+  if ([agent followDialog])
+    return 103;
+  s.ready = YES;
+  p.pressedButtons = 1;
+  if ([agent followDialog])
+    return 104;
+  p.pressedButtons = 0;
+  p.localDrag = YES;
+  if ([agent followDialog])
+    return 105;
+  p.localDrag = NO;
+  for (NSDictionary *config in @[
+         @{@"canControl" : @NO},
+         @{@"canControl" : @YES,
+           @"paused" : @YES}
+       ]) {
+    agent.options = config;
+    if ([agent followDialog])
+      return 106;
+  }
+  agent.options = s.config;
+  [other makeKeyAndOrderFront:nil];
+  if (!other.keyWindow || [agent followDialog])
+    return 107;
+  [owner makeKeyAndOrderFront:nil];
+  if (![agent followDialog] || !child.keyWindow || child.dialogOwner != owner ||
+      ![s.sent.lastObject[@"action"] isEqual:@"followFocus"] ||
+      [agent followDialog])
+    return 108;
+  [agent packet:[NSJSONSerialization dataWithJSONObject:@{
+           @"id" : @3,
+           @"type" : @"remove"
+         }
+                                                options:0
+                                                  error:nil]];
+  if (!owner.keyWindow ||
+      ![p.sent.lastObject[@"action"] isEqual:@"followFocus"] ||
+      agent.windows[@3] || owner.childWindows.count)
+    return 109;
+  child = make(4, 1);
+  [owner addChildWindow:child ordered:NSWindowAbove];
+  NSMutableDictionary *hint2 =
+      [((Surface *)child.contentView).meta mutableCopy];
+  hint2[@"type"] = @"source";
+  hint2[@"activeDialog"] = @YES;
+  [agent packet:[NSJSONSerialization dataWithJSONObject:hint2
+                                                options:0
+                                                  error:nil]];
+  if (!child.keyWindow || child.dialogOwner != owner)
+    return 110;
+  [other makeKeyAndOrderFront:nil];
+  [agent packet:[NSJSONSerialization dataWithJSONObject:@{
+           @"id" : @4,
+           @"type" : @"remove"
+         }
+                                                options:0
+                                                  error:nil]];
+  if (!other.keyWindow || agent.windows[@4])
+    return 111;
+  [owner close];
+  [other close];
+  fprintf(stderr, "dialog open=1 restore=1 switched=1 guards=1\n");
+  return 0;
+}
+
 static int surfaceProbe() {
   SurfaceProbe *s =
       [[SurfaceProbe alloc] initWithFrame:NSMakeRect(0, 0, 640, 400)];
