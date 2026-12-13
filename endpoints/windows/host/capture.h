@@ -3,11 +3,24 @@
 #include <memory>
 #include <windows.h>
 class Capture {
+  struct Device;
   struct State;
   std::unique_ptr<State> s;
 
 public:
-  Capture(HWND window, HMONITOR monitor, bool cursor = true);
+  // Owned by one host session and used only by its capture thread. Keep the
+  // D3D device between tracks, never a capture item, frame pool or texture.
+  class Context {
+    friend class Capture;
+    std::shared_ptr<Device> device;
+
+  public:
+    Context() = default;
+    Context(const Context &) = delete;
+    Context &operator=(const Context &) = delete;
+  };
+  Capture(HWND window, HMONITOR monitor, bool cursor = true,
+          Context *context = nullptr);
   ~Capture();
   // Row pitch may exceed the active content width.
   bool frame(int width, int height,

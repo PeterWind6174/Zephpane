@@ -170,6 +170,7 @@ class Host {
   std::set<std::wstring> rules;
   std::set<std::wstring> agentAllow, agentDeny, agentCapture;
   Automation automation;
+  Capture::Context captureContext;
   std::map<uint64_t, Live> live;
   std::map<std::wstring, std::wstring> cache;
   uint64_t serial = 0, epoch = 0, lastControl = 0, revision = 0;
@@ -866,8 +867,8 @@ class Host {
         l.restricted = zeph::uia::higherIntegrity(s.pid);
       if (!l.capture && l.interest && Clock::now() >= l.retry) {
         try {
-          l.capture =
-              std::make_unique<Capture>(s.window, s.monitor, !separatePointer);
+          l.capture = std::make_unique<Capture>(
+              s.window, s.monitor, !separatePointer, &captureContext);
           if (!l.track) {
             l.track = zp_bind(state.get(), id, l.geometry);
             l.avc = wantsHardware(l);

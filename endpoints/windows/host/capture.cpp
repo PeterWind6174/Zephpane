@@ -11,7 +11,7 @@ using namespace winrt;
 using namespace winrt::Windows::Graphics::Capture;
 using namespace winrt::Windows::Graphics::DirectX;
 using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
-struct Device {
+struct Capture::Device {
   com_ptr<ID3D11Device> device;
   com_ptr<ID3D11DeviceContext> context;
   IDirect3DDevice runtime{nullptr};
@@ -35,12 +35,15 @@ struct Capture::State {
   Direct3D11CaptureFramePool pool{nullptr};
   GraphicsCaptureSession session{nullptr};
   com_ptr<ID3D11Texture2D> staging;
-  State(HWND h, HMONITOR m, bool cursor) {
-    static std::weak_ptr<Device> shared;
-    gpu = shared.lock();
-    if (!gpu) {
+  State(HWND h, HMONITOR m, bool cursor, Context *owner) {
+    // One-off captures can share while overlapping, but never retain a
+    // device after the last item closes or use another thread's context.
+    static thread_local std::weak_ptr<Device> transient;
+    gpu = owner ? owner->device : transient.lock();
+    if (!gpu || FAILED(gpu->device->GetDeviceRemovedReason())) {
       gpu = std::make_shared<Device>();
-      shared = gpu;
+      if (!owner)
+        transient = gpu;
     }
     auto factory = get_activation_factory<GraphicsCaptureItem,
                                           IGraphicsCaptureItemInterop>();
@@ -60,6 +63,8 @@ struct Capture::State {
     if (!cursor)
       session.IsCursorCaptureEnabled(false);
     session.StartCapture();
+    if (owner)
+      owner->device = gpu;
   }
   ~State() {
     if (session)
@@ -68,8 +73,8 @@ struct Capture::State {
       pool.Close();
   }
 };
-Capture::Capture(HWND h, HMONITOR m, bool cursor)
-    : s(std::make_unique<State>(h, m, cursor)) {}
+Capture::Capture(HWND h, HMONITOR m, bool cursor, Context *context)
+    : s(std::make_unique<State>(h, m, cursor, context)) {}
 Capture::~Capture() = default;
 bool Capture::frame(int w, int h,
                     const std::function<void(const uint8_t *, int)> &consume) {
