@@ -73,6 +73,11 @@ enum class DeskKey : NSInteger {
 @property(nonatomic, copy) NSDictionary<NSString *, RemoteElement *> *controls;
 @property(nonatomic, copy) NSArray *controlRoots;
 @property(nonatomic) BOOL axPending;
+@property(nonatomic) NSUInteger axSerial;
+@property(nonatomic, strong) NSTimer *axTimer;
+@property(nonatomic) CFTimeInterval lastAXRead;
+- (void)invalidateAX;
+- (void)refreshAX;
 @property(nonatomic) CFTimeInterval nextAX, axTime, caretAt;
 - (void)discardNodes;
 - (void)receiveAX:(NSDictionary *)j;
@@ -281,6 +286,11 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
          self.ready && self.window.visible && !self.window.miniaturized;
 }
 - (void)discardNodes {
+  // Replies already in the pipe must never repopulate a retired tree.
+  ++_axSerial;
+  [self.axTimer invalidate];
+  self.axTimer = nil;
+  self.lastAXRead = 0;
   for (RemoteElement *e in self.controls.allValues) {
     e.surface = nil;
     e.node = nil;
@@ -317,6 +327,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   self.nextAX = CACurrentMediaTime() + 1.5;
   emitJSON(@{
     @"type" : @"accessibility",
+    @"query" : @(++_axSerial),
     @"request" : request,
     @"id" : self.meta[@"id"],
     @"geometry" : self.meta[@"geometry"],
@@ -344,8 +355,31 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     req[@"text"] = value;
   return [self sendAX:req];
 }
+- (void)invalidateAX {
+  // Cursor motion and video can be continuous. Only refresh controls that
+  // have actually been read, once an input burst has settled.
+  const CFTimeInterval read = self.lastAXRead;
+  if (!read && !self.controlRoots && !self.axPending)
+    return;
+  [self discardNodes];
+  if (!read || CACurrentMediaTime() - read > 15. || ![self offersAX])
+    return;
+  self.lastAXRead = read;
+  __weak Surface *weak = self;
+  self.axTimer = [NSTimer
+      scheduledTimerWithTimeInterval:.11
+                             repeats:NO
+                               block:^(NSTimer *timer) {
+                                 Surface *surface = weak;
+                                 if (!surface || surface.axTimer != timer)
+                                   return;
+                                 surface.axTimer = nil;
+                                 [surface refreshAX];
+                               }];
+}
 - (void)refreshAX {
-  if (![self offersAX] || self.axPending || self.nextAX > CACurrentMediaTime())
+  if (![self offersAX] || self.axPending || self.axTimer ||
+      self.nextAX > CACurrentMediaTime())
     return;
   [self sendAX:@{@"action" : @"tree", @"depth" : @10, @"limit" : @160}];
 }
@@ -363,11 +397,13 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     return NSAccessibilityUnignoredChildren(self.buttons.arrangedSubviews);
   if (![self offersAX])
     return @[];
+  self.lastAXRead = CACurrentMediaTime();
   [self refreshAX];
   return self.controlRoots ?: @[];
 }
 - (void)receiveAX:(NSDictionary *)j {
-  if (![self.meta[@"track"] isEqual:j[@"track"]] ||
+  if (!self.axPending || ![j[@"query"] isEqual:@(self.axSerial)] ||
+      ![self.meta[@"track"] isEqual:j[@"track"]] ||
       ![self.meta[@"geometry"] isEqual:j[@"geometry"]] ||
       ![self.meta[@"epoch"] isEqual:j[@"epoch"]])
     return;
@@ -392,8 +428,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     return;
   }
   if (![j[@"action"] isEqual:@"tree"]) {
-    self.nextAX = 0;
-    [self refreshAX];
+    [self invalidateAX];
     return;
   }
   if (![result[@"ok"] boolValue]) {
@@ -429,13 +464,15 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
       [roots addObject:element];
     nodes[token] = element;
   }
+  CFTimeInterval read = self.lastAXRead;
   [self discardNodes];
+  self.lastAXRead = read;
   self.controls = nodes;
   self.controlRoots = roots;
   self.axTime = CACurrentMediaTime();
-  // Keep the presented elements stable between enumerating controls and a
-  // user pressing one. An action or a catalog change refreshes immediately.
-  self.nextAX = self.axTime + 12.;
+  // External changes are refreshed on demand. Confirmed inputs invalidate
+  // immediately, without polling idle applications.
+  self.nextAX = self.axTime + 2.;
   NSAccessibilityPostNotification(self,
                                   NSAccessibilityLayoutChangedNotification);
 }
@@ -1887,6 +1924,8 @@ static zk::Chord chord(NSEvent *e) {
     return;
   }
   if ([t isEqual:@"local"]) {
+    if ([j[@"kind"] isEqual:@"invalidateAX"])
+      [(Surface *)w.contentView invalidateAX];
     if ([j[@"kind"] isEqual:@"fit"])
       [(Surface *)w.contentView fitWindow:nil];
     if ([j[@"kind"] isEqual:@"pixel"])
@@ -2081,6 +2120,7 @@ static zk::Chord chord(NSEvent *e) {
 @end
 #ifdef ZP_AX_FIXTURE
 #include "../../../tests/e2e/KeyEventFixture.h"
+#include "../../../tests/e2e/SurfaceFixture.h"
 #endif
 int main(int argc, char **argv) {
   @autoreleasepool {
@@ -2091,6 +2131,8 @@ int main(int argc, char **argv) {
 #ifdef ZP_AX_FIXTURE
     if (argc == 2 && !strcmp(argv[1], "--key-probe"))
       return keyProbe();
+    if (argc == 2 && !strcmp(argv[1], "--surface-probe"))
+      return surfaceProbe();
 #endif
     Agent *agent = [Agent new];
     NSApp.delegate = agent;

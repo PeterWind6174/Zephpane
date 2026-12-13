@@ -2,6 +2,7 @@
 #include "../../endpoints/macos/viewer/Viewer.h"
 #include "McpTestClient.h"
 #include "policy.h"
+#include <QAccessible>
 #include <QDateTime>
 #include <QEventLoop>
 #include <QFile>

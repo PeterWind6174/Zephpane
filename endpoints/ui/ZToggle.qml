@@ -18,6 +18,10 @@ AbstractButton {
     Accessible.role: Accessible.CheckBox
     Accessible.checked: on
     Accessible.checkable: true
+    // A native checkbox can receive either AXPress or the Qt toggle action.
+    // Keep the owning model authoritative, especially for permission changes.
+    Accessible.onPressAction: if (enabled) click()
+    Accessible.onToggleAction: if (enabled) click()
     opacity: enabled ? 1 : .5
     onClicked: updateValue(!on)
     Keys.onReturnPressed: click()
@@ -30,8 +34,8 @@ AbstractButton {
         ColumnLayout {
             spacing: 3
             Layout.fillWidth: true
-            ZText { d: toggle.d; text: toggle.text; Layout.fillWidth: true; wrap: true }
-            ZText { d: toggle.d; text: toggle.caption; Layout.fillWidth: true; visible: !!text; muted: true; px: 12; wrap: true }
+            ZText { Accessible.ignored: true; d: toggle.d; text: toggle.text; Layout.fillWidth: true; wrap: true }
+            ZText { Accessible.ignored: true; d: toggle.d; text: toggle.caption; Layout.fillWidth: true; visible: !!text; muted: true; px: 12; wrap: true }
         }
         Rectangle {
             implicitWidth: 37; implicitHeight: 22; radius: 11

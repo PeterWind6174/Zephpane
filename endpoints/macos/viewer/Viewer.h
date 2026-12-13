@@ -215,6 +215,7 @@ private:
     QByteArray image;
     QDeadlineTimer expiry;
     bool writing{};
+    int target{};
   } pending;
   void setupAutomation();
   void automationCall(QString client, QJsonObject args, AgentBridge::Done done);

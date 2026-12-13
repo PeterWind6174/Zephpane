@@ -140,7 +140,7 @@ PageFlow {
                 onUpdateValue: v => center.picked = v ? center.picked.concat([modelData.uid]) : center.picked.filter(k => k !== modelData.uid)
             }
         }
-        ZToggle { d: center.ui; enabled: d.allowed(32); Layout.fillWidth: true; text: d.t("允许窗口截图","允許視窗截圖","Allow window capture"); on: center.allowCapture; onUpdateValue: v => center.allowCapture = v }
+        ZToggle { objectName: "clientCapture"; d: center.ui; enabled: d.allowed(32); Layout.fillWidth: true; text: d.t("允许窗口截图","允許視窗截圖","Allow window capture"); on: center.allowCapture; onUpdateValue: v => center.allowCapture = v }
         ZToggle { d: center.ui; enabled: d.allowed(64); Layout.fillWidth: true; text: d.t("允许操作和输入","允許操作與輸入","Allow actions and input"); on: center.allowInput; onUpdateValue: v => center.allowInput = v }
         ZButton {
             d: center.ui; primary: true; glyph: "shield"; text: d.t("授权本次会话","授權本次連線","Authorize for this session")

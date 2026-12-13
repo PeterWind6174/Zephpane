@@ -1001,6 +1001,12 @@ void Viewer::receive(QJsonObject j) {
     const auto action = j["action"].toString();
     const auto op = j["op"].toInteger();
     const bool ok = j["ok"].toBool();
+    if (ok && isFusion && !suspended && (rights & zeph::Inspect) &&
+        !automationPaused && prefs.value("axEnabled").toBool() &&
+        op > qint64(ignoreInputThrough) &&
+        (action == "up" || action == "key" || action == "text" ||
+         action == "wheel" || action == "zoom"))
+      localAction("invalidateAX", j["id"].toInt());
     // Hover and focus-loss messages routinely cross a track change. Their
     // rejection says nothing about the current right to control the desktop.
     // Keep every receipt for diagnostics even when it predates a handover.

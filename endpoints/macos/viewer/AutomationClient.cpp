@@ -80,6 +80,9 @@ void Viewer::finishAutomation(J result) {
   while (audit.size() > 40)
     audit.removeLast();
   emit changed();
+  if (current.writing && !current.key.startsWith("AX:") &&
+      (result["ok"].toBool() || result["uncertain"].toBool()))
+    localAction("invalidateAX", current.target);
   if (current.done)
     current.done(result);
 }
@@ -123,7 +126,7 @@ void Viewer::automationCall(QString client, J args, AgentBridge::Done done) {
   pending = {client, action,
              op,     std::move(done),
              {},     QDeadlineTimer(action == "screenshot" ? 20000 : 7500),
-             change};
+             change, call["id"].toInt()};
   emit changed();
 }
 void Viewer::automationReply(const J &j) {
@@ -169,6 +172,9 @@ void Viewer::readAX(Agent &a, J packet) {
       packet["inputVersion"].toInteger() != inputVersion ||
       !prefs.value("axEnabled").toBool())
     return;
+  const auto query = packet["query"].toInteger();
+  if (query <= 0)
+    return;
   J request = packet.value("request").toObject();
   auto action = request["action"].toString();
   bool change = writes(action);
@@ -179,7 +185,7 @@ void Viewer::readAX(Agent &a, J packet) {
     request[key] = row[key];
   automationCall(
       "AX:" + QString::number(id), request,
-      [this, app, id, row, action](J value) {
+      [this, app, id, row, action, query](J value) {
         auto it = agents.find(app);
         auto actual = sources.value(id);
         if (it == agents.end() || actual["geometry"] != row["geometry"] ||
@@ -194,6 +200,7 @@ void Viewer::readAX(Agent &a, J packet) {
                                            {"track", row["track"]},
                                            {"epoch", row["epoch"]},
                                            {"action", action},
+                                           {"query", query},
                                            {"result", value}})
                                .toJson(QJsonDocument::Compact));
       });

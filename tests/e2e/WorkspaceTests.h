@@ -102,6 +102,30 @@ void ViewerTests::workspace() {
                     {"height", 780},
                     {"inspectable", true}};
   }
+  emit v.changed();
+  auto *capturePermission = w->findChild<QQuickItem *>("clientCapture");
+  QVERIFY(capturePermission);
+  QTRY_VERIFY(capturePermission->isVisible() && capturePermission->isEnabled());
+  auto *access = QAccessible::queryAccessibleInterface(capturePermission);
+  QVERIFY(access && access->actionInterface());
+  QCOMPARE(access->role(), QAccessible::CheckBox);
+  QVERIFY(access->state().checkable && !access->state().checked);
+  auto *actions = access->actionInterface();
+  const QString toggle = QAccessibleActionInterface::toggleAction();
+  QVERIFY(actions->actionNames().contains(toggle));
+  actions->doAction(toggle);
+  QTRY_VERIFY(capturePermission->property("on").toBool() &&
+              access->state().checked);
+  actions->doAction(QAccessibleActionInterface::pressAction());
+  QTRY_VERIFY(!capturePermission->property("on").toBool() &&
+              !access->state().checked);
+  v.rights &= ~zeph::CaptureWindow;
+  emit v.changed();
+  QTRY_VERIFY(!capturePermission->isEnabled());
+  actions->doAction(toggle);
+  QVERIFY(!capturePermission->property("on").toBool());
+  v.rights |= zeph::CaptureWindow;
+  emit v.changed();
   v.sources[1]["movable"] = true;
   v.sources[2]["movable"] = true;
   v.sources[2]["owner"] = 1;
