@@ -530,7 +530,13 @@ public:
     ShowWindow(panel, SW_SHOWNOACTIVATE);
   }
   bool requested() const { return stopped || (panel && !IsWindow(panel)); }
-  bool owns(HWND h) const { return panel && h == panel; }
+  bool owns(HWND h) const {
+    // The desktop stream can also cover the local workspace and any of
+    // its dialogs. Never forward a remote click into the host itself.
+    DWORD pid{};
+    return h && ((panel && h == panel) ||
+                 (GetWindowThreadProcessId(h, &pid) && pid == GetCurrentProcessId()));
+  }
   ~SharingPanel() {
     if (receiveActivity) {
       RAWINPUTDEVICE devices[] = {{1, 2, RIDEV_REMOVE, nullptr},

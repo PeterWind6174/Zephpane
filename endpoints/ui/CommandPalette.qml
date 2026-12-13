@@ -18,15 +18,15 @@ Popup {
         }
         if (d.allowed(3) && !s.inBackground)
             add("mode", "fusion", d.modeTitle, "fusion coherence desktop chuangkou ronghe zhuomian 融合整屏", "mode", 0)
-        if (s.fusion && !s.inBackground && d.allowed(1))
+        if (!d.hostSide && s.fusion && !s.inBackground && d.allowed(1))
             add("preview", "pc", d.previewTitle, "temp desktop linshi zhuomian", "preview", 0)
         if (d.allowed(16) && !s.agentsPaused)
             add("pause", "pause", d.t("暂停 Agent","暫停 Agent","Pause agents"), "zanting", "pause", 0)
-        if (s.fusion && !s.inBackground) {
+        if (!d.hostSide && s.fusion && !s.inBackground) {
             for (const item of s.entries)
                 add("a" + item.uid, "grid", item.title, item.keywords + " " + item.name, "app", item)
         }
-        if (!s.busy) {
+        if (!d.hostSide && !s.busy) {
             for (const m of s.devices)
                 add("d" + m.key, "devices", m.name, m.group, "device", m)
         }
@@ -69,7 +69,7 @@ Popup {
             objectName: "paletteQuery"
             d: picker.d; glyph: "search"; Layout.fillWidth: true
             implicitHeight: 42; font.pixelSize: 15
-            placeholderText: d.t("搜索应用、设备或操作","搜尋應用程式、裝置或操作","Search apps, devices and actions")
+            placeholderText: d.hostSide ? d.t("搜索页面和设置","搜尋頁面和設定","Search pages and settings") : d.t("搜索应用、设备或操作","搜尋應用程式、裝置或操作","Search apps, devices and actions")
             onTextChanged: { picker.chosen = ""; list.positionViewAtBeginning() }
             Keys.onDownPressed: picker.step(1)
             Keys.onUpPressed: picker.step(-1)
@@ -98,7 +98,7 @@ Popup {
         }
         ZText {
             d: picker.d; px: 11; muted: true; Layout.alignment: Qt.AlignRight
-            text: picker.s.paused ? d.notice : d.t("↑ ↓ 选择     ↵ 打开     Esc 关闭","↑ ↓ 選取     ↵ 開啟     Esc 關閉","↑ ↓ Navigate     ↵ Open     Esc Close")
+            text: !d.hostSide && picker.s.paused ? d.notice : d.t("↑ ↓ 选择     ↵ 打开     Esc 关闭","↑ ↓ 選取     ↵ 開啟     Esc 關閉","↑ ↓ Navigate     ↵ Open     Esc Close")
         }
     }
 }

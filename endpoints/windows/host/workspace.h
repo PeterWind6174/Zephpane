@@ -2,6 +2,7 @@
 #include "catalog.h"
 #include "session-folder.h"
 #include "uia/frame.h"
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -34,6 +35,8 @@ bool writePrivate(const std::filesystem::path &file, std::string_view data);
 struct HostOptions {
   Language tr;
   unsigned delay = 3000;
+  std::wstring theme = L"system";
+  bool compact{}, dense{};
   std::wstring mac;
   std::set<std::wstring> hide, noLaunch, agentAllow, agentDeny, agentCapture;
   static HostOptions load(const std::filesystem::path &state);
@@ -45,6 +48,13 @@ struct HostOptions {
 };
 
 struct Workspace {
+  // Only these signals cross from the desktop controls to a running host.
+  // The Qt thread cannot grant a session or inject an approval response.
+  enum class Stage { Idle, Connecting, Waiting, Verify, Sharing, Local, Paused };
+  std::atomic<Stage> stage{Stage::Idle};
+  std::atomic<int> pauseRequest{-1};
+  std::atomic<bool> cancel{};
+  bool unified{};
   std::filesystem::path state;
   HostOptions prefs;
   std::wstring savedMac;
@@ -60,13 +70,17 @@ struct Workspace {
   bool failed = false;
   HWND waiting{};
   std::shared_ptr<zeph::ServiceClient> account;
-  bool cancel = false;
   explicit Workspace(const std::filesystem::path &directory);
   ~Workspace();
   bool show();
   void waitForPair();
   void paired();
   bool dispatch(MSG &msg);
+  static std::wstring localEndpoint();
+  static bool validateEndpoint(std::wstring &address);
+  bool discover() const;
+  INT_PTR editApps(HWND parent);
+  INT_PTR editTrust(HWND parent);
 };
 void setApprovalLanguage(HWND h, const Language &tr);
 bool connectAccount(HWND owner, Workspace &workspace);

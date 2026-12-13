@@ -149,6 +149,11 @@ HostOptions HostOptions::load(const fs::path &state) {
   auto lang = data.GetNamedNumber(L"language");
   check(lang == 0 || lang == 1 || lang == 2);
   prefs.tr.value = int(lang);
+  auto theme = data.GetNamedString(L"theme", L"system");
+  if (theme == L"light" || theme == L"dark")
+    prefs.theme = theme;
+  prefs.compact = data.GetNamedBoolean(L"compact", false);
+  prefs.dense = data.GetNamedBoolean(L"dense", false);
   prefs.mac = data.GetNamedString(L"mac");
   auto seconds = data.GetNamedNumber(L"delay");
   check(seconds >= 1 && seconds <= 30 && prefs.mac.size() <= 96);
@@ -172,6 +177,9 @@ bool HostOptions::store(const fs::path &state) const {
   JsonObject data;
   data.Insert(L"version", JsonValue::CreateNumberValue(1));
   data.Insert(L"language", JsonValue::CreateNumberValue(tr.value));
+  data.Insert(L"theme", JsonValue::CreateStringValue(theme));
+  data.Insert(L"compact", JsonValue::CreateBooleanValue(compact));
+  data.Insert(L"dense", JsonValue::CreateBooleanValue(dense));
   data.Insert(L"mac", JsonValue::CreateStringValue(mac));
   data.Insert(L"delay", JsonValue::CreateNumberValue(delay / 1000));
   auto put = [&](const wchar_t *name, const auto &strings) {

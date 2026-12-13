@@ -5,6 +5,7 @@ QtObject {
     id: d
     required property var session
     required property var shell
+    property bool hostSide: false
     readonly property var pref: session.preferences
     readonly property string lang: pref.language
     readonly property bool dark: pref.theme === "dark" || (pref.theme === "system" && Application.styleHints.colorScheme === Qt.Dark)
@@ -30,8 +31,8 @@ QtObject {
     readonly property color lead: dark ? "#254565" : "#e3f0ff"
     readonly property color end: dark ? "#1e343c" : "#e3f8f7"
     function t(c: string, tw: string, en: string): string { return lang === "en" ? en : lang === "zh-Hant" ? tw : c }
-    function allowed(bits: int): bool { return session.connected && (session.grants & bits) === bits }
-    readonly property string windowsFolder: session.transfers?.state.selectedFolder ? t("本次共享目录","本次共享目錄","Shared folder") : "Exchange"
+    function allowed(bits: int): bool { return !hostSide && session.connected && (session.grants & bits) === bits }
+    readonly property string windowsFolder: (hostSide ? session.local.folderSelected : session.transfers.state.selectedFolder) ? t("本次共享目录","本次共享目錄","Shared folder") : "Exchange"
     readonly property string comingSoon: t("正在开发中","開發中","In development")
     readonly property var pages: [
         {id: 0, icon: "devices", label: t("设备","裝置","Devices"), keys: "shebei lianjie connect network 配对网络"},
@@ -41,13 +42,13 @@ QtObject {
         {id: 4, icon: "transfer", label: t("传输与声音","傳輸與聲音","Transfers & sound"), keys: "chuanshu wenjian jian tie ban yinpin file clipboard sound audio port tcp"},
         {id: 5, icon: "shield", label: t("允许本机被控","允許控制本機","Allow access"), keys: "beikong host share 共享 被控"}
     ]
-    readonly property string modeTitle: session.fusion ? t("返回整屏", "返回整個桌面", "Return to desktop")
+    readonly property string modeTitle: !hostSide && session.fusion ? t("返回整屏", "返回整個桌面", "Return to desktop")
                                                        : t("进入融合", "進入融合", "Enter Fusion")
     readonly property string stopTitle: t("断开", "中斷連線", "Disconnect")
-    readonly property string previewTitle: session.preview ? t("收起临时桌面", "收起臨時桌面", "Hide preview")
+    readonly property string previewTitle: !hostSide && session.preview ? t("收起临时桌面", "收起臨時桌面", "Hide preview")
                                                            : t("临时桌面", "臨時桌面", "Desktop preview")
-    readonly property string codes: session.status.split("\n").slice(1).join("\n")
-    readonly property string notice: describe(session.status.split("\n")[0])
+    readonly property string codes: hostSide ? "" : session.status.split("\n").slice(1).join("\n")
+    readonly property string notice: hostSide ? "" : describe(session.status.split("\n")[0])
     function describe(s: string): string {
         switch (s) {
         case "传统桌面": case "融合视图": case "等待连接": case "已断开": return ""

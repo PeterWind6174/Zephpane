@@ -18,6 +18,9 @@
 #include "win-clipboard.h"
 #include "win-sound.h"
 #include "workspace.h"
+#ifdef ZP_WINDOWS_QUICK
+#include "quick-entry.h"
+#endif
 #include <appmodel.h>
 #include <chrono>
 #include <cmath>
@@ -479,7 +482,7 @@ class Host {
   }
   bool focused() const {
     DWORD pid{};
-    return focus && !destroyed.contains(focus) &&
+    return focus && focusPid != GetCurrentProcessId() && !destroyed.contains(focus) &&
            GetWindowThreadProcessId(focus, &pid) && focusPid == pid &&
            GetForegroundWindow() == focus && IsWindowEnabled(focus) &&
            IsWindowVisible(focus) && !IsIconic(focus);
@@ -2072,6 +2075,11 @@ public:
       }
       if (workspace && workspace->cancel)
         return 0;
+      if (approved && workspace && workspace->unified) {
+        const int request = workspace->pauseRequest.exchange(-1);
+        if (request >= 0)
+          gate.pause(request != 0, GetTickCount64());
+      }
       if (!workspace && _kbhit() && tolower(_getch()) == 'q') {
         std::cout << "stop=console-q\n";
         return 0;
@@ -2094,6 +2102,13 @@ public:
       if (approved)
         tickData();
       updateAccess();
+      if (approved && workspace && workspace->unified) {
+        using Stage = Workspace::Stage;
+        const auto state = gate.explicitPause() ? Stage::Paused
+                           : gate.paused() ? Stage::Local : Stage::Sharing;
+        if (workspace->stage.load() != state)
+          workspace->stage = state;
+      }
       if (approved && (Clock::now() >= scan || !destroyed.empty()))
         refresh();
       for (auto &e : account ? account->pump(peer) : peer.poll()) {
@@ -2122,8 +2137,10 @@ public:
         if (e.kind == zeph::Event::Pair) {
           if (!interactiveDesktop())
             return 1;
-          if (workspace)
+          if (workspace) {
+            workspace->stage = Workspace::Stage::Verify;
             workspace->paired();
+          }
           approval.show(to_hstring(e.text).c_str(), options.tr,
                         workspace != nullptr && !account,
                         account ? account->ceiling() : zeph::knownRights,
@@ -2239,8 +2256,18 @@ public:
 int wmain(int argc, wchar_t **argv) {
   const bool gui = argc == 1 || (argc == 3 && !wcscmp(argv[1], L"--workspace"));
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+#ifdef ZP_WINDOWS_QUICK
+  const bool smoke = argc == 2 && !wcscmp(argv[1], L"--workspace-smoke");
+  init_apartment(gui || smoke ? apartment_type::single_threaded
+                              : apartment_type::multi_threaded);
+#else
   init_apartment(apartment_type::multi_threaded);
+#endif
   try {
+#ifdef ZP_WINDOWS_QUICK
+    if (smoke)
+      return smokeQuickWorkspace();
+#endif
     if (argc == 5 && !wcscmp(argv[1], L"--layout-guard"))
       return WindowLayout::guard(argv[2], wcstoul(argv[3], nullptr, 10),
                                  argv[4]);
@@ -2304,6 +2331,12 @@ int wmain(int argc, wchar_t **argv) {
       if (GetConsoleProcessList(owners, 2) == 1)
         FreeConsole();
       Workspace home(argc == 3 ? argv[2] : L"");
+#ifdef ZP_WINDOWS_QUICK
+      return runQuickWorkspace(home, [&home] {
+        Host host(to_string(home.address), home.state / L"blacklist.txt", &home);
+        return host.run();
+      });
+#else
       while (home.show()) {
         try {
           Host host(to_string(home.address), home.state / L"blacklist.txt",
@@ -2316,6 +2349,7 @@ int wmain(int argc, wchar_t **argv) {
         home.account.reset();
       }
       return 0;
+#endif
     }
     Host host(to_string(argv[1]), argc > 2 ? argv[2] : L"blacklist.txt");
     return host.run();

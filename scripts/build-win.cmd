@@ -10,8 +10,18 @@ call "%ZP_VS%\VC\Auxiliary\Build\vcvars64.bat" -vcvars_ver=14.44 || exit /b 1
 set "PATH=%ZP_TEST_ROOT%\tools\offline\rust\bin;%ZP_VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;%ZP_VS%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja;%PATH%"
 cd /d "%~dp0.."
 if not defined ZP_BUILD_DIR set "ZP_BUILD_DIR=build/win"
+if not defined ZP_QT_KIT set "ZP_QT_KIT=%ZP_TEST_ROOT%\tools\Qt\6.11.1\msvc2022_64"
+set "ZP_WINDOWS_QUICK=ON"
+if "%ZP_LEGACY_WORKSPACE%"=="1" set "ZP_WINDOWS_QUICK=OFF"
+if "%ZP_WINDOWS_QUICK%"=="ON" (
+  if not exist "%ZP_QT_KIT%\lib\cmake\Qt6\Qt6Config.cmake" (
+    echo Set ZP_QT_KIT to the Qt 6.11 MSVC x64 kit or use ZP_LEGACY_WORKSPACE=1.
+    exit /b 1
+  )
+  set "PATH=%ZP_QT_KIT%\bin;%PATH%"
+)
 cargo test --locked --offline --target-dir "%ZP_BUILD_DIR%/cargo" || exit /b 1
-cmake --preset win -B "%ZP_BUILD_DIR%" || exit /b 1
+cmake --preset win -B "%ZP_BUILD_DIR%" "-DCMAKE_PREFIX_PATH=%ZP_QT_KIT%" -DZP_WINDOWS_QUICK=%ZP_WINDOWS_QUICK% || exit /b 1
 cmake --build "%ZP_BUILD_DIR%" || exit /b 1
 set "ZP_CTEST_FILTER="
 if "%ZP_NONINTERACTIVE%"=="1" set "ZP_CTEST_FILTER=-LE interactive"

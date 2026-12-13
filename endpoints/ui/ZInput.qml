@@ -8,7 +8,7 @@ TextField {
     property string glyph: ""
     property bool code: false
     font.pixelSize: 13
-    font.family: code ? "Menlo" : Application.font.family
+    font.family: code ? (Qt.platform.os === "windows" ? "Consolas" : "Menlo") : Application.font.family
     implicitHeight: 36
     leftPadding: glyph ? 36 : 12
     rightPadding: 10

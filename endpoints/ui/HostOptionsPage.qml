@@ -1,0 +1,124 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+
+PageFlow {
+    id: options
+    required property int page
+    readonly property Design ui: d
+    readonly property var s: ui.session
+    readonly property var local: s.local
+    readonly property bool agent: page === 2
+    component ChoiceLine: RowLayout {
+        id: line
+        required property string setting
+        required property string label
+        required property var items
+        Layout.fillWidth: true
+        spacing: 15
+        ZText { d: options.ui; text: line.label; Layout.fillWidth: true; wrap: true }
+        ZChoice {
+            d: options.ui; current: options.ui.pref[line.setting]; options: line.items
+            onPicked: value => options.s.setPreference(line.setting, value)
+        }
+    }
+    ZText {
+        d: options.ui; Layout.fillWidth: true; wrap: true; visible: options.s.busy; color: d.warning
+        text: d.t("共享期间设置已锁定。结束连接后可以修改。","共享期間設定已鎖定。結束連線後可以修改。","Settings are locked until the session ends.")
+    }
+    Box {
+        d: options.ui; visible: options.page === 1 || options.agent
+        PanelTitle {
+            d: options.ui; glyph: options.agent ? "agent" : "grid"
+            text: options.agent ? d.t("Agent 访问范围","Agent 存取範圍","Agent access") : d.t("共享的应用","共享的應用程式","Shared apps")
+        }
+        ZText {
+            d: options.ui; wrap: true; muted: true; Layout.fillWidth: true
+            text: options.agent
+                ? d.t("默认不向 Agent 开放应用。选择允许查询或截图的应用后，仍需在连接请求中分别授权。","預設不向 Agent 開放應用程式。選擇允許查詢或截圖的應用程式後，仍須在連線要求中分別授權。","Agents have no access by default. Select apps here, then approve the requested permissions per session.")
+                : d.t("控制哪些应用可以单独显示或远程启动。共享整个桌面时，屏幕上的内容仍然可见。","選擇可單獨顯示或遠端啟動的應用程式。共享整個桌面時，螢幕內容仍然可見。","Choose which apps can appear individually or launch remotely. Everything on screen remains visible when sharing the whole desktop.")
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            ZText {
+                d: options.ui; Layout.fillWidth: true; wrap: true
+                text: options.agent ? d.t("允许查询 %1 项   ·   允许截图 %2 项","允許查詢 %1 項   ·   允許截圖 %2 項","Inspect %1   ·   Capture %2").arg(options.local.inspect).arg(options.local.screenshots)
+                                    : d.t("已隐藏 %1 项   ·   禁止启动 %2 项","已隱藏 %1 項   ·   禁止啟動 %2 項","Hidden %1   ·   Launch blocked %2").arg(options.local.hidden).arg(options.local.noLaunch)
+            }
+            ZButton {
+                d: options.ui; primary: true; enabled: !options.s.busy; glyph: "prefs"
+                text: d.t("管理应用范围","管理應用程式範圍","Manage apps")
+                onClicked: options.s.openLocal("apps")
+            }
+        }
+    }
+    Box {
+        d: options.ui; visible: options.page === 3; enabled: !options.s.busy
+        PanelTitle { d: options.ui; glyph: "prefs"; text: d.t("外观与语言","外觀與語言","Appearance & language") }
+        ChoiceLine {
+            setting: "language"; label: options.ui.t("语言","語言","Language")
+            items: [["zh-Hans","简体中文"],["zh-Hant","繁體中文"],["en","English"]]
+        }
+        ChoiceLine {
+            setting: "theme"; label: options.ui.t("主题","主題","Theme")
+            items: [["system",options.ui.t("跟随系统","跟隨系統","System")],["light",options.ui.t("浅色","淺色","Light")],["dark",options.ui.t("深色","深色","Dark")]]
+        }
+        ZToggle {
+            d: options.ui; Layout.fillWidth: true; on: d.pref.listMode
+            text: d.t("紧凑设备列表","精簡裝置清單","Compact device list")
+            onUpdateValue: value => options.s.setPreference("listMode", value)
+        }
+    }
+    Box {
+        d: options.ui; visible: options.page === 3; enabled: !options.s.busy
+        PanelTitle { d: options.ui; glyph: "time"; text: d.t("本机操作优先","本機操作優先","Local control") }
+        ZText {
+            d: options.ui; wrap: true; muted: true; Layout.fillWidth: true
+            text: d.t("使用本机键鼠后，暂停远程输入的时长","使用本機鍵鼠後，暫停遠端輸入的時間","How long to pause remote input after local activity")
+        }
+        RowLayout {
+            spacing: 12
+            ZButton {
+                d: options.ui; text: "−"; enabled: options.local.delay > 1
+                hint: d.t("减少一秒","減少一秒","One second less")
+                onClicked: options.s.setPreference("delay", options.local.delay - 1)
+            }
+            ZText { d: options.ui; text: d.t("%1 秒","%1 秒","%1 s").arg(options.local.delay); strong: true }
+            ZButton {
+                d: options.ui; text: "+"; enabled: options.local.delay < 30
+                hint: d.t("增加一秒","增加一秒","One second more")
+                onClicked: options.s.setPreference("delay", options.local.delay + 1)
+            }
+        }
+    }
+    Box {
+        d: options.ui; visible: options.page === 4
+        PanelTitle { d: options.ui; glyph: "folder"; text: d.t("文件目录","檔案目錄","File folder") }
+        ZText {
+            d: options.ui; wrap: true; muted: true; Layout.fillWidth: true
+            text: d.t("默认使用 Exchange。自选文件夹仅限一次连接，发送、接收与写回分别授权。","預設使用 Exchange。自選資料夾僅限單次連線，傳送、接收與寫回分別授權。","Exchange is the default. A chosen folder lasts one session. Sending, receiving and writing back require separate permissions.")
+        }
+        RowLayout {
+            ZText { d: options.ui; text: d.windowsFolder; Layout.fillWidth: true; strong: true }
+            ZButton {
+                d: options.ui; visible: options.local.folderSelected; enabled: !options.s.busy
+                text: d.t("恢复默认","恢復預設","Use default")
+                onClicked: options.s.openLocal("clearFolder")
+            }
+            ZButton {
+                d: options.ui; glyph: "folder"; enabled: !options.s.busy
+                text: d.t("选择文件夹","選取資料夾","Choose folder")
+                onClicked: options.s.openLocal("folder")
+            }
+        }
+    }
+    Box {
+        d: options.ui; visible: options.page === 4
+        PanelTitle { d: options.ui; glyph: "speaker"; text: d.t("本次连接的权限","本次連線的權限","Session permissions") }
+        ZText {
+            d: options.ui; Layout.fillWidth: true; wrap: true; muted: true
+            text: d.t("核对代码时，你可以分别选择剪贴板、文件、端口转发和系统声音。断开后权限自动收回。","核對代碼時，可分別選擇剪貼簿、檔案、連接埠轉送與系統聲音。中斷後會自動收回權限。","Choose clipboard, files, port forwarding and system audio individually when verifying codes. Access ends on disconnect.")
+        }
+    }
+    ZText { d: options.ui; px: 12; muted: true; visible: options.page === 3; text: "Zephpane   ·   " + options.s.build }
+}

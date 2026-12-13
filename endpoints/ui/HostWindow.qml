@@ -1,0 +1,181 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+ApplicationWindow {
+    id: root
+    required property var session
+    width: 1036; height: 706; minimumWidth: 812; minimumHeight: 555
+    visible: true; title: "Zephpane"
+    color: design.canvas
+    property int section: 0
+    property bool quitting: false
+    readonly property bool compact: design.pref.compact || width < 920
+    readonly property string phase: session.phase
+    readonly property bool sharing: ["sharing", "local", "paused"].includes(phase)
+    readonly property bool held: phase === "paused" || phase === "local"
+    readonly property string stateText: {
+        switch (phase) {
+        case "connecting": return design.t("正在连接","正在連線","Connecting")
+        case "waiting": return design.t("等待 Mac","等候 Mac","Listening")
+        case "verify": return design.t("等待确认","等候確認","Check codes")
+        case "sharing": return design.t("正在共享","正在共享","Sharing")
+        case "local": return design.t("本机操作中","本機操作中","Local control")
+        case "paused": return design.t("操作已暂停","操作已暫停","Input paused")
+        case "stopping": return design.t("正在结束","正在結束","Stopping")
+        default: return design.t("未连接","未連線","Disconnected")
+        }
+    }
+    Design { id: design; session: root.session; shell: root.session; hostSide: true }
+    function navigate(page: int) {
+        if (page >= 0 && page < design.pages.length) section = page
+    }
+    function explain(code: string): string {
+        switch (code) {
+        case "saved": return design.t("设置已保存","設定已儲存","Settings saved")
+        case "address": return design.t("请输入有效的局域网 IPv4 地址和端口。","請輸入有效的區域網路 IPv4 位址與連接埠。","Enter a valid LAN IPv4 address and port.")
+        case "settings": return design.t("未能保存本机设置，请检查本地目录。","無法儲存本機設定，請檢查本機目錄。","Could not save settings. Check your local folder.")
+        case "trust": return design.t("无法读取或更新配对记录。","無法讀取或更新配對記錄。","Could not read or update device trust.")
+        case "folder": return design.t("目录未更改。请选择本地普通文件夹，避开系统、用户根目录和链接。","目錄未變更。請選擇本機一般資料夾，避開系統、使用者根目錄與連結。","Folder unchanged. Choose a local folder outside the system and profile roots, without links.")
+        case "discovery": return design.t("附近发现不可用，请在 Mac 手动输入地址。","附近探索無法使用，請在 Mac 手動輸入位址。","Discovery unavailable. Enter the address on the Mac.")
+        case "copied": return design.t("已复制地址","已複製位址","Address copied")
+        case "failed": return design.t("连接未完成，请检查两端的地址和版本。","連線未完成，請檢查兩端位址和版本。","Connection failed. Check both addresses and versions.")
+        case "ended": return design.t("连接已结束","連線已結束","Session ended")
+        default: return design.comingSoon
+        }
+    }
+    Connections {
+        target: root.session
+        function onNotice(code: string) { notification.showMessage(root.explain(code)) }
+        function onActivityChanged() { if (root.quitting && !root.session.busy) Qt.callLater(root.close) }
+    }
+    onClosing: close => {
+        if (session.busy) {
+            close.accepted = false
+            if (!quitting) confirmQuit.open()
+        }
+    }
+    Shortcut { sequence: "Ctrl+K"; onActivated: commands.open() }
+    Shortcut { sequence: "Ctrl+,"; onActivated: root.navigate(3) }
+    Shortcut { sequence: "Ctrl+1"; onActivated: root.navigate(0) }
+    Shortcut { sequence: "Ctrl+2"; onActivated: root.navigate(1) }
+    Shortcut { sequence: "Ctrl+3"; onActivated: root.navigate(2) }
+    Shortcut { sequence: "Ctrl+4"; onActivated: root.navigate(4) }
+    Shortcut { sequence: "Ctrl+5"; onActivated: root.navigate(5) }
+    Shortcut { sequence: "Ctrl+L"; onActivated: { root.navigate(5); access.focusAddress() } }
+    RowLayout {
+        anchors.fill: parent; spacing: 0
+        WorkspaceSidebar {
+            d: design; section: root.section; compact: root.compact
+            connected: root.session.busy; canExpand: root.width >= 920 && !root.session.busy
+            stopLabel: root.sharing ? design.t("结束共享","結束共享","End sharing") : design.t("停止连接","停止連線","Cancel")
+            onNavigate: index => root.navigate(index)
+            onStop: root.session.stop()
+            onToggle: root.session.setPreference("compact", !design.pref.compact)
+        }
+        ColumnLayout {
+            Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
+            WorkspaceHeader {
+                d: design; section: root.section; status: root.stateText
+                statusColor: root.held ? design.warning : root.sharing ? design.success : root.session.busy ? design.accent : design.dim
+                onSearch: commands.open()
+            }
+            StackLayout {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                currentIndex: root.section
+                PageFlow {
+                    d: design
+                    DeviceBanner {
+                        d: design; eyebrow: "WINDOWS  /  " + root.stateText
+                        title: root.sharing ? d.t("正在共享此电脑","正在共享這部電腦","Sharing this PC") : d.t("在 Mac 上使用 Windows","在 Mac 上使用 Windows","Use Windows on your Mac")
+                        summary: root.session.busy ? access.guidance : d.t("在 Mac 上操作这台电脑的应用或整个桌面。由你决定每次共享的范围。","在 Mac 上操作這部電腦的應用程式或整個桌面。由你決定每次共享的範圍。","Share apps or the desktop with a Mac. Choose what to allow for each session.")
+                        wideActions: d.lang === "en"
+                        ZButton {
+                            objectName: "accessPage"; d: design; glyph: "shield"; primary: true
+                            text: root.session.busy ? d.t("查看连接","檢視連線","Session details") : d.pages[5].label
+                            onClicked: root.navigate(5)
+                        }
+                        ZButton {
+                            objectName: "controlPreview"; d: design; glyph: "pc"
+                            text: d.t("控制其他设备","控制其他裝置","Control a device")
+                            onClicked: notification.showMessage(design.comingSoon)
+                        }
+                    }
+                    PanelTitle {
+                        d: design
+                        text: d.t("受信任的设备","受信任的裝置","Trusted devices")
+                        hint: String(root.session.devices.length)
+                        ZButton {
+                            d: design; small: true; glyph: "prefs"; enabled: !root.session.busy
+                            text: d.t("管理","管理","Manage")
+                            onClicked: root.session.openLocal("trust")
+                        }
+                    }
+                    Box {
+                        d: design; visible: root.session.devices.length === 0 || !!root.session.local.trustFailed
+                        RowLayout {
+                            spacing: 14
+                            EntryIcon { d: design; glyph: "devices"; size: 39 }
+                            ZText {
+                                d: design; Layout.fillWidth: true; muted: true; wrap: true
+                                text: root.session.local.trustFailed ? root.explain("trust") :
+                                      d.t("还没有受信任的 Mac。首次连接时核对两组代码，再选择是否信任。","還沒有受信任的 Mac。首次連線時核對兩組代碼，再選擇是否信任。","No trusted Macs. Verify both codes on your first connection, then choose whether to trust that Mac.")
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: root.session.devices
+                        Box {
+                            id: device
+                            required property var modelData
+                            d: design
+                            inset: d.pref.listMode ? 10 : 16
+                            DeviceRow {
+                                d: design; title: device.modelData.name
+                                subtitle: device.modelData.days ? d.t("信任剩余 %1 天","信任剩餘 %1 天","Trust expires in %1 days").arg(device.modelData.days)
+                                                              : d.t("信任已过期","信任已到期","Trust expired")
+                                ZButton {
+                                    d: design; glyph: "pc"; text: d.t("控制","控制","Control")
+                                    onClicked: notification.showMessage(design.comingSoon)
+                                }
+                            }
+                        }
+                    }
+                }
+                HostOptionsPage { d: design; page: 1 }
+                HostOptionsPage { d: design; page: 2 }
+                HostOptionsPage { d: design; page: 3 }
+                HostOptionsPage { d: design; page: 4 }
+                HostAccess { id: access; d: design; sharing: root.sharing; stateText: root.stateText; onPage: value => root.navigate(value) }
+            }
+        }
+    }
+    CommandPalette { id: commands; d: design; pages: design.pages; onGo: value => root.navigate(value) }
+    WorkspaceNotice { id: notification; objectName: "workspaceNotice"; d: design }
+    Popup {
+        id: confirmQuit
+        anchors.centerIn: Overlay.overlay
+        width: 388; padding: 20; modal: true; focus: true
+        background: Rectangle { radius: 15; color: design.panel; border.color: design.line }
+        contentItem: ColumnLayout {
+            spacing: 18
+            ZText {
+                d: design; strong: true; wrap: true; Layout.fillWidth: true; px: 16
+                text: root.sharing ? d.t("结束共享并退出？","結束共享並離開？","End sharing and quit?") : d.t("停止连接并退出？","停止連線並離開？","Cancel the connection and quit?")
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                ZButton { d: design; text: d.t("取消","取消","Cancel"); onClicked: confirmQuit.close() }
+                ZButton {
+                    d: design; danger: true; text: d.t("结束并退出","結束並離開","End and quit")
+                    onClicked: {
+                        confirmQuit.close()
+                        if (root.session.busy) { root.quitting = true; root.session.stop() }
+                        else root.close()
+                    }
+                }
+            }
+        }
+    }
+}

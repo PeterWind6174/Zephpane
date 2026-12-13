@@ -114,9 +114,15 @@ bool normalize(std::wstring &text) {
   if (!end || *end)
     return false;
   IN_ADDR ip{};
-  return port && port <= 65535 &&
-         InetPtonW(AF_INET, text.substr(0, n).c_str(), &ip) == 1 &&
-         ip.S_un.S_addr && ip.S_un.S_un_b.s_b1 < 224;
+  if (!port || port > 65535 ||
+      InetPtonW(AF_INET, text.substr(0, n).c_str(), &ip) != 1)
+    return false;
+  // Match the direct signaling socket's IPv4 gate in session-core.
+  const auto &b = ip.S_un.S_un_b;
+  return b.s_b1 == 10 || b.s_b1 == 127 ||
+         (b.s_b1 == 172 && b.s_b2 >= 16 && b.s_b2 <= 31) ||
+         (b.s_b1 == 192 && b.s_b2 == 168) ||
+         (b.s_b1 == 169 && b.s_b2 == 254);
 }
 
 struct AppRow {
@@ -852,6 +858,20 @@ Workspace::Workspace(const fs::path &directory) : state(directory) {
   saved();
 }
 Workspace::~Workspace() { paired(); }
+std::wstring Workspace::localEndpoint() { return localAddress(); }
+bool Workspace::validateEndpoint(std::wstring &address) {
+  return normalize(address);
+}
+bool Workspace::discover() const {
+  return unified && stage == Stage::Waiting && !cancel &&
+         !address.starts_with(L"dial@") && announce(address);
+}
+INT_PTR Workspace::editApps(HWND parent) {
+  return ApplicationDialog(*this).show(parent);
+}
+INT_PTR Workspace::editTrust(HWND parent) {
+  return TrustedDialog(*this).show(parent);
+}
 bool Workspace::show() {
   paired();
   cancel = false;
@@ -875,6 +895,10 @@ bool Workspace::show() {
   return response == IDOK && !address.empty();
 }
 void Workspace::waitForPair() {
+  if (unified) {
+    stage = Stage::Waiting;
+    return;
+  }
   waiting =
       CreateDialogParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(107),
                          nullptr, waitDialog, reinterpret_cast<LPARAM>(this));
