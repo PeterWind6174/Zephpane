@@ -62,3 +62,14 @@ Mac 选择「由 Windows 发起」，确认地址为本机局域网 IPv4 和端�
 另有两项需要同一局域网两端配合的 QtTest。第一项在 Mac 运行 `QT_QPA_PLATFORM=offscreen ZP_TEST_VIEWER_ADDRESS=listen@<Mac-IP>:48738 build/mac/viewer_test liveWindowsCapture`，再在 Windows 交互桌面运行 `build\win\peer_test.exe dial@<Mac-IP>:48738 host --viewer-fixture`。第二项在 Mac 运行 `QT_QPA_PLATFORM=offscreen ZP_TEST_DENIAL_ADDRESS=listen@<Mac-IP>:48739 build/mac/viewer_test liveConsentDenial`，在 Windows 运行 `.\tests\e2e\deny-local.ps1 -HostExe <已解压的ZephpaneHost.exe完整路径> -MacAddress <Mac-IP>:48739`。将占位符连同尖括号替换为实际值。后者只拒绝测试进程自己的授权对话框。实测结果见[双机验证记录](tests/e2e/RESULTS.md)。
 
 离线写回测试可用 `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software build/mac/viewer_test scopedWriteback transferCenter`。仅当已同意专用样本写回时才单独运行 `liveWriteback`。先生成一次性 32 位小写十六进制标记。在全新的 Windows 测试状态目录中放置空的 blacklist.txt，子目录 Exchange 仅有 Sample.txt。文件用 ASCII 写入 `Zephpane exchange <标记>` 和一个 LF，不含尖括号和 BOM。Mac 设置 `ZP_TEST_WRITE_ADDRESS=listen@<Mac-IP>:48732` 和 `ZP_TEST_WRITEBACK=<标记>` 再运行 `viewer_test liveWriteback`，Windows 用 `ZephpaneHost.exe dial@<Mac-IP>:48732 <专用状态目录>\blacklist.txt` 连接。核对两端代码，勾选整屏桌面、发送文件、接收文件和允许写回，取消其余项。请勿选择其他目录。看到 `await revocation` 后从 Windows 点「停止数据共享」，不要直接断开。确认两端返回 0，并核对原件备份、第一份修改和冲突副本。测试仅在权限、范围和样本均匹配后才写回。详见[现场复测](tests/e2e/2026-12-13-computer-use.md)。
+
+### 打包版 MCP 会话复核
+
+在两端使用专门的测试工作区。Windows 仅对计算器开放查询，对 [uia_test 两个合成窗口](tests/e2e/uia/README.md)开放查询和截图。核对本次连接后从 Mac 的 Agent 中心建立无操作权、可申请截图的临时客户端。用界面配置中的 command 和 args 的第二项分别替换下方可执行文件和配置路径。不要打印或复制票据正文。
+
+```sh
+python3 -B tests/e2e/check_agent_session.py "$VIEWER" "$CONFIG_PATH" read
+python3 -B tests/e2e/check_agent_session.py "$VIEWER" "$CONFIG_PATH" fixtures
+```
+
+read 需要可见的计算器，fixtures 还需同时运行 --fixture 和 --fixture-clear。在整屏、后台、融合分别执行。点「显示画面并接管」后用 paused 代替 read。恢复后撤权，用 revoked 验证原配置不可再用。融合中另建一份只选计算器、无截图无操作的配置，用新路径运行 limited，切回整屏后检查 revoked。只读测试不会自行改动授权，结束后恢复 Windows 应用范围。
