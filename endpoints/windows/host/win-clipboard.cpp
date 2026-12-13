@@ -28,6 +28,36 @@ Bytes dibClipboardImage(const Clip &item) {
   std::memcpy(out.data() + sizeof(h), item.bgra.data(), item.bgra.size());
   return out;
 }
+// Offer an explicit bottom-up BI_RGB bitmap as well as the alpha-capable V5
+// item. Older editors may only understand positive heights and 24-bit DIBs.
+Bytes legacyClipboardImage(const Clip &item) {
+  if (item.right() != ClipImage || !item.valid())
+    return {};
+  const size_t stride = (size_t(item.width) * 3 + 3) & ~size_t(3);
+  BITMAPINFOHEADER h{};
+  h.biSize = sizeof(h);
+  h.biWidth = LONG(item.width);
+  h.biHeight = LONG(item.height);
+  h.biPlanes = 1;
+  h.biBitCount = 24;
+  h.biCompression = BI_RGB;
+  h.biSizeImage = DWORD(stride * item.height);
+  Bytes out(sizeof(h) + h.biSizeImage);
+  std::memcpy(out.data(), &h, sizeof(h));
+  for (size_t y = 0; y < item.height; ++y) {
+    const auto *src = item.bgra.data() + y * item.width * 4;
+    auto *dst = out.data() + sizeof(h) + (item.height - 1 - y) * stride;
+    for (size_t x = 0; x < item.width; ++x) {
+      // The fallback has no alpha. Composite straight BGRA on white.
+      unsigned a = src[3];
+      for (int channel = 0; channel < 3; ++channel)
+        dst[channel] = uint8_t((src[channel] * a + 127) / 255 + 255 - a);
+      src += 4;
+      dst += 3;
+    }
+  }
+  return out;
+}
 std::optional<Clip> readClipboardImage(std::span<const uint8_t> packed) {
   BITMAPINFOHEADER h{};
   if (packed.size() < sizeof(h))
@@ -155,6 +185,7 @@ struct Payload {
 };
 class Board final : public ClipboardDevice {
   HWND owner;
+  bool occupied{};
   std::filesystem::path root;
   UINT marker = format(L"Zephpane received v1"),
        local = format(L"ExcludeClipboardContentFromMonitorProcessing"),
@@ -194,11 +225,17 @@ class Board final : public ClipboardDevice {
 public:
   Board(HWND h, const std::filesystem::path &dir) : owner(h), root(dir) {}
   uint64_t sequence() const override { return GetClipboardSequenceNumber(); }
+  bool busy() const override { return occupied; }
   std::optional<Clip> read(uint32_t rights, bool rich) override try {
+    occupied = false;
     if (!marker || !local || !history || !cloud)
       return {};
     Open access(owner);
-    if (!access.ok || IsClipboardFormatAvailable(marker) ||
+    if (!access.ok) {
+      occupied = true;
+      return {};
+    }
+    if (IsClipboardFormatAvailable(marker) ||
         IsClipboardFormatAvailable(local) || markedPrivate(history) ||
         markedPrivate(cloud))
       return {};
@@ -247,14 +284,21 @@ public:
   } catch (...) {
     return {};
   }
-  bool write(const Clip &c) override try {
-    if (!marker || !local || !c.valid())
+  bool write(const Clip &c, uint64_t expected) override try {
+    occupied = false;
+    if (!expected || !marker || !local || !c.valid())
+      return false;
+    if (GetOpenClipboardWindow()) {
+      occupied = true;
+      return false;
+    }
+    if (sequence() != expected)
       return false;
     DWORD one = 1;
     Payload m(marker, &one, 4), protect(local, &one, 4);
     if (!m.data || !protect.data)
       return false;
-    std::unique_ptr<Payload> primary, fragment, rt;
+    std::unique_ptr<Payload> primary, fragment, rt, legacy;
     if (c.right() == ClipText) {
       std::wstring text;
       for (auto ch : winrt::to_hstring(c.text)) {
@@ -271,16 +315,29 @@ public:
       if (!c.rtf.empty())
         rt = std::make_unique<Payload>(rtf, c.rtf.c_str(), c.rtf.size() + 1);
     } else if (c.right() == ClipImage) {
-      auto dib = dibClipboardImage(c);
-      primary = std::make_unique<Payload>(CF_DIBV5, dib.data(), dib.size());
+      {
+        auto dib = dibClipboardImage(c);
+        primary = std::make_unique<Payload>(CF_DIBV5, dib.data(), dib.size());
+      }
+      auto fallback = legacyClipboardImage(c);
+      legacy =
+          std::make_unique<Payload>(CF_DIB, fallback.data(), fallback.size());
     } else
       return false;
     if (!primary->data)
       return false;
+    // Do not hold the global clipboard lock during a potentially large DIB
+    // conversion. Recheck the revision after obtaining the exclusive lock.
     Open access(owner);
-    if (!access.ok || !EmptyClipboard() || !m.send() || !protect.send() ||
-        !primary->send())
+    if (!access.ok) {
+      occupied = true;
       return false;
+    }
+    if (sequence() != expected || !EmptyClipboard() || !m.send() ||
+        !protect.send() || !primary->send())
+      return false;
+    if (legacy)
+      legacy->send();
     if (fragment)
       fragment->send();
     if (rt)

@@ -67,6 +67,17 @@ std::optional<Clip> pixels(NSData *bytes) {
   clip.bgra.assign(dst.constBits(), dst.constBits() + dst.sizeInBytes());
   return clip;
 }
+NSData *png(const Clip &clip) {
+  if (clip.right() != ClipImage || !clip.valid())
+    return nil;
+  QImage image(clip.bgra.data(), int(clip.width), int(clip.height),
+               QImage::Format_ARGB32);
+  QBuffer encoded;
+  if (!encoded.open(QIODevice::WriteOnly) || !image.save(&encoded, "PNG"))
+    return nil;
+  auto &out = encoded.buffer();
+  return [NSData dataWithBytes:out.data() length:out.size()];
+}
 class Board final : public ClipboardDevice {
   NSPasteboard *__strong pasteboard;
   QString folder;
@@ -115,16 +126,29 @@ public:
         return clip;
       }
       if (rights & ClipImage) {
-        auto type = [pasteboard availableTypeFromArray:@[
-          NSPasteboardTypePNG, NSPasteboardTypeTIFF
-        ]];
-        if (type)
-          return pixels([pasteboard dataForType:type]);
+        bool image = false;
+        for (NSString *type in
+             @[ NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.jpeg" ]) {
+          if (![pasteboard availableTypeFromArray:@[ type ]])
+            continue;
+          image = true;
+          if (auto data = pixels([pasteboard dataForType:type]))
+            return data;
+        }
+        if (image)
+          return {};
       }
       if (!(rights & ClipText))
         return {};
       Clip c;
-      c.text = utf8([pasteboard stringForType:NSPasteboardTypeString]);
+      auto value = [pasteboard stringForType:NSPasteboardTypeString];
+      // A rich-text attachment can advertise only a replacement glyph as
+      // plain text. Do not send it as if it were the image, or import RTFD.
+      if ([[value stringByTrimmingCharactersInSet:
+                      NSCharacterSet.whitespaceAndNewlineCharacterSet]
+              isEqualToString:@"\uFFFC"])
+        return {};
+      c.text = utf8(value);
       if (c.text.empty())
         return {};
       if (rich) {
@@ -160,7 +184,7 @@ public:
       return c;
     }
   }
-  bool write(const Clip &clip) override {
+  bool write(const Clip &clip, uint64_t expected) override {
     @autoreleasepool {
       if (!clip.valid())
         return false;
@@ -180,16 +204,14 @@ public:
                                       length:clip.rtf.size()]
                forType:NSPasteboardTypeRTF];
       } else if (clip.right() == ClipImage) {
-        QImage image(clip.bgra.data(), int(clip.width), int(clip.height),
-                     QImage::Format_ARGB32);
-        QBuffer encoded;
-        if (!encoded.open(QIODevice::WriteOnly) || !image.save(&encoded, "PNG"))
-          return false;
-        auto &out = encoded.buffer();
-        if (![row setData:[NSData dataWithBytes:out.data() length:out.size()]
-                  forType:NSPasteboardTypePNG])
+        auto data = png(clip);
+        if (!data || ![row setData:data forType:NSPasteboardTypePNG])
           return false;
       } else
+        return false;
+      // PNG encoding can outlast another local copy. Recheck immediately
+      // before claiming ownership and never clear a newer clipboard.
+      if (!expected || sequence() != expected)
         return false;
       [pasteboard clearContents];
       return [pasteboard writeObjects:@[ row ]];
@@ -217,6 +239,29 @@ std::unique_ptr<zeph::ClipboardDevice> macClipboard(const QString &folder) {
 #endif
 }
 #ifdef ZP_FIXTURE_BINARY
+bool clipboardImageCodecCheck() {
+  @autoreleasepool {
+    for (unsigned width : {120u, 1200u}) {
+      zeph::Clip c;
+      c.width = width;
+      c.height = width / 2;
+      c.bgra.resize(c.width * c.height * 4);
+      for (unsigned y = 0; y < c.height; ++y)
+        for (unsigned x = 0; x < c.width; ++x) {
+          auto dst = c.bgra.data() + 4 * (y * c.width + x);
+          dst[0] = uint8_t(x * 3);
+          dst[1] = uint8_t(y * 5);
+          dst[2] = uint8_t(y + x);
+          dst[3] = 255;
+        }
+      auto decoded = pixels(png(c));
+      if (!decoded || decoded->width != width || decoded->height != c.height ||
+          decoded->bgra != c.bgra)
+        return false;
+    }
+    return !png(zeph::Clip{"not an image"}) && !pixels(nil);
+  }
+}
 bool isolatedClipboardCheck() {
   @autoreleasepool {
     Board board({}, true);
@@ -231,8 +276,15 @@ bool isolatedClipboardCheck() {
     [pb setString:@"1" forType:hidden];
     if (board.read(zeph::ClipText, true))
       return false;
+    auto old = board.sequence();
+    [pb clearContents];
+    [pb setString:@"\uFFFC" forType:NSPasteboardTypeString];
+    if (board.write(zeph::Clip{"stale"}, old) ||
+        board.read(zeph::ClipText, true) ||
+        ![[pb stringForType:NSPasteboardTypeString] isEqual:@"\uFFFC"])
+      return false;
     zeph::Clip c{"two", "<b>two</b>", "{\\rtf1\\b two}"};
-    if (!board.write(c) || board.read(zeph::ClipText, true))
+    if (!board.write(c, board.sequence()) || board.read(zeph::ClipText, true))
       return false;
     auto delivery = board.readDelivery();
     if (!delivery || delivery->text != "two" || !delivery->html.empty())
@@ -244,7 +296,7 @@ bool isolatedClipboardCheck() {
     c.width = 1;
     c.height = 2;
     c.bgra = {1, 80, 244, 255, 15, 137, 4, 255};
-    if (!board.write(c) || board.read(zeph::ClipImage, true))
+    if (!board.write(c, board.sequence()) || board.read(zeph::ClipImage, true))
       return false;
     // Reproduce a native rich text editor paste, not just our PNG decoder.
     [NSApplication sharedApplication];

@@ -26,10 +26,13 @@ enum ClipboardMode : unsigned {
   ToViewer = 2,
   BothWays = 3
 };
+enum class ClipboardDelivery { None, Waiting, Written, Replaced, Failed };
 struct ClipboardStatus {
   uint32_t epoch{}, rights{}, mode{};
   bool rich{}, ready{};
   uint64_t sent{}, received{}, skipped{};
+  uint64_t written{};
+  ClipboardDelivery delivery{};
   bool operator==(const ClipboardStatus &) const = default;
 };
 class ClipboardLink {
@@ -46,6 +49,7 @@ public:
   bool sends() const;
   bool receives() const;
   ClipboardStatus status() const;
+  uint32_t incomingId() const;
   std::optional<Clip> take();
   void skip();
 };
@@ -55,12 +59,34 @@ public:
   virtual ~ClipboardDevice() = default;
   virtual uint64_t sequence() const = 0;
   virtual std::optional<Clip> read(uint32_t rights, bool rich) = 0;
-  virtual bool write(const Clip &clip) = 0;
+  // Check the expected revision immediately before committing. Only a
+  // failed open before any mutation may be retried.
+  virtual bool write(const Clip &clip, uint64_t expected) = 0;
+  virtual bool busy() const { return false; }
   // Only for an intentional drag of our last delivered text/image on the
   // receiving machine. Never substitute the general clipboard reader.
   virtual std::optional<Clip> readDelivery() { return {}; }
 };
 class ClipboardSync {
+  using Clock = std::chrono::steady_clock;
+  struct Attempt {
+    Clock::time_point until{}, next{};
+    bool waiting() const { return until != Clock::time_point{}; }
+    bool expired(Clock::time_point now) const {
+      return waiting() && now >= until;
+    }
+    void retry(Clock::time_point now) {
+      if (!waiting())
+        until = now + std::chrono::milliseconds(250);
+      next = now + std::chrono::milliseconds(16);
+    }
+  } reading, writing;
+  std::optional<Clip> incoming;
+  uint32_t currentTransfer{};
+  uint64_t originalRevision{};
+  ClipboardDelivery delivery{};
+  uint64_t written{};
+  void clearPending();
   uint64_t seen{}, delivered{};
   uint32_t epoch{};
   bool host;
@@ -80,13 +106,19 @@ class ClipboardSync {
 public:
   ClipboardSync(DataPort &port, bool isHost, uint32_t rights)
       : host(isHost), channel(port, isHost, rights) {}
-  bool poll(ClipboardDevice &device);
+  bool poll(ClipboardDevice &device, Clock::time_point now = Clock::now());
   bool submitDrop(ClipboardDevice &device, Clip clip, uint32_t expectedEpoch);
   bool hasDelivery(const ClipboardDevice &device) const;
   std::optional<Clip> dragDelivery(ClipboardDevice &device);
   bool configure(unsigned mode, uint32_t formats, bool rich = false);
-  ClipboardStatus status() const { return channel.status(); }
+  ClipboardStatus status() const {
+    auto result = channel.status();
+    result.written = written;
+    result.delivery = delivery;
+    return result;
+  }
   void revoke() {
+    clearPending();
     offered.clear();
     delivered = 0;
     recent = {};

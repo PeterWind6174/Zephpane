@@ -13,6 +13,7 @@ std::optional<zeph::Clip> dropImage(const QByteArray &bytes);
 std::unique_ptr<zeph::ClipboardDevice> macClipboard(const QString &folder);
 #ifdef ZP_FIXTURE_BINARY
 bool isolatedClipboardCheck();
+bool clipboardImageCodecCheck();
 #endif
 class DataControls final : public QObject {
   Q_OBJECT

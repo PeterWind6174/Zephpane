@@ -17,6 +17,9 @@ struct MemoryClipboard final : ClipboardDevice {
   uint64_t revision = 1;
   unsigned reads = 0, writes = 0;
   bool sensitive = false;
+  bool occupied{}, replacedDuringWrite{}, failed{};
+  unsigned attempts{};
+  bool busy() const override { return occupied; }
   Clip item{"before"};
   void copy(Clip c, bool hidden = false) {
     sensitive = hidden;
@@ -25,7 +28,7 @@ struct MemoryClipboard final : ClipboardDevice {
   }
   uint64_t sequence() const override { return revision; }
   std::optional<Clip> read(uint32_t, bool) override {
-    if (sensitive)
+    if (sensitive || occupied)
       return {};
     ++reads;
     return item;
@@ -35,7 +38,14 @@ struct MemoryClipboard final : ClipboardDevice {
       return item;
     return {};
   }
-  bool write(const Clip &c) override {
+  bool write(const Clip &c, uint64_t expected) override {
+    ++attempts;
+    if (replacedDuringWrite) {
+      replacedDuringWrite = false;
+      copy(Clip{"new local"});
+    }
+    if (occupied || failed || expected != revision)
+      return false;
     ++writes;
     copy(c);
     return true;
@@ -131,6 +141,121 @@ void clipboardEchoCheck() {
   check(mac.submitDrop(m, image, mac.status().epoch), "explicit repeat");
   pump();
   check(w.writes == 6, "explicit drop must deliver");
+  // No system clipboard. Advance a monotonic clock while the fake OS owner
+  // holds the clipboard, then release, replace, expire or revoke the offer.
+  check(mac.configure(ToViewer, ClipImage), "image only");
+  pump();
+  auto now = std::chrono::steady_clock::now();
+  auto tick = [&](std::chrono::milliseconds delay = 0ms, int loops = 8) {
+    now += delay;
+    for (int i = 0; i < loops; ++i)
+      check(win.poll(w, now) && mac.poll(m, now), "locked wire");
+  };
+  const auto sent = win.status().sent;
+  auto written = m.writes;
+  w.occupied = true;
+  ++image.bgra[0];
+  w.copy(image);
+  tick();
+  check(win.status().sent == sent, "read still busy");
+  w.occupied = false;
+  tick(16ms);
+  ++written;
+  check(win.status().sent == sent + 1 && m.item.bgra == image.bgra &&
+            m.writes == written &&
+            mac.status().delivery == ClipboardDelivery::Written,
+        "retry once on open");
+  m.copy(image);
+  tick();
+  check(!mac.hasDelivery(m) &&
+            mac.status().delivery == ClipboardDelivery::Replaced &&
+            m.writes == written,
+        "local mirror kept");
+  m.occupied = true;
+  auto before = m.attempts;
+  ++image.bgra[0];
+  w.copy(image);
+  tick();
+  tick(15ms);
+  check(m.attempts == before + 1 && m.writes == written &&
+            mac.status().delivery == ClipboardDelivery::Waiting,
+        "nonblocking retry interval");
+  m.occupied = false;
+  tick(1ms);
+  ++written;
+  check(m.attempts == before + 2 && m.writes == written && mac.hasDelivery(m) &&
+            m.item.bgra == image.bgra,
+        "write after lock release");
+  m.occupied = true;
+  ++image.bgra[0];
+  w.copy(image);
+  tick();
+  m.copy(Clip{"keep"});
+  m.occupied = false;
+  tick(17ms);
+  check(m.item.text == "keep" && m.writes == written && !mac.hasDelivery(m) &&
+            mac.status().delivery == ClipboardDelivery::Replaced,
+        "local wins retry race");
+  m.replacedDuringWrite = true;
+  ++image.bgra[0];
+  w.copy(image);
+  tick(20ms);
+  check(m.item.text == "new local" && m.writes == written &&
+            !mac.hasDelivery(m),
+        "revision checked at write");
+  m.occupied = true;
+  ++image.bgra[0];
+  w.copy(image);
+  tick();
+  m.occupied = false;
+  tick(251ms);
+  check(m.writes == written &&
+            mac.status().delivery == ClipboardDelivery::Failed,
+        "busy expiry");
+  m.failed = true;
+  before = m.attempts;
+  ++image.bgra[0];
+  w.copy(image);
+  tick();
+  m.failed = false;
+  tick(50ms);
+  check(m.writes == written && m.attempts == before + 1,
+        "never retry partial writes");
+  auto received = mac.status().received;
+  w.copy(picture());
+  // The first tick queues a local copy. The second pumps a partial window
+  // to the viewer and puts the first receipts in the host inbox.
+  tick(0ms, 2);
+  check(!b.inbox.empty() && mac.status().received == received,
+        "image transfer must be in flight");
+  m.copy(Clip{"during download"});
+  tick(20ms, 40);
+  check(m.writes == written && m.item.text == "during download" &&
+            mac.status().received == received + 1,
+        "do not overwrite newer copy during large transfer");
+  m.occupied = true;
+  ++image.bgra[0];
+  w.copy(image);
+  tick();
+  ++image.bgra[0];
+  w.copy(image);
+  tick(30ms);
+  m.occupied = false;
+  tick(20ms);
+  ++written;
+  check(m.writes == written && m.item.bgra == image.bgra &&
+            mac.status().written == m.writes,
+        "newest waiting image wins");
+  m.occupied = true;
+  ++image.bgra[0];
+  w.copy(image);
+  tick();
+  check(mac.configure(ClipboardOff, 0), "revoke during retry");
+  m.occupied = false;
+  tick(20ms);
+  check(m.writes == written && !mac.hasDelivery(m) &&
+            mac.status().delivery == ClipboardDelivery::None,
+        "permission change invalidates retry");
 }
 struct Side {
   bool host;

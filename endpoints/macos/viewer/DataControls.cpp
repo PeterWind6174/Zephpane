@@ -111,6 +111,9 @@ void DataControls::refreshClipboard() {
                    {"rich", s.rich},
                    {"sent", qint64(s.sent)},
                    {"received", qint64(s.received)},
+                   {"written", qint64(s.written)},
+                   {"replaced", s.delivery == ClipboardDelivery::Replaced},
+                   {"writeFailed", s.delivery == ClipboardDelivery::Failed},
                    {"skipped", qint64(s.skipped)},
                    {"files", clipboard ? int(clipboard->files().size()) : 0},
                    {"fromHost", clipboard && clipboard->fromHost()}};

@@ -91,6 +91,7 @@ private slots:
     else
       QSKIP("Requires a live Mac output device");
   }
+  void clipboardImageCodec() { QVERIFY(clipboardImageCodecCheck()); }
   void clipboardFormats() {
     QVERIFY(isolatedClipboardCheck());
     Viewer v;

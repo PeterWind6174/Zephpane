@@ -415,6 +415,10 @@ struct ClipboardLink::Impl {
              ((format == ClipText && len <= 3 * maxTextBytes + 12) ||
               (format == ClipImage && len <= maximum) ||
               (format == ClipFile && len <= 256 * (4096 + 4))));
+      if (delivered) {
+        ++info.skipped;
+        delivered.reset();
+      }
       in = {};
       in.number = id;
       in.length = len;
@@ -518,6 +522,7 @@ bool ClipboardLink::poll() { return p->pump(); }
 bool ClipboardLink::sends() const { return p->sending(); }
 bool ClipboardLink::receives() const { return p->receiving(); }
 ClipboardStatus ClipboardLink::status() const { return p->info; }
+uint32_t ClipboardLink::incomingId() const { return p->in.number; }
 void ClipboardLink::skip() { ++p->info.skipped; }
 std::optional<Clip> ClipboardLink::take() {
   auto clip = std::move(p->delivered);
@@ -557,9 +562,15 @@ bool ClipboardSync::Stamp::matches(const Stamp &next) const {
          content == next.content && (!next.html || next.html == html) &&
          (!next.rtf || next.rtf == rtf);
 }
+void ClipboardSync::clearPending() {
+  reading = writing = {};
+  incoming.reset();
+  delivery = ClipboardDelivery::None;
+}
 bool ClipboardSync::configure(unsigned mode, uint32_t formats, bool rich) {
   if (!channel.configure(mode, formats, rich))
     return false;
+  clearPending();
   recent = {};
   offered.clear();
   delivered = 0;
@@ -597,20 +608,42 @@ std::optional<Clip> ClipboardSync::dragDelivery(ClipboardDevice &device) {
     return {};
   return c;
 }
-bool ClipboardSync::poll(ClipboardDevice &device) {
+bool ClipboardSync::poll(ClipboardDevice &device, Clock::time_point now) {
   if (!channel.poll()) {
     recent = {};
+    clearPending();
     return false;
   }
   auto info = channel.status();
-  if (!info.ready || !info.mode || epoch != info.epoch ||
-      std::chrono::steady_clock::now() >= recent.until)
+  if (!info.ready || !info.mode || epoch != info.epoch) {
+    currentTransfer = 0;
+    clearPending();
     recent = {};
-  if (!info.ready || !info.mode)
-    return true;
+    delivered = 0;
+    offered.clear();
+    if (!info.ready || !info.mode)
+      return true;
+  }
+  if (now >= recent.until)
+    recent = {};
   auto current = device.sequence();
-  if (!current)
+  if (channel.incomingId() != currentTransfer) {
+    currentTransfer = channel.incomingId();
+    originalRevision = current;
+    if (incoming) {
+      channel.skip();
+      writing = {};
+      incoming.reset();
+      delivery = ClipboardDelivery::None;
+    }
+  }
+  if (!current) {
+    if (channel.take() || incoming)
+      channel.skip();
+    clearPending();
+    delivered = 0;
     return true;
+  }
   if (info.epoch != epoch) {
     seen = current; // never import content copied before enabling
     epoch = info.epoch;
@@ -619,32 +652,54 @@ bool ClipboardSync::poll(ClipboardDevice &device) {
   }
   const bool changed = current != seen;
   if (changed) {
+    // Another local program (or the user) took ownership. Do not write an
+    // older, locked delivery on top of its new content, even in one-way mode.
+    if (incoming)
+      channel.skip();
+    const bool replaced = incoming || (delivered && now < recent.until);
+    clearPending();
+    if (replaced)
+      delivery = ClipboardDelivery::Replaced;
     delivered = 0;
     seen = current;
     offered.clear();
-    if (channel.sends()) {
+  }
+  if (channel.sends() && (changed || reading.waiting())) {
+    if (reading.expired(now)) {
+      channel.skip();
+      reading = {};
+    } else if (now >= reading.next) {
       auto local = device.read(info.rights, info.rich);
-      if (!local || device.sequence() != current || !local->valid() ||
-          !(local->right() & info.rights))
-        channel.skip();
-      else if (!host && local->right() == ClipFile) {
-        offered = std::move(local->files);
-        remote = false;
-        recent = {};
+      if (!local && device.busy() && device.sequence() == current) {
+        reading.retry(now);
       } else {
-        auto stamp = Stamp::of(*local, info.rich);
-        if (recent.matches(stamp))
+        reading = {};
+        if (!local || device.sequence() != current || !local->valid() ||
+            !(local->right() & info.rights))
           channel.skip();
-        else if (channel.publish(std::move(*local)))
-          recent = stamp;
+        else if (!host && local->right() == ClipFile) {
+          offered = std::move(local->files);
+          remote = false;
+          recent = {};
+        } else {
+          auto stamp = Stamp::of(*local, info.rich);
+          if (recent.matches(stamp))
+            channel.skip();
+          else if (channel.publish(std::move(*local)))
+            recent = stamp;
+        }
       }
     }
   }
   if (auto received = channel.take()) {
+    writing = {};
+    delivery = ClipboardDelivery::None;
     delivered = 0;
-    if (!channel.receives() || (changed && host) || device.sequence() != seen)
+    if (!channel.receives() || ((changed || reading.waiting()) && host) ||
+        device.sequence() != seen || seen != originalRevision) {
       channel.skip();
-    else if (received->right() == ClipFile) {
+      delivery = ClipboardDelivery::Replaced;
+    } else if (received->right() == ClipFile) {
       if (host)
         channel.skip();
       else {
@@ -654,13 +709,32 @@ bool ClipboardSync::poll(ClipboardDevice &device) {
       }
     } else {
       offered.clear();
-      if (device.write(*received)) {
-        delivered = seen = device.sequence();
-        recent = Stamp::of(*received, info.rich);
-      } else
-        channel.skip();
+      incoming = std::move(received);
     }
   }
+  if (!incoming || now < writing.next)
+    return true;
+  if (writing.expired(now) || device.sequence() != seen) {
+    channel.skip();
+    delivery = writing.expired(now) ? ClipboardDelivery::Failed
+                                    : ClipboardDelivery::Replaced;
+  } else if (device.write(*incoming, seen)) {
+    reading = {};
+    delivered = seen = device.sequence();
+    recent = Stamp::of(*incoming, info.rich);
+    ++written;
+    delivery = ClipboardDelivery::Written;
+  } else if (device.busy() && device.sequence() == seen) {
+    writing.retry(now);
+    delivery = ClipboardDelivery::Waiting;
+    return true;
+  } else {
+    channel.skip();
+    delivery = device.sequence() == seen ? ClipboardDelivery::Failed
+                                         : ClipboardDelivery::Replaced;
+  }
+  incoming.reset();
+  writing = {};
   return true;
 }
 } // namespace zeph

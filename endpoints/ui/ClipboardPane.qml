@@ -83,7 +83,13 @@ PageFlow {
                 } }
         }
     }
-    ZText { d: pane.d; Layout.fillWidth: true; muted: true; px: 12
+    ZText { d: pane.d; Layout.fillWidth: true; muted: true; px: 12; wrap: true
         text: d.t("已发 ","已傳送 ","Sent ") + pane.sessionInfo.sent + d.t("   已收 ","   已接收 ","   Received ") + pane.sessionInfo.received
+            + d.t("   写入本机 ","   寫入本機 ","   Written here ") + pane.sessionInfo.written
             + d.t("   已跳过 ","   已略過 ","   Skipped ") + pane.sessionInfo.skipped }
+    ZText { d: pane.d; Layout.fillWidth: true; px: 12; wrap: true; color: d.warning
+        visible: !!pane.sessionInfo.replaced || !!pane.sessionInfo.writeFailed
+        text: pane.sessionInfo.replaced
+            ? d.t("本机剪贴板有新内容，已保留。需要原内容时请在 Windows 重新复制。","本機剪貼簿有新內容，已保留。需要原內容時請在 Windows 重新複製。","The local clipboard changed. To get the previous item, copy it again on Windows.")
+            : d.t("上次接收的内容未能写入本机剪贴板，请重新复制。","上次接收的內容未能寫入本機剪貼簿，請重新複製。","The last item could not be written to this clipboard. Copy it again.") }
 }

@@ -15,7 +15,9 @@ void ViewerTests::checkDrops(Viewer &v, QQuickWindow *w, QString root,
     Clip item{"before"};
     uint64_t sequence() const override { return number; }
     std::optional<Clip> read(uint32_t, bool) override { return item; }
-    bool write(const Clip &value) override {
+    bool write(const Clip &value, uint64_t expected) override {
+      if (number != expected)
+        return false;
       item = value;
       ++writes;
       ++number;
