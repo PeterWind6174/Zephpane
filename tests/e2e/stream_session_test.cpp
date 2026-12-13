@@ -4,6 +4,7 @@
 #include "input-pulse.h"
 #include "peer.h"
 #include "process_metrics.h"
+#include "video-policy.h"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -30,6 +31,7 @@ struct Profile {
   bool bothDirections{};
   ExitSide abrupt{ExitSide::Neither};
   bool fifo{};
+  bool office{};
 };
 int64_t utcMilliseconds() {
   // Only for correlating diagnostics with other processes. All timeouts
@@ -58,6 +60,8 @@ struct Sample {
 struct Window {
   uint64_t track{}, count{};
   bool configured{}, active{};
+  int width{}, height{};
+  bool avc{}, verified{}, shown{};
   zeph::CaptureCadence cadence;
   Time last{};
   std::vector<uint32_t> pixels;
@@ -105,6 +109,8 @@ struct Endpoint {
   std::array<Time, 64> sent{};
   std::vector<Window> windows;
   Sample echo, change, gap, queued, submitted;
+  Sample avcChange, vp8Change;
+  Time nextStats{};
   std::map<uint16_t, Time> commands;
   std::deque<std::string> delayed;
   Time start{}, since{}, thaw{};
@@ -112,6 +118,7 @@ struct Endpoint {
       pauses{}, crossed{}, skipped{}, frames{};
   uint16_t tag{};
   unsigned phase{}, holds{}, recoveries{};
+  unsigned beforeReady{};
   bool delayedDownlink{};
   Time lastReturn{}, holdStart{};
   Time lastTick{}, lastFrame{};
@@ -139,10 +146,37 @@ struct Endpoint {
     } else
       check(peer.send(payload), "send control");
   }
+  void inspectCodecs(Time now) {
+    if (!config.office || now < nextStats)
+      return;
+    nextStats = now + 500ms;
+    for (const auto &s : peer.statistics()) {
+      if (!s.frames || s.codec.empty() || s.implementation.empty())
+        continue;
+      auto w = std::find_if(windows.begin(), windows.end(),
+                            [&](auto &win) { return win.track == s.track; });
+      if (w == windows.end())
+        continue;
+      check(w->avc ? s.codec == "video/H264" && s.efficient == 1 &&
+                         s.implementation ==
+                             (host ? "MediaFoundation" : "VideoToolbox")
+                   : s.codec == "video/VP8" && s.implementation == "libvpx",
+            "wrong window codec");
+      if (!w->verified) {
+        std::cout << "verified=" << w->track << " phase=" << phase
+                  << " hz=" << config.focusRate << " width=" << w->width
+                  << " height=" << w->height << " codec=" << s.codec
+                  << " impl=" << s.implementation << std::endl;
+        w->verified = true;
+      }
+    }
+  }
   void report(Time now) {
     check(!windows.empty(), "missing phase");
     uint64_t count = 0, minimum = UINT64_MAX;
     for (auto &win : windows) {
+      check(!config.office || (win.verified && (!host || win.configured)),
+            "missing codec confirmation");
       count += win.count;
       minimum = std::min(minimum, win.count);
     }
@@ -157,6 +191,10 @@ struct Endpoint {
               << " cpu_s=" << cpuSeconds() - cpu;
     echo.log("echo");
     change.log("decoded");
+    if (config.office) {
+      avcChange.log("avc");
+      vp8Change.log("vp8");
+    }
     gap.log("gap");
     if (host) {
       std::cout << " order=" << (config.fifo ? "fifo" : "focus");
@@ -184,11 +222,22 @@ struct Endpoint {
     for (auto &win : windows) {
       win.count = 0;
       win.last = {};
+      win.verified = false;
       if (win.track)
         continue;
       win.track = ++serial;
+      const bool large = config.office && &win == &windows.front();
+      win.width = large ? 1920 : config.width;
+      win.height = large ? 1080 : config.height;
+      win.avc = config.office &&
+                zeph::preferAvc(zeph::CodecChoice::Automatic, win.width,
+                                win.height, true, false, 0);
       if (host)
-        check(peer.publish(win.track, zeph::VideoCodec::VP8, true), "publish");
+        check(peer.publish(win.track,
+                           win.avc ? zeph::VideoCodec::HardwareAvc
+                                   : zeph::VideoCodec::VP8,
+                           true),
+              "publish");
     }
     if (host)
       send('T', phase);
@@ -238,6 +287,16 @@ struct Endpoint {
       ++pauses;
       return;
     }
+    // The viewer cannot click a surface before it has an image. Keep the
+    // heartbeat live during codec startup, but never queue/replay input.
+    if (config.office && !actions) {
+      if (windows.empty() || !windows.front().shown) {
+        ++beforeReady;
+        return;
+      }
+      std::cout << "first_command_ms=" << ms(now - start)
+                << " pre_video_pulses=" << beforeReady << std::endl;
+    }
     if (oldVersion && !retried && version != oldVersion && thaw == Time{}) {
       // One additional obsolete action AFTER a fresh generation is visible.
       send('C', oldVersion, ++actions, 1);
@@ -253,6 +312,10 @@ struct Endpoint {
   }
   void finish() {
     check(accepted > 0, "no fresh command");
+    if (config.office && !host)
+      for (const auto &[key, sentAt] : commands)
+        std::cout << "pending=" << key << " issued_ms=" << ms(sentAt - start)
+                  << std::endl;
     if (!host)
       check(decoded > 0 && (!config.simulate || afterRecovery > 0),
             "no matching decoded marker after recovery");
@@ -377,10 +440,14 @@ struct Endpoint {
             return;
           if (together && win.active)
             queued.add(now, Clock::now());
-          if (!win.configured)
+          if (!win.configured) {
+            const auto plan = zeph::chooseVideo(config.focusRate == 60 ? 2 : 0,
+                                                true, false, 0, 0, false);
             win.configured =
-                peer.configureVideo(win.track, config.focusRate, 2000, false);
-          auto w = config.width, h = config.height;
+                peer.configureVideo(win.track, config.focusRate,
+                                    config.office ? plan.kbps : 2000, false);
+          }
+          auto w = win.width, h = win.height;
           peer.push(win.track, w, h, win.draw(w, h, win.active ? tag : 0),
                     w * 4);
           if (together && win.active)
@@ -452,10 +519,16 @@ struct Endpoint {
         ++skipped;
         continue;
       }
-      check(frame.width == config.width && frame.height == config.height &&
+      check(frame.width == match->width && frame.height == match->height &&
                 frame.bgra.size() == size_t(frame.width * frame.height * 4),
             "frame geometry");
       check(Window::read(frame, 0) == frame.track, "wrong track image");
+      if (config.office && !match->shown) {
+        match->shown = true;
+        std::cout << "first_image=" << frame.track << " phase=" << phase
+                  << " since_open_ms=" << ms(now - start)
+                  << " since_phase_ms=" << ms(now - since) << std::endl;
+      }
       monitor(lastFrame, now, "decode", 600);
       if (match->last != Time{})
         gap.add(match->last, now);
@@ -467,6 +540,8 @@ struct Endpoint {
         if (retried && item->second >= since && phase >= 2)
           ++afterRecovery;
         change.add(item->second, now);
+        if (config.office)
+          (match->avc ? avcChange : vp8Change).add(item->second, now);
         commands.erase(item);
       }
     }
@@ -505,6 +580,7 @@ struct Endpoint {
         control(event.text, now);
     }
     if (!opening && !done) {
+      inspectCodecs(Clock::now());
       if (host)
         publish(Clock::now());
       else
@@ -526,6 +602,9 @@ int main(int argc, char **argv) try {
     if (mode == "--matrix" || mode == "--matrix-fifo") {
       p = {20s, 4, 960, 540, 30, 12, false};
       p.fifo = mode == "--matrix-fifo";
+    } else if (mode == "--office30" || mode == "--office60") {
+      p = {20s, 4, 960, 540, mode == "--office30" ? 30u : 60u, 12, false};
+      p.office = true;
     } else if (mode == "--soak")
       p = {120s, 360, 320, 180, 8, 2, true};
     else if (mode == "--lose-host" || mode == "--lose-viewer")

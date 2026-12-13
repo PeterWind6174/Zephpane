@@ -92,6 +92,65 @@ def check_motion(sides, avc):
                 blocked=blocked, repeats=int(sent["repeats"]))
 
 
+def check_office(sides, mode, summary):
+    hz = int(mode[6:])
+    streams = [[6101], [6101, 6102, 6103], list(range(6101, 6110)),
+               [6110] + list(range(6102, 6110))]
+    for role, rows in sides.items():
+        impl = "VideoToolbox" if role == "viewer" else "MediaFoundation"
+        expected = {(i, t): ((1920, 1080, "video/H264", impl) if j == 0
+                             else (960, 540, "video/VP8", "libvpx"))
+                    for i, group in enumerate(streams) for j, t in enumerate(group)}
+        for sample in records(rows, "verified"):
+            pair = (int(sample["phase"]), int(sample["verified"]))
+            require(int(sample["hz"]) == hz and expected.pop(pair, None) ==
+                    (int(sample["width"]), int(sample["height"]), sample["codec"],
+                     sample["impl"]), "unknown track or codec")
+        require(not expected, "missing independent codec report")
+    decoded = 0
+    images = records(sides["viewer"], "first_image")
+    initial = {}
+    for phase, group in enumerate(streams):
+        for track in group:
+            initial.setdefault(track, phase)
+    startup = {}
+    for row in images:
+        track = int(row["first_image"])
+        require(initial.pop(track, None) == int(row["phase"]), "first image order")
+        elapsed = float(row["since_open_ms"])
+        delay = float(row["since_phase_ms"])
+        require(0 <= delay <= elapsed and delay < 20000, "missing first image")
+        startup[track] = elapsed if track == 6101 else delay
+    require(not initial and not records(sides["host"], "first_image"),
+            "incomplete first image records")
+    ready = one(sides["viewer"], "first_command_ms")
+    require(startup[6101] <= float(ready["first_command_ms"]) < 20000 and
+            int(ready["pre_video_pulses"]) >= 0, "command before first image")
+    heartbeats = sum(int(row["echo_n"]) for row in records(sides["host"], "phase"))
+    require(int(summary["fresh"]) + int(ready["pre_video_pulses"]) == heartbeats and
+            all(int(r["rejected"]) == 0 and int(r["pauses"]) == 0
+                for side in sides.values() for r in records(side, "phase")),
+            "missed command or interrupted office run")
+    for i, row in enumerate(records(sides["viewer"], "phase")):
+        count = 0
+        for codec in ("avc", "vp8"):
+            n = int(row.get(codec + "_n", 0))
+            if i == 0 and codec == "vp8":
+                require(n == 0, "unexpected single-window codec")
+                continue
+            samples = [float(row[codec + "_" + suffix]) for suffix in ("p50", "p95", "peak")]
+            require(n > 0 and 0 < samples[0] <= samples[1] <= samples[2] < 90000,
+                    "invalid per-codec responses")
+            count += n
+        require(count == int(row["decoded_n"]), "per-codec total mismatch")
+        decoded += count
+    require(decoded == int(summary["decoded"]) == int(summary["fresh"]) and
+            not records(sides["viewer"], "pending"),
+            "unmatched office command")
+    return dict(hz=hz, first_ms=startup[6101], replacement_ms=startup[6110],
+                first_command_ms=float(ready["first_command_ms"]))
+
+
 def check(viewer, host, mode):
     sides = {"host": host.splitlines(), "viewer": viewer.splitlines()}
     require("stream check failed" not in host + viewer, "fixture failed")
@@ -128,7 +187,7 @@ def check(viewer, host, mode):
                               hold_ms=delay if item["held"] == "1" else None)
         return result
     count, period = {"stall": (4, 2.4), "duplex": (3, 6), "matrix": (4, 20),
-                     "matrix-fifo": (4, 20),
+                     "matrix-fifo": (4, 20), "office30": (4, 20), "office60": (4, 20),
                      "soak": (360, 120)}[mode]
     endings = {}
     for side, rows in sides.items():
@@ -150,8 +209,12 @@ def check(viewer, host, mode):
     require(int(local["decoded"]) > 0 and int(local["fresh"]) > 0, "no confirmed changes")
     for field in ("discarded", "fresh"):
         require(local[field] == endings["host"][field], f"mismatched {field} count")
-    if mode in ("matrix", "matrix-fifo"):
+    if mode in ("matrix", "matrix-fifo", "office30", "office60"):
         require(int(local["discarded"]) == 0, "unexpected injected delay")
+        if mode.startswith("office"):
+            result.update(check_office(sides, mode, local))
+            require(all(r.get("order") == "focus" for r in records(sides["host"], "phase")),
+                    "office capture order")
         phases = records(sides["host"], "phase")
         if mode == "matrix-fifo" or any("order" in row for row in phases):
             order = "fifo" if mode == "matrix-fifo" else "focus"
@@ -200,7 +263,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["stall", "duplex", "soak", "matrix", "matrix-fifo",
                                          "lose-host", "lose-viewer", "detail",
-                                         "motion", "motion-avc"])
+                                         "motion", "motion-avc", "office30", "office60"])
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", type=Path)
     args = parser.parse_args()
