@@ -17,6 +17,112 @@
 }
 @end
 
+// Explicitly interactive. Toggle only this fixture's own window, with an
+// independent timeout so a failed transition cannot hold a test desktop.
+static int fullscreenProbe() {
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+  [NSApp finishLaunching];
+  auto window = makeRemoteWindow(NO, NSMakeRect(70, 90, 640, 400));
+  auto surface = [[SurfaceProbe alloc] initWithFrame:window.contentView.bounds];
+  surface.meta = @{
+    @"width" : @640,
+    @"height" : @400,
+    @"app" : @"synthetic",
+    @"track" : @7,
+    @"id" : @5,
+    @"epoch" : @10,
+    @"geometry" : @1
+  };
+  surface.config = @{@"inputVersion" : @2, @"canControl" : @YES};
+  surface.scale = 1;
+  surface.ready = YES;
+  surface.sent = [NSMutableArray array];
+  surface.layer.backgroundColor = NSColor.systemBlueColor.CGColor;
+  window.contentView = surface;
+  window.delegate = surface;
+  window.title = @"Zephpane fullscreen test";
+  [window center];
+  [window makeKeyAndOrderFront:nil];
+  const auto original = window.frame;
+  const auto screen = window.screen.frame;
+  if (NSWidth(screen) < 740 || NSHeight(screen) < 500)
+    return 61;
+  __block int result = 62;
+  __block int stage = 0;
+  auto center = NSNotificationCenter.defaultCenter;
+  auto enter = [center
+      addObserverForName:NSWindowDidEnterFullScreenNotification
+                  object:window
+                   queue:nil
+              usingBlock:^(NSNotification *) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                  [surface layoutSubtreeIfNeeded];
+                  const auto bounds = surface.bounds;
+                  const auto viewport = [surface viewport];
+                  const bool full = NSWidth(bounds) >= NSWidth(screen) - 2 &&
+                                    NSHeight(bounds) >= NSHeight(screen) - 100;
+                  const bool fits =
+                      std::abs(viewport.width * 400 - viewport.height * 640) <
+                          1 &&
+                      (std::abs(viewport.width - NSWidth(bounds)) <= 1 ||
+                       std::abs(viewport.height - NSHeight(bounds)) <= 1);
+                  fprintf(stderr,
+                          "fullscreen screen=%.0fx%.0f content=%.0fx%.0f "
+                          "video=%.1fx%.1f full=%d fits=%d\n",
+                          NSWidth(screen), NSHeight(screen), NSWidth(bounds),
+                          NSHeight(bounds), viewport.width, viewport.height,
+                          full, fits);
+                  stage = 1;
+                  result = full && fits ? 0 : 63;
+                  [window toggleFullScreen:nil];
+                });
+              }];
+  auto leave = [center
+      addObserverForName:NSWindowDidExitFullScreenNotification
+                  object:window
+                   queue:nil
+              usingBlock:^(NSNotification *) {
+                // Wait beyond the 120 ms remote resize debounce as well.
+                dispatch_after(
+                    dispatch_time(DISPATCH_TIME_NOW, 220 * NSEC_PER_MSEC),
+                    dispatch_get_main_queue(), ^{
+                      bool restored =
+                          NSEqualRects(original, window.frame) &&
+                          !surface.changingSpace &&
+                          !(window.styleMask & (NSWindowStyleMaskFullScreen |
+                                                NSWindowStyleMaskResizable |
+                                                NSWindowStyleMaskTitled));
+                      for (NSDictionary *packet in surface.sent)
+                        if ([packet[@"action"] isEqual:@"resize"])
+                          restored = false;
+                      fprintf(stderr, "fullscreen restored=%d\n", restored);
+                      if (!restored || stage != 1)
+                        result = 64;
+                      stage = 2;
+                    });
+              }];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [window toggleFullScreen:nil];
+  });
+  const double deadline = CACurrentMediaTime() + 12;
+  while (stage != 2 && CACurrentMediaTime() < deadline) {
+    @autoreleasepool {
+      if (NSEvent *event = [NSApp
+              nextEventMatchingMask:NSEventMaskAny
+                          untilDate:[NSDate dateWithTimeIntervalSinceNow:.025]
+                             inMode:NSDefaultRunLoopMode
+                            dequeue:YES])
+        [NSApp sendEvent:event];
+      [NSApp updateWindows];
+    }
+  }
+  [center removeObserver:enter];
+  [center removeObserver:leave];
+  window.delegate = nil;
+  [window close];
+  return stage == 2 ? result : 65;
+}
+
 static int surfaceProbe() {
   SurfaceProbe *s =
       [[SurfaceProbe alloc] initWithFrame:NSMakeRect(0, 0, 640, 400)];

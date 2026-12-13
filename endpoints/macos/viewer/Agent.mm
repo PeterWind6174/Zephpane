@@ -50,6 +50,8 @@ static void workspace(NSInteger section) {
   emitJSON(@{@"type" : @"workspace", @"section" : @(section)});
 }
 @interface RemoteWindow : NSWindow
+@property(nonatomic) BOOL restoreFusionEdges;
+- (void)finishFullscreenResize;
 @end
 @implementation RemoteWindow
 - (BOOL)canBecomeKeyWindow {
@@ -57,6 +59,22 @@ static void workspace(NSInteger section) {
 }
 - (BOOL)canBecomeMainWindow {
   return YES;
+}
+- (void)toggleFullScreen:(id)sender {
+  // AppKit decides the full-screen size before calling the transition
+  // delegate. Let it resize a borderless window only while in that Space.
+  if (!(self.styleMask &
+        (NSWindowStyleMaskFullScreen | NSWindowStyleMaskResizable))) {
+    self.restoreFusionEdges = YES;
+    self.styleMask |= NSWindowStyleMaskResizable;
+  }
+  [super toggleFullScreen:sender];
+}
+- (void)finishFullscreenResize {
+  if (self.restoreFusionEdges) {
+    self.styleMask &= ~NSWindowStyleMaskResizable;
+    self.restoreFusionEdges = NO;
+  }
 }
 @end
 
@@ -2145,9 +2163,11 @@ static zk::Chord chord(NSEvent *e) {
     self.buttons.frame = self.tools.view.bounds;
     self.tools.hidden = ![self.config[@"toolbar"] boolValue];
   }
+  [(RemoteWindow *)self.window finishFullscreenResize];
   self.changingSpace = NO;
 }
 - (void)windowDidFailToEnterFullScreen:(NSWindow *)window {
+  [(RemoteWindow *)window finishFullscreenResize];
   self.changingSpace = NO;
 }
 - (void)windowDidFailToExitFullScreen:(NSWindow *)window {
@@ -2700,6 +2720,8 @@ int main(int argc, char **argv) {
       return keyProbe();
     if (argc == 2 && !strcmp(argv[1], "--surface-probe"))
       return surfaceProbe();
+    if (argc == 2 && !strcmp(argv[1], "--fullscreen-probe"))
+      return fullscreenProbe();
 #endif
     Agent *agent = [Agent new];
     NSApp.delegate = agent;

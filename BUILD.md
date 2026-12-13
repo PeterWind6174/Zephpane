@@ -60,6 +60,8 @@ Mac 在「设备」页选择「由 Windows 发起」（已有记录时先点「�
 
 ## 自动化联测入口
 
+Mac 代理的独立交互检查用 `build/mac/ZephpaneFixtureAgent --fullscreen-probe`。它会让一个合成窗口进入并退出系统全屏，单独运行以免打断其他用例。成功时日志应含 `full=1 fits=1` 和 `restored=1`，即全屏按比例适配，退出后恢复无边框尺寸，没有向远端请求改大小。不计入默认 CTest。
+
 两端脚本支持 `ZP_NONINTERACTIVE=1`，在 CTest 中排除标为 interactive 的用例。Mac 的 viewer_noninteractive 和 Windows 的 windows_workspace_model 使用 offscreen 和隔离配置。单独执行完整 viewer_test 即使选择 offscreen 仍会启动 AppKit 代理。不要在有人使用电脑时运行完整交互集。
 
 Mac 单项 `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software build/mac/viewer_test agentInput frameTurns framePipe` 验证代理事件、焦点顺序、调度和像素交接。仅使用合成帧、回环和管道进程。普通 CTest 的非交互组包含 `framePipe:pipe`。独立的 `framePipe:shared` 还要求当前进程能创建并立即取消命名的 POSIX 共享内存。受限环境无法创建映射时，须分别记录两条路径的结果。原生图层、点击和鼠标指针仍需另外验证。
