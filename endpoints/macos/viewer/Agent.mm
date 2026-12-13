@@ -5,6 +5,7 @@
 #include "KeyBindings.h"
 #include "RemoteAccessibility.h"
 #include "Viewport.h"
+#include "window-corners.h"
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #include <arpa/inet.h>
@@ -55,6 +56,30 @@ static void workspace(NSInteger section) {
   return YES;
 }
 @end
+
+static RemoteWindow *makeRemoteWindow(BOOL desktop, NSRect content) {
+  // A second, invisible AppKit title bar can intercept Windows tab controls
+  // and clip the source twice. Keep system chrome on whole desktops only.
+  auto mask = NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+  if (desktop)
+    mask |= NSWindowStyleMaskTitled | NSWindowStyleMaskClosable;
+  RemoteWindow *w =
+      [[RemoteWindow alloc] initWithContentRect:content
+                                      styleMask:NSWindowStyleMask(mask)
+                                        backing:NSBackingStoreBuffered
+                                          defer:NO];
+  w.acceptsMouseMovedEvents = YES;
+  w.hasShadow = YES;
+  w.releasedWhenClosed = NO;
+  w.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+  if (!desktop) {
+    w.opaque = NO;
+    w.backgroundColor = NSColor.clearColor;
+    w.movable = NO;
+    w.movableByWindowBackground = NO;
+  }
+  return w;
+}
 
 enum class DeskKey : NSInteger {
   Default = 31,
@@ -573,6 +598,49 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
           userInfo:nil];
   [self addTrackingArea:self.tracking];
 }
+- (void)styleSurface {
+  self.pixels.mask = nil;
+  if ([self isDesktop]) {
+    self.layer.backgroundColor = NSColor.blackColor.CGColor;
+    return;
+  }
+  // Keep the last frame proportional while an edge is moving. Fill any
+  // exposed strip without stretching pixels or showing a black placeholder.
+  if (!self.ready || self.edges || self.inLiveResize || self.desired.width ||
+      self.issued.width) {
+    self.layer.backgroundColor =
+        self.pixels.contents ? NSColor.windowBackgroundColor.CGColor
+                             : [NSColor colorWithWhite:.17 alpha:1].CGColor;
+    return;
+  }
+  self.layer.backgroundColor = NSColor.clearColor.CGColor;
+  NSString *encoded = self.meta[@"cornerInsets"];
+  if (![encoded isKindOfClass:NSString.class] || !encoded.length ||
+      encoded.length > 128)
+    return;
+  const int w = [self.meta[@"width"] intValue],
+            h = [self.meta[@"height"] intValue];
+  const auto corners =
+      zeph::WindowCorners::decode(encoded.UTF8String ?: "", w, h);
+  CGRect bounds = self.pixels.bounds;
+  if (corners.empty() || CGRectIsEmpty(bounds))
+    return;
+  const CGFloat sx = CGRectGetWidth(bounds) / w,
+                sy = CGRectGetHeight(bounds) / h;
+  CGMutablePathRef path = CGPathCreateMutable();
+  CGPathAddRect(path, nullptr, bounds);
+  corners.visit(w, h, [&](int x, int y, int count) {
+    CGPathAddRect(path, nullptr,
+                  CGRectMake(x * sx, (h - y - 1) * sy, count * sx, sy));
+  });
+  CAShapeLayer *mask = [CAShapeLayer layer];
+  mask.frame = bounds;
+  mask.contentsScale = MAX(1., self.window.backingScaleFactor);
+  mask.fillRule = kCAFillRuleEvenOdd;
+  mask.path = path;
+  CGPathRelease(path);
+  self.pixels.mask = mask;
+}
 - (void)layout {
   [super layout];
   [CATransaction begin];
@@ -581,6 +649,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   self.pixels.frame =
       NSMakeRect(visible.x, visible.y, visible.width, visible.height);
   self.layer.masksToBounds = YES;
+  [self styleSurface];
   [self placeMarker];
   [self placeTools];
   [CATransaction commit];
@@ -628,6 +697,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.pixels.contents = nil;
+    self.needsLayout = YES;
     self.waiting.hidden = NO;
     [CATransaction commit];
   }
@@ -800,7 +870,13 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
                  ![self.meta[@"app"] isEqual:row[@"app"]];
   if (changed || ![row[@"inspectable"] boolValue])
     [self discardNodes];
+  BOOL shapeChanged = ![(self.meta[@"cornerInsets"]
+                             ?: @"") isEqual:(row[@"cornerInsets"] ?: @"")];
   self.meta = row;
+  if (shapeChanged) {
+    self.needsLayout = YES;
+    [self.window invalidateShadow];
+  }
   self.window.title = row[@"title"] ?: @"Windows";
   if (!changed) {
     [self refreshRestriction];
@@ -882,6 +958,8 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   self.ready = YES;
   ++_holdToken;
   if (firstFrame) {
+    self.needsLayout = YES;
+    [self.window invalidateShadow];
     [self refreshRestriction];
     [self.window invalidateCursorRectsForView:self];
   }
@@ -896,7 +974,8 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
 - (void)requestSize {
   if ([self isDesktop] || !self.ready || self.desired.width == 0)
     return;
-  if (![self.config[@"canControl"] boolValue] ||
+  if ([self.meta[@"restricted"] boolValue] ||
+      ![self.config[@"canControl"] boolValue] ||
       [self.config[@"paused"] boolValue]) {
     [self recoverSize];
     return;
@@ -920,6 +999,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   } else {
     self.issued = NSZeroSize;
     self.desired = NSZeroSize;
+    self.needsLayout = YES;
   }
 }
 - (void)windowDidResize:(NSNotification *)n {
@@ -2198,37 +2278,13 @@ static zk::Chord chord(NSEvent *e) {
   if (fresh) {
     self.closing = nil;
     BOOL desktop = [j[@"app"] length] == 0;
-    NSWindowStyleMask mask =
-        NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable;
-    mask |= NSWindowStyleMaskTitled;
-    mask |= desktop ? NSWindowStyleMaskClosable
-                    : NSWindowStyleMaskFullSizeContentView;
-    w = [[RemoteWindow alloc] initWithContentRect:NSMakeRect(80, 80, 450, 280)
-                                        styleMask:mask
-                                          backing:NSBackingStoreBuffered
-                                            defer:NO];
+    w = makeRemoteWindow(desktop, NSMakeRect(80, 80, 450, 280));
     Surface *s = [[Surface alloc] initWithFrame:w.contentView.bounds];
     w.contentView = s;
     w.delegate = s;
-    w.acceptsMouseMovedEvents = YES;
-    w.hasShadow = YES;
-    w.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
-    if (!desktop) {
-      // AppKit clips and shadows the actual window, including in full screen.
-      // The native title area stays transparent so the Windows chrome is live.
-      w.titlebarAppearsTransparent = YES;
-      w.titleVisibility = NSWindowTitleHidden;
-      w.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
-      w.movable = NO;
-      w.movableByWindowBackground = NO;
-      for (auto button :
-           {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton})
-        [w standardWindowButton:button].hidden = YES;
-    }
     [s configure:self.options ?: @{}];
     if (desktop)
       [s installDesktopToolbar];
-    w.releasedWhenClosed = NO;
     [w makeFirstResponder:s];
     self.windows[key] = w;
   }

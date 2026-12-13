@@ -98,13 +98,32 @@ static int surfaceProbe() {
 
   // Keep the window off screen. Test events carry their own locations and
   // must not depend on the global cursor position or pressed button state.
-  NSWindow *w =
-      [[NSWindow alloc] initWithContentRect:NSMakeRect(220, 160, 640, 400)
-                                  styleMask:NSWindowStyleMaskBorderless
-                                    backing:NSBackingStoreBuffered
-                                      defer:NO];
+  NSWindow *w = makeRemoteWindow(NO, NSMakeRect(220, 160, 640, 400));
+  if ((w.styleMask & NSWindowStyleMaskTitled) || w.opaque || w.movable ||
+      !w.canBecomeKeyWindow || !w.canBecomeMainWindow)
+    return 41;
   w.contentView = s;
-  w.releasedWhenClosed = NO;
+  auto original = s.meta;
+  auto rounded = [s.meta mutableCopy];
+  rounded[@"cornerInsets"] = @"43212100";
+  [s update:rounded];
+  [s layoutSubtreeIfNeeded];
+  auto path = ((CAShapeLayer *)s.pixels.mask).path;
+  if (!path ||
+      CGPathContainsPoint(path, nullptr, CGPointMake(3.5, 399.5), true) ||
+      !CGPathContainsPoint(path, nullptr, CGPointMake(4.5, 399.5), true) ||
+      !CGPathContainsPoint(path, nullptr, CGPointMake(3.5, .5), true) ||
+      CGPathContainsPoint(path, nullptr, CGPointMake(639.5, .5), true))
+    return 42;
+  [s update:original];
+  [s layoutSubtreeIfNeeded];
+  if (s.pixels.mask || !s.ready)
+    return 43;
+  auto desktop = makeRemoteWindow(YES, NSMakeRect(20, 50, 630, 450));
+  if (!(desktop.styleMask & NSWindowStyleMaskTitled) ||
+      !(desktop.styleMask & NSWindowStyleMaskClosable))
+    return 44;
+  [desktop close];
   const NSRect before = w.frame;
   auto event =
       ^NSEvent *(NSEventType type, int x, int y, NSEventModifierFlags flags) {

@@ -19,6 +19,7 @@
 #include "video-policy.h"
 #include "win-clipboard.h"
 #include "win-sound.h"
+#include "window-corners.h"
 #include "workspace.h"
 #ifdef ZP_WINDOWS_QUICK
 #include "quick-entry.h"
@@ -79,6 +80,7 @@ struct Live {
   double inputToFrame{-1};
   zeph::CapturePacing pacing;
   uint64_t delayReports{};
+  std::string cornerInsets;
   uint64_t captures{}, pushed{}, repeated{};
 };
 static bool button(bool down, unsigned which) {
@@ -535,6 +537,7 @@ class Host {
     l.inputToFrame = -1;
     l.pacing = {};
     l.delayReports = 0;
+    l.cornerInsets.clear();
     l.target = 0;
     l.captures = l.pushed = l.repeated = 0;
     l.capture.reset();
@@ -822,6 +825,8 @@ class Host {
       num(j, L"epoch", epoch);
       str(j, L"app", s.app);
       str(j, L"title", s.title);
+      if (!l.cornerInsets.empty())
+        str(j, L"cornerInsets", to_hstring(l.cornerInsets));
       str(j, L"display", s.display);
       num(j, L"x", s.rect.left);
       num(j, L"y", s.rect.top);
@@ -1792,6 +1797,9 @@ class Host {
         l.capture->frame(width, height, [&](auto pixels, int stride) {
           ++l.captures;
           l.nextFrame = now + delay;
+          if (l.source.window)
+            l.cornerInsets =
+                zeph::WindowCorners::measure(pixels, width, height, stride);
           if (detailEnabled && detail &&
               !detail->observe(l.track, width, height, pixels, stride))
             return;
