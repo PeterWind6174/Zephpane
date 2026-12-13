@@ -27,7 +27,7 @@ int main(int argc, char **argv) try {
   std::vector<uint8_t> pixels(160 * 90 * 4);
   for (size_t i = 1; i < pixels.size(); i += 4)
     pixels[i] = 224;
-  bool publish = false, ack = false, verified = false;
+  bool publish = false, ack = false, verified = false, late = false;
   while (std::getline(std::cin, input)) {
     if (input == "quit")
       return 0;
@@ -35,6 +35,13 @@ int main(int argc, char **argv) try {
       std::fill(pixels.begin(), pixels.end(), 0);
       for (size_t i = 0; i < pixels.size(); i += 4)
         pixels[i] = 228;
+      std::cout << ".\n" << std::flush;
+      continue;
+    }
+    if (input == "verify-late" && host && publish) {
+      std::fill(pixels.begin(), pixels.end(), 0);
+      for (size_t i = 2; i < pixels.size(); i += 4)
+        pixels[i] = 230;
       std::cout << ".\n" << std::flush;
       continue;
     }
@@ -62,6 +69,15 @@ int main(int argc, char **argv) try {
           return 0;
         case Event::Route:
           std::cout << "ice " << ev.text.substr(0, ev.text.find(' ')) << "\n";
+          std::cerr << (host ? "host" : "viewer") << " selected "
+                    << ev.text.substr(0, ev.text.find(' ')) << " loopback="
+                    << (ev.text.find(" 127.") != std::string::npos ||
+                        ev.text.find(" [::1]") != std::string::npos)
+                    << "\n";
+          break;
+        case Event::ServiceStatus:
+          if (ev.text.find(R"("state":"offline")") != std::string::npos)
+            std::cout << "offline\n";
           break;
         case Event::Pair:
           std::cout << "pair " << ev.text << "\n";
@@ -78,7 +94,13 @@ int main(int argc, char **argv) try {
             if (!peer->send(R"({"reply":true})"))
               return 4;
             std::cout << "received\n";
-          } else if (!host && ev.text == R"({"reply":true})")
+          } else if (host && ev.text == R"({"late":520})") {
+            if (!peer->send(R"({"late-reply":true})"))
+              return 8;
+            std::cout << "late-received\n";
+          } else if (!host && ev.text == R"({"late-reply":true})")
+            std::cout << "late-ack\n";
+          else if (!host && ev.text == R"({"reply":true})")
             std::cout << "ack\n";
           else
             return 5;
@@ -89,8 +111,19 @@ int main(int argc, char **argv) try {
       }
       if (publish)
         peer->push(520, 160, 90, pixels.data(), 640);
-      if (!host && !verified) {
+      if (!host) {
         for (auto &frame : peer->frames()) {
+          if (verified) {
+            if (!late && frame.track == 520 && frame.width == 160 &&
+                frame.height == 90 && frame.bgra.at(2) > 185 &&
+                frame.bgra.at(0) < 35 && frame.bgra.at(1) < 35) {
+              late = peer->send(R"({"late":520})");
+              if (!late)
+                return 9;
+              std::cout << "late-video\n";
+            }
+            continue;
+          }
           if (ack) {
             if (frame.track == 520 && frame.width == 160 &&
                 frame.height == 90 && frame.bgra.at(0) > 185 &&

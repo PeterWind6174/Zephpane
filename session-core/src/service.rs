@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use zeroize::{Zeroize, Zeroizing};
+mod clock;
+use clock::Lease;
 
 type R<T> = Result<T, &'static str>;
 const INVALID: &str = "invalid-proof";
@@ -287,7 +289,7 @@ struct Channels {
     out: mpsc::SyncSender<Vec<u8>>,
     input: mpsc::Receiver<Vec<u8>>,
     stop: Arc<AtomicBool>,
-    valid: Arc<AtomicI64>,
+    valid: Arc<Lease>,
 }
 impl Channels {
     fn event(&self, kind: u8, body: &[u8]) -> R<()> {
@@ -342,15 +344,11 @@ struct ClientState {
     mode: String,
     allowed: u32,
     public_status: J,
-    started: Instant,
-    base: i64,
     previous: J,
 }
 impl ClientState {
     fn clock(&self) -> R<i64> {
-        let at = now();
-        guard((self.base + self.started.elapsed().as_secs() as i64).abs_diff(at) < 5)?;
-        Ok(at)
+        self.io.valid.clock()
     }
     fn sign(&self, command: J) -> R<J> {
         let mut envelope = json!({"v":1,"instance":self.info["instance"],"boot":self.info["boot"],
@@ -391,9 +389,7 @@ impl ClientState {
         {
             return Err("pin");
         }
-        if integer(&self.info["server_time"])?.abs_diff(now()) > 5 {
-            return Err("clock");
-        }
+        self.io.valid.synchronize(&self.http, &self.info).await?;
         let mut response = self
             .http
             .call(
@@ -672,16 +668,12 @@ impl ClientState {
                     record.push(b'\n');
                 }
             }
-            self.io
-                .valid
-                .store(integer(&ticket["expires"])?, Ordering::Release);
+            self.io.valid.authorize(integer(&ticket["expires"])?)?;
             self.io.event(b'R', &record)?;
             record.zeroize();
         } else {
             guard(mask == x.rights)?;
-            self.io
-                .valid
-                .store(integer(&ticket["expires"])?, Ordering::Release);
+            self.io.valid.authorize(integer(&ticket["expires"])?)?;
         }
         for proof in array(&s["signals"])? {
             let cmd = peer_command(proof, &other, &self.info)?;
@@ -763,7 +755,7 @@ impl ClientState {
             if Instant::now() >= next {
                 let r = self.poll().await;
                 match r {
-                    Err("network") if self.io.valid.load(Ordering::Acquire) > self.clock()? => {
+                    Err("network") if self.io.valid.active() => {
                         if !interrupted {
                             self.io.state(json!({"state":"offline"}))?;
                             interrupted = true;
@@ -814,7 +806,7 @@ impl ClientState {
 }
 
 pub struct Service {
-    pub(crate) valid: Arc<AtomicI64>,
+    valid: Arc<Lease>,
     stop: Arc<AtomicBool>,
     input: mpsc::SyncSender<Vec<u8>>,
     output: mpsc::Receiver<Vec<u8>>,
@@ -822,7 +814,7 @@ pub struct Service {
 impl Drop for Service {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        self.valid.store(0, Ordering::Release);
+        self.valid.close();
     }
 }
 fn valid_node(node: &str) -> bool {
@@ -865,12 +857,10 @@ fn start(io: Channels, host: bool, secret: SigningKey, fp: [u8; 32], args: J) ->
             node,
             allowed,
             public_status: J::Null,
-            started: Instant::now(),
-            base: now(),
             previous: J::Null,
         };
         let result = actor.run(args).await;
-        actor.io.valid.store(0, Ordering::Release);
+        actor.io.valid.close();
         if let Err(e) = result {
             let _ = actor.io.event(b'E', e.as_bytes());
         }
@@ -903,7 +893,7 @@ pub unsafe extern "C" fn zp_service_new(
     let (out, output) = mpsc::sync_channel(24);
     let (tx, input) = mpsc::sync_channel(16);
     let stop = Arc::new(AtomicBool::new(false));
-    let valid = Arc::new(AtomicI64::new(0));
+    let valid = Arc::new(Lease::new());
     let io = Channels {
         out: out.clone(),
         input,
@@ -932,7 +922,7 @@ pub unsafe extern "C" fn zp_service_new(
 pub extern "C" fn zp_service_free(_broker: Box<Service>) {}
 #[unsafe(no_mangle)]
 pub extern "C" fn zp_service_valid(broker: &Service) -> bool {
-    broker.valid.load(Ordering::Acquire) > now() && !broker.stop.load(Ordering::Acquire)
+    !broker.stop.load(Ordering::Acquire) && broker.valid.active()
 }
 /// # Safety
 /// Caller serializes all operations and supplies an initialized buffer of length bytes.

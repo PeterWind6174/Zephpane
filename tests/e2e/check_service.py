@@ -1,9 +1,11 @@
 """Native account, signaling and media test with temporary self-hosted instances.
 
-Only synthetic fixture images cross a loopback interface. No GUI credentials,
-desktop capture, external networking, setup files or persistent identities.
+The default is entirely local. The optional Windows peer uses a dedicated
+fixture over SSH with loopback forwards. No desktop capture, user credentials
+or persistent device identities.
 """
 import argparse
+import contextlib
 import base64
 import hashlib
 import json
@@ -24,7 +26,8 @@ from smoke import cli, instance, require
 class Desk:
     def __init__(self, path, role, config):
         self.process = subprocess.Popen(
-            [path, role], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            path if isinstance(path, list) else [path, role],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             bufsize=0)
         self.role, self.state, self.events = role, {}, []
         self.write(json.dumps(config))
@@ -35,7 +38,7 @@ class Desk:
     def pump(self, action=None):
         if self.has("stop") or self.has("error"):
             return
-        self.write(action if action == "verify-route" else json.dumps(action) if action else "")
+        self.write(action if action in ("verify-route", "verify-late") else json.dumps(action) if action else "")
         while True:
             if not select.select([self.process.stdout], [], [], 12)[0]:
                 raise RuntimeError("fixture stall")
@@ -88,19 +91,22 @@ class Desk:
         self.process.stdout.close()
 
 
-def run(server, peer, port, secret, temporary, via, hold=0):
+def run(server, peer, port, secret, temporary, via, hold=0, windows=None, outage=False):
+    transport = "tcp" if windows else "udp"
     with tempfile.TemporaryDirectory(prefix="zp-selfhost-") as tmp:
         directory = Path(tmp) / "instance"
         cli(server, directory, "init")
         report = secrets.token_urlsafe(32)
         digest = base64.urlsafe_b64encode(hashlib.sha256(report.encode()).digest()).decode().rstrip("=")
         node = {"id": "local", "secret": secret, "report_hash": digest,
-                "urls": [f"turn:127.0.0.1:{port}?transport=udp"]}
+                "urls": [f"turn:127.0.0.1:{port}?transport={transport}"]}
         config = directory / "config.json"
         config.touch(mode=0o600, exist_ok=False)
         config.write_text(json.dumps({"nodes": [node]}))
-        with instance(server, directory) as req:
+        with contextlib.ExitStack() as controller, contextlib.ExitStack() as clients:
+            req = controller.enter_context(instance(server, directory))
             info = req("/v1/info")
+            require(info.get("time_proof") is True, "expected signed time support")
             base = {"origin": info["origin"], "pin": info["public_key"], "mode": via,
                     "node": "local" if via == "relay" else "", "rights": 31}
             creds = {"login": "alpha", "password": secrets.token_urlsafe(32)}
@@ -120,8 +126,13 @@ def run(server, peer, port, secret, temporary, via, hold=0):
             with Desk(peer, "host", {**base, **creds, "pin": secrets.token_urlsafe(32)}) as bad:
                 bad.wait(lambda: bad.has("error"), allow_error=True)
                 require(bad.event("error") == "error pin", "issuer mismatch")
-            with Desk(peer, "host", {**base, **creds}) as host:
+            host_app = peer
+            if windows:
+                from windows_service import windows_peer
+                host_app = clients.enter_context(windows_peer(windows, info["origin"], port))
+            with Desk(host_app, "host", {**base, **creds}) as host:
                 host.wait(lambda: host.state.get("state") == "online")
+                enrolled = time.monotonic()
                 with Desk(peer, "viewer", {**base, **helper}) as viewer:
                     cmd = {"op": "connect", "host": host.state["device"]}
                     if temporary:
@@ -147,7 +158,7 @@ def run(server, peer, port, secret, temporary, via, hold=0):
                     want = "grant 15 1" if temporary else "grant 31 0"
                     require(host.event("grant") == viewer.event("grant") == want, "wrong ceiling")
                     require(host.event("pair") == viewer.event("pair"), "pair mismatch")
-                    route = "ice relay/udp" if via == "relay" else "ice host/udp"
+                    route = f"ice relay/{transport}" if via == "relay" else "ice host/udp"
                     def routes(side):
                         return [line for line in side.events if line.startswith("ice ")]
 
@@ -178,17 +189,44 @@ def run(server, peer, port, secret, temporary, via, hold=0):
                         require(hops[-1] == route and (via == "auto" or set(hops) == {route}),
                                 f"route changed during content check: {hops}")
                     require(host.has("received") and viewer.has("video"), "missing data")
-                    if hold:
-                        # Exercise the 300-second device grant renewal. A
-                        # persistent stale connection is not a successful test.
-                        until = time.monotonic() + hold
+                    if outage:
+                        # Stop just this disposable server. Leave the peers and
+                        # test forwards alive to distinguish a lease timeout from
+                        # a transport error or a persistent anonymous session.
+                        controller.close()
+                        host.wait(lambda: host.has("offline") and viewer.has("offline"), viewer)
+                        print("test controller down, both endpoints offline", flush=True)
+                    if hold or outage:
+                        until = enrolled + 240 if outage else time.monotonic() + hold
                         while time.monotonic() < until:
                             for side in (host, viewer):
                                 side.pump()
                                 require(not side.has("stop") and not side.has("error"),
-                                        "unexpected disconnect during renewal")
+                                        "session stopped before the late content check")
                             time.sleep(0.075)
-                        print(f"active for {hold}s with device renewal", flush=True)
+                        host.pump("verify-late")
+                        viewer.wait(lambda: viewer.has("late-ack"), host)
+                        require(viewer.has("late-video") and host.has("late-received"),
+                                "no live control round trip after frame change")
+                        require(all(routes(side)[-1] == route for side in (host, viewer)),
+                                "route changed before late acknowledgement")
+                        print(f"elapsed={time.monotonic()-enrolled:.2f}s "
+                              f"offline={outage} late-video=ok late-ack=ok", flush=True)
+                    if outage:
+                        while not (host.has("stop") and viewer.has("stop")):
+                            require(time.monotonic()-enrolled <= info["grant_seconds"]+1,
+                                    "offline authorization exceeded first grant")
+                            for side in (host, viewer):
+                                side.pump()
+                                require(not side.has("error"), "unexpected service error")
+                            time.sleep(0.025)
+                        elapsed = time.monotonic() - enrolled
+                        require(info["grant_seconds"]-8 <= elapsed <= info["grant_seconds"]+1,
+                                "not stopped at lease deadline")
+                        require(any(d.event("stop") == "stop account-closed" for d in (host, viewer)),
+                                "expected a lease timeout")
+                        print(f"offline lease stopped both at {elapsed:.2f}s", flush=True)
+                        return
                     if temporary:
                         admin_op("end", session=incoming["id"])
                     else:
@@ -196,6 +234,7 @@ def run(server, peer, port, secret, temporary, via, hold=0):
                     viewer.wait(lambda: viewer.has("stop") and host.has("stop"), host, True)
                     require(any(d.event("stop") == "stop account-closed" for d in (host, viewer)),
                             "lost authorization")
+                    print(f"host={host.event('stop')} viewer={viewer.event('stop')}", flush=True)
                     print(f"{via} temporary={temporary} {route} signed=yes video=160x90 ack=ok "
                           f"{want} revoked=both", flush=True)
 
@@ -204,14 +243,33 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ["server", "service_test", "turnserver"]:
         parser.add_argument(name, type=Path)
-    parser.add_argument("--renew", action="store_true")
+    duration = parser.add_mutually_exclusive_group()
+    duration.add_argument("--renew", action="store_true")
+    duration.add_argument("--outage", action="store_true",
+                          help="stop just the test controller and wait for signed expiry")
+    parser.add_argument("--windows-host", metavar="RELATIVE_PATH",
+                        help="use the dedicated service_test.exe on ssh win")
+    parser.add_argument("--only", choices=("direct", "auto", "relay"))
+    parser.add_argument("--linux-relay", nargs=2, metavar=("QA_ROOT", "SHA256"),
+                        help="one-shot remote loopback coturn on ssh relay")
     args = parser.parse_args()
+    if (args.outage or args.renew) and args.only not in (None, "direct"):
+        parser.error("long tests require direct mode")
     server = args.server.resolve(strict=True)
     app = args.service_test.resolve(strict=True)
-    with relay(args.turnserver) as (port, secret):
-        run(server, app, port, secret, False, "direct", 625 if args.renew else 0)
-        run(server, app, port, secret, False, "auto")
-        run(server, app, port, secret, True, "relay")
+    if args.linux_relay:
+        from linux_relay import linux_relay
+        provider = linux_relay(*args.linux_relay)
+        if not args.windows_host:
+            parser.error("the Linux loopback trial requires a TCP Windows companion")
+    else:
+        provider = relay(args.turnserver)
+    with provider as (port, secret):
+        modes = [args.only] if args.only else ["direct", "auto", "relay"]
+        for mode in ["direct"] if args.outage else modes:
+            run(server, app, port, secret, mode == "relay", mode,
+                625 if args.renew and mode == "direct" else 0, windows=args.windows_host,
+                outage=args.outage)
 
 
 if __name__ == "__main__":
