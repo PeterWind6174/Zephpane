@@ -1,7 +1,7 @@
 # Manual interop fixture. Run in a user session with pwsh -STA -File.
 # No background monitoring. Only the copy buttons replace the clipboard.
 # Verification reads only Zephpane-tagged deliveries, never prints contents.
-param([string]$SampleFolder)
+param([string]$SampleFolder, [switch]$LargeImage)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -67,15 +67,18 @@ Add-ProbeButton 3 'Copy basic HTML' {
     [Windows.Forms.Clipboard]::SetDataObject($d,$true)
     $status.Text = 'Copied HTML with an italic label.'
 }
-Add-ProbeButton 4 'Copy image 120 x 60' {
-    $bitmap = [Drawing.Bitmap]::new(120,60)
+$scale = if ($LargeImage) { 10 } else { 1 }
+$label = 'Copy image ' + (120*$scale) + ' x ' + (60*$scale)
+Add-ProbeButton 4 $label {
+    $bitmap = [Drawing.Bitmap]::new((120*$scale),(60*$scale))
     $g = [Drawing.Graphics]::FromImage($bitmap)
     try {
+        $g.ScaleTransform($scale, $scale)
         $g.Clear([Drawing.Color]::Teal)
         $g.FillRectangle([Drawing.Brushes]::Gold,60,0,60,60)
         $g.FillRectangle([Drawing.Brushes]::Navy,0,0,15,15)
         [Windows.Forms.Clipboard]::SetImage($bitmap)
-        $status.Text = 'Copied 120 x 60. Navy corner at top left, teal left, gold right.'
+        $status.Text = "Copied $($bitmap.Width) x $($bitmap.Height). Navy corner at top left, teal left, gold right."
     } finally { $g.Dispose(); $bitmap.Dispose() }
 }
 Add-ProbeButton 5 'Copy private-marked test' {
@@ -107,8 +110,16 @@ Add-ProbeButton 7 'Check delivered image' {
         $status.Text = 'No Zephpane marker. No content read.'
         return
     }
-    $status.Text = 'Zephpane marker present. DIB = ' + $d.GetDataPresent('DeviceIndependentBitmap') +
-        '. Bitmap = ' + $d.GetDataPresent('Bitmap')
+    $image = [Windows.Forms.Clipboard]::GetImage()
+    if (!$image) { $status.Text = 'Zephpane marker present but no bitmap.'; return }
+    try {
+        $s = [int]($image.Width / 120)
+        $same = $s -in 1,10 -and $image.Width -eq 120*$s -and $image.Height -eq 60*$s -and
+            $image.GetPixel(1,1).ToArgb() -eq [Drawing.Color]::Navy.ToArgb() -and
+            $image.GetPixel((29*$s),(30*$s)).ToArgb() -eq [Drawing.Color]::Teal.ToArgb() -and
+            $image.GetPixel((97*$s),(30*$s)).ToArgb() -eq [Drawing.Color]::Gold.ToArgb()
+        $status.Text = "Zephpane marker present. Size $($image.Width) x $($image.Height). Sample colors = $same."
+    } finally { $image.Dispose() }
 }
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 1500000

@@ -246,10 +246,24 @@ bool isolatedClipboardCheck() {
     c.bgra = {1, 80, 244, 255, 15, 137, 4, 255};
     if (!board.write(c) || board.read(zeph::ClipImage, true))
       return false;
+    // Reproduce a native rich text editor paste, not just our PNG decoder.
+    [NSApplication sharedApplication];
+    auto *editor =
+        [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 200, 100)];
+    editor.richText = YES;
+    editor.importsGraphics = YES;
+    if (![editor readSelectionFromPasteboard:pb] ||
+        editor.textStorage.length != 1 ||
+        ![editor.textStorage attribute:NSAttachmentAttributeName
+                               atIndex:0
+                        effectiveRange:nullptr])
+      return false;
     auto img = pixels([pb dataForType:NSPasteboardTypePNG]);
     auto delivered = board.readDelivery();
+    auto tiff = pixels([pb dataForType:NSPasteboardTypeTIFF]);
     return img && img->bgra == c.bgra && img->height == 2 && delivered &&
-           delivered->bgra == c.bgra;
+           delivered->bgra == c.bgra && tiff && tiff->width == c.width &&
+           tiff->height == c.height && tiff->bgra == c.bgra;
   }
 }
 #endif
