@@ -1,10 +1,55 @@
 #include "input-pulse.h"
 #include "policy.h"
 #include "video-policy.h"
+#include "vp8-workers.h"
+#include <array>
+#include <barrier>
 #include <iostream>
+#include <thread>
+
+static bool workerLimits() {
+  using zeph::Vp8Workers;
+  Vp8Workers a, b, c;
+  if (a.threads(8, 640, 480, 8) != 1 || a.threads(2, 1920, 1080, 8) != 1 ||
+      a.threads(8, 944, 618, 8) != 3 || b.threads(8, 1280, 826, 8) != 3 ||
+      c.threads(8, 944, 618, 8) != 1 || a.threads(8, 944, 618, 8) != 3)
+    return false;
+  a.release();
+  a.release();
+  if (c.threads(8, 944, 618, 2) != 2 || a.threads(8, 944, 618, 8) != 2)
+    return false;
+  a.release();
+  b.release();
+  c.release();
+  for (int n : {3, 4, 6, 8, 12, 16}) {
+    std::array<int, 12> counts{};
+    std::barrier ready(int(counts.size()));
+    std::array<std::thread, 12> encoders;
+    for (size_t i = 0; i < counts.size(); ++i)
+      encoders[i] = std::thread([&, i] {
+        Vp8Workers lease;
+        ready.arrive_and_wait();
+        counts[i] = lease.threads(n, 1920, 1080, 8);
+        ready.arrive_and_wait();
+      });
+    int helpers = 0;
+    for (auto &task : encoders)
+      task.join();
+    for (int count : counts) {
+      if (count < 1 || count > 8)
+        return false;
+      helpers += count - 1;
+    }
+    if (helpers != (n > 8 ? n - 2 : n / 2))
+      return false;
+  }
+  return a.threads(12, 1920, 1080, 8) == 8 && a.threads(12, 1920, 1080, 1) == 1;
+}
 
 int main() {
   using namespace zeph;
+  if (!workerLimits())
+    return 101;
   for (uint32_t i = 0; i <= knownRights; ++i) {
     uint32_t safe = sanitize(i);
     if ((safe & ~i) || sanitize(safe) != safe ||

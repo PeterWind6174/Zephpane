@@ -1,5 +1,6 @@
 #pragma once
 #include "api/video_codecs/video_encoder.h"
+#include "vp8-workers.h"
 #include <atomic>
 #include <memory>
 
@@ -10,6 +11,7 @@ namespace w = webrtc;
 class InteractiveEncoder final : public w::VideoEncoder,
                                  private w::EncodedImageCallback {
   std::atomic<w::EncodedImageCallback *> consumer{};
+  Vp8Workers workers;
   std::unique_ptr<w::VideoEncoder> codec;
   Result OnEncodedImage(const w::EncodedImage &frame,
                         const w::CodecSpecificInfo *info) override {
@@ -32,14 +34,28 @@ public:
     codec->SetFecControllerOverride(fec);
   }
   int InitEncode(const w::VideoCodec *settings, const Settings &env) override {
-    return codec->InitEncode(settings, env);
+    auto config = env;
+    if (settings && settings->codecType == w::kVideoCodecVP8)
+      config.encoder_thread_limit = workers.threads(
+          env.number_of_cores, settings->width, settings->height,
+          env.encoder_thread_limit.value_or(8));
+    else
+      workers.release();
+    const int result = codec->InitEncode(settings, config);
+    if (result != 0)
+      workers.release();
+    return result;
   }
   int32_t
   RegisterEncodeCompleteCallback(w::EncodedImageCallback *receiver) override {
     consumer.store(receiver);
     return codec->RegisterEncodeCompleteCallback(receiver ? this : nullptr);
   }
-  int32_t Release() override { return codec->Release(); }
+  int32_t Release() override {
+    const auto result = codec->Release();
+    workers.release();
+    return result;
+  }
   int32_t Encode(const w::VideoFrame &frame,
                  const std::vector<w::VideoFrameType> *types) override {
     return codec->Encode(frame, types);
