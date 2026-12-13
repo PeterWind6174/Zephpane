@@ -7,6 +7,47 @@
 #include <fstream>
 #include <iostream>
 #include <winrt/base.h>
+static bool pointerPlan() {
+  using namespace zeph;
+  for (auto root : {HTCLIENT, HTTRANSPARENT, HTNOWHERE}) {
+    if (CaptionResult{root, HTCAPTION}.effective() != HTCAPTION ||
+        CaptionResult{root, HTMINBUTTON}.effective() != root ||
+        CaptionResult{root, HTCLIENT}.effective() != root)
+      return false;
+  }
+  for (auto root : {HTCLOSE, HTMINBUTTON, HTMAXBUTTON, HTCAPTION, HTSYSMENU,
+                    HTLEFT, HTRIGHT})
+    if (CaptionResult{root, HTCAPTION}.effective() != root ||
+        CaptionResult{root, HTCAPTION, false}.effective() != HTERROR)
+      return false;
+  if (captionControl(HTCLOSE) || captionControl(HTCLIENT) ||
+      !captionControl(HTCAPTION))
+    return false;
+  INPUT move{};
+  if (!dragMove({-50, 38}, {-100, -200, 100, 100}, move))
+    return false;
+  ButtonBatch batch;
+  for (unsigned which = 0; which < 5; ++which)
+    for (bool down : {true, false}) {
+      if (!batch.build(nullptr, down, which) || batch.count != 1)
+        return false;
+      INPUT original = batch.items[0];
+      if (original.type != INPUT_MOUSE ||
+          (which == 0 && original.mi.dwFlags != (down ? MOUSEEVENTF_LEFTDOWN
+                                                      : MOUSEEVENTF_LEFTUP)) ||
+          (original.mi.dwFlags & MOUSEEVENTF_MOVE) ||
+          !batch.build(&move, down, which) || batch.count != 2 ||
+          batch.items[0].mi.dwFlags != move.mi.dwFlags ||
+          batch.items[0].mi.dx != move.mi.dx ||
+          batch.items[0].mi.dy != move.mi.dy ||
+          batch.items[1].mi.dwFlags != original.mi.dwFlags ||
+          batch.items[1].mi.mouseData != original.mi.mouseData)
+        return false;
+    }
+  move.mi.dwFlags |= MOUSEEVENTF_RIGHTDOWN;
+  return !batch.build(&move, true, 0) && !batch.count &&
+         !batch.build(nullptr, true, 5) && !batch.count;
+}
 static bool localPreferences() {
   namespace fs = std::filesystem;
   auto state = fs::temp_directory_path() /
@@ -84,6 +125,8 @@ int main() {
       zeph::clickModifiers(0, true, true, true, false).shift ||
       !zeph::clickModifiers(0, true, true, true, false).ctrl)
     return 27;
+  if (!pointerPlan())
+    return 31;
   INPUT move{};
   for (LONG span :
        {1, 1440, 1890, 2560, 3024, 3330, 32767, 32768, 35999, 65536}) {

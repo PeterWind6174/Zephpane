@@ -6,6 +6,8 @@
 #include <winrt/Windows.Data.Json.h>
 
 namespace zeph::uia {
+// Descriptive only. A negative answer is not a grant or a foreground check.
+bool higherIntegrity(DWORD pid) noexcept;
 using Json = winrt::Windows::Data::Json::JsonObject;
 
 // Local facts from the approved live catalog. Never deserialize Access from a

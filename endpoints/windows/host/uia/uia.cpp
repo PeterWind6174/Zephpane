@@ -299,6 +299,18 @@ void checkTarget(const Job &job) {
 
 namespace zeph::uia {
 using namespace detail;
+bool higherIntegrity(DWORD pid) noexcept {
+  try {
+    winrt::handle process{
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)};
+    if (!process)
+      return false;
+    return Principal(process.get()).integrity >
+           Principal(GetCurrentProcess()).integrity;
+  } catch (...) {
+    return false;
+  }
+}
 std::future<Json> submit(HWND root, DWORD pid, const Json &request,
                          Access access, HANDLE cancelEvent) {
   auto promise = std::make_shared<std::promise<Json>>();

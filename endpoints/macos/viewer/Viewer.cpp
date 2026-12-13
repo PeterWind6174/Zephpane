@@ -1049,7 +1049,8 @@ void Viewer::receive(QJsonObject j) {
     }
     qInfo() << "op" << j["op"].toInteger() << j["action"].toString()
             << j["ok"].toBool() << "source" << j["id"].toInt() << "target"
-            << j["target"].toInt();
+            << j["target"].toInt() << "gesture" << j["gesture"].toInteger()
+            << "reason" << j["reason"].toString().left(40);
     const auto action = j["action"].toString();
     const auto op = j["op"].toInteger();
     const bool ok = j["ok"].toBool();
@@ -1071,15 +1072,28 @@ void Viewer::receive(QJsonObject j) {
              action != "move" && action != "blur") {
       static const auto rejected =
           QStringLiteral("本次操作未执行，请重新选择窗口或等待新画面");
+      static const auto modal =
+          QStringLiteral("请先处理这个窗口的 Windows 弹窗");
+      static const auto restricted =
+          QStringLiteral("仅查看，目标窗口的 Windows 权限较高");
       if (!ok) {
-        if (action == "activate")
+        const auto reason = j["reason"].toString();
+        if (reason == "restricted")
+          note = restricted;
+        else if (reason == "modal-owner")
+          note = modal;
+        else if (reason == "unpaired-up" &&
+                 (note == modal || note == restricted)) {
+          // The corresponding down already showed the more useful reason.
+        } else if (action == "activate")
           note = "窗口激活未确认，请重新选择";
         else if (note != "已交还操作，请重新点击目标" &&
                  note != "窗口激活未确认，请重新选择")
           note = rejected;
       } else if ((action == "down" || action == "activate" ||
                   action == "text" || action == "key") &&
-                 (note == rejected || note == "已交还操作，请重新点击目标" ||
+                 (note == rejected || note == modal || note == restricted ||
+                  note == "已交还操作，请重新点击目标" ||
                   note == "窗口激活未确认，请重新选择"))
         note = isFusion ? "融合视图" : "传统桌面";
     }

@@ -98,6 +98,7 @@ enum class DeskKey : NSInteger {
 @property(nonatomic) NSUInteger resizeToken;
 @property(nonatomic) NSUInteger holdToken;
 @property(nonatomic) CFTimeInterval lastHover;
+@property(nonatomic) CFTimeInterval captionDeadline;
 @property(nonatomic, strong) NSPopUpButton *screenChoice;
 @property(nonatomic, strong) NSTextField *controlState;
 @property(nonatomic, strong) NSTitlebarAccessoryViewController *tools;
@@ -508,7 +509,8 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   [self.waiting setFrameOrigin:NSMakePoint(12, 12)];
 }
 - (void)action:(NSString *)name extras:(NSDictionary *)extras {
-  if (!self.ready || (([self.config[@"paused"] boolValue] ||
+  if (!self.ready || (([self.meta[@"restricted"] boolValue] ||
+                       [self.config[@"paused"] boolValue] ||
                        ![self.config[@"canControl"] boolValue]) &&
                       ![name isEqual:@"blur"]))
     return;
@@ -533,6 +535,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   self.marked = nil;
   self.pendingFocus = NO;
   self.pressedButtons = 0;
+  self.captionDeadline = 0;
   ++_gesture;
   self.localDrag = NO;
   self.panning = NO;
@@ -548,6 +551,21 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     self.pixels.contents = nil;
     self.waiting.hidden = NO;
     [CATransaction commit];
+  }
+}
+- (void)refreshRestriction {
+  if (!self.ready)
+    return;
+  const BOOL restricted = [self.meta[@"restricted"] boolValue];
+  self.waiting.hidden = !restricted;
+  self.waiting.drawsBackground = restricted;
+  if (restricted) {
+    self.waiting.stringValue =
+        word(self.config, @" 仅查看 · Windows 窗口权限较高 ",
+             @" 僅檢視 · Windows 視窗權限較高 ",
+             @" View only · Higher Windows privileges ");
+    self.waiting.backgroundColor = [NSColor colorWithWhite:0.12 alpha:0.9];
+    [self.waiting sizeToFit];
   }
 }
 - (void)configure:(NSDictionary *)options {
@@ -589,6 +607,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
       !self.meta || [self.meta[@"track"] longLongValue]
           ? tr(@"等待远端画面", @"等待遠端畫面", @"Waiting for video")
           : tr(@"采集暂停", @"擷取暫停", @"Capture paused");
+  [self refreshRestriction];
   [self refreshControl];
   self.fitButton.title = tr(@"适配", @"符合視窗", @"Fit");
   self.fusionButton.title = [options[@"preview"] boolValue]
@@ -703,8 +722,10 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     [self discardNodes];
   self.meta = row;
   self.window.title = row[@"title"] ?: @"Windows";
-  if (!changed)
+  if (!changed) {
+    [self refreshRestriction];
     return;
+  }
   BOOL resizing = self.issued.width > 0;
   auto continuingDrag = self.edges;
   [self clearInteraction];
@@ -776,9 +797,11 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
             1000 * (CACurrentMediaTime() - self.activationAt));
     self.activationAt = 0;
   }
+  const BOOL firstFrame = !self.ready;
   self.ready = YES;
   ++_holdToken;
-  self.waiting.hidden = YES;
+  if (firstFrame)
+    [self refreshRestriction];
   [self reportInterest];
   if (self.pendingFocus) {
     self.pendingFocus = NO;
@@ -820,6 +843,13 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   if (self.applying || self.changingSpace || !self.meta || [self isDesktop] ||
       self.edges || (self.window.styleMask & NSWindowStyleMaskFullScreen))
     return;
+  if (!self.issued.width && self.scale > 0 &&
+      fabs(NSWidth(self.bounds) - [self.meta[@"width"] doubleValue] * self.scale) <= .5 &&
+      fabs(NSHeight(self.bounds) - [self.meta[@"height"] doubleValue] * self.scale) <= .5) {
+    self.desired = NSZeroSize;
+    [self.resizeTimer invalidate];
+    return;
+  }
   self.desired = self.bounds.size;
   [self.resizeTimer invalidate];
   __weak Surface *weak = self;
@@ -888,17 +918,27 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
 }
 - (void)pointer:(NSEvent *)e action:(NSString *)name right:(BOOL)right {
   auto frame = [self viewport];
+  const bool click = [name isEqual:@"down"], up = [name isEqual:@"up"];
   CGFloat rw = [self.meta[@"width"] doubleValue],
           rh = [self.meta[@"height"] doubleValue];
   if (!rw || !rh || !frame.width || !frame.height || self.issued.width > 0 ||
-      self.desired.width > 0 || self.edges || !self.ready)
+      self.desired.width > 0 || self.edges || !self.ready ||
+      [self.meta[@"restricted"] boolValue]) {
+    if (up && self.pointerHeld) {
+      [self action:@"blur" extras:@{}];
+      [self clearInteraction];
+    }
+    if (click || up)
+      fprintf(stderr, "pointer=unavailable gesture=%lu ready=%d resize=%d\n",
+              (unsigned long)self.gesture, self.ready,
+              self.issued.width > 0 || self.desired.width > 0);
     return;
+  }
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   if (!frame.inside(p.x, p.y) && !self.pointerHeld)
     return;
   CGFloat x = (p.x - frame.x) / frame.width;
   CGFloat y = 1. - (p.y - frame.y) / frame.height;
-  const bool click = [name isEqual:@"down"], up = [name isEqual:@"up"];
   const NSInteger button = right ? 1 : (click || up ? e.buttonNumber : 0);
   if (button < 0 || button > 4)
     return;
@@ -954,7 +994,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
           @"ctrl" : @(click && !button &&
                       (e.modifierFlags & (NSEventModifierFlagControl |
                                           NSEventModifierFlagCommand))),
-          @"gesture" : @(click && !button ? self.gesture : 0)
+          @"gesture" : @((click || up) && !button ? self.gesture : 0)
         }];
 }
 - (void)mouseMoved:(NSEvent *)e {
@@ -973,6 +1013,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   [self pointer:e action:@"move" right:NO];
 }
 - (void)otherMouseDown:(NSEvent *)e {
+  self.captionDeadline = 0;
   [self pointer:e action:@"down" right:NO];
 }
 - (void)otherMouseUp:(NSEvent *)e {
@@ -1017,9 +1058,17 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
 }
 - (void)mouseDown:(NSEvent *)e {
   ++_gesture;
+  self.captionDeadline = 0;
+  self.pendingFocus = NO;
   self.dragStart = self.window.frame;
   self.lastMouse = self.dragPoint =
       [self.window convertPointToScreen:e.locationInWindow];
+  if (![self isDesktop] && ([self.meta[@"restricted"] boolValue] ||
+                            [self.config[@"paused"] boolValue] ||
+                            ![self.config[@"canControl"] boolValue])) {
+    self.localDrag = YES;
+    return;
+  }
   if ((e.modifierFlags & NSEventModifierFlagOption) && [self isDesktop] &&
       self.zoom > 1.) {
     self.panning = YES;
@@ -1050,16 +1099,23 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
                                      self.lastMouse.y)];
 }
 - (void)captionMove:(NSDictionary *)reply {
-  // WM_NCHITTEST may finish after the next mouseDown or after a handover.
-  // Only the matching, still held press can become a local window drag.
-  if (!(self.pressedButtons & 1) || self.edges || [self isDesktop] ||
+  // A quick drag can finish before the host replies. Apply its final local
+  // displacement once, only for this exact gesture and unchanged window.
+  BOOL held = self.pressedButtons & 1;
+  BOOL justFinished = self.captionDeadline > CACurrentMediaTime() &&
+                      !self.pointerHeld &&
+                      NSEqualRects(self.window.frame, self.dragStart);
+  if ((!held && !justFinished) || self.edges || [self isDesktop] ||
+      self.localDrag || [self.config[@"paused"] boolValue] ||
+      ![self.config[@"canControl"] boolValue] ||
       ![reply[@"gesture"] isEqual:@(self.gesture)] ||
       ![reply[@"inputVersion"] isEqual:self.config[@"inputVersion"]] ||
       ![reply[@"epoch"] isEqual:self.meta[@"epoch"]] ||
       ![reply[@"track"] isEqual:self.meta[@"track"]] ||
       ![reply[@"geometry"] isEqual:self.meta[@"geometry"]])
     return;
-  self.localDrag = YES;
+  self.captionDeadline = 0;
+  self.localDrag = held;
   [self moveFromStart];
 }
 - (void)mouseDragged:(NSEvent *)e {
@@ -1108,6 +1164,12 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   // Coalesced events may carry the last point only in mouseUp.
   if (self.edges || self.localDrag)
     [self mouseDragged:e];
+  else if (self.pressedButtons == 1) {
+    self.dragPoint = [self.window convertPointToScreen:e.locationInWindow];
+    if (hypot(self.dragPoint.x - self.lastMouse.x,
+              self.dragPoint.y - self.lastMouse.y) >= 3)
+      self.captionDeadline = CACurrentMediaTime() + .32;
+  }
   if (self.edges) {
     self.edges = 0;
     self.desired = self.bounds.size;
@@ -1120,6 +1182,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     [self pointer:e action:@"up" right:NO];
 }
 - (void)rightMouseDown:(NSEvent *)e {
+  self.captionDeadline = 0;
   [self pointer:e action:@"down" right:YES];
 }
 - (void)rightMouseDragged:(NSEvent *)e {
@@ -1709,7 +1772,8 @@ static zk::Chord chord(NSEvent *e) {
 @implementation Agent
 - (void)focus:(RemoteWindow *)w {
   Surface *s = (Surface *)w.contentView;
-  if (!s || [s isDesktop])
+  if (!s || [s isDesktop] || s.pointerHeld || s.localDrag ||
+      [s.meta[@"restricted"] boolValue])
     return;
   self.recent = w;
   s.activationAt = CACurrentMediaTime();

@@ -239,6 +239,32 @@ private slots:
     receipt("key", true, 17);
     QCOMPARE(v.status(), "传统桌面");
     QCOMPARE(replies.size(), 17);
+    int pointerOp = 17;
+    for (auto why : {"modal-owner", "restricted"}) {
+      v.receive({{"type", "ack"},
+                 {"op", ++pointerOp},
+                 {"id", 8},
+                 {"action", "down"},
+                 {"epoch", 7},
+                 {"revision", ++revision},
+                 {"reason", why},
+                 {"ok", false}});
+      auto reason = v.status();
+      QVERIFY(
+          reason.contains(why == QByteArray("restricted") ? "仅查看" : "弹窗"));
+      v.receive({{"type", "ack"},
+                 {"op", ++pointerOp},
+                 {"id", 8},
+                 {"action", "up"},
+                 {"epoch", 7},
+                 {"revision", ++revision},
+                 {"reason", "unpaired-up"},
+                 {"ok", false}});
+      QCOMPARE(v.status(), reason);
+      receipt("down", true, ++pointerOp);
+      QCOMPARE(v.status(), "传统桌面");
+    }
+    QCOMPARE(replies.size(), 23);
     access(5, true, true);
     v.disconnectHost();
     QCOMPARE(v.status(), "已断开");

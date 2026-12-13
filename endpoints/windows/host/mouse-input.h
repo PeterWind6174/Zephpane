@@ -3,6 +3,61 @@
 #include <windows.h>
 
 namespace zeph {
+// Windows 11 applications can put the actual non-client drag area in a
+// child HWND. A positive response is required. Never infer caption from
+// height: a tab, its close button and a search box can share the same row.
+inline bool captionControl(LRESULT hit) {
+  return hit == HTCAPTION || hit == HTMINBUTTON || hit == HTMAXBUTTON;
+}
+inline bool captionPassThrough(LRESULT hit) {
+  return hit == HTCLIENT || hit == HTTRANSPARENT || hit == HTNOWHERE;
+}
+struct CaptionResult {
+  LRESULT root{HTCLIENT}, child{HTCLIENT};
+  bool responsive{true};
+  LRESULT effective() const {
+    if (!responsive)
+      return HTERROR;
+    if (captionPassThrough(root) && child == HTCAPTION)
+      return HTCAPTION;
+    return root;
+  }
+};
+inline CaptionResult captionAt(HWND root, HWND leaf, POINT point) {
+  CaptionResult result;
+  if (!root || !leaf || GetAncestor(leaf, GA_ROOT) != root ||
+      point.x < -32768 || point.x > 32767 || point.y < -32768 ||
+      point.y > 32767)
+    return result;
+  const auto param = MAKELPARAM(point.x, point.y);
+  auto probe = [param](HWND h, LRESULT &out, unsigned timeout) {
+    DWORD_PTR value{};
+    if (!SendMessageTimeoutW(h, WM_NCHITTEST, 0, param,
+                             SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, timeout,
+                             &value))
+      return false;
+    out = LRESULT(value);
+    return true;
+  };
+  result.responsive = probe(root, result.root, 80);
+  if (!result.responsive || !captionPassThrough(result.root))
+    return result;
+  DWORD pid{};
+  GetWindowThreadProcessId(root, &pid);
+  for (int depth = 0; leaf && leaf != root && depth < 6; ++depth) {
+    DWORD current{};
+    if (!GetWindowThreadProcessId(leaf, &current) || current != pid ||
+        !IsChild(root, leaf))
+      break;
+    // A slow child should not turn a normal application click into a
+    // local gesture. Do not send to the child's owner or another process.
+    if (!probe(leaf, result.child, 12) || !captionPassThrough(result.child))
+      break;
+    leaf = GetAncestor(leaf, GA_PARENT);
+  }
+  return result;
+}
+
 // These modifiers belong only to the left press. Do not release a modifier
 // owned by the keyboard (e.g. Ctrl+click following Ctrl+A).
 struct ClickModifiers {
@@ -37,4 +92,49 @@ inline bool dragMove(POINT p, RECT desktop, INPUT &input) {
                      MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
   return true;
 }
+inline bool pointerMove(POINT point, INPUT &move) {
+  RECT clip{};
+  if (!GetClipCursor(&clip) || !PtInRect(&clip, point) ||
+      !MonitorFromPoint(point, MONITOR_DEFAULTTONULL))
+    return false;
+  const LONG x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+  const LONG y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+  return dragMove(point,
+                  {x, y, x + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                   y + GetSystemMetrics(SM_CYVIRTUALSCREEN)},
+                  move);
+}
+inline bool buttonInput(bool down, unsigned which, INPUT &i) {
+  constexpr DWORD flags[][2] = {{MOUSEEVENTF_LEFTUP, MOUSEEVENTF_LEFTDOWN},
+                                {MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_RIGHTDOWN},
+                                {MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MIDDLEDOWN},
+                                {MOUSEEVENTF_XUP, MOUSEEVENTF_XDOWN},
+                                {MOUSEEVENTF_XUP, MOUSEEVENTF_XDOWN}};
+  if (which >= 5)
+    return false;
+  i = {};
+  i.type = INPUT_MOUSE;
+  i.mi.dwFlags = flags[which][down];
+  if (which >= 3)
+    i.mi.mouseData = which == 3 ? XBUTTON1 : XBUTTON2;
+  return true;
+}
+struct ButtonBatch {
+  INPUT items[2]{};
+  UINT count{};
+  bool build(const INPUT *move, bool down, unsigned which) {
+    count = 0;
+    if (move) {
+      if (move->type != INPUT_MOUSE ||
+          move->mi.dwFlags != (MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE |
+                               MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK))
+        return false;
+      items[0] = *move;
+    }
+    if (!buttonInput(down, which, items[move ? 1 : 0]))
+      return false;
+    count = move ? 2 : 1;
+    return true;
+  }
+};
 } // namespace zeph

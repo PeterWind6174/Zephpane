@@ -173,6 +173,28 @@ static int surfaceProbe() {
   [s captionMove:caption];
   if (s.localDrag)
     return 19;
+  [w setFrame:before display:NO];
+  [s.sent removeAllObjects];
+  [s mouseDown:event(down, 60, 370, 0)];
+  caption[@"gesture"] = @(s.gesture);
+  [s mouseUp:event(up, 91, 354, 0)];
+  if (s.sent.count != 2 || s.pointerHeld ||
+      ![s.sent[0][@"args"][@"gesture"] isEqual:s.sent[1][@"args"][@"gesture"]])
+    return 27;
+  [s captionMove:caption];
+  if (s.localDrag || !NSEqualRects(w.frame, NSOffsetRect(before, 31, -16)))
+    return 28;
+  [w setFrame:before display:NO];
+  [s captionMove:caption];
+  if (s.localDrag || !NSEqualRects(w.frame, before))
+    return 29;
+  [s mouseDown:event(down, 60, 370, 0)];
+  caption[@"gesture"] = @(s.gesture);
+  [s mouseUp:event(up, 77, 347, 0)];
+  [s clearInteraction];
+  [s captionMove:caption];
+  if (s.localDrag || !NSEqualRects(w.frame, before))
+    return 30;
   [s.sent removeAllObjects];
   [s mouseDown:event(down, 44, 100, 0)];
   [s rightMouseDown:event(NSEventTypeRightMouseDown, 44, 100, 0)];
@@ -184,6 +206,36 @@ static int surfaceProbe() {
   [s mouseUp:event(up, 60, 105, 0)];
   if (s.pointerHeld || s.sent.count != 4)
     return 21;
+  [s.sent removeAllObjects];
+  for (int i = 0; i < 20; ++i) {
+    [s mouseDown:event(down, 80, i % 2 ? 375 : 105, 0)];
+    [s mouseUp:event(up, 80, i % 2 ? 375 : 105, 0)];
+    if (s.pointerHeld || s.sent.count != 2 ||
+        ![s.sent[0][@"action"] isEqual:@"down"] ||
+        ![s.sent[1][@"action"] isEqual:@"up"] ||
+        ![s.sent[0][@"args"][@"gesture"]
+            isEqual:s.sent[1][@"args"][@"gesture"]])
+      return 31;
+    [s.sent removeAllObjects];
+  }
+  [s mouseDown:event(down, 80, 120, 0)];
+  s.desired = NSMakeSize(820, 400);
+  [s mouseUp:event(up, 80, 120, 0)];
+  if (s.pointerHeld || ![s.sent.lastObject[@"action"] isEqual:@"blur"])
+    return 32;
+  s.desired = NSZeroSize;
+  NSMutableDictionary *restricted = [s.meta mutableCopy];
+  restricted[@"restricted"] = @YES;
+  NSDictionary *prior = s.meta;
+  [s update:restricted];
+  [s.sent removeAllObjects];
+  [s mouseDown:event(down, 130, 340, 0)];
+  [s mouseUp:event(up, 135, 339, 0)];
+  if (s.sent.count || s.pointerHeld ||
+      !NSEqualRects(w.frame, NSOffsetRect(before, 5, -1)) || s.waiting.hidden)
+    return 33;
+  [w setFrame:before display:NO];
+  [s update:prior];
   [s.sent removeAllObjects];
   NSMutableData *frame = [NSMutableData dataWithLength:640 * 400 * 4];
   [s frameData:frame width:640 height:400];

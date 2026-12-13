@@ -64,6 +64,7 @@ struct Live {
   std::unique_ptr<Capture> capture;
   Clock::time_point retry{}, lastFrame{};
   bool presented = false, closePending = false;
+  std::optional<bool> restricted;
   Clock::time_point closeIssued{};
   Clock::time_point repeat{}, nextFrame{}, started{};
   unsigned interest = 2, target{};
@@ -74,18 +75,7 @@ struct Live {
 };
 static bool button(bool down, unsigned which) {
   INPUT i{};
-  i.type = INPUT_MOUSE;
-  constexpr DWORD flags[][2] = {{MOUSEEVENTF_LEFTUP, MOUSEEVENTF_LEFTDOWN},
-                                {MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_RIGHTDOWN},
-                                {MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MIDDLEDOWN},
-                                {MOUSEEVENTF_XUP, MOUSEEVENTF_XDOWN},
-                                {MOUSEEVENTF_XUP, MOUSEEVENTF_XDOWN}};
-  if (which >= 5)
-    return false;
-  i.mi.dwFlags = flags[which][down];
-  if (which >= 3)
-    i.mi.mouseData = which == 3 ? XBUTTON1 : XBUTTON2;
-  return sendRemoteInput(1, &i) == 1;
+  return zeph::buttonInput(down, which, i) && sendRemoteInput(1, &i) == 1;
 }
 static bool keyEvent(WORD k, bool down) {
   auto i = zeph::keyInput(k, down);
@@ -449,6 +439,11 @@ class Host {
   HWND focus{};
   DWORD focusPid{};
   HWND localGesture{};
+  const wchar_t *inputFailure = nullptr;
+  bool refuse(const wchar_t *reason) {
+    inputFailure = reason;
+    return false;
+  }
   std::set<WORD> keys;
   zeph::ClickModifiers pointerKeys;
   void releasePointerKeys() {
@@ -757,6 +752,8 @@ class Host {
         stopTrack(l);
         continue;
       }
+      if (s.window && !l.restricted.has_value())
+        l.restricted = zeph::uia::higherIntegrity(s.pid);
       if (!l.capture && l.interest && Clock::now() >= l.retry) {
         try {
           l.capture = std::make_unique<Capture>(s.window, s.monitor);
@@ -803,6 +800,8 @@ class Host {
         if (s.owner && o.source.window == s.owner)
           owner = oid;
       num(j, L"owner", owner);
+      if (l.restricted.value_or(false))
+        j.Insert(L"restricted", JsonValue::CreateBooleanValue(true));
       if (s.window && (rights & zeph::Layout)) {
         j.Insert(L"migrated",
                  JsonValue::CreateBooleanValue(layout.contains(s.window)));
@@ -899,6 +898,13 @@ class Host {
     return GetForegroundWindow() == h;
   }
   bool activate(Live &requested) {
+    // AppKit can notify activation *after* the first mouse-down. Releasing
+    // and re-arming that same live target here breaks the press in two.
+    if (inputSource == requested.id && requested.source.window == focus &&
+        current(requested.source) && focused())
+      return true;
+    if (!buttons.empty())
+      return refuse(L"press-in-progress");
     release("activate");
     auto *target = &requested;
     if (!current(requested.source)) {
@@ -944,11 +950,13 @@ class Host {
         release("blur");
       return true;
     }
+    if (l.restricted.value_or(false))
+      return refuse(L"restricted");
     if (action == L"activate")
       return h && activate(l);
     if (h) {
       if (!current(s))
-        return false;
+        return refuse(L"source-changed");
       if (action == L"layout") {
         if (!fusion || !zeph::granted(rights, zeph::Layout) || s.menu ||
             !buttons.empty() || !keys.empty())
@@ -1038,7 +1046,13 @@ class Host {
       // A held drag can leave a window to detach a browser tab.
       bool dragging = !buttons.empty() && inputSource == l.id &&
                       (!h || focus == h) && focused();
-      if (action == L"move" && !dragging && (!focused() || inputSource != l.id))
+      // Permit a passive hover in the *already foreground* view, even if
+      // a previous blur released keyboard ownership. Never raise a window
+      // or arm its keyboard as a side effect of hovering.
+      if (action == L"move" && !dragging &&
+          (!focused() || inputSource != l.id) &&
+          (!h || !buttons.empty() || GetForegroundWindow() != h ||
+           !IsWindowEnabled(h)))
         return true;
       auto which = number(j, L"button");
       if (j.GetNamedBoolean(L"right", false))
@@ -1062,24 +1076,29 @@ class Host {
                     << " popup="
                     << !!(GetWindowLongPtrW(h, GWL_STYLE) & WS_POPUP) << "\n";
         release("foreground-denied");
-        return false;
+        return refuse(IsWindowEnabled(h) ? L"foreground" : L"modal-owner");
       }
-      HWND hit = GetAncestor(WindowFromPoint(point), GA_ROOT);
+      HWND leaf = WindowFromPoint(point);
+      HWND hit = GetAncestor(leaf, GA_ROOT);
       if (!hit || panel.owns(hit) || (!dragging && h && hit != h)) {
         release("hit-changed");
-        return false;
+        return refuse(L"hit-changed");
       }
       HWND target = s.menu || passive ? s.owner : (h ? h : hit);
       if (action == L"down" && (inputSource != l.id || focus != target))
         release("pointer-target");
-      if (h && action == L"down" && !which) {
-        DWORD_PTR hitCode = 0;
-        if (!SendMessageTimeoutW(h, WM_NCHITTEST, 0,
-                                 MAKELPARAM(point.x, point.y), SMTO_ABORTIFHUNG,
-                                 80, &hitCode))
-          return false;
-        if (hitCode == HTCAPTION || hitCode == HTMINBUTTON ||
-            hitCode == HTMAXBUTTON) {
+      if (h && action == L"down" && !which && !s.menu && !passive) {
+        const auto probe = zeph::captionAt(h, leaf, point);
+        const auto hitCode = probe.effective();
+        std::cout << "hit-test source=" << l.id << " root=" << probe.root
+                  << " child=" << probe.child << " effective=" << hitCode
+                  << " gesture=" << number(j, L"gesture") << "\n";
+        if (!probe.responsive)
+          return refuse(L"hit-timeout");
+        if (!current(s) || GetForegroundWindow() != h ||
+            GetAncestor(WindowFromPoint(point), GA_ROOT) != h)
+          return refuse(L"hit-changed");
+        if (zeph::captionControl(hitCode)) {
           localGesture = h;
           auto local = message(L"local");
           num(local, L"id", l.id);
@@ -1097,25 +1116,26 @@ class Host {
           return true;
         }
       }
-      if (dragging && (action == L"move" || action == L"up")) {
-        // Keep a held move in the same input queue as the button events.
-        // SetCursorPos can skip all intermediate WM_MOUSEMOVE messages
-        // when a sparse drag and mouse-up reach us together.
-        const LONG left = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        const LONG top = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        RECT desktop{left, top, left + GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                     top + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
-        INPUT move{};
-        POINT now{};
-        if (!zeph::dragMove(point, desktop, move) ||
-            ((action == L"move" || !GetCursorPos(&now) || now.x != point.x ||
-              now.y != point.y) &&
-             sendRemoteInput(1, &move) != 1)) {
-          release("drag-failed");
-          return false;
-        }
-      } else if (!SetCursorPos(point.x, point.y))
-        return false;
+      // Do not move the cursor on a rejected up. A stale release can arrive
+      // after a dialog replaces its owner at the same screen location.
+      if (action == L"up" &&
+          (inputSource != l.id || !buttons.contains(unsigned(which))))
+        return refuse(L"unpaired-up");
+      POINT now{};
+      INPUT move{};
+      const bool moveFirst =
+          !GetCursorPos(&now) || now.x != point.x || now.y != point.y;
+      if (moveFirst && !zeph::pointerMove(point, move)) {
+        release("pointer-clipped");
+        return refuse(L"position");
+      }
+      // Keep the entire path tagged, including hover. SetCursorPos has no
+      // origin tag and is not ordered with queued press/release messages.
+      if (moveFirst && action != L"down" && action != L"up" &&
+          sendRemoteInput(1, &move) != 1) {
+        release("pointer-move-failed");
+        return refuse(L"position");
+      }
       if (action == L"down" && (!h || IsWindowEnabled(h)))
         l.closePending = false;
       if (action == L"move")
@@ -1147,17 +1167,15 @@ class Host {
         return sendRemoteInput(1, &i) == 1;
       }
       bool down = action == L"down";
-      if (!down && (inputSource != l.id || !buttons.contains(unsigned(which))))
-        return false;
       const HWND previous = GetForegroundWindow();
       if (down) {
         if (GetAncestor(WindowFromPoint(point), GA_ROOT) != hit ||
             (passive && (!current(s) || !ownsForegroundPopup(s)))) {
           release("hit-changed");
-          return false;
+          return refuse(L"hit-changed");
         }
         if (buttons.contains(unsigned(which)))
-          return false;
+          return refuse(L"already-held");
         auto mods = zeph::clickModifiers(
             unsigned(which), j.GetNamedBoolean(L"shift", false),
             j.GetNamedBoolean(L"ctrl", false), keys.contains(VK_SHIFT),
@@ -1181,9 +1199,13 @@ class Host {
           pointerKeys.ctrl = true;
         }
       }
-      if (!button(down, unsigned(which))) {
+      // One user press maps to exactly one transition. Queue a necessary
+      // move before it in the same batch, and never retry a partial send.
+      zeph::ButtonBatch batch;
+      if (!batch.build(moveFirst ? &move : nullptr, down, unsigned(which)) ||
+          sendRemoteInput(batch.count, batch.items) != batch.count) {
         release("button-failed");
-        return false;
+        return refuse(L"button");
       }
       if (down)
         buttons.insert(unsigned(which));
@@ -1696,6 +1718,7 @@ class Host {
       return;
     auto action = std::wstring(j.GetNamedString(L"action", L""));
     auto op = number(j, L"op"), e = number(j, L"epoch");
+    inputFailure = nullptr;
     bool ok = false;
     if (op > lastControl && e == epoch) {
       lastControl = op;
@@ -1848,7 +1871,7 @@ class Host {
               it->second.nextFrame = {};
           }
         }
-        if (!ok && action == L"activate")
+        if (!ok && action == L"activate" && buttons.empty())
           release("activation-rejected");
         if (!ok && id == inputSource &&
             (action == L"up" || action == L"blur" ||
@@ -1866,12 +1889,23 @@ class Host {
       num(ack, L"targetGeometry", actual.geometry);
     }
     str(ack, L"action", action);
+    if (action == L"down" || action == L"up") {
+      num(ack, L"gesture", number(j, L"gesture"));
+      num(ack, L"track", number(j, L"track"));
+      num(ack, L"geometry", number(j, L"geometry"));
+      num(ack, L"inputVersion", number(j, L"inputVersion"));
+    }
+    if (!ok && inputFailure)
+      str(ack, L"reason", inputFailure);
     ack.Insert(L"ok", JsonValue::CreateBooleanValue(ok));
     send(ack);
     std::cout << "op=" << op << " source=" << number(j, L"id")
               << " geom=" << number(j, L"geometry")
               << " action=" << to_string(action) << " ok=" << ok
-              << " target=" << inputSource << " epoch=" << epoch << "\n";
+              << " target=" << inputSource << " epoch=" << epoch;
+    if (inputFailure)
+      std::cout << " reason=" << to_string(inputFailure);
+    std::cout << "\n";
   }
 
 public:
