@@ -37,7 +37,11 @@ enum Tag : uint8_t {
   Cancel,
   Manifest,
   Restore,
-  Restoring
+  Restoring,
+  PreviewBin,
+  StoreBin,
+  UndoBin,
+  CreateFolder
 };
 struct Problem {
   int code;
@@ -81,6 +85,10 @@ struct Listing {
     return false;
   }
 };
+constexpr bool isBin(FileOp op) {
+  return op == FileOp::PreviewRecycle || op == FileOp::Recycle ||
+         op == FileOp::UndoRecycle;
+}
 constexpr bool isList(FileOp op) {
   return op == FileOp::LocalList || op == FileOp::RemoteList ||
          op == FileOp::Compare;
@@ -94,7 +102,7 @@ struct Exchange::Impl {
   DataPort &wire;
   const bool host;
   const uint32_t rights;
-  const bool writeback;
+  const bool writeback, recycle;
   std::unique_ptr<ZpFiles, decltype(&zp_files_free)> root{nullptr,
                                                           zp_files_free};
   mutable std::mutex lock;
@@ -107,6 +115,15 @@ struct Exchange::Impl {
     Time::time_point expires;
   };
   std::deque<Receipt> receipts;
+  struct Recovery {
+    std::string path;
+    std::unique_ptr<ZpRecycle, decltype(&zp_recycle_free)> item{
+        nullptr, zp_recycle_free};
+    Time::time_point expires;
+  };
+  // File worker only. A newer preview invalidates the previous one.
+  Recovery preview;
+  std::deque<Recovery> archived;
   FileProgress report;
   uint64_t next = 0;
   std::atomic<bool> stopped{}, paused{}, cancelled{};
@@ -118,8 +135,9 @@ struct Exchange::Impl {
   FileResult current;
   bool inTransaction = false;
   Impl(DataPort &endpoint, bool server, uint32_t bits, const std::string &dir,
-       bool edits)
-      : wire(endpoint), host(server), rights(sanitize(bits)), writeback(edits) {
+       bool edits, bool canRecycle)
+      : wire(endpoint), host(server), rights(sanitize(bits)), writeback(edits),
+        recycle(canRecycle && granted(rights, fileRights)) {
     if (!(rights & (FileSend | FileReceive)) || dir.find('\0') != dir.npos)
       throw std::invalid_argument("file grant");
     uint32_t scope = ZP_FILE_READ | ZP_FILE_CREATE;
@@ -128,6 +146,8 @@ struct Exchange::Impl {
               ((rights & FileReceive) ? ZP_FILE_CREATE : 0);
     if (edits && (scope & ZP_FILE_CREATE))
       scope |= ZP_FILE_WRITEBACK;
+    if (host && recycle)
+      scope |= ZP_FILE_RECYCLE;
     root.reset(zp_files_new(dir.c_str(), scope));
     if (!root || !wire.begin())
       throw std::invalid_argument("exchange folder unavailable");
@@ -225,8 +245,9 @@ struct Exchange::Impl {
       if (start) {
         if (id <= serial)
           continue; // in-flight blocks from an aborted job
-        expect(host &&
-               ((t >= List && t <= Mkdir) || t == Manifest || t == Restore));
+        expect(host && ((t >= List && t <= Mkdir) || t == Manifest ||
+                        t == Restore || t == PreviewBin || t == StoreBin ||
+                        t == UndoBin || t == CreateFolder));
         serial = id;
       } else if (id < serial)
         continue;
@@ -548,10 +569,88 @@ struct Exchange::Impl {
     current.progress.files = 1;
     inTransaction = false;
   }
+  void serveBin(Tag t, Cursor &request) {
+    requireRight(rights, fileRights);
+    if (!recycle)
+      throw Problem{ZP_FILE_DENIED};
+    const auto path = request.text();
+    pathCheck(path);
+    if (t == PreviewBin) {
+      request.done();
+      preview = {};
+      ZpRecycle *item = nullptr;
+      check(zp_recycle_prepare(root.get(), path.c_str(), &item));
+      preview.item.reset(item);
+      preview.path = path;
+      preview.expires = Time::now() + 5min;
+      send(packet(Complete)
+               .text(zp_recycle_key(item))
+               .text(zp_recycle_sha256(item))
+               .number(zp_recycle_size(item)));
+      return;
+    }
+    const auto key = request.text(), hash = request.text();
+    request.done();
+    if (!digest(key) || !digest(hash))
+      throw Problem{ZP_FILE_INVALID};
+    auto matches = [&](const Recovery &r) {
+      return r.item && r.path == path && key == zp_recycle_key(r.item.get()) &&
+             hash == zp_recycle_sha256(r.item.get());
+    };
+    if (t == StoreBin) {
+      if (!matches(preview) || Time::now() >= preview.expires)
+        throw Problem{ZP_FILE_CHANGED};
+      checkpoint();
+      check(zp_recycle_apply(preview.item.get(), false));
+      archived.emplace_back(std::move(preview));
+      if (archived.size() > 64)
+        archived.pop_front();
+      // A restored file does not revive permission to open it as a new upload.
+      std::lock_guard guard(lock);
+      std::erase_if(receipts, [&](const Receipt &r) { return r.name == path; });
+    } else {
+      auto row = std::ranges::find_if(archived, matches);
+      if (row == archived.end())
+        throw Problem{ZP_FILE_CHANGED};
+      checkpoint();
+      check(zp_recycle_apply(row->item.get(), true));
+      archived.erase(row);
+    }
+    send(packet(Complete), true);
+  }
+  void requestBin() {
+    auto &job = current.job;
+    requireRight(rights, fileRights);
+    if (!recycle)
+      throw Problem{ZP_FILE_DENIED};
+    ++serial;
+    if (job.op == FileOp::PreviewRecycle) {
+      start(packet(PreviewBin).text(job.source));
+      auto c = read(Complete);
+      job.recycleKey = c.text();
+      job.expected = c.text();
+      current.progress.total = c.number();
+      c.done();
+      expect(digest(job.recycleKey) && digest(job.expected) &&
+             current.progress.total <= maxSize);
+    } else {
+      start(packet(job.op == FileOp::Recycle ? StoreBin : UndoBin)
+                .text(job.source)
+                .text(job.recycleKey)
+                .text(job.expected));
+      read(Complete).done();
+      current.progress.files = 1;
+    }
+    current.actual = job.source;
+    current.digest = job.expected;
+    inTransaction = false;
+  }
   void serve() {
     auto [t, request] = receive(true);
     inTransaction = true;
-    if (t == List || t == Manifest)
+    if (t == PreviewBin || t == StoreBin || t == UndoBin)
+      serveBin(t, request);
+    else if (t == List || t == Manifest)
       serveList(request, t == Manifest);
     else if (t == Restore) {
       current.job = {FileOp::RestoreRemote, request.text(),
@@ -576,9 +675,11 @@ struct Exchange::Impl {
         request.done();
         receiver(path, base);
       } else {
-        expect(t == Mkdir);
+        expect(t == Mkdir || t == CreateFolder);
         request.done();
-        check(zp_files_mkdir(root.get(), path.c_str()));
+        check(t == CreateFolder
+                  ? zp_files_create_folder(root.get(), path.c_str())
+                  : zp_files_mkdir(root.get(), path.c_str()));
         send(packet(Complete));
       }
     }
@@ -592,12 +693,14 @@ struct Exchange::Impl {
     current.progress.name = source;
     publish();
     if (folder && download) {
-      check(zp_files_mkdir(root.get(), target.c_str()));
+      check(current.job.newFolder
+                ? zp_files_create_folder(root.get(), target.c_str())
+                : zp_files_mkdir(root.get(), target.c_str()));
       return;
     }
     ++serial;
     if (folder) {
-      start(packet(Mkdir).text(target));
+      start(packet(current.job.newFolder ? CreateFolder : Mkdir).text(target));
       read(Complete).done();
     } else {
       if (download) {
@@ -614,6 +717,8 @@ struct Exchange::Impl {
   }
   void request() {
     const auto &job = current.job;
+    if (isBin(job.op))
+      return requestBin();
     if (job.op == FileOp::PublishLocal) {
       requireRight(rights, fileRights);
       if (!writeback || !job.selection)
@@ -724,11 +829,24 @@ struct Exchange::Impl {
   }
 };
 Exchange::Exchange(DataPort &wire, bool host, uint32_t rights,
-                   const std::string &root, bool edits)
-    : p(std::make_unique<Impl>(wire, host, rights, root, edits)) {}
+                   const std::string &root, bool edits, bool recycle)
+    : p(std::make_unique<Impl>(wire, host, rights, root, edits, recycle)) {}
 Exchange::~Exchange() = default;
 uint64_t Exchange::submit(FileJob job) {
   if (p->host || p->stopped)
+    return 0;
+  if (job.newFolder && job.op != FileOp::RemoteFolder &&
+      job.op != FileOp::LocalFolder)
+    return 0;
+  if (isBin(job.op)) {
+    if (!p->recycle || !valid(job.source) || !job.target.empty() ||
+        job.directory || job.selection || !job.base.empty())
+      return 0;
+    if (job.op == FileOp::PreviewRecycle
+            ? !job.recycleKey.empty() || !job.expected.empty()
+            : !digest(job.recycleKey) || !digest(job.expected))
+      return 0;
+  } else if (!job.recycleKey.empty())
     return 0;
   if (job.selection) {
     const bool upload = job.op == FileOp::Upload &&
@@ -755,7 +873,7 @@ uint64_t Exchange::submit(FileJob job) {
   if ((job.op == FileOp::LocalFolder || job.op == FileOp::RemoteFolder) &&
       !job.directory)
     return 0;
-  if (!isList(job.op) &&
+  if (!isList(job.op) && !isBin(job.op) &&
       (job.source.empty() || !valid(job.target) ||
        (!job.base.empty() && (!digest(job.base) || job.directory)) ||
        (!job.expected.empty() && (!digest(job.expected) || job.directory))))

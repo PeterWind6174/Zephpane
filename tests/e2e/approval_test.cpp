@@ -97,7 +97,7 @@ int main() try {
             "default");
     f.tick(213, true);
     f.update();
-    require(f.enabled(132) && !f.enabled(129), "receive");
+    require(f.enabled(132) && !f.enabled(129) && !f.enabled(135), "receive");
     f.tick(132, true);
     f.tick(203, false);
     f.update();
@@ -119,6 +119,8 @@ int main() try {
     f.tick(132, true);
     f.tick(129, true);
     f.tick(204, true);
+    f.tick(135, true);
+    require(!f.box.recycle() && !f.enabled(135), "post-approval recycle");
     SetDlgItemTextW(f.h, 130, L"47174");
     require(!f.box.openDocuments() && !f.box.writeback() &&
                 f.box.rights() == (standard | fileRights | Forward) &&
@@ -142,6 +144,27 @@ int main() try {
     require(f.box.openDocuments() && f.box.writeback() &&
                 f.box.rights() == (standard | fileRights),
             "frozen choices");
+  }
+  {
+    ApprovalFixture f;
+    f.tick(212, true);
+    f.tick(213, true);
+    f.update();
+    require(f.enabled(135) && !f.box.recycle(), "default no recycle");
+    f.tick(135, true);
+    f.tick(213, false);
+    f.update();
+    require(!f.enabled(135) && !f.box.recycle(),
+            "recycle needs both directions");
+    f.tick(213, true);
+    f.update();
+    require(!f.box.recycle(), "recycle must be reselected");
+    f.tick(135, true);
+    f.approve();
+    f.tick(135, false);
+    require(f.box.recycle() && !f.box.writeback(), "independent consent");
+    SendMessageW(f.h, WM_CLOSE, 0, 0);
+    require(!f.box.recycle(), "recycle withdrawn");
   }
   std::cout
       << "hidden dialog: ceiling, dependency, freeze, withdrawal passed\n";

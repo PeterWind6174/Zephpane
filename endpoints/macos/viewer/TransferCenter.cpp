@@ -24,7 +24,7 @@ TransferCenter::TransferCenter() {
   update();
 }
 void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
-                          int version, bool selected) {
+                          int version, bool selected, bool recycle) {
   auto grant = sanitize(bits) & fileRights;
   if (!grant || !peer || (selected && version < 5)) {
     if (connection)
@@ -32,11 +32,13 @@ void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
     return;
   }
   edit = edit && grant == fileRights;
+  recycle = recycle && grant == fileRights && version >= 6;
   const bool compare = version >= 2 && (grant & FileSend);
   const bool restores = version >= 3 && edit;
   if (connection == peer && grant == allowed && canEdit == edit &&
       canCompare == compare && canRestore == restores && folder == root &&
-      selectedFolder == selected)
+      selectedFolder == selected && canRecycle == recycle &&
+      supportsNewFolder == (version >= 6))
     return;
   close();
   connection = peer;
@@ -46,6 +48,8 @@ void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
   canCompare = compare;
   canRestore = restores;
   selectedFolder = selected;
+  supportsNewFolder = version >= 6;
+  canRecycle = recycle;
   update();
 }
 void TransferCenter::close() {
@@ -57,7 +61,11 @@ void TransferCenter::close() {
   folder.clear();
   connection = nullptr;
   allowed = 0;
-  canEdit = canCompare = canRestore = selectedFolder = false;
+  canEdit = canCompare = canRestore = selectedFolder = canRecycle = false;
+  mutationId = previewId = 0;
+  supportsNewFolder = false;
+  preview = {};
+  removal.clear();
   backups.clear();
   documentRoots.clear();
   clearReview();
@@ -86,9 +94,9 @@ bool TransferCenter::start() {
     return false;
   }
   try {
-    exchange =
-        std::make_unique<Exchange>(connection->port(Stream::Files), false,
-                                   allowed, folder.toStdString(), canEdit);
+    exchange = std::make_unique<Exchange>(connection->port(Stream::Files),
+                                          false, allowed, folder.toStdString(),
+                                          canEdit, canRecycle);
   } catch (...) {
     lastError = ZP_FILE_IO;
     update();
@@ -113,6 +121,8 @@ bool TransferCenter::browse(bool remote, QString target) {
   auto &pane = panes[remote];
   if (!exchange || syncId || pane.request || (remote && !(allowed & FileSend)))
     return false;
+  if (remote && (previewId || !removal.isEmpty()))
+    dismissRecycle();
   if (target != pane.directory || review.value("phase") == "ready")
     dismissSync();
   pane.request = exchange->submit(
@@ -167,6 +177,81 @@ bool TransferCenter::paste(bool fromHost, const QStringList &paths) {
   pasteFromHost = fromHost;
   return true;
 }
+bool TransferCenter::idle() const {
+  if (!exchange || !exchange->active() || syncId || mutationId || previewId ||
+      panes[0].request || panes[1].request)
+    return false;
+  auto p = exchange->progress();
+  return !p.id && !p.pending && !p.paused;
+}
+bool TransferCenter::createFolder(bool remote, QString parent, QString name) {
+  auto &pane = panes[remote];
+  if (!idle() || (remote && !supportsNewFolder) ||
+      !(allowed & (remote ? FileReceive : FileSend)) ||
+      parent != pane.directory || name.contains('/') ||
+      name.contains(QChar::Null) || name.isEmpty() || name.trimmed() != name)
+    return false;
+  auto key = name.normalized(QString::NormalizationForm_C).toCaseFolded();
+  for (const auto &e : std::as_const(pane.entries))
+    if (e.toMap()["name"]
+            .toString()
+            .normalized(QString::NormalizationForm_C)
+            .toCaseFolded() == key)
+      return false;
+  auto path = below(parent, name).toStdString();
+  if (!zp_file_valid(path.c_str()))
+    return false;
+  FileJob job{remote ? FileOp::RemoteFolder : FileOp::LocalFolder, path, path,
+              true};
+  job.newFolder = true;
+  mutationId = exchange->submit(std::move(job));
+  if (!mutationId)
+    return false;
+  dismissSync();
+  dismissRecycle();
+  lastError = 0;
+  update();
+  return true;
+}
+bool TransferCenter::previewRecycle(QString path) {
+  if (!canRecycle || !idle() || path.isEmpty())
+    return false;
+  for (const auto &e : std::as_const(panes[1].entries)) {
+    auto entry = e.toMap();
+    if (entry["path"].toString() != path || entry["folder"].toBool())
+      continue;
+    dismissSync();
+    dismissRecycle();
+    previewId = exchange->submit({FileOp::PreviewRecycle, path.toStdString()});
+    if (!previewId)
+      return false;
+    removal = {{"path", path}, {"waiting", true}};
+    lastError = 0;
+    update();
+    return true;
+  }
+  return false;
+}
+void TransferCenter::dismissRecycle() {
+  if (exchange && previewId)
+    exchange->cancel(previewId);
+  previewId = 0;
+  preview = {};
+  removal.clear();
+  update();
+}
+bool TransferCenter::confirmRecycle(QString token) {
+  if (!canRecycle || token.isEmpty() ||
+      token != removal.value("token").toString() || !idle() ||
+      preview.op != FileOp::Recycle)
+    return false;
+  mutationId = exchange->submit(preview);
+  if (!mutationId)
+    return false;
+  dismissSync();
+  dismissRecycle();
+  return true;
+}
 bool TransferCenter::writeBack(QString path) {
   if (!exchange || syncId || !canEdit || !originals.contains(path))
     return false;
@@ -179,11 +264,15 @@ bool TransferCenter::writeBack(QString path) {
   return true;
 }
 void TransferCenter::pause(bool value) {
-  if (exchange)
+  if (exchange && !mutationId)
     exchange->pause(value);
   update();
 }
 void TransferCenter::cancel() {
+  // Once submitted, an atomic rename must receive its result. A dropped
+  // connection still leaves the file recoverable on the host.
+  if (mutationId)
+    return;
   if (exchange && syncId) {
     cancelling = true;
     tasks.clear();
@@ -199,31 +288,43 @@ void TransferCenter::limit(int kib) {
   update();
 }
 bool TransferCenter::restore(QString ticket) {
-  if (!exchange || !canRestore || !canEdit || syncId ||
-      !backups.contains(ticket))
-    return false;
-  auto p = exchange->progress();
-  if (p.id || p.pending || p.paused || panes[0].request || panes[1].request)
+  if (!idle() || !backups.contains(ticket))
     return false;
   auto job = backups.value(ticket);
+  bool undo = job.op == FileOp::UndoRecycle;
+  if (undo ? !canRecycle : !(canRestore && canEdit))
+    return false;
   const auto id = exchange->submit(job);
   if (!id)
     return false;
   dismissSync();
+  if (undo)
+    mutationId = id;
+  else {
+    if (job.selection)
+      for (const auto &event : std::as_const(recent)) {
+        auto r = event.toMap();
+        if (r["restore"] == ticket)
+          documentRoots.insert(id, r["directory"].toString());
+      }
+    forgetTicket(ticket);
+  }
+  update();
+  return true;
+}
+void TransferCenter::forgetTicket(const QString &ticket) {
+  if (ticket.isEmpty())
+    return;
   backups.remove(ticket);
   for (auto &event : recent) {
     auto r = event.toMap();
     if (r.value("restore") == ticket) {
-      if (job.selection)
-        documentRoots.insert(id, r["directory"].toString());
       r.remove("restore");
       event = r;
       break;
     }
   }
   emit listsChanged();
-  update();
-  return true;
 }
 void TransferCenter::clearHistory() {
   backups.clear();
@@ -232,26 +333,31 @@ void TransferCenter::clearHistory() {
 }
 void TransferCenter::update() {
   auto p = exchange ? exchange->progress() : FileProgress{};
-  QVariantMap next{{"allowed", bool(allowed)},
-                   {"selectedFolder", selectedFolder},
-                   {"download", bool(allowed & FileSend)},
-                   {"upload", bool(allowed & FileReceive)},
-                   {"writeback", canEdit},
-                   {"compare", canCompare},
-                   {"syncing", bool(syncId)},
-                   {"open", bool(exchange && exchange->active())},
-                   {"local", panes[0].directory},
-                   {"remote", panes[1].directory},
-                   {"loading", bool(panes[0].request || panes[1].request)},
-                   {"active", bool(p.id)},
-                   {"bytes", qint64(p.bytes)},
-                   {"total", qint64(p.total)},
-                   {"resumed", qint64(p.resumed)},
-                   {"pending", int(p.pending)},
-                   {"paused", p.paused},
-                   {"name", str(p.name)},
-                   {"limit", cap},
-                   {"error", lastError}};
+  QVariantMap next{
+      {"allowed", bool(allowed)},
+      {"selectedFolder", selectedFolder},
+      {"recycle", canRecycle},
+      {"newFolder", supportsNewFolder && bool(allowed & FileReceive)},
+      {"removal", removal},
+      {"mutating", bool(mutationId)},
+      {"download", bool(allowed & FileSend)},
+      {"upload", bool(allowed & FileReceive)},
+      {"writeback", canEdit},
+      {"compare", canCompare},
+      {"syncing", bool(syncId)},
+      {"open", bool(exchange && exchange->active())},
+      {"local", panes[0].directory},
+      {"remote", panes[1].directory},
+      {"loading", bool(panes[0].request || panes[1].request)},
+      {"active", bool(p.id)},
+      {"bytes", qint64(p.bytes)},
+      {"total", qint64(p.total)},
+      {"resumed", qint64(p.resumed)},
+      {"pending", int(p.pending)},
+      {"paused", p.paused},
+      {"name", str(p.name)},
+      {"limit", cap},
+      {"error", lastError}};
   if (next != info) {
     info = next;
     emit changed();
@@ -297,6 +403,8 @@ void TransferCenter::process() {
   auto events = exchange->results();
   bool refresh[2] = {};
   for (auto &r : events) {
+    if (r.job.op == FileOp::PreviewRecycle && r.id != previewId)
+      continue; // dismissal also discards a late cancel or error
     if (r.status)
       lastError = r.status;
     if (r.job.op == FileOp::LocalList || r.job.op == FileOp::RemoteList) {
@@ -309,6 +417,25 @@ void TransferCenter::process() {
       }
       continue;
     }
+    if (r.job.op == FileOp::PreviewRecycle) {
+      if (r.id == previewId) {
+        previewId = 0;
+        removal["waiting"] = false;
+        if (!r.status && canRecycle) {
+          preview = r.job;
+          preview.op = FileOp::Recycle;
+          removal["token"] = QUuid::createUuid().toString(QUuid::Id128);
+          removal["sha"] = str(r.digest);
+          removal["bytes"] = qint64(r.progress.total);
+        } else
+          removal["error"] = r.status;
+      }
+      continue;
+    }
+    bool recycled = r.job.op == FileOp::Recycle;
+    bool recovered = r.job.op == FileOp::UndoRecycle;
+    if (mutationId == r.id)
+      mutationId = 0;
     bool syncJob = syncId && r.id == syncId;
     if (syncJob) {
       syncResult(r);
@@ -331,7 +458,14 @@ void TransferCenter::process() {
         lastError = 0;
         refresh[!down] = true;
       }
-      if (!r.job.selection && restoring && !r.conflict) {
+      if (recycled || recovered) {
+        originals.removeIf([&](QHash<QString, Original>::iterator i) {
+          return i.value().remote == r.actual;
+        });
+        refresh[0] = true;
+        if (recovered)
+          forgetTicket(str(r.job.recycleKey));
+      } else if (!r.job.selection && restoring && !r.conflict) {
         if (down)
           originals.remove(str(r.actual));
         else
@@ -353,8 +487,13 @@ void TransferCenter::process() {
       }
     }
     QString ticket;
-    if (canRestore && !r.status && !r.conflict && !r.backup.empty() &&
-        r.job.target == r.actual) {
+    if (recycled && canRecycle && !r.status) {
+      auto undo = r.job;
+      undo.op = FileOp::UndoRecycle;
+      ticket = str(undo.recycleKey);
+      backups.insert(ticket, std::move(undo));
+    } else if (canRestore && !r.status && !r.conflict && !r.backup.empty() &&
+               r.job.target == r.actual) {
       FileJob undo{down ? FileOp::RestoreLocal : FileOp::RestoreRemote,
                    r.backup,
                    r.actual,
@@ -367,19 +506,24 @@ void TransferCenter::process() {
         backups.insert(ticket, std::move(undo));
       }
     }
-    recent.prepend(QVariantMap{{"name", str(r.job.source)},
-                               {"directory", selectedRoot},
-                               {"restore", ticket},
-                               {"restored", restoring},
-                               {"localEdit", r.job.op == FileOp::PublishLocal},
-                               {"target", str(r.actual)},
-                               {"down", down},
-                               {"bytes", qint64(r.progress.bytes)},
-                               {"resumed", qint64(r.progress.resumed)},
-                               {"status", r.status},
-                               {"conflict", r.conflict},
-                               {"backup", str(r.backup)},
-                               {"sha", str(r.digest)}});
+    recent.prepend(
+        QVariantMap{{"name", str(r.job.source)},
+                    {"directory", selectedRoot},
+                    {"restore", ticket},
+                    {"restored", restoring || recovered},
+                    {"recycled", recycled},
+                    {"recovered", recovered},
+                    {"folderCreated", r.job.op == FileOp::RemoteFolder ||
+                                          r.job.op == FileOp::LocalFolder},
+                    {"localEdit", r.job.op == FileOp::PublishLocal},
+                    {"target", str(r.actual)},
+                    {"down", down},
+                    {"bytes", qint64(r.progress.bytes)},
+                    {"resumed", qint64(r.progress.resumed)},
+                    {"status", r.status},
+                    {"conflict", r.conflict},
+                    {"backup", str(r.backup)},
+                    {"sha", str(r.digest)}});
     if (recent.size() > 64) {
       backups.remove(recent.last().toMap()["restore"].toString());
       recent.removeLast();

@@ -896,7 +896,8 @@ void setApprovalLanguage(HWND h, const Language &tr) {
          L"Local input first. Pause or stop at top right."));
   set(h, 126,
       tr(L"", L"信任此 Mac 30 天，僅記住前四項選擇",
-         L"Trust for 30 days (first four choices only)"));
+         L"Trust 30 days (first four only)"));
+  set(h, 135, tr(L"", L"允許移除檔案（可回復）", L"Remove files (undoable)"));
   set(h, 200, tr(L"", L"整個桌面", L"Desktop"));
   set(h, 201, tr(L"", L"應用程式融合", L"Fusion"));
   set(h, 202, tr(L"", L"鍵盤和滑鼠", L"Keyboard & mouse"));

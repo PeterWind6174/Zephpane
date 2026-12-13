@@ -334,7 +334,8 @@ void Viewer::applyAccess(const QJsonObject &j) {
                 "/Library/Application Support/Zephpane/Exchange";
 #endif
   fileCenter.bind(peer.get(), rights, j["writeback"].toBool(), folder,
-                  j["fileVersion"].toInt(), j["selectedFolder"].toBool());
+                  j["fileVersion"].toInt(), j["selectedFolder"].toBool(),
+                  j["recycle"].toBool());
   documentCenter.supportsOpen =
       j["fileVersion"].toInt() >= 4 && j["openDocuments"].toBool();
   dataControls.bind(peer.get(), rights, folder, &settings,

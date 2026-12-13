@@ -9,6 +9,7 @@ mod platform;
 #[path = "transfer/windows.rs"]
 mod platform;
 mod receive;
+mod recycle;
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +27,7 @@ use std::time::SystemTime;
 const READ: u32 = 1;
 const CREATE: u32 = 2;
 const WRITEBACK: u32 = 4;
+const RECYCLE: u32 = 8;
 const CHUNK: usize = 65536;
 const MAX_PATH: usize = 4096;
 const MAX_DEPTH: usize = 64;
@@ -113,7 +115,7 @@ fn component(name: &str) -> Result<()> {
         || name.ends_with(['.', ' '])
         || name
             .chars()
-            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+            .any(|c| c.is_control() || matches!(c, '\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}') || "<>:\"/\\|?*".contains(c))
         || name.to_ascii_lowercase().starts_with(PRIVATE)
         || device
     {
@@ -153,7 +155,8 @@ struct Grant {
 impl Grant {
     fn new(root: &Path, rights: u32) -> Result<Arc<Self>> {
         if rights == 0
-            || rights & !(READ | CREATE | WRITEBACK) != 0
+            || rights & !(READ | CREATE | WRITEBACK | RECYCLE) != 0
+            || (rights & RECYCLE != 0 && rights & (READ | CREATE) != (READ | CREATE))
             || !root.is_absolute()
             || root.parent().is_none()
             || root
@@ -212,6 +215,27 @@ impl Grant {
         }
         dir.ensure()?;
         Ok(dir)
+    }
+
+    // Explicit New Folder must never silently reuse an existing directory
+    // or recreate vanished parents. The recursive copy path uses directory().
+    fn create_folder(&self, relative: &str) -> Result<()> {
+        self.check(CREATE)?;
+        validate(relative)?;
+        let (parent, name) = split(relative);
+        let dir = self.directory(parent, false)?;
+        let mut budget = MAX_ENTRIES;
+        let folded = name.to_lowercase();
+        if dir
+            .names(&mut budget, self)?
+            .iter()
+            .any(|n| n.to_lowercase() == folded)
+        {
+            return Err(Error::Busy);
+        }
+        let _guard = self.enter()?;
+        dir.ensure()?;
+        dir.mkdir(name)
     }
 
     fn list(

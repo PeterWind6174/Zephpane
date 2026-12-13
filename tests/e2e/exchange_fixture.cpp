@@ -113,7 +113,8 @@ struct Fixture {
     std::string a, b;
     bool allowed = false, closing = false, ack = false, serverDone = false,
          paused = false;
-    uint64_t current = 0;
+    uint64_t current = 0, forbidden = 0;
+    FileJob recycleJob;
     std::vector<double> times;
     auto start = Time::now(), timer = start + 10s,
          stop = start + (size == GiB ? 3600s : 40s);
@@ -147,7 +148,7 @@ struct Fixture {
               if (peer == host.get()) {
                 shared = std::make_unique<Exchange>(
                     host->port(Stream::Files), true, FileSend | FileReceive,
-                    utf8(windows.root), true);
+                    utf8(windows.root), true, pass != 0);
                 require(host->send(ready) && host->publish(315), "host ready");
               }
             }
@@ -188,13 +189,18 @@ struct Fixture {
         connected = now;
         local = std::make_unique<Exchange>(viewer->port(Stream::Files), false,
                                            FileSend | FileReceive,
-                                           utf8(mac.root), true);
+                                           utf8(mac.root), true, true);
         require(!local->submit({FileOp::Download, "../sample.bin", "test"}) &&
                     !local->submit(
                         {FileOp::Upload, "sheet/zero", std::string("x\0y", 3)}),
                 "invalid path");
-        if (!pass)
+        if (!pass) {
+          // Pretend the client has the extra permission. The independent
+          // host decision must still block even a read-only preview.
+          forbidden = local->submit({FileOp::PreviewRecycle, "kept.txt"});
+          require(forbidden, "deny preview submit");
           local->limit(1536);
+        }
         current = local->submit({FileOp::Download, "sample.bin", "sample.bin"});
         require(current, "download submit");
       }
@@ -220,7 +226,7 @@ struct Fixture {
             pausedAt = now;
             paused = true;
           } else if (now > pausedAt + 250ms && frames && !times.empty()) {
-            require(local->progress().paused &&
+            require(!forbidden && local->progress().paused &&
                         !fs::exists(mac.root / "sample.bin"),
                     "premature delivery");
             local->revoke();
@@ -231,6 +237,11 @@ struct Fixture {
           }
         }
         for (auto &r : local->results()) {
+          if (!pass && r.id == forbidden) {
+            require(r.status == ZP_FILE_DENIED, "recycle without grant");
+            forbidden = 0;
+            continue;
+          }
           require(r.id == current && pass, "job order");
           if (r.status != 0)
             std::cout << "step=" << step << " status=" << r.status << "\n";
@@ -413,6 +424,82 @@ struct Fixture {
             std::cout << "sync-preview=verified edited-after-preview=blocked "
                          "folder-pair=verified restore=verified "
                          "stale-restore=preserved\n";
+            require(!local->submit({FileOp::Recycle, "kept.txt"}) &&
+                        !local->submit(
+                            {FileOp::PreviewRecycle, "kept.txt", "other.txt"}),
+                    "reject missing ticket or user target");
+            submit({FileOp::PreviewRecycle, "kept.txt"});
+            break;
+          case 23: {
+            require(!r.status && r.digest == beforeEdit &&
+                        r.job.recycleKey.size() == 64 && r.progress.total == 8,
+                    "recycle preview");
+            recycleJob = r.job;
+            recycleJob.op = FileOp::Recycle;
+            auto stale = recycleJob;
+            stale.source = "sample.bin";
+            submit(stale);
+            break;
+          }
+          case 24:
+            require(r.status == ZP_FILE_CHANGED, "receipt for other file");
+            submit(recycleJob);
+            break;
+          case 25:
+            require(!r.status && r.actual == "kept.txt", "store approved file");
+            submit(recycleJob);
+            break;
+          case 26:
+            require(r.status == ZP_FILE_CHANGED, "replay store");
+            submit({FileOp::RemoteList});
+            break;
+          case 27:
+            require(!r.status &&
+                        std::ranges::none_of(r.entries,
+                                             [](const auto &i) {
+                                               return i.path == "kept.txt" ||
+                                                      i.path.starts_with(
+                                                          ".zephpane-bin-");
+                                             }),
+                    "recovery exposed");
+            recycleJob.op = FileOp::UndoRecycle;
+            submit(recycleJob);
+            break;
+          case 28:
+            require(!r.status && r.actual == "kept.txt",
+                    "recover approved file");
+            submit(recycleJob);
+            break;
+          case 29:
+            require(r.status == ZP_FILE_CHANGED, "replay recovery");
+            submit({FileOp::Download, "kept.txt", "recovered.txt"});
+            break;
+          case 30: {
+            require(!r.status &&
+                        readFile(mac.root / "recovered.txt") == "original",
+                    "wrong recovered contents");
+            std::cout << "recycle=verified undo=verified unauthorized=blocked "
+                         "replay=blocked\n";
+            FileJob folder{FileOp::RemoteFolder, "stage/New", "stage/New",
+                           true};
+            folder.newFolder = true;
+            submit(folder);
+            break;
+          }
+          case 31:
+            require(!r.status && r.actual == "stage/New", "new folder");
+            r.job.source = r.job.target = "stage/new";
+            submit(r.job);
+            break;
+          case 32:
+            require(r.status == ZP_FILE_BUSY, "conflicting folder");
+            r.job.source = r.job.target = "missing/child";
+            submit(r.job);
+            break;
+          case 33:
+            require(r.status == ZP_FILE_MISSING, "stale parent");
+            std::cout
+                << "mkdir=verified duplicate=blocked missing-parent=blocked\n";
             closing = true;
             break;
           default:

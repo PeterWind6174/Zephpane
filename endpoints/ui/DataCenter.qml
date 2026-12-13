@@ -29,7 +29,7 @@ Item {
         case -2: return d.t("没有权限或授权已撤销","無權限或授權已撤銷","Access denied or revoked")
         case -3: return d.t("路径不可用，请检查链接和名称","路徑不可用，請檢查連結和名稱","Check names and links in the path")
         case -4: return d.t("文件已移走","檔案已移走","File not found")
-        case -5: return d.t("文件正忙或队列已满","檔案忙碌或佇列已滿","File in use or queue full")
+        case -5: return d.t("文件正忙、名称已被占用或队列已满","檔案忙碌、名稱已被佔用或佇列已滿","File in use, name taken or queue full")
         case -7: return d.t("校验失败，保留原件","驗證失敗，已保留原件","Checksum failed. Original preserved.")
         case -9: return d.t("源文件已更改","來源檔案已變更","Source changed")
         case -11: return d.t("超出传输大小或数量限制","超出大小或數量上限","Too many entries or too large")
@@ -48,20 +48,22 @@ Item {
         contentItem: ColumnLayout {
             spacing: 13
             ZText { d: dataPage.d; px: 16; strong: true
-                text: d.t("恢复备份？","回復備份？","Restore backup?") }
+                text: restore.record.recycled ? d.t("恢复移除的文件？","回復移除的檔案？","Restore the removed file?")
+                    : d.t("恢复备份？","回復備份？","Restore backup?") }
             ZText { d: dataPage.d; Layout.fillWidth: true; wrap: true; maximumLineCount: 3
                 text: (restore.record.down ? "Mac   " : "Windows   ") + (restore.record.directory ? restore.record.directory + "/" : (restore.record.down ? "Exchange" : d.windowsFolder) + "/") + (restore.record.target ?? "")
                 HoverHandler { id: hoverRestore }
                 ToolTip.visible: hoverRestore.hovered && truncated; ToolTip.text: text }
-            ZText { d: dataPage.d; Layout.fillWidth: true; muted: true; wrap: true; maximumLineCount: 3; text: restore.record.backup ?? "" }
+            ZText { d: dataPage.d; Layout.fillWidth: true; muted: true; wrap: true; maximumLineCount: 3; visible: !!text; text: restore.record.recycled ? "SHA-256   " + restore.record.sha : restore.record.backup ?? "" }
             ZText { d: dataPage.d; Layout.fillWidth: true; wrap: true
-                text: d.t("先备份当前版本，再恢复。若目标已改动，恢复到新副本。","先備份目前版本再回復。若目標已變更，回復至新副本。","Back up the current version first. If the destination changed, restore to a separate copy.") }
+                text: restore.record.recycled ? d.t("恢复到 Windows 原目录。若同名文件已存在，保留两个文件并停止恢复。","回復至 Windows 原資料夾。若同名檔案已存在，保留兩個檔案並停止回復。","Restore to the original Windows folder. An existing name stops the restore and keeps both files.")
+                    : d.t("先备份当前版本，再恢复。若目标已改动，恢复到新副本。","先備份目前版本再回復。若目標已變更，回復至新副本。","Back up the current version first. If the destination changed, restore to a separate copy.") }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 ZButton { d: dataPage.d; text: d.t("取消","取消","Cancel"); onClicked: restore.close() }
-                ZButton { d: dataPage.d; primary: true; text: d.t("恢复备份","回復備份","Restore backup")
+                ZButton { d: dataPage.d; primary: true; text: restore.record.recycled ? d.t("恢复文件","回復檔案","Restore file") : d.t("恢复备份","回復備份","Restore backup")
                     objectName: "commitRestore"
-                    enabled: dataPage.info.open && !!restore.record.restore && dataPage.info.writeback
+                    enabled: dataPage.info.open && !!restore.record.restore && (restore.record.recycled ? dataPage.info.recycle : dataPage.info.writeback)
                     onClicked: {
                         if (!dataPage.f.restore(restore.record.restore)) dataPage.toast(dataPage.reason(-5))
                         restore.close()
@@ -146,9 +148,11 @@ Item {
                     id: details
                     x: 14; y: 13; width: parent.width - 28; spacing: 5
                     RowLayout {
-                        ZText { d: dataPage.d; Layout.fillWidth: true; strong: true; text: (record.modelData.localEdit ? d.t("Mac 写回   ","Mac 寫回   ","Mac update   ") : record.modelData.restored ? (record.modelData.down ? "Mac   " : "Windows   ") + d.t("恢复  ","回復  ","Restore  ")
+                        ZText { d: dataPage.d; Layout.fillWidth: true; strong: true; text: (record.modelData.recycled ? d.t("Windows 移除   ","Windows 移除   ","Windows remove   ")
+                              : record.modelData.folderCreated ? (record.modelData.down ? "Mac   " : "Windows   ") + d.t("新建目录   ","新增資料夾   ","New folder   ")
+                              : record.modelData.localEdit ? d.t("Mac 写回   ","Mac 寫回   ","Mac update   ") : record.modelData.restored ? (record.modelData.down ? "Mac   " : "Windows   ") + d.t("恢复  ","回復  ","Restore  ")
                               : (record.modelData.down ? "Windows → Mac   " : "Mac → Windows   ")) + record.modelData.name }
-                        ZText { d: dataPage.d; muted: true; text: dataPage.bytes(record.modelData.bytes) }
+                        ZText { d: dataPage.d; muted: true; visible: !record.modelData.recycled && !record.modelData.recovered && !record.modelData.folderCreated; text: dataPage.bytes(record.modelData.bytes) }
                         ZButton { d: dataPage.d; visible: !!record.modelData.restore; small: true
                             text: d.t("恢复…","回復…","Restore…")
                             objectName: "restoreBackup"
@@ -186,10 +190,10 @@ Item {
                 ZText { d: dataPage.d; muted: true; px: 12
                     text: (dataPage.info.active ? dataPage.bytes(dataPage.info.bytes) + " / " + dataPage.bytes(dataPage.info.total) + "     " : "")
                         + d.t("待传 ","待傳 ","Queued ") + dataPage.info.pending }
-                ZButton { d: dataPage.d; small: true; glyph: dataPage.info.paused ? "play" : "pause"
+                ZButton { d: dataPage.d; small: true; glyph: dataPage.info.paused ? "play" : "pause"; enabled: !dataPage.info.mutating
                     hint: dataPage.info.paused ? d.t("继续","繼續","Resume") : d.t("暂停","暫停","Pause")
                     onClicked: dataPage.f.pause(!dataPage.info.paused) }
-                ZButton { d: dataPage.d; small: true; danger: true; glyph: "close"; enabled: dataPage.info.active
+                ZButton { d: dataPage.d; small: true; danger: true; glyph: "close"; enabled: dataPage.info.active && !dataPage.info.mutating
                     hint: d.t("取消当前任务","取消目前工作","Cancel current job"); onClicked: dataPage.f.cancel() }
             }
             Rectangle {

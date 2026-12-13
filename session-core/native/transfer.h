@@ -10,11 +10,13 @@ extern "C" {
 
 typedef struct ZpFiles ZpFiles;
 typedef struct ZpTransfer ZpTransfer;
+typedef struct ZpRecycle ZpRecycle;
 
 enum ZpFileRight {
   ZP_FILE_READ = 1,
   ZP_FILE_CREATE = 2,
-  ZP_FILE_WRITEBACK = 4
+  ZP_FILE_WRITEBACK = 4,
+  ZP_FILE_RECYCLE = 8
 };
 enum ZpFileStatus {
   ZP_FILE_OK = 0,
@@ -54,6 +56,19 @@ typedef bool (*ZpFileEntry)(void *context, const char *relative, bool directory,
 int zp_files_list(const ZpFiles *, const char *directory, bool recursive,
                   ZpFileEntry, void *context);
 int zp_files_mkdir(const ZpFiles *, const char *relative);
+// Explicit user action. Fail on a missing parent or occupied name.
+int zp_files_create_folder(const ZpFiles *, const char *relative);
+
+// Host-only, session-scoped receipt. Requires READ, CREATE and RECYCLE.
+// Preview never moves anything. Apply revalidates identity and SHA-256.
+// Storage and undo are no-replace renames in the same directory. Free
+// drops the receipt only. It never deletes the local recovery file.
+int zp_recycle_prepare(const ZpFiles *, const char *relative, ZpRecycle **out);
+const char *zp_recycle_key(const ZpRecycle *);
+const char *zp_recycle_sha256(const ZpRecycle *);
+uint64_t zp_recycle_size(const ZpRecycle *);
+int zp_recycle_apply(ZpRecycle *, bool undo);
+void zp_recycle_free(ZpRecycle *);
 
 // Run on file workers. Serialize calls per task. One task is one file.
 // Hashes are 64 SHA-256 hex digits followed by NUL. A null base requests a

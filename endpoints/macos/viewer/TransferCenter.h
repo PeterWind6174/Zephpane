@@ -18,7 +18,7 @@ class TransferCenter final : public QObject {
 public:
   TransferCenter();
   void bind(zeph::Peer *peer, uint32_t rights, bool writeback, QString root,
-            int version = 0, bool selected = false);
+            int version = 0, bool selected = false, bool recycle = false);
   void close();
   QVariantMap state() const { return info; }
   QVariantList local() const { return panes[0].entries; }
@@ -35,6 +35,10 @@ public:
   Q_INVOKABLE bool browse(bool remote, QString target);
   Q_INVOKABLE int copyItems(bool fromHost, QStringList paths);
   bool paste(bool fromHost, const QStringList &paths);
+  Q_INVOKABLE bool createFolder(bool remote, QString parent, QString name);
+  Q_INVOKABLE bool previewRecycle(QString path);
+  Q_INVOKABLE bool confirmRecycle(QString token);
+  Q_INVOKABLE void dismissRecycle();
   Q_INVOKABLE bool writeBack(QString path);
   Q_INVOKABLE bool restore(QString ticket);
   Q_INVOKABLE void pause(bool value);
@@ -60,7 +64,13 @@ private:
   QHash<QString, Original> originals;
   zeph::Peer *connection = nullptr;
   uint32_t allowed{};
-  bool canEdit{}, canCompare{}, canRestore{}, selectedFolder{};
+  bool supportsNewFolder{};
+  bool canEdit{}, canCompare{}, canRestore{}, selectedFolder{}, canRecycle{};
+  uint64_t previewId{}, mutationId{};
+  zeph::FileJob preview;
+  QVariantMap removal;
+  bool idle() const;
+  void forgetTicket(const QString &ticket);
   QHash<QString, zeph::FileJob> backups;
   // Local-only display paths. Never attach them to a wire request.
   QHash<quint64, QString> documentRoots;

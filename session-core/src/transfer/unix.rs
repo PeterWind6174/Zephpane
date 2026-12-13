@@ -257,6 +257,14 @@ impl Directory {
         checked(status)
     }
 
+    pub(super) fn open_recyclable(&self, name: &str) -> Result<File> {
+        self.open(name, Open::Read)
+    }
+
+    pub(super) fn move_exclusive(&self, from: &str, to: &str, file: &File) -> Result<()> {
+        self.publish(from, to, file)
+    }
+
     pub(super) fn publish(&self, from: &str, to: &str, body: &File) -> Result<()> {
         self.verify(from, body)?;
         self.rename(from, to, false)?;

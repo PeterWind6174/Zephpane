@@ -251,7 +251,7 @@ class Host {
     clipMode = 0;
   }
   std::filesystem::path exchangeFolder;
-  bool allowWriteback = false;
+  bool allowWriteback = false, allowRecycle = false;
   bool allowDocuments{}, sharedFolder{};
   struct Opening {
     uint64_t op{}, epoch{}, version{};
@@ -359,12 +359,12 @@ class Host {
           std::filesystem::create_directory(dir);
         files = std::make_unique<zeph::Exchange>(
             peer.port(zeph::Stream::Files), true, rights,
-            to_string(dir.wstring()), allowWriteback);
+            to_string(dir.wstring()), allowWriteback, allowRecycle);
         exchangeFolder = dir;
         sharedFolder = chosen;
       } catch (...) {
         rights &= ~(zeph::fileRights | zeph::ClipFile);
-        allowWriteback = false;
+        allowWriteback = allowRecycle = false;
         allowDocuments = false;
         std::cout << "exchange=folder-unavailable\n";
       }
@@ -400,7 +400,7 @@ class Host {
     exchangeFolder.clear();
     sharedFolder = false;
     rights &= ~zeph::dataRights;
-    allowWriteback = false;
+    allowWriteback = allowRecycle = false;
   }
   void tickData() {
     if (panel.takeRevoke()) {
@@ -416,7 +416,7 @@ class Host {
       sharedFolder = false;
       allowDocuments = false;
       rights &= ~(zeph::fileRights | zeph::ClipFile);
-      allowWriteback = false;
+      allowWriteback = allowRecycle = false;
       dataPanel();
       gate.invalidate();
       std::cout << "exchange=stopped\n";
@@ -536,7 +536,8 @@ class Host {
     num(j, L"mediaVersion", 2);
     num(j, L"rights", rights);
     j.Insert(L"writeback", JsonValue::CreateBooleanValue(allowWriteback));
-    num(j, L"fileVersion", 5);
+    num(j, L"fileVersion", 6);
+    j.Insert(L"recycle", JsonValue::CreateBooleanValue(allowRecycle));
     j.Insert(L"selectedFolder", JsonValue::CreateBooleanValue(sharedFolder));
     j.Insert(L"openDocuments",
              JsonValue::CreateBooleanValue(allowDocuments &&
@@ -1815,7 +1816,8 @@ public:
         nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
         TIMER_MODIFY_STATE | SYNCHRONIZE)};
     LocalApproval approval;
-    bool confirmed = false, rememberMac = false, supportsSelectedFolder = false;
+    bool confirmed = false, rememberMac = false;
+    uint64_t fileVersion = 0;
     uint32_t savedRights = 0;
     auto checkTrust = Clock::now();
     auto permission = [this]() {
@@ -1917,7 +1919,7 @@ public:
               number(confirm, L"version") != 2)
             return 1;
           confirmed = true;
-          supportsSelectedFolder = number(confirm, L"fileVersion") >= 5;
+          fileVersion = number(confirm, L"fileVersion");
           selectCodec(confirm);
           rememberMac = workspace && !account &&
                         confirm.GetNamedBoolean(L"remember", false);
@@ -1963,10 +1965,11 @@ public:
           }
           fusion = !(rights & zeph::Desktop);
           allowWriteback = !fastEntry && approval.writeback();
+          allowRecycle = fileVersion >= 6 && !fastEntry && approval.recycle();
           allowDocuments = !fastEntry && approval.openDocuments();
-          if (workspace && workspace->folder && !supportsSelectedFolder) {
+          if (workspace && workspace->folder && fileVersion < 5) {
             rights &= ~(zeph::fileRights | zeph::ClipFile);
-            allowDocuments = allowWriteback = false;
+            allowDocuments = allowWriteback = allowRecycle = false;
             std::cout << "exchange=viewer-missing-shared-folder-support\n";
           }
           auto targets = fastEntry ? zeph::Targets{} : approval.targets();

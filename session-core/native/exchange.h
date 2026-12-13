@@ -21,7 +21,10 @@ enum class FileOp {
   RemoteFolder,
   RestoreLocal,
   RestoreRemote,
-  PublishLocal
+  PublishLocal,
+  PreviewRecycle,
+  Recycle,
+  UndoRecycle
 };
 struct FileJob {
   FileOp op{};
@@ -34,6 +37,9 @@ struct FileJob {
   // A local selection is never decoded from the wire. Only the sender of
   // an approved Finder upload or the local publisher can use this handle.
   std::shared_ptr<ZpFiles> selection;
+  // Opaque, host-generated, limited to a single file within one session.
+  std::string recycleKey;
+  bool newFolder{};
 };
 struct FileProgress {
   uint64_t id{}, bytes{}, total{}, resumed{}, files{};
@@ -57,7 +63,7 @@ class Exchange {
 public:
   // Grant is host-relative: FileSend=Windows to Mac. Viewer requests only.
   Exchange(DataPort &wire, bool host, uint32_t rights, const std::string &root,
-           bool allowWriteback = false);
+           bool allowWriteback = false, bool allowRecycle = false);
   ~Exchange();
   Exchange(const Exchange &) = delete;
   Exchange &operator=(const Exchange &) = delete;

@@ -13,6 +13,7 @@ Rectangle {
     readonly property string path: host ? info.remote : info.local
     readonly property bool readable: !host || info.download
     readonly property bool canCopy: host ? info.download : info.upload
+    readonly property bool idle: !info.loading && !info.active && !info.pending && !info.paused && !info.mutating
     property var selected: []
     property var edit: null
     function toggle(row: var) {
@@ -45,6 +46,11 @@ Rectangle {
             ZText { d: pane.d; visible: pane.host && pane.info.selectedFolder; muted: true; px: 11
                 text: !pane.info.download ? d.t("仅新建","僅新增","Create only") : !pane.info.upload ? d.t("只读","唯讀","Read only")
                     : pane.info.writeback ? d.t("读写","讀寫","Read & write") : d.t("可新建","可新增","Add files") }
+            ZButton { d: pane.d; glyph: "plus"; small: true; quiet: true
+                objectName: pane.host ? "remoteNewFolder" : "localNewFolder"
+                visible: pane.host ? pane.info.newFolder : pane.info.download; enabled: pane.idle
+                hint: d.t("新建文件夹","新增資料夾","New folder")
+                onClicked: action.folder(pane.path) }
             ZButton { d: pane.d; glyph: "up"; small: true; quiet: true; enabled: pane.readable && !!pane.path && !pane.info.loading
                 hint: d.t("上级目录","上層目錄","Parent folder")
                 onClicked: pane.visit(pane.path.split("/").slice(0,-1).join("/")) }
@@ -105,10 +111,19 @@ Rectangle {
                     if (n) { pane.selected = []; pane.edit = null }
                 }
             }
+            ZButton {
+                d: pane.d; visible: pane.host && pane.info.recycle; danger: true
+                objectName: pane.host ? "remoteRemoveFile" : ""
+                text: d.t("移除…","移除…","Remove…")
+                enabled: pane.host && pane.idle && pane.selected.length === 1
+                    && pane.api.remote.some(r => !r.folder && r.path === pane.selected[0])
+                onClicked: action.removeFile(pane.selected[0])
+            }
             ZButton { d: pane.d; visible: !pane.host && pane.info.writeback; enabled: pane.selected.length === 1 && !!pane.edit
                 text: d.t("写回…","寫回…","Write back…"); onClicked: confirm.open() }
         }
     }
+    FileAction { id: action; d: pane.d; host: pane.host; center: pane.center }
     Popup {
         id: confirm
         anchors.centerIn: Overlay.overlay; parent: Overlay.overlay; modal: true; width: 440; padding: 20

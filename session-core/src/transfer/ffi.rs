@@ -117,6 +117,17 @@ pub(super) unsafe extern "C" fn zp_files_mkdir(
     })())
 }
 
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn zp_files_create_folder(
+    files: Option<&ZpFiles>,
+    path: *const c_char,
+) -> i32 {
+    status((|| {
+        let grant = &files.ok_or(Error::Invalid)?.0;
+        grant.create_folder(unsafe { text(path)? })
+    })())
+}
+
 unsafe fn output(out: *mut *mut ZpTransfer, open: impl FnOnce() -> Result<ZpTransfer>) -> i32 {
     if out.is_null() {
         return Error::Invalid as i32;
@@ -265,3 +276,53 @@ pub(super) extern "C" fn zp_file_cancel(task: Option<&mut ZpTransfer>) -> i32 {
 
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn zp_file_free(_: Option<Box<ZpTransfer>>) {}
+
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn zp_recycle_prepare(
+    files: Option<&ZpFiles>,
+    path: *const c_char,
+    out: *mut *mut recycle::Receipt,
+) -> i32 {
+    if out.is_null() {
+        return Error::Invalid as i32;
+    }
+    // SAFETY: output is one writable, previously unowned handle slot.
+    unsafe { out.write(ptr::null_mut()) };
+    status((|| {
+        let grant = &files.ok_or(Error::Invalid)?.0;
+        let receipt = recycle::Receipt::prepare(grant.clone(), unsafe { text(path)? })?;
+        unsafe { out.write(Box::into_raw(Box::new(receipt))) };
+        Ok(())
+    })())
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn zp_recycle_key(receipt: Option<&recycle::Receipt>) -> *const c_char {
+    receipt.map_or(ptr::null(), |r| r.key.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn zp_recycle_sha256(receipt: Option<&recycle::Receipt>) -> *const c_char {
+    receipt.map_or(ptr::null(), |r| r.sha.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn zp_recycle_size(receipt: Option<&recycle::Receipt>) -> u64 {
+    receipt.map_or(0, |r| r.size)
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn zp_recycle_apply(
+    receipt: Option<&mut recycle::Receipt>,
+    undo: bool,
+) -> i32 {
+    status(receipt.ok_or(Error::Invalid).and_then(|r| r.apply(undo)))
+}
+
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn zp_recycle_free(receipt: *mut recycle::Receipt) {
+    if !receipt.is_null() {
+        // SAFETY: exactly one owned pointer from zp_recycle_prepare.
+        drop(unsafe { Box::from_raw(receipt) });
+    }
+}

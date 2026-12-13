@@ -44,6 +44,104 @@ impl Sandbox {
     }
 }
 
+#[test]
+fn new_folder_requires_an_unused_leaf_and_never_creates_missing_parents() {
+    let dir = Sandbox::new();
+    let grant = dir.grant(CREATE);
+    assert_eq!(dir.grant(READ).create_folder("Test"), Err(Error::Denied));
+    assert_eq!(grant.create_folder("missing/leaf"), Err(Error::Missing));
+    assert!(!dir.0.join("missing").exists());
+    grant.create_folder("Test").unwrap();
+    grant.create_folder("Test/项目").unwrap();
+    dir.put("Test/项目/data", b"keep");
+    assert_eq!(grant.create_folder("test"), Err(Error::Busy));
+    assert_eq!(grant.create_folder("Test/项目"), Err(Error::Busy));
+    assert_eq!(grant.create_folder("Test/项目/data"), Err(Error::Busy));
+    assert_eq!(dir.file("Test/项目/data"), b"keep");
+    grant.revoke();
+    assert_eq!(grant.create_folder("after"), Err(Error::Denied));
+}
+
+#[test]
+fn recycle_is_scoped_to_one_identity_and_never_replaces_an_existing_file() {
+    use super::recycle::Receipt;
+    let dir = Sandbox::new();
+    fs::create_dir(dir.0.join("项目")).unwrap();
+    let rel = "项目/notes.txt";
+    dir.put(rel, b"first draft");
+    for rights in [READ, CREATE, READ | CREATE | WRITEBACK] {
+        assert_eq!(
+            Receipt::prepare(dir.grant(rights), rel).err(),
+            Some(Error::Denied)
+        );
+    }
+    let grant = dir.grant(READ | CREATE | RECYCLE);
+    assert!(Receipt::prepare(grant.clone(), "项目").is_err());
+    assert!(Receipt::prepare(grant.clone(), "../notes.txt").is_err());
+    let mut receipt = Receipt::prepare(grant.clone(), rel).unwrap();
+    assert_eq!(receipt.apply(true), Err(Error::State));
+    assert_eq!(dir.file(rel), b"first draft");
+    receipt.apply(false).unwrap();
+    assert_eq!(receipt.apply(false), Err(Error::State));
+    assert!(!dir.0.join(rel).exists());
+    let saved = format!(
+        "项目/.zephpane-bin-{}-notes.txt",
+        &receipt.key.to_str().unwrap()[..32]
+    );
+    assert_eq!(dir.file(&saved), b"first draft");
+    assert!(ZpTransfer::send(grant.clone(), &saved).is_err());
+    grant
+        .list("项目", true, |_, _, _| panic!("private file listed"))
+        .unwrap();
+    dir.put(rel, b"replacement");
+    assert!(receipt.apply(true).is_err());
+    assert_eq!(dir.file(&saved), b"first draft");
+    assert_eq!(dir.file(rel), b"replacement");
+    fs::rename(dir.0.join(rel), dir.0.join("kept.txt")).unwrap();
+    receipt.apply(true).unwrap();
+    assert_eq!(receipt.apply(true), Err(Error::State));
+    assert_eq!(receipt.apply(false), Err(Error::State));
+    assert_eq!(dir.file(rel), b"first draft");
+    let mut stale = Receipt::prepare(grant.clone(), rel).unwrap();
+    fs::rename(dir.0.join(rel), dir.0.join("old.txt")).unwrap();
+    dir.put(rel, b"first draft");
+    assert_eq!(stale.apply(false), Err(Error::Changed));
+    let mut plan = Receipt::prepare(grant.clone(), rel).unwrap();
+    dir.put(rel, b"newer draft");
+    assert_eq!(plan.apply(false), Err(Error::Changed));
+    let mut late = Receipt::prepare(grant.clone(), rel).unwrap();
+    grant.revoke();
+    assert_eq!(late.apply(false), Err(Error::Denied));
+    assert_eq!(dir.file(rel), b"newer draft");
+}
+
+#[test]
+fn recycle_rejects_locked_and_linked_files_and_keeps_recovery_after_revoke() {
+    use super::recycle::Receipt;
+    let dir = Sandbox::new();
+    let grant = dir.grant(READ | CREATE | RECYCLE);
+    dir.put("note", b"demo");
+    let mut plan = Receipt::prepare(grant.clone(), "note").unwrap();
+    let locked = File::open(dir.0.join("note")).unwrap();
+    locked.try_lock().unwrap();
+    assert!(plan.apply(false).is_err());
+    drop(locked);
+    fs::hard_link(dir.0.join("note"), dir.0.join("link")).unwrap();
+    assert!(plan.apply(false).is_err());
+    assert!(Receipt::prepare(grant.clone(), "link").is_err());
+    fs::remove_file(dir.0.join("link")).unwrap();
+    let mut plan = Receipt::prepare(grant.clone(), "note").unwrap();
+    plan.apply(false).unwrap();
+    let name = format!(".zephpane-bin-{}-note", &plan.key.to_str().unwrap()[..32]);
+    dir.put(&name, b"changed");
+    assert_eq!(plan.apply(true), Err(Error::Changed));
+    grant.revoke();
+    assert_eq!(plan.apply(true), Err(Error::Denied));
+    drop(plan);
+    assert_eq!(dir.file(&name), b"changed");
+    assert!(!dir.0.join("note").exists());
+}
+
 impl Drop for Sandbox {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
@@ -153,6 +251,8 @@ fn invalid_paths_and_wrong_rights_never_start_io() {
         "x\0y",
         "x\ny",
         ".Zephpane-data",
+        "file\u{202e}exe.txt",
+        "hidden\u{2067}.jpg",
         "a/?",
     ] {
         assert!(ZpTransfer::send(grant.clone(), path).is_err(), "{path}");

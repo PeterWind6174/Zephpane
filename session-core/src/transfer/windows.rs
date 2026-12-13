@@ -31,6 +31,12 @@ struct ByHandleFileInformation {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetFileInformationByHandle(file: *mut c_void, out: *mut ByHandleFileInformation) -> i32;
+    fn SetFileInformationByHandle(
+        file: *mut c_void,
+        class: i32,
+        data: *mut c_void,
+        size: u32,
+    ) -> i32;
     fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
     fn ReplaceFileW(
         old: *const u16,
@@ -205,6 +211,58 @@ impl Directory {
     pub(super) fn remove(&self, name: &str, file: &File) -> Result<()> {
         self.verify(name, file)?;
         Ok(fs::remove_file(self.path.join(name))?)
+    }
+
+    pub(super) fn open_recyclable(&self, name: &str) -> Result<File> {
+        if self.info(name)?.0 {
+            return Err(Error::Unsafe);
+        }
+        let file = File::options()
+            .access_mode(0x8001_0000) // GENERIC_READ | DELETE for FileRenameInfo
+            .custom_flags(NO_FOLLOW)
+            .share_mode(READ_SHARE)
+            .open(self.path_for(name)?)?;
+        self.verify(name, &file)?;
+        Ok(file)
+    }
+
+    pub(super) fn move_exclusive(&self, from: &str, to: &str, file: &File) -> Result<()> {
+        // FILE_RENAME_INFO has an inline, variable-length UTF-16 name.
+        // A zero ReplaceIfExists and a null RootDirectory use an absolute
+        // destination without replacing a competing file.
+        #[repr(C)]
+        struct Rename {
+            flags: u32,
+            root: *mut c_void,
+            length: u32,
+            name: [u16; 1],
+        }
+        self.verify(from, file)?;
+        let dest = wide(&self.path_for(to)?);
+        let length = (dest.len() - 1) * 2;
+        let size = size_of::<Rename>() + length;
+        let mut storage = vec![0usize; size.div_ceil(size_of::<usize>())];
+        let data = storage.as_mut_ptr().cast::<Rename>();
+        // SAFETY: storage is pointer-aligned and sized for the whole struct
+        // and destination (including the trailing NUL). Both buffers and
+        // the verified source handle live for the synchronous call.
+        let ok = unsafe {
+            (*data).length = length as u32;
+            std::ptr::copy_nonoverlapping(
+                dest.as_ptr(),
+                storage
+                    .as_mut_ptr()
+                    .cast::<u8>()
+                    .add(std::mem::offset_of!(Rename, name))
+                    .cast::<u16>(),
+                dest.len(),
+            );
+            SetFileInformationByHandle(file.as_raw_handle(), 3, data.cast(), size as u32)
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        self.verify(to, file).map_err(|_| Error::Changed)
     }
 
     pub(super) fn publish(&self, from: &str, to: &str, body: &File) -> Result<()> {

@@ -32,7 +32,8 @@ BEGIN
     AUTOCHECKBOX "后台 Agent", 207, 22, 204, 95, 15
     AUTOCHECKBOX "允许写回", 129, 118, 204, 90, 15
     AUTOCHECKBOX "剪贴板文件", 211, 219, 204, 115, 15
-    AUTOCHECKBOX "信任此 Mac 30 天，仅保存上方前四项的选择", 126, 14, 230, 329, 16
+    AUTOCHECKBOX "信任此 Mac 30 天，仅记住前四项", 126, 14, 230, 202, 16
+    AUTOCHECKBOX "允许移除文件（可恢复）", 135, 219, 230, 126, 16
     LTEXT "本次文件目录", 133, 14, 249, 87, 15
     EDITTEXT 134, 102, 246, 238, 19, ES_READONLY | ES_AUTOHSCROLL | WS_TABSTOP
     LTEXT "本机操作优先。可在主屏右上角暂停或结束。", 125, 14, 273, 328, 17

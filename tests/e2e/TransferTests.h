@@ -1,6 +1,7 @@
 #pragma once
 #include "DocumentTests.h"
 #include "DropTests.h"
+#include "FileActionTests.h"
 #include "SyncTests.h"
 // Directory, writeback, cancel and revoke with a genuine Viewer and DTLS
 // connection. For liveFiles the only allowed target is a fresh test folder.
@@ -81,14 +82,15 @@ void ViewerTests::testTransfer(bool live) {
                                                  {"automatic", true}}});
     exchange = std::make_unique<Exchange>(
         host->port(Stream::Files), true, grant,
-        QDir(files.path()).canonicalPath().toStdString(), true);
+        QDir(files.path()).canonicalPath().toStdString(), true, true);
     QVERIFY(host->send(
-        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":62991,"writeback":true,"fileVersion":5,"selectedFolder":true,"openDocuments":true})"));
+        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":62991,"writeback":true,"recycle":true,"fileVersion":6,"selectedFolder":true,"openDocuments":true})"));
   }
   QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.peer; }, 108000));
   QVERIFY2(v.connected(), qPrintable(v.status()));
   QCOMPARE(v.rights & fileRights, live ? uint32_t(FileSend) : fileRights);
   QCOMPARE(model.state()["writeback"].toBool(), !live);
+  QCOMPARE(model.state()["recycle"].toBool(), !live);
   QCOMPARE(model.state()["selectedFolder"].toBool(), !live);
   if (!live) {
     // A selectable root is only available on a compatible peer. Changes to
@@ -112,7 +114,18 @@ void ViewerTests::testTransfer(bool live) {
                false);
     QVERIFY(!scope.state()["selectedFolder"].toBool() &&
             scope.state()["writeback"].toBool());
+    scope.bind(v.peer.get(), standard | fileRights, true, files.path(), 5,
+               false, true);
+    QVERIFY(!scope.state()["recycle"].toBool());
+    scope.bind(v.peer.get(), standard | FileSend, true, files.path(), 6, true,
+               true);
+    QVERIFY(!scope.state()["recycle"].toBool());
+    scope.bind(v.peer.get(), standard | fileRights, false, files.path(), 6,
+               false, true);
+    QVERIFY(scope.state()["recycle"].toBool() &&
+            !scope.state()["writeback"].toBool());
     scope.close();
+    QVERIFY(!scope.state()["recycle"].toBool());
     // The diagnostics preview and the file on disk must both exclude the
     // endpoint, user titles and injected strings, even in numeric fields.
     v.supportsMedia = true;
@@ -353,11 +366,17 @@ void ViewerTests::testTransfer(bool live) {
                    captures, *exchange, *host);
     if (QTest::currentTestFailed())
       return;
+    checkFileActions(model, w, root, QDir(files.path()).canonicalPath(),
+                     captures);
+    if (QTest::currentTestFailed())
+      return;
     checkSync(model, v, w, root, QDir(files.path()).canonicalPath(), captures);
     auto stale = model.syncState()["token"].toString();
     v.applyAccess({{"rights", int(standard)}});
     QVERIFY(model.syncState().isEmpty() && !model.applySync(stale, true));
-    QVERIFY(!model.state()["selectedFolder"].toBool());
+    QVERIFY(!model.state()["selectedFolder"].toBool() &&
+            !model.state()["recycle"].toBool() &&
+            !model.previewRecycle("Sample.txt"));
     QVERIFY(v.documentCenter.items().isEmpty() &&
             v.documentCenter.offer().isEmpty());
     QVERIFY(!firstRule()["on"].toBool());

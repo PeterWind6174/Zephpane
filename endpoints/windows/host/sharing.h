@@ -44,7 +44,7 @@ class LocalApproval {
   // are deliberately never persisted with a trusted device.
   struct Decision {
     uint32_t scope{};
-    bool remember{}, writeback{}, documents{};
+    bool remember{}, writeback{}, documents{}, recycle{};
     zeph::Targets ports;
   } chosen;
   HWND dialog{};
@@ -89,9 +89,11 @@ class LocalApproval {
       CheckDlgButton(h, 132, BST_UNCHECKED);
     bool canEdit =
         self && zeph::granted(selected & self->maximum, zeph::fileRights);
-    EnableWindow(GetDlgItem(h, 129), canEdit);
-    if (!canEdit)
-      CheckDlgButton(h, 129, BST_UNCHECKED);
+    for (int id : {129, 135}) {
+      EnableWindow(GetDlgItem(h, id), canEdit);
+      if (!canEdit)
+        CheckDlgButton(h, id, BST_UNCHECKED);
+    }
     const bool tcp = self && (selected & self->maximum & zeph::Forward);
     ShowWindow(GetDlgItem(h, 125), tcp ? SW_HIDE : SW_SHOWNA);
     for (int id : {130, 131})
@@ -159,12 +161,13 @@ class LocalApproval {
       const auto selected = self->rights();
       if (!(selected & (zeph::Desktop | zeph::Fusion)))
         return TRUE;
-      self->chosen = {selected, self->remember(), self->writeback(),
-                      self->openDocuments(), self->targets()};
+      self->chosen = {selected,          self->remember(),
+                      self->writeback(), self->openDocuments(),
+                      self->recycle(),   self->targets()};
       self->result = IDYES;
       for (int id = 200; id <= 216; ++id)
         EnableWindow(GetDlgItem(h, id), FALSE);
-      for (int id : {IDYES, 126, 128, 129, 130, 132})
+      for (int id : {IDYES, 126, 128, 129, 130, 132, 135})
         EnableWindow(GetDlgItem(h, id), FALSE);
       SetDlgItemTextW(h, 121,
                       self->lang(L"等待 Mac 确认…", L"等候 Mac 確認…",
@@ -246,6 +249,12 @@ public:
     return dialog && IsDlgButtonChecked(dialog, 132) == BST_CHECKED &&
            zeph::granted(rights(), zeph::Fusion | zeph::Launch | zeph::Input |
                                        zeph::FileReceive);
+  }
+  bool recycle() const {
+    if (result)
+      return result == IDYES && chosen.recycle;
+    return dialog && IsDlgButtonChecked(dialog, 135) == BST_CHECKED &&
+           zeph::granted(rights(), zeph::fileRights);
   }
   bool writeback() const {
     if (result)
