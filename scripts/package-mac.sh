@@ -32,7 +32,8 @@ fi
 cp "$rust_docs/COPYRIGHT-library.html" "$notices/Rust-library.html"
 python3 scripts/deploy-qt.py "$app" "$kit"
 codesign --verify --deep --strict --verbose=2 "$app"
-"$app/Contents/MacOS/Zephpane" --smoke
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1 \
+    "$app/Contents/MacOS/Zephpane" --smoke
 "$app/Contents/MacOS/Zephpane" --version
 ditto -c -k --keepParent "$app" "$stage/Zephpane-mac-arm64.zip"
 mv "$app" "$out/Zephpane.app"

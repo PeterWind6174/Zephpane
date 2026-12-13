@@ -20,13 +20,21 @@ scripts/build-mac.sh
 scripts/package-mac.sh
 ```
 
-Mac 构建脚本运行 Cargo 测试、CMake 和 CTest。两个测试代理会短暂显示测试窗口并退出，套接字测试需要系统允许本地 TCP/UDP。打包脚本收集 QML import scanner 选中的模块，签署代理、Qt 插件、framework 和应用本身，然后实际启动 Cocoa 界面。输出在 `dist/<构建号>/mac/`。还可用 `cargo fmt --all --check`、`cargo clippy --locked --offline --all-targets -- -D warnings` 和 Qt kit 的 `qmllint --max-warnings 0 endpoints/ui/Main.qml` 复核格式与静态检查。Rustfmt/Clippy 可用同一项目内的 rustup component add 安装。
+Mac 构建脚本运行 Cargo 测试、CMake 和 CTest。完整测试会短暂显示测试窗口并退出，套接字测试需要系统允许本地 TCP/UDP。打包脚本收集 QML import scanner 选中的模块，签署代理、Qt 插件、framework 和应用本身，再用 Qt offscreen 平台加载打包的工作区。输出在 `dist/<构建号>/mac/`。还可用 `cargo fmt --all --check`、`cargo clippy --locked --offline --all-targets -- -D warnings` 和 Qt kit 的 `qmllint --max-warnings 0 endpoints/ui/*.qml` 复核格式与静态检查。Rustfmt/Clippy 可用同一项目内的 rustup component add 安装。
 
 ## Windows
 
-需要 MSVC v143（14.44）、Windows 10/11 SDK（验证版 10.0.26100.0），以及 Visual Studio C++ 工具附带的 Ninja 与 CMake。已在 Visual Studio Community 18 下调用已安装的 v143 工具集。Windows 主机使用系统原生界面和 WGC。
+需要 MSVC v143（14.44）、Windows 10/11 SDK（验证版 10.0.26100.0），以及 Visual Studio C++ 工具附带的 Ninja 与 CMake。已在 Visual Studio Community 18 下调用已安装的 v143 工具集。Windows 工作区动态链接 Qt 6.11.1 MSVC x64，主机沿用 WGC、Windows 本地授权和常驻共享控件。
 
-以下命令在仓库根目录的 PowerShell 执行。准备脚本以 SHA-256 校验发行归档，Rust 和 WebRTC 写入 `%USERPROFILE%\ZephpanePhase1\tools\offline`。构建脚本用 setlocal 设置 PATH 并选择静态 MSVC 运行库。
+默认构建使用 `%USERPROFILE%\ZephpanePhase1\tools\Qt\6.11.1\msvc2022_64` 或 `ZP_QT_KIT`。需要官方 Qt Base、Qt Declarative、Qt SVG 三个组件，解压到同一前缀。独立解压时在 `bin/qt.conf` 中填写 `[Paths]` 和下一行 `Prefix=..`。Qt kit 的 `Licenses` 目录指向 `%USERPROFILE%\ZephpanePhase1\tools\Qt\Licenses` 或 `ZP_QT_LICENSES`。打包还使用 VS 提供的 Microsoft.VC143.CRT 14.44.35112 x64 运行库，可用 `ZP_VC_RUNTIME` 指定相应目录。依赖归档来自[官方目录](https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6111/qt6_6111_msvc2022_64/qt.qt6.6111.win64_msvc2022_64/)，完整文件名由 `6.11.1-0-202605090529`、组件名和 `-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z` 连成。
+
+| 组件 | SHA-256 |
+| --- | --- |
+| qtbase | `7f97edc3937fec7383eb865e010ed5128155bf9c80a563abca450860f3e9bef5` |
+| qtdeclarative | `fc716b905581922ee8254740ae0017fcdc90b58138109ce0d9a927c099412f44` |
+| qtsvg | `1d75ccf1f1a8fc78612c2c78bc2448f8f68949096d38ff9afe21980e0cb3d9b5` |
+
+以下命令在仓库根目录的 PowerShell 执行。准备脚本以 SHA-256 校验发行归档，Rust 和 WebRTC 写入 `%USERPROFILE%\ZephpanePhase1\tools\offline`。构建脚本用 setlocal 临时设置 PATH，原生主机与 WebRTC 使用静态 MSVC 运行库。Qt 动态依赖仅部署到应用目录。
 
 ```powershell
 .\scripts\prepare-win.ps1
@@ -40,15 +48,21 @@ $env:CARGO_HOME="$env:USERPROFILE\ZephpanePhase1\tools\cargo-cache"
 
 构建脚本在两端都执行离线锁定构建。测试机无法访问依赖源时，在联网的工作副本执行 `cargo vendor --locked --versioned-dirs vendor`，将其标准输出中的源替换配置保存到**独立测试副本**的 `.cargo/config.toml`，把 vendor 目录一起复制到该副本根目录。无需修改用户级 Cargo 配置。更新根目录锁文件时从相同的 vendor 目录执行 `python3 scripts/cargo-notices.py vendor` 并复核，带 `--check` 可验证已提交的清单。
 
+发布清单 `scripts/qt-windows-6.11.1.sha256` 以 `windeployqt --release --qmldir endpoints/ui --no-compiler-runtime --no-translations --no-patchqt --no-opengl-sw --no-system-d3d-compiler --no-system-dxc-compiler --include-plugins qoffscreen,qsvg,qsvgicon --skip-plugin-types generic,qmltooling,tls,networkinformation` 的输出为基础。用 kit 原文件复核，加入应用本地运行库、路径配置、Qt 许可和软件物料清单。升级依赖时需同步核对和更新清单。打包脚本隔离 Qt 搜索路径，执行 `--workspace-smoke` 和版本核对。应传输完整 ZIP。需要单独回归旧 Win32 工作区时，在独立目录设置 `ZP_LEGACY_WORKSPACE=1` 并重新构建。
+
 ## 双机传输、授权与停止
 
-Mac 选择「由 Windows 发起」，确认地址为本机局域网 IPv4 和端口，点「等待连接」。在 Windows 登录桌面双击 ZephpaneHost.exe，选「连接到 Mac」，输入 Mac 显示的地址。也可用 Start-Host.cmd 输入 IPv4 走默认端口。两端核对两组代码，Mac 确认后在 Windows 分项授权。首次建议只用前四项。默认进入主屏。在 Windows 主屏的面板结束共享，或者 Mac 点「断开」。控制台模式也可按英文 Q。启用持久信任需双方选择，额外权限仍须按会话批准。
+Mac 在「设备」页选择「由 Windows 发起」（已有记录时先点「添加设备」），确认地址为本机局域网 IPv4 和端口，点「等待连接」。在 Windows 登录桌面双击 ZephpaneHost.exe，打开「允许本机被控」，选「由 Windows 发起」，输入 Mac 显示的地址。也可用 Start-Host.cmd 输入 IPv4 走默认端口。两端核对两组代码，Mac 确认后在 Windows 分项授权。首次建议只用前四项。默认进入主屏。在 Windows 主屏的面板结束共享，或者 Mac 点「断开」。控制台模式也可按英文 Q。启用持久信任需双方选择，额外权限仍须按会话批准。
 
-局域网模式独立运行。初始信令默认 TCP 48730。Windows 也可选「等待 Mac 连接」或运行 `ZephpaneHost.exe <Windows局域网IP>:48730 blacklist.txt`。Mac 选择「由 Mac 发起」并输入 Windows 地址，这时 Windows 需要允许对应入站信令。两端共享单个原生 WebRTC PeerConnection。视频使用 VP8，条件合适时可协商 Windows 硬件 H.264 编码和 Mac 硬件解码。控制与数据经 DTLS/SCTP 传送，查看实际 ICE 选中路径。另选自建模式需要独立实例、验证过的服务地址和公钥，见[部署说明](server/deploy/README.md)与[选路复测](tests/e2e/2026-12-13-trials.md)。
+局域网模式独立运行。初始信令默认 TCP 48730。Windows 也可在「允许本机被控」选择「由 Mac 发起」并点「等待连接」或运行 `ZephpaneHost.exe <Windows局域网IP>:48730 blacklist.txt`。Mac 选择「由 Mac 发起」并输入 Windows 地址，这时 Windows 需要允许对应入站信令。两端共享单个原生 WebRTC PeerConnection。视频使用 VP8，条件合适时可协商 Windows 硬件 H.264 编码和 Mac 硬件解码。控制与数据经 DTLS/SCTP 传送，查看实际 ICE 选中路径。另选自建模式需要独立实例、验证过的服务地址和公钥，见[部署说明](server/deploy/README.md)与[选路复测](tests/e2e/2026-12-13-trials.md)。
 
 应用列表和黑名单在主机裁决。UTF-8 的 blacklist.txt 每行填写一个应用 ID 或可执行文件名，行首 # 表示注释。可用 `ZephpaneHost.exe --apps` 查看本机目录，`--displays` 查看当前桌面显示器，`--probe` 打印样本应用和目录计数。图形主机默认状态目录为 `%LOCALAPPDATA%\Zephpane\Host`。控制台测试用单独的规则目录，设备标识位于规则文件旁的 device-id.txt。Mac 代理按设备标识与应用标识生成独立 bundle ID，代理通过父进程管道共享会话。模式切换、撤权和断开回收视频绑定，窗口关闭请求单独发送到目标应用。
 
 ## 自动化联测入口
+
+两端脚本支持 `ZP_NONINTERACTIVE=1`，在 CTest 中排除标为 interactive 的用例。Mac 的 viewer_noninteractive 和 Windows 的 windows_workspace_model 使用 offscreen 和隔离配置。单独执行完整 viewer_test 即使选择 offscreen 仍会启动 AppKit 代理。不要在有人使用电脑时运行完整交互集。
+
+对照编码与响应时间时，在下表 load_test 两端命令最后追加同一个参数。使用 `--vp8` 或 `--avc` 发送 30 秒 1080p 合成画面。使用 `--vp8-active30`、`--avc-active30`、`--vp8-active60` 或 `--avc-active60` 加入控制路径和图内标记。echo 统计指令往返，decode 从 Mac 发出指令计到第一张携带新标记的解码画面。均用 Mac 单调时钟，未涉及 WGC、实际输入注入或屏幕显示。无这些参数的 load_test 会打开真实测试窗口。
 
 两端先完成各自的构建。先启动 Mac 命令，再从 Windows **当前用户桌面**运行对应命令。替换 `<Mac-IP>`。测试进程自行退出，窗口采集测试只创建和捕获专用色块窗口。
 

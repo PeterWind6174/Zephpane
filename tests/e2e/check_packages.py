@@ -66,11 +66,30 @@ def inspect(zip_path, build, mac):
             allow = {"ZephpaneHost.exe", "blacklist.txt", "Start-Host.cmd",
                      "fixtures/A/Sample.txt", "fixtures/B/Sample.txt",
                      "fixtures/layout.html", "fixtures/performance.html"}
-            require(set(bundle.namelist()) == allow | {"Notices/" + n for n in notices},
+            binary = "ZephpaneHost.exe"
+            if "--workspace-smoke".encode("utf-16le") in bundle.read(binary):
+                runtime = Path(__file__).resolve().parents[2] / "scripts/qt-windows-6.11.1.sha256"
+                for line in runtime.read_text(encoding="ascii").splitlines():
+                    digest, path = line.split("  ", 1)
+                    require(path not in allow and re.fullmatch("[0-9a-f]{64}", digest),
+                            "invalid Qt runtime manifest")
+                    require(hashlib.sha256(bundle.read(path)).hexdigest() == digest,
+                            f"unexpected runtime file {path}")
+                    allow.add(path)
+                require({"qt.conf", "Qt6Core.dll", "platforms/qwindows.dll",
+                         "platforms/qoffscreen.dll"} <= allow, "missing Qt platform")
+            # PowerShell can include a directory entry for a QML module
+            # containing only submodules. Require a real, allowlisted child.
+            expected = allow | {"Notices/" + n for n in notices}
+            for info in items:
+                if info.is_dir():
+                    require(not info.file_size and any(
+                        name.startswith(info.filename) for name in expected
+                    ), "unneeded directory in Windows package")
+            require({i.filename for i in items if not i.is_dir()} == expected,
                     "Windows entries or notices differ from expected set")
             require(bundle.read("blacklist.txt").decode("utf-8-sig").strip() ==
                     "# One application ID or executable name per line.", "user rules")
-            binary = "ZephpaneHost.exe"
         require(build.encode("ascii") in bundle.read(binary), "build ID does not match executable")
         print(zip_path.name, "files", len(items), "links", len(links), "CRC and version verified")
 

@@ -21,8 +21,27 @@ try {
     Copy-Item LICENSE,THIRD_PARTY.md,LICENSES/*.txt "$out/Notices" -Force
     Copy-Item "$TestRoot/tools/offline/win-x64-release/LICENSE.md" "$out/Notices/WebRTC.md" -Force
     Copy-Item "$TestRoot/tools/offline/rust/share/doc/rust/COPYRIGHT-library.html" "$out/Notices/Rust-library.html" -Force
-    & "$out/ZephpaneHost.exe" --version
-    if ($LASTEXITCODE) { throw 'Host package failed to start' }
-    Compress-Archive -Path "$out/ZephpaneHost.exe","$out/Notices","$out/fixtures","$out/Start-Host.cmd","$out/blacklist.txt" -DestinationPath $zip
+    $quick = Select-String -Quiet -LiteralPath "$BuildDir/CMakeCache.txt" -Pattern '^ZP_WINDOWS_QUICK:BOOL=ON$'
+    if ($quick) {
+        & "$PSScriptRoot/deploy-qt-win.ps1" -Destination $out -TestRoot $TestRoot
+    }
+    # The package must work without the kit on PATH or any import overrides.
+    $program = (Resolve-Path "$out/ZephpaneHost.exe").Path
+    $checks = @('--version')
+    if ($quick) { $checks += '--workspace-smoke' }
+    foreach ($argument in $checks) {
+        $start = [Diagnostics.ProcessStartInfo]::new($program, $argument)
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.WorkingDirectory = Split-Path $program
+        $start.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+        foreach ($name in 'QT_PLUGIN_PATH','QT_QPA_PLATFORM_PLUGIN_PATH','QML_IMPORT_PATH','QML2_IMPORT_PATH') {
+            $start.EnvironmentVariables.Remove($name)
+        }
+        $test = [Diagnostics.Process]::Start($start)
+        if (!$test.WaitForExit(30000)) { $test.Kill(); throw "Host package timeout $argument" }
+        if ($test.ExitCode) { throw "Host package failed $argument ($($test.ExitCode))" }
+    }
+    Compress-Archive -Path "$out\*" -DestinationPath $zip
     Get-FileHash $zip
 } finally { Pop-Location }
