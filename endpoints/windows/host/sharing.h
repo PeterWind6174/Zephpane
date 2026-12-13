@@ -37,6 +37,16 @@ inline UINT sendRemoteInput(UINT count, INPUT *items) {
 // Modeless so transport faults, expiry and Q are handled even while the
 // other computer is waiting. No callback from a former session can approve.
 class LocalApproval {
+#ifdef ZP_APPROVAL_TEST
+  friend struct ApprovalFixture;
+#endif
+  // Freeze the grant at the user's decision, including extra choices that
+  // are deliberately never persisted with a trusted device.
+  struct Decision {
+    uint32_t scope{};
+    bool remember{}, writeback{}, documents{};
+    zeph::Targets ports;
+  } chosen;
   HWND dialog{};
   int result{};
   ULONGLONG deadline{};
@@ -146,10 +156,15 @@ class LocalApproval {
       if (!IsWindowEnabled(GetDlgItem(h, IDYES)) ||
           ((self->rights() & zeph::Forward) && readPorts(h).empty()))
         return TRUE;
+      const auto selected = self->rights();
+      if (!(selected & (zeph::Desktop | zeph::Fusion)))
+        return TRUE;
+      self->chosen = {selected, self->remember(), self->writeback(),
+                      self->openDocuments(), self->targets()};
       self->result = IDYES;
       for (int id = 200; id <= 216; ++id)
         EnableWindow(GetDlgItem(h, id), FALSE);
-      for (int id : {IDYES, 126, 128, 129, 130})
+      for (int id : {IDYES, 126, 128, 129, 130, 132})
         EnableWindow(GetDlgItem(h, id), FALSE);
       SetDlgItemTextW(h, 121,
                       self->lang(L"等待 Mac 确认…", L"等候 Mac 確認…",
@@ -192,9 +207,14 @@ public:
   bool expired() const { return GetTickCount64() >= deadline; }
   int decision() const { return result; }
   bool remember() const {
-    return dialog && IsDlgButtonChecked(dialog, 126) == BST_CHECKED;
+    if (result)
+      return result == IDYES && chosen.remember;
+    return dialog && IsWindowVisible(GetDlgItem(dialog, 126)) &&
+           IsWindowEnabled(GetDlgItem(dialog, 126)) &&
+           IsDlgButtonChecked(dialog, 126) == BST_CHECKED;
   }
   void oneTime() {
+    chosen.remember = false;
     if (!dialog)
       return;
     CheckDlgButton(dialog, 126, BST_UNCHECKED);
@@ -204,19 +224,27 @@ public:
                          L"Mac requested a one-time session"));
   }
   zeph::Targets targets() const {
+    if (result)
+      return result == IDYES ? chosen.ports : zeph::Targets{};
     return dialog && (rights() & zeph::Forward) ? readPorts(dialog)
                                                 : zeph::Targets{};
   }
   bool openDocuments() const {
+    if (result)
+      return result == IDYES && chosen.documents;
     return dialog && IsDlgButtonChecked(dialog, 132) == BST_CHECKED &&
            zeph::granted(rights(), zeph::Fusion | zeph::Launch | zeph::Input |
                                        zeph::FileReceive);
   }
   bool writeback() const {
+    if (result)
+      return result == IDYES && chosen.writeback;
     return dialog && IsDlgButtonChecked(dialog, 129) == BST_CHECKED &&
            zeph::granted(rights(), zeph::fileRights);
   }
   uint32_t rights() const {
+    if (result)
+      return result == IDYES ? chosen.scope : 0;
     uint32_t value = 0;
     for (unsigned i = 0; i < zeph::rightNames.size(); ++i)
       if (IsDlgButtonChecked(dialog, 200 + i) == BST_CHECKED)
@@ -227,6 +255,7 @@ public:
     if (dialog)
       DestroyWindow(dialog);
     dialog = nullptr;
+    chosen = {};
   }
   ~LocalApproval() { close(); }
 };
