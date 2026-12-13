@@ -16,6 +16,7 @@
 #include "api/video_codecs/video_encoder_factory_template.h"
 #include "api/video_codecs/video_encoder_factory_template_libvpx_vp8_adapter.h"
 #include "avc.h"
+#include "ice-routing.h"
 #include "interactive.h"
 #include "libyuv.h"
 #include "media/base/video_broadcaster.h"
@@ -501,8 +502,13 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     }
     cfg.sdp_semantics = w::SdpSemantics::kUnifiedPlan;
     cfg.bundle_policy = PC::kBundlePolicyMaxBundle;
-    auto result = factory->CreatePeerConnectionOrError(
-        cfg, w::PeerConnectionDependencies(this));
+    w::PeerConnectionDependencies connection(this);
+    if (route && route->mode == RouteMode::Automatic) {
+      cfg.enable_ice_renomination = true;
+      connection.ice_transport_factory = std::make_unique<ice::Factory>();
+    }
+    auto result =
+        factory->CreatePeerConnectionOrError(cfg, std::move(connection));
     if (!result.ok())
       throw std::runtime_error(result.error().message());
     pc = result.MoveValue();

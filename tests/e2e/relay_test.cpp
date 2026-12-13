@@ -1,4 +1,5 @@
 #include "peer.h"
+#include "route-selection.h"
 #include <chrono>
 #include <iostream>
 #include <thread>
@@ -8,6 +9,33 @@ static void require(bool x, const char *error) {
   if (!x)
     throw std::runtime_error(error);
 }
+static void selection() {
+  using namespace zeph::ice;
+  auto lan = path(false, true, false, "udp");
+  auto v6 = path(false, false, true, "udp");
+  auto v4 = path(false, false, false, "udp");
+  auto udp = path(true, true, false, "udp");
+  auto tcp = path(true, false, true, "tcp");
+  auto tls = path(true, true, true, "tls");
+  require(lan < v6 && v6 < v4 && v4 < udp && udp < tcp && tcp < tls,
+          "ICE preference order");
+  require(!relayed(lan) && relayed(udp) &&
+              relayed(path(true, true, true, "")) &&
+              path(true, false, false, "ssltcp") == tls,
+          "ICE relay classes");
+  Upgrade<int> gate;
+  auto now = std::chrono::steady_clock::now();
+  int old{}, next{};
+  require(!gate.stable(&old, now) && !gate.stable(&old, now + 349ms) &&
+              gate.stable(&old, now + 350ms),
+          "unstable upgrade");
+  require(!gate.stable(&next, now + 500ms), "path change must reset timer");
+  gate.forget(&next);
+  require(!gate.stable(&next, now + 1000ms), "reuse after connection removal");
+  gate.forget(&old);
+  require(gate.stable(&next, now + 1351ms) && !gate.stable(nullptr, now + 2s),
+          "unrelated removal and loss");
+}
 static Bytes32 publicBytes(const DeviceKey &device) {
   Bytes32 key{};
   require(unhex(device.publicId(), key.data(), key.size()), "device");
@@ -16,7 +44,8 @@ static Bytes32 publicBytes(const DeviceKey &device) {
 // No signaling socket is used. A production service adapter only forwards the
 // two SDP blobs after verifying the signed grant and encrypted signaling.
 static void transfer(const std::string &url, const std::string &user,
-                     const std::string &password, bool badKey = false) {
+                     const std::string &password, bool badKey = false,
+                     bool fallback = false) {
   DeviceKey first, second;
   ServiceRoute a, b;
   a.remoteDevice = publicBytes(second);
@@ -34,6 +63,11 @@ static void transfer(const std::string &url, const std::string &user,
       options->username = user;
       options->password = password;
     }
+  }
+  if (fallback) {
+    // The automatic (offering) peer must be able to connect even when
+    // the answerer only advertises TURN. Do not expose non-test interfaces.
+    a.mode = RouteMode::Automatic;
   }
   Peer host(true, first, a), viewer(false, second, b);
   std::string codes[2], path[2];
@@ -90,7 +124,8 @@ static void transfer(const std::string &url, const std::string &user,
     }
     if (delivered && ack) {
       for (auto &route : path)
-        require(route.starts_with(url.empty() ? "host/" : "relay/"),
+        require(fallback ? route.find("relay") != std::string::npos
+                         : route.starts_with(url.empty() ? "host/" : "relay/"),
                 "wrong route");
       std::cout << "route=" << path[1] << "," << path[0]
                 << " video=192x108 digest=red dtls_ack=ok" << std::endl;
@@ -101,6 +136,7 @@ static void transfer(const std::string &url, const std::string &user,
   throw std::runtime_error("media timeout");
 }
 int main(int argc, char **argv) try {
+  selection();
   if (argc == 2 && std::string(argv[1]) == "--turn") {
     std::string url, user, password;
     std::getline(std::cin, url);
@@ -110,6 +146,7 @@ int main(int argc, char **argv) try {
                 !password.empty(),
             "missing test relay");
     transfer(url, user, password);
+    transfer(url, user, password, false, true);
     transfer("", "", "");
   } else {
     DeviceKey first, second;

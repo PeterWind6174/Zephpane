@@ -1,0 +1,60 @@
+#pragma once
+
+#include <chrono>
+#include <optional>
+#include <string_view>
+
+namespace zeph::ice {
+// Order only different path classes. Within a class keep libwebrtc's
+// network cost, priority, connectivity and RTT comparisons.
+enum class Path {
+  Lan,
+  IPv6,
+  IPv4,
+  DirectTcp,
+  TurnUdp,
+  TurnTcp,
+  TurnTls,
+  TurnUnknown
+};
+constexpr Path path(bool relay, bool privateHosts, bool ipv6,
+                    std::string_view protocol) {
+  if (relay) {
+    if (protocol == "udp")
+      return Path::TurnUdp;
+    if (protocol == "tcp")
+      return Path::TurnTcp;
+    if (protocol == "tls" || protocol == "ssltcp")
+      return Path::TurnTls;
+    return Path::TurnUnknown;
+  }
+  if (protocol != "udp")
+    return Path::DirectTcp;
+  if (privateHosts)
+    return Path::Lan;
+  return ipv6 ? Path::IPv6 : Path::IPv4;
+}
+constexpr bool relayed(Path kind) { return kind >= Path::TurnUdp; }
+
+// A new connection must remain viable for a short interval before replacing
+// a working one. Losing a candidate resets its timer, even on address reuse.
+template <class Link> class Upgrade {
+  using Clock = std::chrono::steady_clock;
+  const Link *candidate{};
+  Clock::time_point since{};
+
+public:
+  static constexpr std::chrono::milliseconds hold{350};
+  void forget(const Link *link) {
+    if (candidate == link)
+      candidate = nullptr;
+  }
+  bool stable(const Link *link, Clock::time_point now) {
+    if (link != candidate) {
+      candidate = link;
+      since = now;
+    }
+    return candidate && now - since >= hold;
+  }
+};
+} // namespace zeph::ice

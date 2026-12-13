@@ -116,14 +116,15 @@ def main():
             ).decode()
             url = f"turn:127.0.0.1:{port}?transport={transport}"
             result = subprocess.run(
-                [str(peer), "--turn"], capture_output=True, text=True, timeout=46,
+                [str(peer), "--turn"], capture_output=True, text=True, timeout=65,
                 input=f"{url}\n{user}\n{password}\n",
             )
             routes = result.stdout.strip().splitlines()
             expected = "route=relay/{0},relay/{0} ".format(transport)
-            if (result.returncode or len(routes) != 2
+            if (result.returncode or len(routes) != 3
                     or not routes[0].startswith(expected)
-                    or not routes[1].startswith("route=host/")
+                    or routes[1].split(" ")[0].count("relay") != 2
+                    or not routes[2].startswith("route=host/")
                     or any("dtls_ack=ok" not in row for row in routes)):
                 error = result.stderr.strip().replace(password, "[filtered]").replace(user, "[filtered]")
                 raise RuntimeError(f"TURN {transport} failed {routes} {error[-1500:]}")
