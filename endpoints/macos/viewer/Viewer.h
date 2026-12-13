@@ -206,8 +206,9 @@ private:
     QMap<int, zeph::Frame> frames;
     QMap<int, Resize> resizes;
     QSet<qint64> displayed;
-    int previous = 0, shownTrack = 0, windowCount = 0;
-    qint64 outstanding = 0;
+    int previous = 0, windowCount = 0;
+    qint64 outstanding = 0, shownTrack = 0;
+    quint32 frameSerial = 0;
     QSet<qint64> decoded;
     bool busy = false, fairTurn = false;
 #ifdef ZP_FIXTURE_BINARY

@@ -432,8 +432,15 @@ static int surfaceProbe() {
     return 84;
   [s.sent removeAllObjects];
   NSMutableData *frame = [NSMutableData dataWithLength:640 * 400 * 4];
-  [s frameData:frame width:640 height:400];
+  if (![s frameData:frame width:640 height:400])
+    return 87;
   id previous = s.pixels.contents;
+  // The previous layer remains ready, but an invalid new frame is not a
+  // successful presentation and must not acknowledge a waiting activation.
+  if ([s frameData:frame width:400 height:640] ||
+      [s frameData:[NSData data] width:640 height:400] ||
+      s.pixels.contents != previous || !s.ready)
+    return 88;
   NSMutableDictionary *moved = [s.meta mutableCopy];
   moved[@"geometry"] = @3;
   moved[@"x"] = @(-481);

@@ -225,6 +225,8 @@ private slots:
   void liveWriteback();
   void lanPairing();
   void agentInput();
+  void framePipe_data();
+  void framePipe();
   void discovery();
   void mcpScopeAndRevocation() {
     using J = QJsonObject;
@@ -2202,6 +2204,7 @@ void ViewerTests::livePreparation() {
   QVERIFY(v.sources.isEmpty());
 }
 #include "AgentInputTests.h"
+#include "FramePipeTests.h"
 #include "PairTests.h"
 #include "TransferTests.h"
 #include "WorkspaceTests.h"

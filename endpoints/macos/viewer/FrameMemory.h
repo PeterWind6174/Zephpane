@@ -1,13 +1,18 @@
 #pragma once
+#include <arpa/inet.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 namespace zeph {
+// Internal proxy packets are F (inline pixels) or M (shared mapping),
+// followed by big-endian track, width, height and per-process serial.
+inline constexpr size_t frameHeaderBytes = 1 + 4 * sizeof(uint32_t);
 // Each proxy inherits only its own anonymous mapping. A single writer posts
 // a frame header through the pipe, then waits for the copy acknowledgement.
 // The recipient must own the displayed pixels before it sends frameRead.
@@ -17,6 +22,31 @@ class FrameMemory {
 
 public:
   static constexpr size_t capacity = 16777216u * 4;
+  struct Picture {
+    uint32_t track{}, width{}, height{}, serial{};
+    const uint8_t *pixels{};
+    size_t length{};
+  };
+  // The returned view borrows either the pipe packet or the shared slot.
+  // A readable header with invalid pixels still permits a negative receipt.
+  Picture picture(const uint8_t *packet, size_t length) const {
+    if (!packet || length < frameHeaderBytes ||
+        (packet[0] != 'M' && packet[0] != 'F'))
+      return {};
+    uint32_t h[4];
+    std::memcpy(h, packet + 1, sizeof(h));
+    Picture p{ntohl(h[0]), ntohl(h[1]), ntohl(h[2]), ntohl(h[3])};
+    const auto count = uint64_t(p.width) * p.height;
+    if (!p.track || !p.serial || !count || count > capacity / 4)
+      return p;
+    if (packet[0] == 'M' && length == frameHeaderBytes)
+      p.pixels = data();
+    else if (packet[0] == 'F' && length - frameHeaderBytes == count * 4)
+      p.pixels = packet + frameHeaderBytes;
+    if (p.pixels)
+      p.length = size_t(count) * 4;
+    return p;
+  }
   FrameMemory() = default;
   FrameMemory(const FrameMemory &) = delete;
   FrameMemory &operator=(const FrameMemory &) = delete;

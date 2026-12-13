@@ -950,11 +950,14 @@ void Viewer::readAgent(Agent &a) {
       continue;
     }
     if (j.contains("frameRead")) {
-      if (!a.busy || j["frameRead"].toInteger() != a.outstanding)
+      // More than one transfer can refer to the same track. A stale
+      // receipt must not release the slot while it contains newer pixels.
+      if (!a.busy || j["frameRead"].toInteger() != a.outstanding ||
+          j["serial"].toInteger(-1) != a.frameSerial || !j["shown"].isBool())
         continue;
       if (j["shown"].toBool() && a.decoded.contains(a.outstanding) &&
           !retiredForWake.contains(a.outstanding)) {
-        a.shownTrack = j["frameRead"].toInt();
+        a.shownTrack = a.outstanding;
         ++shown[a.shownTrack];
 #ifdef ZP_FIXTURE_BINARY
         if (layerProbe)
@@ -1039,7 +1042,11 @@ void Viewer::pump(Agent &a) {
   auto data = a.shared.data();
   QByteArray packet(data ? "M" : "F");
   QDataStream stream(&packet, QIODevice::Append);
-  stream << quint32(f.track) << quint32(f.width) << quint32(f.height);
+  if (!++a.frameSerial)
+    ++a.frameSerial;
+  stream << quint32(f.track) << quint32(f.width) << quint32(f.height)
+         << a.frameSerial;
+  Q_ASSERT(packet.size() == zeph::frameHeaderBytes);
   if (data)
     memcpy(data, f.bgra.data(), f.bgra.size());
   else

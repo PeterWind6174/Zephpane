@@ -148,7 +148,7 @@ enum class DeskKey : NSInteger {
 @property(nonatomic) CFTimeInterval geometryAt, activationAt;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *held;
 - (void)update:(NSDictionary *)row;
-- (void)frameData:(NSData *)data width:(int)w height:(int)h;
+- (BOOL)frameData:(NSData *)data width:(int)w height:(int)h;
 - (void)action:(NSString *)name extras:(NSDictionary *)extras;
 - (void)configure:(NSDictionary *)options;
 - (void)fitWindow:(id)sender;
@@ -1070,13 +1070,13 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     }
   }
 }
-- (void)frameData:(NSData *)data width:(int)w height:(int)h {
+- (BOOL)frameData:(NSData *)data width:(int)w height:(int)h {
   if (!zeph::sameAspect([self.meta[@"width"] doubleValue],
                         [self.meta[@"height"] doubleValue], w, h))
-    return;
+    return NO;
   CGImageRef img = bitmap(data, w, h);
   if (!img)
-    return;
+    return NO;
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   self.pixels.contents = (__bridge id)img;
@@ -1115,6 +1115,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   }
   if (self.desired.width > 0 && !self.inLiveResize)
     [self requestSize];
+  return YES;
 }
 - (void)requestSize {
   if ([self isDesktop] || !self.ready || self.edges || self.desired.width == 0)
@@ -2294,36 +2295,29 @@ static zk::Chord chord(NSEvent *e) {
   [(Surface *)NSApp.keyWindow.contentView action:@"maximize" extras:@{}];
 }
 - (void)packet:(NSData *)data {
+  if (!data.length)
+    return;
   const uint8_t *bytes = (const uint8_t *)data.bytes;
   if (bytes[0] == 'F' || bytes[0] == 'M') {
-    if (data.length < 13)
+    const auto frame = sharedPixels.picture(bytes, data.length);
+    if (!frame.track || !frame.serial)
       return;
-    uint32_t h[3];
-    memcpy(h, bytes + 1, 12);
-    NSNumber *track = @(ntohl(h[0]));
+    NSNumber *track = @(frame.track);
     BOOL shown = NO;
     for (NSWindow *w in self.windows.allValues) {
       Surface *s = (Surface *)w.contentView;
       if ([s.meta[@"track"] isEqual:track]) {
-        const auto width = ntohl(h[1]), height = ntohl(h[2]);
-        if (width && height &&
-            uint64_t(width) * height <= zeph::FrameMemory::capacity / 4) {
-          NSData *buffer = nil;
-          if (bytes[0] == 'M' && sharedPixels.data() && data.length == 13)
-            buffer = [NSData dataWithBytes:sharedPixels.data()
-                                    length:size_t(width) * height * 4];
-          else if (bytes[0] == 'F')
-            buffer = [data subdataWithRange:NSMakeRange(13, data.length - 13)];
-          if (buffer) {
-            [s frameData:buffer width:width height:height];
-            shown = s.ready;
-          }
+        if (frame.pixels) {
+          NSData *buffer = [NSData dataWithBytes:frame.pixels
+                                          length:frame.length];
+          shown = [s frameData:buffer width:frame.width height:frame.height];
         }
         break;
       }
     }
     emitJSON(@{
       @"frameRead" : track,
+      @"serial" : @(frame.serial),
       @"shown" : @(shown),
       @"windows" : @(self.windows.count)
     });
