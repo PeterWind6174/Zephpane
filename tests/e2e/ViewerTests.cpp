@@ -181,6 +181,41 @@ private slots:
     QVERIFY(dashboard->property("serverOnline").toBool());
     click("accountDevice0Heading");
     QTRY_COMPARE(pane->property("details").toString(), host + "/" + key);
+    auto duringRefresh = [&](bool invalidate) {
+      QSignalSpy frame(w, &QQuickWindow::frameSwapped);
+      w->update();
+      QTRY_VERIFY_WITH_TIMEOUT(!frame.isEmpty(), 1800);
+      QPointer<QQuickItem> control = visual(visual, w->contentItem(), "accountChoose0");
+      QVERIFY(control && control->isEnabled() && control->width() > 0);
+      const auto center = control->mapToScene(control->boundingRect().center()).toPoint();
+      QSignalSpy chosen(control, SIGNAL(chosen()));
+      QVERIFY(chosen.isValid());
+      QTest::mousePress(w, Qt::LeftButton, {}, center);
+      QVERIFY(control && control->property("pressed").toBool());
+      if (invalidate)
+        row["public_key"] = other;
+      else
+        row["name"] = "PC renamed";
+      update();
+      QTest::qWait(35);
+      QTest::mouseRelease(w, Qt::LeftButton, {}, center);
+      QCOMPARE(chosen.size(), invalidate ? 0 : 1);
+    };
+    QPointer<QQuickItem> views = visual(visual, w->contentItem(), "accountView0");
+    QVERIFY(views && QMetaObject::invokeMethod(
+                         views, "picked", Q_ARG(QVariant, QVariant("desktop"))));
+    QCOMPARE(views->property("current").toString(), "desktop");
+    duringRefresh(false);
+    if (QTest::currentTestFailed())
+      return;
+    QVERIFY(views && views->property("current").toString() == "desktop");
+    auto *renamed = visual(visual, w->contentItem(), "accountDevice0");
+    QVERIFY(renamed && renamed->property("title").toString() == "PC renamed");
+    duringRefresh(true);
+    if (QTest::currentTestFailed())
+      return;
+    row["public_key"] = key;
+    update();
     click("accountDevice0Heading");
     QTRY_VERIFY(pane->property("details").toString().isEmpty());
     row["paused"] = true;

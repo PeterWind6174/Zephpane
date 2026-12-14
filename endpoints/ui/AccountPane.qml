@@ -10,6 +10,15 @@ ColumnLayout {
     readonly property var dataView: s.account || ({})
     readonly property bool online: dataView.state === "online"
     readonly property bool available: online && !dataView.submitting
+    readonly property var devices: online ? dataView.devices || [] : []
+    // A status update can arrive between down and up. Keep focus, the
+    // selected view and the press on a label-only refresh. A change to
+    // identity, consent or availability must invalidate the old action.
+    readonly property string actions: JSON.stringify(devices.map(m => [
+        dataView.device, dataView.extended, m.device, m.public_key, m.binding,
+        m.state, m.online, m.paused, m.trusted, m.canInput, m.view,
+        m.validUntil, m.extraAccess
+    ]))
     property string candidate: ""
     property string details: ""
     spacing: 11
@@ -37,11 +46,13 @@ ColumnLayout {
         text: "Mac   ·   " + (account.dataView.key || ""); font.family: "Menlo"
     }
     Repeater {
-        model: account.online ? account.dataView.devices || [] : []
+        model: JSON.parse(account.actions)
         delegate: ColumnLayout {
             id: row
-            required property var modelData
             required property int index
+            readonly property var modelData: account.devices[index] || ({
+                device: "", name: "", state: "revoked", public_key: "", online: false
+            })
             readonly property bool pending: modelData.state === "pending"
             readonly property bool actionable: modelData.online && !modelData.paused && modelData.state === "active"
             readonly property string identity: modelData.device + "/" + modelData.public_key
@@ -76,7 +87,7 @@ ColumnLayout {
                 }
                 DeviceButton {
                     objectName: "accountWatch" + row.index
-                    target: "watch/" + row.identity
+                    target: "watch/" + row.identity + "/" + row.preferred
                     visible: row.actionable; small: true; primary: !row.modelData.canInput
                     enabled: account.available && row.actionable
                     text: d.t("仅观看","僅觀看","View only")
@@ -84,7 +95,7 @@ ColumnLayout {
                 }
                 DeviceButton {
                     objectName: "accountChoose" + row.index
-                    target: (row.pending ? "review/" : "connect/") + row.identity
+                    target: (row.pending ? "review/" : "connect/") + row.identity + "/" + row.preferred
                     small: true; primary: row.actionable && !!row.modelData.canInput
                     visible: row.pending || row.actionable
                     text: row.pending ? d.t("核对身份","核對身分","Verify")
@@ -107,15 +118,16 @@ ColumnLayout {
             RowLayout {
                 visible: row.expanded && row.actionable
                 ZChoice {
+                    objectName: "accountView" + row.index
                     d: account.d; current: row.preferred
                     options: [["standard",d.t("标准融合","標準融合","Fusion")],
-                              ["desktop",d.t("传统桌面","傳統桌面","Desktop")],
+                              ["desktop",d.t("整屏","整個桌面","Desktop")],
                               ["hd",d.t("高清融合","高畫質融合","HD fusion")]]
                     onPicked: value => row.preferred = value
                 }
                 Item { Layout.fillWidth: true }
                 DeviceButton {
-                    target: "fresh/" + row.identity; small: true
+                    target: "fresh/" + row.identity + "/" + row.preferred; small: true
                     objectName: "accountFresh" + row.index
                     visible: !!account.dataView.extended && !!row.modelData.trusted
                     text: d.t("申请本次扩展","申請本次擴充","Request more access")
