@@ -157,6 +157,61 @@ inline void checkWorkspaceNavigation(QQuickWindow *window) {
   QTRY_VERIFY(settings->width() > 60);
 }
 
+// Check the transition too. A correctly held end colour can still have a
+// dark intermediate frame if the fill animates from transparent black.
+inline void checkHoverTransition(QQuickWindow *window, QQuickItem *button,
+                                 const QString &theme) {
+  QVERIFY(button && !button->property("selected").toBool());
+  auto *bg = button->property("background").value<QQuickItem *>();
+  auto *design = button->property("d").value<QObject *>();
+  QVERIFY(bg && design);
+  const auto target = design->property("hoverColor").value<QColor>();
+  QVERIFY(target.isValid());
+  const auto inside = button->mapToScene(button->boundingRect().center());
+  const QPointF outside(window->width() - 35., 45.);
+  auto hover = [window](QPointF p) {
+    QMouseEvent move(QEvent::MouseMove, p, p, window->mapToGlobal(p),
+                     Qt::NoButton, {}, {});
+    QCoreApplication::sendEvent(window, &move);
+  };
+  hover(outside);
+  QTRY_COMPARE(bg->property("color").value<QColor>().alpha(), 0);
+  int samples = 0;
+  for (int phase = 0; phase < 4; ++phase) {
+    const bool enter = !(phase % 2), full = phase < 2;
+    int previous = bg->property("color").value<QColor>().alpha();
+    hover(enter ? inside : outside);
+    QElapsedTimer timer;
+    timer.start();
+    do {
+      QTest::qWait(4);
+      const auto color = bg->property("color").value<QColor>();
+      const auto a = color.alpha();
+      QCOMPARE(button->property("hoverActive").toBool(), enter);
+      QVERIFY(enter ? a >= previous : a <= previous);
+      if (a > 0) {
+        const auto detail = QString("%1 %2 alpha %3 RGB %4 expected %5")
+                                .arg(theme, button->objectName())
+                                .arg(a).arg(color.name(), target.name());
+        QVERIFY2(qAbs(color.red() - target.red()) <= 1 &&
+                     qAbs(color.green() - target.green()) <= 1 &&
+                     qAbs(color.blue() - target.blue()) <= 1,
+                 qPrintable(detail));
+        if (a < 255)
+          ++samples;
+      }
+      previous = a;
+    } while (timer.elapsed() < (full ? 155 : 31));
+    if (full && enter)
+      QTRY_COMPARE(bg->property("color").value<QColor>(), target);
+    if (full && !enter)
+      QTRY_COMPARE(bg->property("color").value<QColor>().alpha(), 0);
+  }
+  QTRY_COMPARE(bg->property("color").value<QColor>().alpha(), 0);
+  qInfo() << "hover transition" << theme << window->width()
+          << button->objectName() << samples << "intermediate samples";
+}
+
 template <typename Set>
 void checkWorkspaceSizes(QQuickWindow *window, Set pref) {
   auto item = [window](const QString &key) {
@@ -182,6 +237,12 @@ void checkWorkspaceSizes(QQuickWindow *window, Set pref) {
         QTRY_VERIFY((bar->width() < 80) == compact);
         QTRY_VERIFY(rect(bar).contains(rect(brand)));
         QTRY_VERIFY(rect(bar).contains(rect(toggle)));
+        if (QString(language) == "zh-Hans" && (width == 812 || width == 1036)) {
+          window->setProperty("section", 0);
+          checkHoverTransition(window, item("nav5"), theme);
+          if (QTest::currentTestFailed())
+            return;
+        }
         for (int page : {0, 5, 1, 2, 4, 3}) {
           QQuickItem *nav = item("nav" + QString::number(page));
           QVERIFY(nav);

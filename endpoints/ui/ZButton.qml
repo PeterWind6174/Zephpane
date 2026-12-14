@@ -38,12 +38,17 @@ Button {
     Keys.onEnterPressed: click()
     background: Rectangle {
         radius: b.small ? 7 : 9
+        // Animate coverage only. Interpolating from "transparent" also
+        // interpolates the RGB channels from black, briefly darkening light UI.
+        property real hoverAmount: b.hoverActive ? 1 : 0
+        Behavior on hoverAmount { enabled: !b.d.reduce; NumberAnimation { duration: 90 } }
         color: b.primary ? (b.down ? Qt.darker(b.d.focus, 1.2) : b.hoverActive ? Qt.lighter(b.d.focus, 1.07) : b.d.focus)
-            : b.down ? b.d.line : b.selected ? b.d.active : b.hoverActive ? b.d.hoverColor
-            : b.quiet ? "transparent" : b.d.panel
+            : b.down ? b.d.line : b.selected ? b.d.active
+            : b.quiet ? Qt.rgba(b.d.hoverColor.r, b.d.hoverColor.g, b.d.hoverColor.b, hoverAmount)
+            : b.hoverActive ? b.d.hoverColor : b.d.panel
         border.width: b.visualFocus ? 2 : (!b.quiet && !b.primary && !b.selected) || b.d.contrast ? 1 : 0
         border.color: b.visualFocus ? (b.primary ? b.d.ink : b.d.accent) : b.d.line
-        Behavior on color { enabled: !b.d.reduce; ColorAnimation { duration: 90 } }
+        Behavior on color { enabled: !b.quiet && !b.d.reduce; ColorAnimation { duration: 90 } }
     }
     contentItem: Item {
         RowLayout {
