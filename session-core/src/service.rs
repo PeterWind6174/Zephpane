@@ -614,21 +614,25 @@ impl ClientState {
             binding(&self.info, &self.device["user"], host, viewer)?
         };
         let request = peer_command(&s["request"], viewer, &self.info)?;
+        let requested = rights(&request["scopes"])?;
         let mask = rights(&s["scopes"])?;
         guard(
             request["op"] == "connect"
                 && request["host"] == host["device"]
                 && !request["code"].is_null() == temporary
                 && (!temporary || mask & AGENTS == 0)
-                && mask & !rights(&request["scopes"])? == 0,
+                && mask & !requested == 0,
         )?;
         exact::<32>(&request["key_exchange"])?;
         exact::<32>(&request["fingerprint"])?;
         if s["answer"].is_null() {
             guard(s["authorization"].is_null() && array(&s["signals"])?.is_empty())?;
             if self.host {
+                // Preserve the intent of the signed request. A server narrowing
+                // an expanded request must not turn it into unattended access.
                 self.incoming = json!({"id":sid,"temporary":temporary,"device":other["device"],
-          "public_key":other["public_key"],"binding":pair,"scopes":s["scopes"],"request":request});
+                    "public_key":other["public_key"],"binding":pair,"scopes":s["scopes"],
+                    "requested":requested,"mask":mask,"request":request});
             } else {
                 let x = self.session.as_ref().ok_or(INVALID)?;
                 guard(x.id == *sid && x.request == request && x.signals.is_none())?;

@@ -48,6 +48,7 @@ private:
   void renew();
   void clear(const QString &problem);
   void tick();
+  uint32_t trustedLimit(const QJsonObject &incoming) const;
   void update(const QJsonObject &event);
   QJsonObject command(const QString &action, const QString &ticket) const;
 };

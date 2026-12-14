@@ -77,6 +77,15 @@ void ViewerTests::accountSessions() {
     QCOMPARE(v.trustScope, zeph::standard);
     QCOMPARE(v.trustDays, 7);
     QCOMPARE(v.isFusion, n != 2 && n != 3);
+    if (n == 3) {
+      QJsonObject reset{{"device", v.pairAlias}, {"rights", qint64(grant)},
+                        {"remembered", true}, {"quickEntry", true},
+                        {"viewOnly", false}, {"trustDays", 7},
+                        {"trustScope", int(zeph::standard)}};
+      QVERIFY(v.bindDevice(reset));
+      reset["rights"] = int(grant | zeph::Audio);
+      QVERIFY(!v.bindDevice(reset));
+    }
     if (n == 1) {
       since = v.trustSince;
       record = v.trustRecord();

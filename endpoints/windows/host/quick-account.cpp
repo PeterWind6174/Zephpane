@@ -87,6 +87,24 @@ void QuickAccount::signIn(QString origin, QString pin, QString login,
   }
 }
 
+uint32_t QuickAccount::trustedLimit(const QJsonObject &incoming) const {
+  if (!home.unified || home.folder || !incoming["temporary"].isBool() ||
+      incoming["temporary"].toBool())
+    return 0;
+  const auto binding = incoming["binding"].toString().toStdString();
+  const auto requested = uint32_t(incoming["requested"].toInt(-1));
+  const auto mask = uint32_t(incoming["mask"].toInt(-1));
+  if (!zeph::deviceId(binding) || !(mask & zeph::viewingRights) ||
+      (mask & ~requested) || zeph::sanitize(mask) != mask)
+    return 0;
+  std::lock_guard guard(home.trustMutex);
+  const auto trust = loadTrust(home.state, TrustDomain::Account);
+  const auto saved = trust.allows(binding, zeph::utcSeconds());
+  // Every requested bit must have been saved explicitly. This also covers
+  // newly added permissions and server-side narrowing of a larger request.
+  return (requested & ~saved) == 0 ? mask : 0;
+}
+
 void QuickAccount::update(const QJsonObject &event) {
   using zeph::fields::token;
   const auto state = event["state"].toString();
@@ -150,28 +168,16 @@ void QuickAccount::update(const QJsonObject &event) {
   // publishing incoming. Never authorize from an account list, display
   // name or server-provided trust flag. Consent is checked again against
   // the authenticated media peer and the current local grant in Host.
-  if (!nextRequest.isEmpty() && client && !home.folder && home.unified &&
-      !view.value("temporary").toBool()) {
-    const auto incoming = event["incoming"].toObject();
-    const auto binding = incoming["binding"].toString().toStdString();
-    const auto scopes = incoming["scopes"].toArray();
-    // A request for one-session capabilities (including Agent or layout)
-    // always goes through the local prompt, even on a remembered device.
-    if (zeph::deviceId(binding) && !scopes.contains(QStringLiteral("agent.query")) &&
-        !scopes.contains(QStringLiteral("layout")) && !scopes.contains(QStringLiteral("tcp"))) {
-      std::lock_guard guard(home.trustMutex);
-      const auto trust = loadTrust(home.state, TrustDomain::Account);
-      auto it = trust.entries.find(binding);
-      if (it != trust.entries.end() && it->second.valid(zeph::utcSeconds())) {
-        const QJsonObject accept{{"op", "accept"}, {"session", nextRequest},
-                                 {"limit", qint64(it->second.rights)}};
-        if (!client->command(QJsonDocument(accept)
-                                 .toJson(QJsonDocument::Compact).toStdString())) {
-          clear("failed");
-          return;
-        }
-        view["trusted"] = true;
+  if (!nextRequest.isEmpty() && client) {
+    if (const auto mask = trustedLimit(event["incoming"].toObject())) {
+      const QJsonObject accept{{"op", "accept"}, {"session", nextRequest},
+                               {"limit", qint64(mask)}};
+      if (!client->command(QJsonDocument(accept)
+                               .toJson(QJsonDocument::Compact).toStdString())) {
+        clear("failed");
+        return;
       }
+      view["trusted"] = true;
     }
   }
   shown = view;

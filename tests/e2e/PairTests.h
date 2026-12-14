@@ -240,6 +240,12 @@ void ViewerTests::savedAccess() {
                       {"viewOnly", watch}, {"trustDays", step == 4 ? -1 : 7},
                       {"trustScope", int(reported)},
                       {"hostEndpoint", "127.0.0.1:5347"}};
+    if (!step) {
+      auto unsolicited = reset;
+      unsolicited["trustScope"] = int(scope | Audio);
+      QVERIFY(!v.bindDevice(unsolicited));
+      QVERIFY(!v.remembered && v.pairAlias.isEmpty());
+    }
     QVERIFY(host.send(QJsonDocument(reset).toJson(QJsonDocument::Compact).toStdString()));
     if ((step >= 2 && step <= 5) || step == 7 || step == 8) {
       QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 4000);

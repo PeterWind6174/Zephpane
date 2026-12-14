@@ -201,6 +201,14 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
       reset["viewOnly"].toBool() != watchOnly ||
       (watchOnly && (!granted || (granted & ~zeph::viewingRights))))
     return false;
+  // A reset after a view change must pass the same account checks as
+  // the first one. No unverified binding or wider media grant is accepted.
+  if (selfHosted() &&
+      (!service || (granted & ~service->ceiling()) ||
+       (reset["remembered"].toBool() &&
+        (!saved || service->temporary() || trustRecord().isEmpty() ||
+         service->binding() != expectedBinding.toStdString()))))
+    return false;
   if (saved) {
     // Older hosts saved only office grants for 30 days. A quick entry
     // must never extend the local expiry or silently widen the scope.
@@ -216,7 +224,7 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
     const bool narrowed = legacyScope && pairAlias.isEmpty() &&
                           !(scope & ~trustScope);
     zeph::LocalGrant receipt{scope, reuse ? trustSince : now, days};
-    if (!receipt.valid(now) ||
+    if (!receipt.valid(now) || (!reuse && (scope & ~granted)) ||
         (reuse && (days != trustDays || (!narrowed && scope != trustScope))) ||
         (quick && (granted & ~scope)))
       return false;
@@ -233,11 +241,6 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
     trustDays = trustScope = 0;
   if (selfHosted()) {
     device = "service:" + accountDomain + ":" + peerKey;
-    if (!service || (granted & ~service->ceiling()) ||
-        (reset["remembered"].toBool() &&
-         (!saved || service->temporary() || trustRecord().isEmpty() ||
-          service->binding() != expectedBinding.toStdString())))
-      return false;
     if (remembered && prefs.value("rememberDevices").toBool()) {
       const QVariantMap receipt{{"trusted", true}, {"trustScope", trustScope},
                                 {"trustSince", trustSince}, {"trustDays", trustDays},
@@ -661,7 +664,8 @@ void Viewer::accountCommand(QVariantMap args) {
       }
     }
     if (watchOnly)
-      args["limit"] = zeph::viewingRights;
+      args["limit"] = args.value("limit", zeph::viewingRights).toUInt() &
+                      zeph::viewingRights;
     if (requestedView != "desktop" && requestedView != "hd")
       requestedView = "standard";
     sequence = revision = 0;

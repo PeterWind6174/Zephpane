@@ -928,6 +928,31 @@ private Q_SLOTS:
     HostWorkspaceModel session(home, [] { return 0; });
     QVERIFY(loadTrust(home.state).entries.empty());
     QCOMPARE(loadTrust(home.state, hosted).allows(key, now), standard);
+    auto *serviceModel = session.server();
+    QJsonObject intent{{"binding", QString::fromStdString(key)},
+                       {"temporary", false}, {"requested", int(standard)},
+                       {"mask", int(standard)}};
+    QCOMPARE(serviceModel->trustedLimit(intent), standard);
+    intent["mask"] = int(Desktop);
+    QCOMPARE(serviceModel->trustedLimit(intent), uint32_t(Desktop));
+    // The server cannot hide a request for *any* extra permission by
+    // offering only the standard subset, even one permitted for saving.
+    for (uint32_t bit = Inspect; bit <= Layout; bit <<= 1) {
+      intent["requested"] = int(standard | bit);
+      QCOMPARE(serviceModel->trustedLimit(intent), 0u);
+    }
+    intent["requested"] = int(Fusion);
+    QCOMPARE(serviceModel->trustedLimit(intent), 0u);
+    intent["requested"] = int(Desktop);
+    intent["temporary"] = true;
+    QCOMPARE(serviceModel->trustedLimit(intent), 0u);
+    intent.remove("temporary");
+    QCOMPARE(serviceModel->trustedLimit(intent), 0u);
+    intent["temporary"] = false;
+    intent.remove("requested");
+    QCOMPARE(serviceModel->trustedLimit(intent), 0u);
+    intent["requested"] = int(viewingRights);
+    QCOMPARE(serviceModel->trustedLimit(intent), uint32_t(Desktop));
     QCOMPARE(session.devices().size(), 1);
     const auto receipt = session.devices().first().toMap();
     QVERIFY(receipt["account"].toBool());
@@ -938,6 +963,7 @@ private Q_SLOTS:
     QVERIFY(session.revokeTrust(receipt["ticket"].toString()));
     QVERIFY(loadTrust(home.state, hosted).entries.empty());
     QCOMPARE(loadTrust(home.state).allows(key, now), viewingRights);
+    QCOMPARE(serviceModel->trustedLimit(intent), 0u);
     QVERIFY(session.resumable());
     QCOMPARE(session.devices().size(), 1);
     QVERIFY(!session.devices().first().toMap()["account"].toBool());
