@@ -54,10 +54,50 @@ static bool inputMapping() {
             << " shifted=" << shifted << " invalid=" << rejected << "\n";
   return !shifted && !rejected;
 }
+
+// Invert a known remote pixel through the full fit / zoom / pan transform.
+// Exercise both edges of a one-pixel target, including the Y flip in AppKit.
+static bool zoomedInputMapping() {
+  unsigned samples = 0;
+  for (const auto &[w, h] : {std::pair{2560, 1440}, {3024, 1890},
+                             {1365, 767}, {1919, 1079}, {7680, 4320}}) {
+    for (const auto &[bw, bh] : {std::pair{1390, 888}, {683, 1067},
+                                 {1728, 1117}, {1151, 613}}) {
+      for (double zoom : {1., 1.25, 1.333, 2.5, 5.}) {
+        for (double pan : {-20000., -71.75, 0., 73.5, 20000.}) {
+          auto v = zeph::contain(w, h, bw, bh, zoom, pan, -pan);
+          if (!v.inside(v.x, v.y) || v.inside(v.x + v.width, v.y) ||
+              v.inside(v.x, v.y + v.height))
+            return false;
+          for (int col : {0, 1, w / 2, w - 2, w - 1}) {
+            for (int row : {0, 1, h / 2, h - 2, h - 1}) {
+              for (double d : {.00001, .5, .99999}) {
+                double x = v.x + (col + d) * v.width / w;
+                double y = v.y + (h - row - d) * v.height / h;
+                auto [u, t] = v.input(x, y, w, h);
+                if (!v.inside(x, y) || !(u >= 0 && u < 1 && t >= 0 && t < 1) ||
+                    int(u * w) != col || int(t * h) != row ||
+                    int(double(float(u)) * w) != col ||
+                    int(double(float(t)) * h) != row)
+                  return false;
+                ++samples;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  std::cout << "zoomed input samples=" << samples << "\n";
+  return true;
+}
+
 int main() {
   using namespace zeph;
   if (!inputMapping())
     return 17;
+  if (!zoomedInputMapping())
+    return 23;
   for (uint64_t active : {0, 1, 2, 14})
     for (uint64_t reply : {0, 1, 2, 14, 15})
       for (bool dragging : {false, true})
