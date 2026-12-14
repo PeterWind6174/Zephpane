@@ -162,6 +162,27 @@ void ViewerTests::liveTrusted() {
   const auto app = find()["app"].toString();
   QVERIFY(!display.isEmpty() && !app.isEmpty());
   const auto path = v.routeKind();
+  if (qEnvironmentVariableIntValue("ZP_TEST_PAIR_STALL") == 1) {
+    // Block only this test's UI thread, not the network, the user's system
+    // or Windows. A stale operation must not be queued before the next poll.
+    QTRY_VERIFY_WITH_TIMEOUT(v.viewerPulse.enabled() && !v.suspended, 6000);
+    const auto before = v.viewerPulse.stats();
+    const auto version = v.inputVersion;
+    const auto target = find();
+    QVERIFY(!target.isEmpty() && path == "host/udp");
+    QElapsedTimer pause;
+    pause.start();
+    QThread::msleep(1900);
+    QVERIFY(!post(target, "text", {{"text", ""}}));
+    const auto t = pause.elapsed();
+    QTRY_VERIFY_WITH_TIMEOUT(v.viewerPulse.stats().recovered > before.recovered &&
+                             !v.suspended && v.inputVersion > version, 9000);
+    QVERIFY(v.connected() && v.quickPair && v.viewerPulse.stats().timeouts > before.timeouts);
+    QCOMPARE(find()["id"], target["id"]);
+    qInfo() << "heartbeat-recovery" << "hold-ms" << t << "return-ms"
+            << pause.elapsed() - t << "generations" << version << v.inputVersion
+            << "stale-input-blocked" << true;
+  }
   const auto width = find()["width"].toInt(), height = find()["height"].toInt();
   const int count = qEnvironmentVariable("ZP_TEST_PAIR_SAMPLES", "50").toInt();
   QVERIFY(count >= 10 && count <= 300);
@@ -420,6 +441,22 @@ void ViewerTests::liveTrusted() {
       });
       next.start(0);
       roll.exec();
+      if (events.size() != wheels) {
+        const auto life = v.viewerPulse.stats();
+        qInfo() << "wheel-interrupt" << mode << "ms" << continuous.elapsed()
+                << "connected" << v.connected() << "ready" << ready(row)
+                << "suspended" << v.suspended << "route" << v.routeKind()
+                << "last-layer" << observed << "gap" << life.maxGapMs;
+        // Keep the same assertion below. Report the recovery outcome without
+        // resending a single action or excluding a failed run from results.
+        if (v.suspended && v.connected()) {
+          bool resumed = QTest::qWaitFor([&] {
+            return !v.connected() || !v.suspended;
+          }, 7500);
+          qInfo() << "wheel-recovered" << (resumed && v.connected())
+                  << "ms" << continuous.elapsed();
+        }
+      }
       QCOMPARE(events.size(), wheels);
       for (auto event : events)
         QVERIFY(accepted(event));

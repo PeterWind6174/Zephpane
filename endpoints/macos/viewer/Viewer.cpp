@@ -134,6 +134,7 @@ void Viewer::stopAgent(const QString &key) {
   agents.erase(it);
 }
 void Viewer::clear() {
+  releaseOnPause.clear();
   pointerTarget = 0;
   separatePointer = false;
   considered.clear();
@@ -255,6 +256,16 @@ quint64 Viewer::send(QJsonObject j) {
     note = "操作发送失败";
     emit changed();
     return 0;
+  }
+  // Keep only surfaces that could have held a button or key since focus.
+  // Releases are idempotent and the Windows host checks the actual source.
+  const auto id = j["id"].toInt();
+  if (id && sources.contains(id)) {
+    const auto action = j["action"].toString();
+    if (action == "down" || (action == "key" && j["down"].toBool()))
+      releaseOnPause.insert(id);
+    else if (action == "blur")
+      releaseOnPause.remove(id);
   }
   return sequence;
 }
@@ -529,6 +540,21 @@ void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
   // A local heartbeat timeout may never change the host input version.
   // Stamp both sides of that pause, including a partial IPC record that
   // will only be decoded once control has returned.
+  if (priorVersion != inputVersion) {
+    // The host has already released the previous generation.
+    releaseOnPause.clear();
+  } else if (suspended && !wasSuspended) {
+    // A viewer-only stall may not change the host generation. Send releases
+    // now, on the ordered channel ahead of any possible future activation.
+    // The surface's pipe may still contain its old blur *after* we recover.
+    const auto targets = std::exchange(releaseOnPause, {});
+    for (auto id : targets) {
+      const auto row = sources.value(id);
+      if (!row.isEmpty())
+        send({{"action", "blur"}, {"id", id}, {"track", row["track"]},
+              {"geometry", row["geometry"]}});
+    }
+  }
   if (suspended != wasSuspended)
     ++viewerGeneration;
   if (wasSuspended && !suspended)
@@ -1051,7 +1077,8 @@ void Viewer::readAgent(Agent &a) {
     auto trace = clickTrace(j);
     // The OS pipe can still contain events from just before a hide, handover
     // or access change. A matching track alone is insufficient while waking.
-    // A blur may release held input, but never invalidate another window.
+    // A current blur may release held input even when access is blocked.
+    // An older blur could erase focus granted to this window after resume.
     const auto action = j["action"].toString();
     // Only untyped surface input belongs on this path. Mode changes, file
     // actions, launches and session management have separate viewer checks.
@@ -1066,7 +1093,7 @@ void Viewer::readAgent(Agent &a) {
         row["app"].toString() != a.app || row["track"] != j["track"] ||
         row["geometry"] != j["geometry"] || row["epoch"] != j["epoch"] ||
         j["inputVersion"].toInteger(-1) != inputVersion ||
-        (action != "blur" && (!fresh || !canControlSource(row)))) {
+        !fresh || (action != "blur" && !canControlSource(row))) {
       trace.record("discarded");
       continue;
     }
@@ -1343,6 +1370,7 @@ void Viewer::receive(QJsonObject j) {
       int id = key.mid(1).toInt();
       windowKeywords.remove(id);
       const auto removed = sources.take(id);
+      releaseOnPause.remove(id);
       if (pointerTarget == id)
         pointerTarget = 0;
       retireVideo(removed["track"].toInteger());

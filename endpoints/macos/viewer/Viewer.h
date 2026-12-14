@@ -300,6 +300,7 @@ private:
   qint64 localControlHolds{}, manualControlHolds{};
   zeph::ViewerPulse viewerPulse;
   qint64 viewerGeneration{};
+  QSet<int> releaseOnPause;
   quint64 ignoreInputThrough{};
   uint32_t rights{}, inputVersion{};
   bool separatePointer{};

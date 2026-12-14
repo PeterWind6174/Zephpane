@@ -249,6 +249,7 @@ void ViewerTests::agentInput() {
   v.retireVideo(108);
   v.sources[8]["track"] = 208;
   v.inputVersion++;
+  v.applyInputBoundary(false, v.inputVersion - 1);
   auto next = event(8, "down", 20), release = event(8, "up", 20);
   post(encode(down) + encode(up) + encode(next) + encode(release));
   verify({next, release});
@@ -256,6 +257,10 @@ void ViewerTests::agentInput() {
   // A viewer-only timeout can come and go while the host is still in the
   // same generation. Complete a partially delivered pre-pause click after
   // recovery. Only a new click should reach the ordered channel.
+  auto keyHeld = event(8, "key", 21);
+  keyHeld["down"] = true;
+  post(encode(keyHeld));
+  verify({keyHeld});
   auto queued = encode(event(8, "down", 21));
   auto queuedUp = encode(event(8, "up", 21));
   post(queued.chopped(1));
@@ -266,7 +271,9 @@ void ViewerTests::agentInput() {
   v.checkPulse(now - 2400, 1, 0, 1500);
   v.checkPulse(now - 900);
   QVERIFY(v.linkPaused());
+  verify({J{{"action", "blur"}, {"id", 8}, {"track", 208}, {"geometry", 4}}});
   const auto paused = event(8, "key", 21);
+  const auto delayedBlur = event(8, "blur", 21);
   v.checkPulse(now - 300, 2, 1, 1500);
   QVERIFY(v.linkPaused());
   v.checkPulse(now, 3, 2, 1500);
@@ -275,6 +282,15 @@ void ViewerTests::agentInput() {
   const auto again = event(8, "down", 22), lifted = event(8, "up", 22);
   post("\n" + queuedUp + encode(paused) + encode(again) + encode(lifted));
   verify({again, lifted});
+  // A surface reconfigured for resume may have a final blur in its pipe.
+  // It must not unbind a window that was just activated again.
+  const auto activeAgain = event(8, "activate", 22);
+  const auto typed = event(8, "text", 22);
+  post(encode(activeAgain) + encode(delayedBlur) + encode(typed));
+  verify({activeAgain, typed});
+  const auto currentBlur = event(8, "blur", 23);
+  post(encode(currentBlur));
+  verify({currentBlur});
 
   // A completed drag should only offer a review for the current surface.
   // Use a temporary sample and never authorize a transfer.
