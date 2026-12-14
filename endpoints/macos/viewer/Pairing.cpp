@@ -552,8 +552,13 @@ void Viewer::signIn(QString origin, QString pin, QString login,
     try {
       keyHint = QString::fromStdString(result->key->publicId().substr(0, 16));
       json = data->toStdString();
+#ifdef ZP_VIEWER_BINARY
+      const bool loopback = testLoopbackTurn;
+#else
+      constexpr bool loopback = false;
+#endif
       service = std::make_unique<zeph::ServiceClient>(
-          false, std::move(result->key), json, false, true);
+          false, std::move(result->key), json, loopback, true);
       note = "正在验证自建服务";
     } catch (...) {
       accountError("profile");

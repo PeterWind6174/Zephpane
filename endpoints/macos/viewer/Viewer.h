@@ -375,6 +375,7 @@ private:
   QDeadlineTimer pairTimeout;
 #ifdef ZP_VIEWER_BINARY
   std::unique_ptr<zeph::DeviceKey> memoryKey;
+  bool testLoopbackTurn{};
 #endif
   void applyAccess(const QJsonObject &j);
   void applyInputBoundary(bool wasSuspended, uint32_t priorVersion);

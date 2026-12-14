@@ -70,6 +70,8 @@ public:
   bool configureVideo(uint64_t track, unsigned fps, unsigned kbps, bool sharp);
   std::vector<StreamStats> statistics();
   bool localNetwork() const;
+  bool streamRelay() const;
+  uint64_t controlBuffered() const;
   void repeat(uint64_t track);
   void idle(uint64_t track);
   void remove(uint64_t track);

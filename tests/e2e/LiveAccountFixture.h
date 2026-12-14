@@ -8,7 +8,13 @@ void ViewerTests::liveAccount() {
   if (qEnvironmentVariable("ZP_TEST_ACCOUNT_LIVE") != "1")
     QSKIP("Requires a private service and a consenting Windows test desktop");
   QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
+  QVERIFY(QFileInfo(QCoreApplication::applicationDirPath() +
+                    "/ZephpaneAgent").isExecutable());
   auto token = qEnvironmentVariable("ZP_TEST_PAIR_TOKEN");
+  const auto mode = qEnvironmentVariable("ZP_TEST_ACCOUNT_VIA", "direct");
+  QVERIFY(mode == "direct" || mode == "relay");
+  const auto node = mode == "relay" ? QString("local") : QString{};
+  const auto route = mode == "relay" ? QString("relay/tcp") : QString("host/udp");
   QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
   const auto title = "Zephpane QA " + token;
   std::string input;
@@ -21,14 +27,30 @@ void ViewerTests::liveAccount() {
           config["password"].toString().size() == 43);
   QMap<quint64, bool> results;
   Viewer v;
+  v.testLoopbackTurn = mode == "relay";
   auto cleanup = qScopeGuard([&] { v.disconnectHost(); });
   connect(&v, &Viewer::operationFinished, &v, [&](const QJsonObject &ack) {
     results[ack["op"].toInteger()] = ack["ok"].toBool();
   });
+  connect(&v, &Viewer::videoChanged, &v, [&] {
+    const auto &sample = v.videoView;
+    if (sample.isEmpty())
+      return;
+    qint64 video{}, detail{};
+    for (auto &item : sample.value("rows").toList()) {
+      const auto row = item.toMap();
+      video += row.value("bytes").toLongLong();
+      detail += row.value("detailBytes").toLongLong();
+    }
+    qInfo() << "live-media" << sample.value("streams").toInt()
+            << "control-ms" << sample.value("controlMs").toInt()
+            << "mbps" << sample.value("mbps").toDouble()
+            << "video-bytes" << video << "detail-bytes" << detail;
+  });
   v.setPreference("rememberDevices", true);
   v.setPreference("lanKey", false);
   v.signIn(origin, config["pin"].toString(), "qaaccount", config["password"].toString(),
-           "direct", {}, false);
+           mode, node, false);
   config = {};
   std::fill(input.begin(), input.end(), 0);
   auto state = [&] { return v.accountInfo.value("state").toString(); };
@@ -131,7 +153,15 @@ void ViewerTests::liveAccount() {
     qInfo() << "live-account" << cycle << view << "watch" << watch
             << "open-ms" << opened << "first-layer-ms" << timer.elapsed()
             << "route" << v.routeKind();
-    QCOMPARE(v.routeKind(), "host/udp");
+    QCOMPARE(v.routeKind(), route);
+    QCOMPARE(v.peer->streamRelay(), mode == "relay");
+    auto failureReport = qScopeGuard([&] {
+      if (QTest::currentTestFailed()) {
+        const auto stats = v.viewerPulse.stats();
+        qInfo() << "failed-pulse" << cycle << "max-gap-ms" << stats.maxGapMs
+                << "timeouts" << stats.timeouts << "recovered" << stats.recovered;
+      }
+    });
     if (watch) {
       // Harmless empty request, explicitly denied by the host.
       QVERIFY(acknowledged(post(v.sources.first(), {}), false));
@@ -149,9 +179,28 @@ void ViewerTests::liveAccount() {
       QVERIFY(displayed(probe()) && probe()["id"] == row["id"] &&
               probe()["app"] == app);
       QVERIFY(acknowledged(post(probe(), "L;"), true));
+      if (!cycle && mode == "relay") {
+        // Let slow background traffic drain while input remains active.
+        // Only count icons. There must be no window titles or pixels in logs.
+        for (int i = 0; i < 12; ++i) {
+          QTest::qWait(1800);
+          QVERIFY(v.connected() && displayed(probe()));
+          QVERIFY(acknowledged(post(probe(), "L;"), true));
+        }
+        const auto loaded = std::count_if(
+            v.icons.cbegin(), v.icons.cend(), [](const auto &icon) {
+              return !icon.isEmpty();
+            });
+        qInfo() << "live-catalog" << v.apps.size() << "icons" << loaded;
+        QVERIFY(loaded > 0);
+      }
     }
     QVERIFY(!v.checkCodes() && v.broker.clients().empty());
     QTest::qWait(350);
+    const auto pulse = v.viewerPulse.stats();
+    qInfo() << "live-pulse" << cycle << "max-gap-ms" << pulse.maxGapMs
+            << "timeouts" << pulse.timeouts << "recovered" << pulse.recovered;
+    QCOMPARE(pulse.timeouts, 0ull);
     v.endSession();
     QVERIFY(v.busy() && v.selfHosted() && !v.peer && !v.connected() &&
             v.sources.isEmpty() && v.comparison.isEmpty() && !v.rights);

@@ -1,5 +1,6 @@
 #include "automation.h"
 #include "capture.h"
+#include "catalog-budget.h"
 #include "catalog.h"
 #include "cursor.h"
 #include "detail.h"
@@ -63,6 +64,12 @@ public:
               value[0] == L'1';
     if (enabled)
       last = Clock::now();
+  }
+  void catalog(unsigned rows, unsigned icons, uint64_t queued) const {
+    if (enabled && rows)
+      std::cerr << "catalog_rows=" << rows << " icons=" << icons
+                << " buffered=" << queued << " tick_ms=" << GetTickCount64()
+                << "\n";
   }
   void completed(const char *part) {
     if (!enabled)
@@ -170,6 +177,7 @@ class Host {
                                                              zp_session_free};
   std::map<std::wstring, App> apps;
   std::unique_ptr<AppIcons> appIcons;
+  zeph::CatalogBudget iconBudget;
   std::set<std::wstring> rules;
   std::set<std::wstring> agentAllow, agentDeny, agentCapture;
   Automation automation;
@@ -693,6 +701,7 @@ class Host {
     epoch = zp_reset(state.get(), approved);
     launches.clear();
     cache.clear();
+    iconBudget = {};
     dirty = true;
   }
   void stateFields(J &j) {
@@ -906,9 +915,18 @@ class Host {
         batch = JsonArray();
       }
     };
-    for (auto &[id, a] : apps) {
-      if (!fusion || background || blocked(a, rules) || !options.allowsView(a))
-        continue;
+    const auto artTime = Clock::now();
+    const auto queued = peer.controlBuffered();
+    iconBudget.begin(artTime, peer.localNetwork(), peer.streamRelay(), queued,
+                     gate.waitingForLink());
+    unsigned sentApps{}, sentIcons{};
+    std::set<std::wstring> running;
+    for (const auto &[_, l] : live)
+      if (l.source.window)
+        running.insert(l.source.app);
+    auto publishApp = [&](const std::wstring &id, const App &a, bool open) {
+      if (blocked(a, rules) || !options.allowsView(a))
+        return;
       auto j = message(L"app");
       str(j, L"app", id);
       str(j, L"title", a.name);
@@ -921,14 +939,37 @@ class Host {
       auto key = L"a" + id;
       seen.insert(key);
       auto value = std::wstring(j.Stringify());
-      if (cache[key] != value) {
-        batch.Append(j);
-        cache[key] = std::move(value);
-        if (batch.Size() >= 12)
-          flush();
+      auto &previous = cache[key];
+      if (value == previous)
+        return;
+      if (!a.icon.empty()) {
+        if (iconBudget.take(artTime, open)) {
+          ++sentIcons;
+        } else {
+          // Re-evaluate against the current allowlist at the next refresh.
+          // Never queue an old grant or a snapshot of an excluded app.
+          str(j, L"icon", L"");
+          value = std::wstring(j.Stringify());
+          if (value == previous)
+            return;
+        }
       }
+      batch.Append(j);
+      previous = std::move(value);
+      ++sentApps;
+      if (batch.Size() >= 12)
+        flush();
+    };
+    if (fusion && !background) {
+      for (const auto &id : running)
+        if (auto app = apps.find(id); app != apps.end())
+          publishApp(id, app->second, true);
+      for (const auto &[id, a] : apps)
+        if (!running.contains(id))
+          publishApp(id, a, false);
     }
     flush();
+    timing.catalog(sentApps, sentIcons, queued);
     for (auto &[id, l] : live) {
       auto &s = l.source;
       const bool shareable = s.window && (rights & zeph::Fusion) &&
@@ -1878,8 +1919,15 @@ class Host {
               peer.port(zeph::Stream::Detail));
         } catch (...) {
         }
-      if (detail)
-        detail->profile(policy.stillDelay, policy.stillKiB);
+      if (detail) {
+        // Lossless detail uses the same underlying TCP stream as input.
+        // Leave room for initial keyframes and the first control round trip.
+        if (peer.streamRelay())
+          detail->profile(std::max(1500u, policy.stillDelay),
+                          std::min(96u, policy.stillKiB));
+        else
+          detail->profile(policy.stillDelay, policy.stillKiB);
+      }
     }
     enabled = enabled && bool(detail);
     if (detailEnabled != enabled) {
@@ -1937,8 +1985,8 @@ class Host {
     if (action == L"videoDelay") {
       auto it = live.find(number(j, L"id"));
       auto lag = number(j, L"extraMs");
-      if (!videoClient || it == live.end() || !peer.localNetwork() ||
-          gate.waitingForLink() ||
+      if (!videoClient || it == live.end() ||
+          !(peer.localNetwork() || peer.streamRelay()) || gate.waitingForLink() ||
           gate.version() != number(j, L"inputVersion") || lag < 95 ||
           lag > 5000)
         return true;
@@ -2179,7 +2227,7 @@ class Host {
           (preferred == live.end() && l.interest == 3))
         preferred = it;
     }
-    const bool crowded = visible > 4;
+    const bool streamRelay = peer.streamRelay();
     timing.completed("before-video");
     auto submit = [&](auto &entry) {
       auto &[id, l] = entry;
@@ -2205,7 +2253,7 @@ class Host {
                          inputSource == id;
       // Window discovery may start a dozen high-resolution keyframes at
       // once. Pace only new background sources, never a focused window.
-      const bool paced = crowded && !front && l.interest < 3;
+      const bool paced = zeph::paceBackground(streamRelay, visible, front, l.interest);
       if (paced && !l.presented && now < nextBackgroundStart) {
         l.lastFrame = now;
         return;
@@ -2257,12 +2305,14 @@ class Host {
         });
         timing.completed("frame");
         if (updated) {
-          if (paced && !l.presented)
-            nextBackgroundStart =
-                Clock::now() +
-                zeph::backgroundStartDelay(peer.localNetwork(), visible,
-                                           policy.hz, policy.kbps, l.avc,
-                                           uint64_t(width) * height);
+          if (!l.presented && (paced || (streamRelay && visible > 1))) {
+            const auto pixels = uint64_t(width) * height;
+            nextBackgroundStart = Clock::now() +
+                (streamRelay ? zeph::relayStartDelay(pixels)
+                             : zeph::backgroundStartDelay(
+                                   peer.localNetwork(), visible, policy.hz,
+                                   policy.kbps, l.avc, pixels));
+          }
           l.presented = true;
           l.lastFrame = Clock::now();
           l.repeat =

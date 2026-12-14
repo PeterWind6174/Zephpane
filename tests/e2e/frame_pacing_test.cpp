@@ -132,6 +132,15 @@ int main() {
     return 12;
   if (!captureOrder())
     return 13;
+  static_assert(!paceBackground(false, 4, false, 2));
+  static_assert(paceBackground(false, 5, false, 2));
+  static_assert(paceBackground(true, 2, false, 2));
+  static_assert(!paceBackground(true, 1, false, 2));
+  static_assert(!paceBackground(true, 4, true, 2));
+  static_assert(!paceBackground(true, 4, false, 3));
+  static_assert(relayStartDelay(128u * 128u) == 120ms);
+  static_assert(relayStartDelay(1366u * 768u) == 260ms);
+  static_assert(relayStartDelay(2560u * 1440u) == 400ms);
   constexpr auto area = 1362u * 1041u;
   if (backgroundStartDelay(true, 9, 60, 30000, false, area) != 40ms ||
       backgroundStartDelay(true, 9, 60, 30000, false, 1920u * 1080u) != 80ms ||

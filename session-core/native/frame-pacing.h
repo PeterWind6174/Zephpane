@@ -33,6 +33,19 @@ public:
 
 using FrameClock = std::chrono::steady_clock;
 
+// A reliable TURN stream can queue video ahead of the input heartbeat.
+// Give the active window a head start, then stagger background windows even
+// when only two windows are visible. A focused popup bypasses the wait.
+constexpr bool paceBackground(bool streamRelay, unsigned visible, bool front,
+                              unsigned interest) {
+  return !front && interest < 3 && visible > (streamRelay ? 1u : 4u);
+}
+
+constexpr std::chrono::milliseconds relayStartDelay(uint64_t pixels) {
+  using namespace std::chrono_literals;
+  return pixels >= 1920u * 1080u ? 400ms : pixels >= 640u * 480u ? 260ms : 120ms;
+}
+
 // Spread the first keyframes across several capture turns. For a small
 // batch of ordinary software-encoded windows on a fast LAN, avoid adding
 // a full 80 ms to every window. Large displays and slow paths retain the

@@ -450,7 +450,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   using Clock = std::chrono::steady_clock;
   Clock::time_point connectBy = Clock::time_point::max();
   ice::Gathering gathering;
-  bool localPair = false;
+  bool localPair = false, streamRelay = false;
   bool external = false, receivedSignal = false, forcedRelay = false;
   Bytes32 remoteHash{};
   std::string expectedDevice;
@@ -624,7 +624,10 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       q->put('!', "relay route not selected");
       return;
     }
-    q->put('B', local ? "lan" : "network");
+    const auto stream = ice::streamRelay(ice::path(
+        relay || remoteRelay, false, false,
+        relay ? pair.local.relay_protocol() : pair.remote.relay_protocol()));
+    q->put('B', local ? "lan" : stream ? "stream-relay" : "network");
     auto transport = relay && !pair.local.relay_protocol().empty()
                          ? pair.local.relay_protocol()
                          : pair.local.protocol();
@@ -745,8 +748,10 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         events.push_back({Event::Route, s});
       // Both ends consume the selected path. The viewer uses it to send
       // backlog reports, while only the host sets outgoing video rates.
-      if (type == 'B')
+      if (type == 'B') {
         localPair = s == "lan";
+        streamRelay = s == "stream-relay";
+      }
       if (type == 'B' && host) {
         // The default camera ramp-up starves the last of several simultaneous
         // display senders. Apply the LAN start rate only to two host candidates
@@ -883,6 +888,8 @@ std::vector<Frame> Peer::frames() {
   return result;
 }
 bool Peer::localNetwork() const { return p->localPair; }
+bool Peer::streamRelay() const { return p->streamRelay; }
+uint64_t Peer::controlBuffered() const { return p->channel->buffered_amount(); }
 bool Peer::configureVideo(uint64_t track, unsigned fps, unsigned kbps,
                           bool sharp) {
   auto it = p->publications.find(track);

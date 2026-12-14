@@ -35,6 +35,9 @@ constexpr Path path(bool relay, bool privateHosts, bool ipv6,
   return ipv6 ? Path::IPv6 : Path::IPv4;
 }
 constexpr bool relayed(Path kind) { return kind >= Path::TurnUdp; }
+constexpr bool streamRelay(Path kind) {
+  return kind == Path::TurnTcp || kind == Path::TurnTls;
+}
 
 // A new connection must remain viable for a short interval before replacing
 // a working one. Losing a candidate resets its timer, even on address reuse.

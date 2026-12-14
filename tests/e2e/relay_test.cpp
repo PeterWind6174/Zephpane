@@ -24,6 +24,12 @@ static bool directTestPath(std::string_view route) {
          (transport == "udp" || transport == "tcp");
 }
 static void gathering() {
+  static_assert(ice::streamRelay(ice::path(true, false, false, "tcp")));
+  static_assert(ice::streamRelay(ice::path(true, false, true, "tls")));
+  static_assert(ice::streamRelay(ice::path(true, false, true, "ssltcp")));
+  static_assert(!ice::streamRelay(ice::path(true, false, false, "udp")));
+  static_assert(!ice::streamRelay(ice::path(false, true, false, "tcp")));
+  static_assert(!ice::streamRelay(ice::path(false, true, false, "udp")));
   require(directTestPath("host/udp") && directTestPath("host+prflx/udp") &&
               directTestPath("prflx+host/tcp") &&
               !directTestPath("host+relay/udp") && !directTestPath("relay/udp") &&
