@@ -158,7 +158,21 @@ def expect(proc, role, pattern, timeout=35):
         if not line and proc.poll() is not None:
             break
         if line.startswith(b"FAIL!") or b"QFATAL " in line:
-            raise RuntimeError(f"{role} fixture failed during {pattern}")
+            # Include only a whitelisted source location, never the compared
+            # values (which can be credentials or network identities).
+            location = "unknown"
+            for _ in range(8):
+                if not select.select([proc.stdout], [], [], 0.8)[0]:
+                    break
+                detail = proc.stdout.readline()
+                source = re.search(rb"(win_workspace_test\.cpp|AccountViewerFixture\.h)"
+                                   rb"[:(](\d{1,6})\b", detail)
+                if source:
+                    location = b":".join(source.groups()).decode("ascii")
+                    break
+                if not detail or detail.startswith(b"Totals:"):
+                    break
+            raise RuntimeError(f"{role} fixture failed at {location} during {pattern}")
         if line.startswith(b"fixture-"):
             hit = re.fullmatch(pattern, line)
             require(hit, f"{role} unexpected transition during {pattern}")

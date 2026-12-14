@@ -24,6 +24,7 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(bool canReview READ canReview NOTIFY activityChanged)
   Q_PROPERTY(bool adding READ adding NOTIFY activityChanged)
   Q_PROPERTY(bool idleStandby READ idleStandby NOTIFY activityChanged)
+  Q_PROPERTY(bool idleAccess READ idleAccess NOTIFY activityChanged)
   Q_PROPERTY(bool resumable READ resumable NOTIFY activityChanged)
   Q_PROPERTY(QObject *scope READ scope CONSTANT)
   Q_PROPERTY(QObject *server READ server CONSTANT)
@@ -49,10 +50,20 @@ public:
   bool idleStandby() const {
     return standby() && stage == Workspace::Stage::Waiting && !home.cancel;
   }
+  // A signed-in lobby has no media worker. Like LAN standby it permits
+  // local revocation and appearance changes, but no edits to sharing policy.
+  bool idleAccess() const {
+    if (busy())
+      return idleStandby();
+    if (!account.active() || account.reviewing() || account.waiting())
+      return false;
+    const auto state = account.status().value("state").toString();
+    return state == "online" || state == "offline";
+  }
   bool adding() const { return idleStandby() && pairingOpen; }
   bool canReview() const {
     if (!busy())
-      return editable();
+      return editable() || idleAccess();
     return !home.cancel && (standby() || home.savedPair || home.account) &&
            stage != Workspace::Stage::Verify && stage != Workspace::Stage::Connecting;
   }

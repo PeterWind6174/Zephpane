@@ -23,7 +23,7 @@ HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
       run(std::move(start)), endpoint(std::move(address)) {
   home.unified = true;
   connect(&account, &QuickAccount::changed, this, [this] {
-    updateTray();
+    Q_EMIT activityChanged();
     if (account.active() && !account.waiting() &&
         account.status().contains("incomingKey") && tray)
       tray->reveal();
@@ -210,7 +210,7 @@ bool HostWorkspaceModel::load(QQmlApplicationEngine &engine) {
   return !window.isNull();
 }
 void HostWorkspaceModel::refresh() {
-  if (!editable() && !idleStandby())
+  if (!editable() && !idleAccess())
     return;
   auto &p = home.prefs;
   appearance = {{"language", p.tr.value == 2   ? "en"
@@ -287,7 +287,7 @@ bool HostWorkspaceModel::settingsCurrent() {
   return false;
 }
 bool HostWorkspaceModel::persist(HostOptions options) {
-  if ((!editable() && !idleStandby()) || !settingsCurrent())
+  if ((!editable() && !idleAccess()) || !settingsCurrent())
     return false;
   try {
     if (options.store(home.state)) {
@@ -308,7 +308,7 @@ bool HostWorkspaceModel::setPreference(const QString &key,
   const bool presentation = key == "login" || key == "hideOnShare" ||
                             key == "closeToTray" || key == "theme" ||
                             key == "listMode" || key == "compact";
-  if (!editable() && !(idleStandby() && presentation))
+  if (!editable() && !(idleAccess() && presentation))
     return false;
   auto options = home.prefs;
   const auto text = value.toString();

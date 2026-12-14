@@ -13,11 +13,23 @@ ApplicationWindow {
     property bool quitting: false
     readonly property bool compact: design.pref.compact || width < 920
     readonly property string phase: session.phase
+    readonly property bool signedIn: session.server.active && !!session.server.status.state
+    readonly property bool occupied: session.busy || signedIn
+    readonly property bool serverOffline: signedIn && session.server.status.state === "offline"
     readonly property bool sharing: ["sharing", "local", "link", "paused"].includes(phase)
     readonly property bool held: phase === "paused" || phase === "local" || phase === "link"
     readonly property string stateText: {
-        if (session.server.active && session.server.status.state === "online")
-            return design.t("自建服务在线","自建服務上線","Server online")
+        if (signedIn) {
+            switch (session.server.status.state) {
+            case "online": return design.t("自建服务在线","自建服務上線","Server online")
+            case "pending": return design.t("等待批准","等候核准","Awaiting approval")
+            case "offline": return design.t("正在重连","正在重新連線","Reconnecting")
+            case "request": return session.server.waiting
+                ? design.t("正在验证","正在驗證","Verifying")
+                : design.t("有连接请求","有連線要求","Access request")
+            default: return design.t("正在连接","正在連線","Connecting")
+            }
+        }
         switch (phase) {
         case "connecting": return design.t("正在连接","正在連線","Connecting")
         case "waiting": return session.adding ? design.t("正在添加 Mac","正在新增 Mac","Pairing a Mac") : session.standby ? design.t("已就绪","已就緒","Ready") : design.t("等待 Mac","等候 Mac","Listening")
@@ -71,7 +83,7 @@ ApplicationWindow {
             close.accepted = false
             return
         }
-        if (session.busy) {
+        if (root.occupied) {
             close.accepted = false
             if (!quitting) confirmQuit.open()
         }
@@ -79,7 +91,7 @@ ApplicationWindow {
     component NavShortcut: Shortcut {
         enabled: !commands.visible && !appScope.visible && !trusted.visible && !confirmQuit.visible && !serverPanel.visible && !consent.visible
     }
-    NavShortcut { sequence: "Ctrl+Q"; onActivated: root.session.busy ? confirmQuit.open() : root.session.quit() }
+    NavShortcut { sequence: "Ctrl+Q"; onActivated: root.occupied ? confirmQuit.open() : root.session.quit() }
     NavShortcut { sequence: "Ctrl+K"; onActivated: commands.open() }
     NavShortcut { sequence: "Ctrl+,"; onActivated: root.navigate(3) }
     NavShortcut { sequence: "Ctrl+1"; onActivated: root.navigate(0) }
@@ -92,8 +104,8 @@ ApplicationWindow {
         anchors.fill: parent; spacing: 0
         WorkspaceSidebar {
             d: design; section: root.section; compact: root.compact
-            connected: root.session.busy; canExpand: root.width >= 920 && !root.session.busy
-            stopLabel: root.sharing ? design.t("结束共享","結束共享","End sharing") : root.session.standby ? design.t("暂停接入","暫停接入","Suspend access") : design.t("停止连接","停止連線","Cancel")
+            connected: root.occupied; canExpand: root.width >= 920 && (!root.occupied || root.session.idleAccess)
+            stopLabel: root.signedIn ? design.t("退出账号","登出帳號","Sign out") : root.sharing ? design.t("结束共享","結束共享","End sharing") : root.session.standby ? design.t("暂停接入","暫停接入","Suspend access") : design.t("停止连接","停止連線","Cancel")
             onNavigate: index => root.navigate(index)
             onStop: root.session.stop()
             onToggle: root.session.setPreference("compact", !design.pref.compact)
@@ -102,7 +114,7 @@ ApplicationWindow {
             Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
             WorkspaceHeader {
                 d: design; section: root.section; status: root.stateText
-                statusColor: root.held ? design.warning : root.sharing ? design.success : root.session.busy ? design.accent : design.dim
+                statusColor: root.held || root.serverOffline ? design.warning : root.sharing ? design.success : root.occupied ? design.accent : design.dim
                 onSearch: commands.open()
             }
             StackLayout {
@@ -113,12 +125,15 @@ ApplicationWindow {
                     DeviceBanner {
                         d: design; eyebrow: "WINDOWS  /  " + root.stateText
                         title: root.sharing ? d.t("正在共享此电脑","正在共享這部電腦","Sharing this PC") : d.t("在 Mac 上使用 Windows","在 Mac 上使用 Windows","Use Windows on your Mac")
-                        summary: root.session.busy ? access.guidance : d.t("在 Mac 上操作这台电脑的应用或整个桌面。由你决定每次共享的范围。","在 Mac 上操作這部電腦的應用程式或整個桌面。由你決定每次共享的範圍。","Share apps or the desktop with a Mac. Choose what to allow for each session.")
+                        summary: root.occupied ? access.guidance : d.t("在 Mac 上操作这台电脑的应用或整个桌面。由你决定每次共享的范围。","在 Mac 上操作這部電腦的應用程式或整個桌面。由你決定每次共享的範圍。","Share apps or the desktop with a Mac. Choose what to allow for each session.")
                         wideActions: d.lang === "en"
                         ZButton {
                             objectName: "accessPage"; d: design; glyph: "shield"; primary: true
-                            text: root.session.busy ? d.t("查看连接","檢視連線","Session details") : d.pages[5].label
-                            onClicked: root.navigate(5)
+                            text: root.signedIn ? (root.session.server.status.pendingKey
+                                    ? d.t("核对新设备","核對新裝置","Review device")
+                                    : d.t("账号与协助","帳號與協助","Account & help"))
+                                  : root.session.busy ? d.t("查看连接","檢視連線","Session details") : d.pages[5].label
+                            onClicked: root.signedIn ? serverPanel.open() : root.navigate(5)
                         }
                         ZButton {
                             objectName: "controlPreview"; d: design; glyph: "pc"
@@ -131,7 +146,7 @@ ApplicationWindow {
                         text: d.t("受信任的设备","受信任的裝置","Trusted devices")
                         hint: String(root.session.devices.length)
                         ZButton {
-                            d: design; small: true; enabled: !root.session.busy || root.session.idleStandby
+                            d: design; small: true; enabled: !root.occupied || root.session.idleAccess
                             text: d.t("刷新","重新整理","Refresh")
                             onClicked: root.session.refresh()
                         }
@@ -186,8 +201,8 @@ ApplicationWindow {
                 HostAccess {
                     id: access; d: design; sharing: root.sharing; stateText: root.stateText
                     onPage: value => root.navigate(value)
-                    onServerRequested: if (root.session.openServer()) serverPanel.open()
-                    onExitRequested: root.session.busy ? confirmQuit.open() : root.session.quit()
+                    onServerRequested: if (root.session.server.active || root.session.openServer()) serverPanel.open()
+                    onExitRequested: root.occupied ? confirmQuit.open() : root.session.quit()
                 }
             }
         }
@@ -196,7 +211,11 @@ ApplicationWindow {
     HostTrust { id: trusted; objectName: "trustDialog"; d: design }
     HostConsent { id: consent; objectName: "consentDialog"; d: design }
     HostAppScope { id: appScope; objectName: "appScopeDialog"; d: design }
-    HostAccount { id: serverPanel; objectName: "accountDialog"; d: design }
+    HostAccount {
+        id: serverPanel; objectName: "accountDialog"; d: design
+        onBackToDevices: root.navigate(0)
+        onAboutToShow: { commands.close(); trusted.close(); confirmQuit.close() }
+    }
     WorkspaceNotice { id: notification; objectName: "workspaceNotice"; d: design }
     Popup {
         id: confirmQuit
@@ -207,7 +226,7 @@ ApplicationWindow {
             spacing: 18
             ZText {
                 d: design; strong: true; wrap: true; Layout.fillWidth: true; px: 16
-                text: root.sharing ? d.t("结束共享并退出？","結束共享並離開？","End sharing and quit?") : d.t("停止连接并退出？","停止連線並離開？","Cancel the connection and quit?")
+                text: root.signedIn ? d.t("退出账号并停止接入？","登出帳號並停止接入？","Sign out and stop accepting connections?") : root.sharing ? d.t("结束共享并退出？","結束共享並離開？","End sharing and quit?") : d.t("停止连接并退出？","停止連線並離開？","Cancel the connection and quit?")
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight

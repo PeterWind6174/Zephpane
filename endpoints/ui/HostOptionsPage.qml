@@ -10,6 +10,7 @@ PageFlow {
     readonly property var s: ui.session
     readonly property var local: s.local
     readonly property bool agent: page === 2
+    readonly property bool locked: s.busy || s.server.active
     component ChoiceLine: RowLayout {
         id: line
         required property string setting
@@ -24,8 +25,10 @@ PageFlow {
         }
     }
     ZText {
-        d: options.ui; Layout.fillWidth: true; wrap: true; visible: options.s.busy; color: d.warning
-        text: options.s.idleStandby
+        d: options.ui; Layout.fillWidth: true; wrap: true; visible: options.locked; color: d.warning
+        text: options.s.server.active
+            ? d.t("更改应用范围、目录、语言或本机优先时长前，请先退出自建账号。","變更應用程式範圍、目錄、語言或本機優先時間前，請先登出自建帳號。","Sign out of your server to edit app scope, folders, language or local input priority.")
+            : options.s.idleStandby
             ? d.t("更改应用范围、文件目录、语言或本机优先时长前，请先暂停接入。","變更應用程式範圍、檔案目錄、語言或本機優先時間前，請先暫停接入。","Suspend access to edit app scope, folders, language or local input priority.")
             : d.t("共享期间设置已锁定。结束连接后可以修改。","共享期間設定已鎖定。結束連線後可以修改。","Settings are locked until the session ends.")
     }
@@ -50,17 +53,17 @@ PageFlow {
             }
             ZButton {
                 objectName: options.agent ? "agentScopeButton" : (options.page === 1 ? "appScopeButton" : "")
-                d: options.ui; primary: true; enabled: !options.s.busy; glyph: "prefs"
+                d: options.ui; primary: true; enabled: !options.locked; glyph: "prefs"
                 text: d.t("管理应用范围","管理應用程式範圍","Manage apps")
                 onClicked: options.manageApps()
             }
         }
     }
     Box {
-        d: options.ui; visible: options.page === 3; enabled: !options.s.busy || options.s.idleStandby
+        d: options.ui; visible: options.page === 3; enabled: !options.locked || options.s.idleAccess
         PanelTitle { d: options.ui; glyph: "prefs"; text: d.t("外观与语言","外觀與語言","Appearance & language") }
         ChoiceLine {
-            enabled: !options.s.busy; setting: "language"; label: options.ui.t("语言","語言","Language")
+            enabled: !options.locked; setting: "language"; label: options.ui.t("语言","語言","Language")
             items: [["zh-Hans","简体中文"],["zh-Hant","繁體中文"],["en","English"]]
         }
         ChoiceLine {
@@ -74,7 +77,7 @@ PageFlow {
         }
     }
     Box {
-        d: options.ui; visible: options.page === 3; enabled: !options.s.busy
+        d: options.ui; visible: options.page === 3; enabled: !options.locked
         PanelTitle { d: options.ui; glyph: "time"; text: d.t("本机操作优先","本機操作優先","Local control") }
         ZText {
             d: options.ui; wrap: true; muted: true; Layout.fillWidth: true
@@ -105,12 +108,12 @@ PageFlow {
         RowLayout {
             ZText { d: options.ui; text: d.windowsFolder; Layout.fillWidth: true; strong: true }
             ZButton {
-                d: options.ui; visible: options.local.folderSelected; enabled: !options.s.busy
+                d: options.ui; visible: options.local.folderSelected; enabled: !options.locked
                 text: d.t("恢复默认","恢復預設","Use default")
                 onClicked: options.s.openLocal("clearFolder")
             }
             ZButton {
-                d: options.ui; glyph: "folder"; enabled: !options.s.busy
+                d: options.ui; glyph: "folder"; enabled: !options.locked
                 text: d.t("选择文件夹","選取資料夾","Choose folder")
                 onClicked: options.s.openLocal("folder")
             }

@@ -35,7 +35,6 @@ public:
 Q_SIGNALS:
   void changed();
   void verified();
-  void returned();
 
 private:
   friend class HostWorkspaceTest;

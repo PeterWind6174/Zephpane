@@ -12,24 +12,51 @@ Popup {
     readonly property bool incoming: !!info.incomingKey
     readonly property bool online: phase === "online"
     property bool leaving: false
+    property bool staying: false
+    readonly property bool canReturn: online && !info.code && !server.reviewing && !server.waiting
+    signal backToDevices()
+    function stayOnline() {
+        if (!visible || !canReturn) return
+        staying = true
+        close()
+        backToDevices()
+    }
     anchors.centerIn: Overlay.overlay
     width: Math.min(548, parent.width - 48)
     height: Math.min(548, parent.height - 42, heading.implicitHeight + body.implicitHeight + footer.implicitHeight + 82)
     padding: 23; modal: true; focus: true
-    closePolicy: Popup.CloseOnEscape
-    onOpened: { leaving = false; if (panel.phase === "form") login.focusAddress(); else dismiss.forceActiveFocus() }
+    closePolicy: phase === "form" ? Popup.CloseOnEscape : Popup.NoAutoClose
+    Shortcut {
+        sequence: "Escape"
+        enabled: panel.visible && panel.canReturn
+        onActivated: panel.stayOnline()
+    }
+    onAboutToShow: { leaving = false; staying = false }
+    onOpened: {
+        if (phase === "form") login.focusAddress()
+        else if (canReturn) keepOnline.forceActiveFocus()
+        else dismiss.forceActiveFocus()
+    }
     onAboutToHide: {
         leaving = true
-        server.cancel()
+        if (!staying) server.cancel()
         login.clearFields()
         scroll.contentY = 0
     }
     Connections {
         target: panel.server
-        function onReturned() { panel.open() }
         function onChanged() {
-            if (!panel.visible || panel.leaving) return
-            if (!panel.server.active) panel.close()
+            const s = panel.server
+            if (!panel.visible) {
+                // Trusted reconnects never need a foreground prompt. Requests
+                // outside the grant still go through both confirmation steps.
+                if (s.active && ((!s.waiting && s.status.incomingKey) ||
+                                 (!s.status.state && s.issue))) panel.open()
+                return
+            }
+            if (panel.leaving) return
+            if (!s.active) panel.close()
+            else if (panel.canReturn) keepOnline.forceActiveFocus()
             else if (panel.phase !== "form") dismiss.forceActiveFocus()
         }
     }
@@ -162,6 +189,13 @@ Popup {
                 onClicked: panel.close()
             }
             Item { Layout.fillWidth: true }
+            ZButton {
+                id: keepOnline; objectName: "keepOnline"
+                visible: panel.canReturn
+                d: panel.d; primary: true
+                text: d.t("保持在线，返回设备","保持上線，返回裝置","Stay online and return")
+                onClicked: panel.stayOnline()
+            }
             Decision {
                 visible: panel.incoming; operation: "reject"; objectName: "denyConnection"
                 text: d.t("拒绝","拒絕","Deny")

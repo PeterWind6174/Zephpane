@@ -244,6 +244,7 @@ private Q_SLOTS:
       state["assist"] = QJsonObject{{"code", QString(16, 'S')}};
       server->update(state);
       QTRY_VERIFY(form.item("helpCode")->isVisible());
+      QVERIFY(!form.item("keepOnline")->isVisible());
       const auto cancelTicket = server->ticket();
       QVERIFY(!server->command("cancel_assist", cancelTicket).isEmpty());
       QVERIFY(server->command("assist", cancelTicket).isEmpty());
@@ -251,11 +252,26 @@ private Q_SLOTS:
       server->update(state);
       QVERIFY(server->command("cancel_assist", cancelTicket).isEmpty());
       QVERIFY(!form.item("helpCode")->isVisible());
+      form.click("keepOnline");
+      QTRY_VERIFY(server->active() && !popup->property("visible").toBool());
+      QCOMPARE(w->property("section").toInt(), 0);
+      QVERIFY(session.idleAccess() && session.canReview());
+      QVERIFY(!session.editApps() && !session.pairNearby() &&
+              !session.setPreference("delay", 22));
+      QVERIFY(session.setPreference("theme", "light"));
+      QVERIFY(!session.busy() && !home.account && !starts);
+      form.click("accessPage");
+      QTRY_VERIFY(popup->property("visible").toBool());
+      QTest::keyClick(w, Qt::Key_Escape);
+      QTRY_VERIFY(server->active() && !popup->property("visible").toBool());
       const QString id(24, 'R');
       QJsonObject request{{"id", id}, {"public_key", key}, {"temporary", true}};
       state["state"] = "request";
       state["incoming"] = request;
       server->update(state);
+      QTRY_VERIFY(popup->property("visible").toBool());
+      QVERIFY(!session.idleAccess() && !session.canReview());
+      QVERIFY(!form.item("keepOnline")->isVisible());
       const auto invitation = server->ticket();
       QCOMPARE(server->command("accept", invitation)["session"].toString(), id);
       QCOMPARE(server->command("reject", invitation)["session"].toString(), id);
@@ -277,6 +293,7 @@ private Q_SLOTS:
       form.click("leaveServer");
       QTRY_VERIFY(!server->active() && !popup->property("visible").toBool());
       QVERIFY(server->status().isEmpty() && server->ticket().isEmpty());
+      w->setProperty("section", 5);
     }
     QCOMPARE(starts.load(), 0);
     QVERIFY(!home.account && !session.busy() && home.address.empty());
@@ -438,11 +455,22 @@ private Q_SLOTS:
       if (viewOnly) {
         // A refused account request has no media grant. The Mac may
         // select this device again without entering a password.
+        const auto refused = server->request;
+        const auto oldTicket = server->ticket();
+        QVERIFY(!refused.isEmpty() && !oldTicket.isEmpty());
         form.click("denyConnection");
-        QTRY_COMPARE_WITH_TIMEOUT(field("state"), QString("online"), 15000);
-        QVERIFY(!starts && !home.account && field("incomingKey").isEmpty());
-        QTRY_COMPARE_WITH_TIMEOUT(field("incomingKey"), key, 25000);
+        // Both clients poll independently. A retry can replace the
+        // request before Qt paints the short-lived idle state. Require
+        // the new session id, not an intermediate frame or just the key.
+        QTRY_VERIFY_WITH_TIMEOUT(!server->request.isEmpty() &&
+                                     server->request != refused &&
+                                     field("incomingKey") == key &&
+                                     !server->waiting(),
+                                 25000);
         QVERIFY(!starts && !home.account && !session.busy());
+        QVERIFY(server->command("accept", oldTicket).isEmpty());
+        QCOMPARE(server->command("accept", server->ticket())["session"].toString(),
+                 server->request);
       }
       form.click("acceptConnection");
       const auto count = AccountRound::count(viewOnly);
@@ -460,7 +488,9 @@ private Q_SLOTS:
           QCOMPARE(workerResult.load(), 0);
           QCOMPARE(starts.load(), n);
           QVERIFY(!session.resumable() && !home.account && !home.trustedOnly);
-          QVERIFY(w->findChild<QObject *>("accountDialog")->property("visible").toBool());
+          QVERIFY(session.idleAccess() && session.canReview());
+          QVERIFY(!w->findChild<QObject *>("accountDialog")->property("visible").toBool());
+          QVERIFY(!form.item("pairMac")->isVisible() && !form.item("readyRemote")->isVisible());
           std::cout << "fixture-returned " << n << std::endl;
         }
       }
@@ -975,13 +1005,20 @@ private Q_SLOTS:
     QVERIFY(!session.ready(true));
     QVERIFY(saved.remember(key, viewingRights, now, 30));
     QVERIFY(saveTrust(home.state, saved));
+    QVERIFY(serviceModel->begin());
+    QVERIFY(!session.canReview());
+    serviceModel->update({{"state", "online"}, {"device", QString(24, 'D')},
+                          {"key", QString(43, 'A')}});
+    QVERIFY(session.idleAccess() && session.canReview());
     QVERIFY(session.revokeTrust(receipt["ticket"].toString()));
+    QVERIFY(serviceModel->active() && session.idleAccess());
     QVERIFY(loadTrust(home.state, hosted).entries.empty());
     QCOMPARE(loadTrust(home.state).allows(key, now), viewingRights);
     QCOMPARE(serviceModel->trustedLimit(intent), 0u);
     QVERIFY(session.resumable());
     QCOMPARE(session.devices().size(), 1);
     QVERIFY(!session.devices().first().toMap()["account"].toBool());
+    serviceModel->cancel();
     const auto lan = home.state / L"lan-trust.dat";
     const auto service = home.state / L"service-grants.dat";
     const auto lanData = readPrivate(lan);

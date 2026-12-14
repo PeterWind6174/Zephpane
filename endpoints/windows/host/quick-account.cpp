@@ -28,7 +28,6 @@ bool QuickAccount::resume(std::shared_ptr<zeph::ServiceClient> login) {
     shown = {{"state", "signing"}};
     poll.start();
     renew();
-    Q_EMIT returned();
     return true;
   } catch (...) {
     cancel();

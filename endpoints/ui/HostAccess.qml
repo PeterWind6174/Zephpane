@@ -12,11 +12,20 @@ PageFlow {
     readonly property var s: ui.session
     readonly property string phase: s.phase
     readonly property bool paused: phase === "paused"
+    readonly property bool hosted: s.server.active && !!s.server.status.state
+    readonly property bool occupied: s.busy || hosted
     property bool listen: true
     property bool advanced: false
     property string macDraft: s.local.mac
     property string pcDraft: s.local.address
     readonly property string guidance: {
+        if (hosted) {
+            if (s.server.status.state === "offline")
+                return ui.t("暂时无法接入。正在重连自建服务，局域网接入保持关闭。","暫時無法接入。正在重新連線至自建服務，區域網路接入維持關閉。","Reconnecting to your server. Direct LAN pairing stays off.")
+            if (s.server.status.pendingKey)
+                return ui.t("有新设备申请加入账号。请核对公钥，批准后仍需单独授权远程控制。","有新裝置申請加入帳號。請核對公鑰，核准後仍須另外允許遠端控制。","A device wants to join your account. Check its key first. Remote access requires separate approval.")
+            return ui.t("已授权的 Mac 可通过自建账号直接连接。在设备页可查看和撤销权限。","已授權的 Mac 可透過自建帳號直接連線。在裝置頁可檢視和撤銷權限。","Authorized Macs can connect through your account. Review or revoke access in Devices.")
+        }
         switch (phase) {
         case "waiting": return s.adding
             ? ui.t("两分钟内可在新 Mac 上查找此电脑。核对两组代码后才允许连接。","兩分鐘內可在新 Mac 上尋找此電腦。核對兩組代碼後才允許連線。","Find this PC on the new Mac within two minutes. Compare both codes before you allow it.")
@@ -35,20 +44,20 @@ PageFlow {
     }
     signal page(int value)
     function focusAddress() {
-        if (!s.busy) {
+        if (!occupied) {
             advanced = true
             endpoint.forceActiveFocus()
             endpoint.selectAll()
         }
     }
     function start() {
-        if (!s.busy && endpoint.text.trim()) {
+        if (!occupied && endpoint.text.trim()) {
             if (s.share(listen, endpoint.text)) contentY = 0
         }
     }
     DeviceBanner {
         d: access.ui; glyph: "shield"; eyebrow: "WINDOWS"
-        title: access.s.busy ? access.stateText : d.t("共享这台电脑","共享這部電腦","Share this PC")
+        title: access.occupied ? access.stateText : d.t("共享这台电脑","共享這部電腦","Share this PC")
         summary: access.guidance
         ZButton {
             d: access.ui; objectName: "pauseRemote"
@@ -57,21 +66,21 @@ PageFlow {
             onClicked: access.s.pause(!access.paused)
         }
         ZButton {
-            d: access.ui; visible: access.s.busy; enabled: access.phase !== "stopping"
+            d: access.ui; visible: access.occupied; enabled: access.phase !== "stopping"
             glyph: "off"; danger: true; objectName: "stopRemote"
-            text: access.sharing ? d.t("结束共享","結束共享","End sharing") : access.s.standby ? d.t("暂停接入","暫停接入","Suspend access") : d.t("停止连接","停止連線","Cancel")
+            text: access.hosted ? d.t("退出账号","登出帳號","Sign out") : access.sharing ? d.t("结束共享","結束共享","End sharing") : access.s.standby ? d.t("暂停接入","暫停接入","Suspend access") : d.t("停止连接","停止連線","Cancel")
             onClicked: access.s.stop()
         }
         ZButton {
             d: access.ui; primary: true; glyph: "play"; objectName: "readyRemote"
-            visible: !access.s.busy && access.s.resumable
+            visible: !access.occupied && access.s.resumable
             enabled: !access.s.local.folderSelected
             text: d.t("恢复接入","恢復接入","Resume access")
             onClicked: access.s.ready(true)
         }
         ZButton {
             d: access.ui; primary: !access.s.resumable; glyph: "plus"; objectName: "pairMac"
-            visible: !access.s.busy || access.s.idleStandby
+            visible: !access.occupied || access.s.idleStandby
             text: access.s.adding ? d.t("取消添加","取消新增","Cancel pairing") : d.t("添加 Mac","新增 Mac","Add a Mac")
             onClicked: {
                 if (access.s.adding) { access.s.cancelPairing(); return }
@@ -82,12 +91,12 @@ PageFlow {
         }
     }
     ZButton {
-        d: access.ui; quiet: true; glyph: "prefs"; visible: !access.s.busy
+        d: access.ui; quiet: true; glyph: "prefs"; visible: !access.occupied
         text: access.advanced ? d.t("收起手动连接","收合手動連線","Hide manual connection") : d.t("手动连接与反向连接","手動連線與反向連線","Manual and reverse connections")
         onClicked: access.advanced = !access.advanced
     }
     Box {
-        d: access.ui; visible: (access.advanced && !access.s.busy) || (access.phase === "waiting" && (!access.s.standby || access.s.adding))
+        d: access.ui; visible: (access.advanced && !access.occupied) || (access.phase === "waiting" && (!access.s.standby || access.s.adding))
         PanelTitle {
             d: access.ui; glyph: "link"; text: d.t("局域网连接","區域網路連線","Local network")
             ZChoice {
@@ -145,13 +154,15 @@ PageFlow {
         }
     }
     Box {
-        d: access.ui; visible: !access.s.busy || access.s.standby
+        d: access.ui; visible: !access.s.busy || access.s.idleStandby
         DeviceRow {
             d: access.ui; glyph: "link"; objectName: "hostServer"
             interactive: !access.s.busy
             onActivated: access.serverRequested()
             title: d.t("自建服务与协助","自建服務與協助","Server & assistance")
-            subtitle: access.s.standby
+            subtitle: access.hosted
+                ? d.t("查看设备身份、批准申请或生成一次性协助码","檢視裝置身分、核准申請或產生單次協助碼","Review identities, approve devices or create a one-time code")
+                : access.s.standby
                 ? d.t("先暂停局域网接入，再打开自建服务。","先暫停區域網路接入，再開啟自建服務。","Suspend LAN access before opening your server.")
                 : d.t("使用自己的服务器或一次性协助码","使用自己的伺服器或單次協助碼","Use your server or a one-time code")
             ZButton {
@@ -162,30 +173,32 @@ PageFlow {
         }
     }
     Box {
-        d: access.ui; visible: !access.s.busy || access.s.standby
+        d: access.ui; visible: !access.s.busy || access.s.idleStandby
         PanelTitle { d: access.ui; glyph: "shield"; text: d.t("无人值守","無人值守","Unattended access") }
         ZText {
             d: access.ui; Layout.fillWidth: true; muted: true; wrap: true
-            text: access.s.standby
+            text: access.hosted
+                ? d.t("本次登录期间有效。退出账号或退出 Zephpane 后需重新登录。","本次登入期間有效。登出帳號或結束 Zephpane 後須重新登入。","Sign in again after quitting Zephpane or signing out of your server.")
+                : access.s.standby
                 ? d.t("已开启。可在设备页查看或撤销已保存的权限。","已啟用。可在裝置頁查看或撤銷已儲存的權限。","Enabled. Review or revoke saved access in Devices.")
                 : access.s.local.folderSelected
                 ? d.t("个人目录只允许本次使用。恢复默认交换目录后可以待命。","個人目錄僅限本次使用。還原預設交換目錄後可待命。","Switch back to Exchange before enabling unattended access.")
                 : d.t("添加 Mac 后，核对代码并勾选「允许此 Mac 无人值守连接」。下次可直接从 Mac 连接。","新增 Mac 後，核對代碼並選擇「允許此 Mac 無人值守連線」。下次可直接從 Mac 連線。","Add a Mac, verify both codes and allow unattended access. Connect directly from that Mac next time.")
         }
         ZToggle {
-            d: access.ui; Layout.fillWidth: true; enabled: !access.s.busy || access.s.idleStandby; visible: !!access.s.local.canLogin
+            d: access.ui; Layout.fillWidth: true; enabled: !access.occupied || access.s.idleAccess; visible: !!access.s.local.canLogin
             text: d.t("登录 Windows 后自动启动","登入 Windows 後自動啟動","Launch when I sign in to Windows")
             on: !!access.s.local.login
             onUpdateValue: value => access.s.setPreference("login", value)
         }
         ZToggle {
-            d: access.ui; Layout.fillWidth: true; enabled: (!access.s.busy || access.s.idleStandby) && !!access.s.local.tray
+            d: access.ui; Layout.fillWidth: true; enabled: (!access.occupied || access.s.idleAccess) && !!access.s.local.tray
             text: d.t("关闭主窗口后留在托盘","關閉主視窗後留在系統匣","Keep running in the tray when closed")
             on: !!access.s.local.closeToTray && !!access.s.local.tray
             onUpdateValue: value => access.s.setPreference("closeToTray", value)
         }
         ZToggle {
-            d: access.ui; Layout.fillWidth: true; enabled: !access.s.busy || access.s.idleStandby
+            d: access.ui; Layout.fillWidth: true; enabled: !access.occupied || access.s.idleAccess
             text: d.t("开始共享时自动收起主窗口","開始分享時自動收合主視窗","Hide the main window when sharing starts")
             on: !!access.s.local.hideOnShare
             onUpdateValue: value => access.s.setPreference("hideOnShare", value)
@@ -199,7 +212,7 @@ PageFlow {
         }
     }
     RowLayout {
-        visible: !access.s.busy
+        visible: !access.occupied
         ZButton { d: access.ui; quiet: true; glyph: "grid"; text: d.t("应用范围","應用程式範圍","App scope"); onClicked: access.page(1) }
         ZButton { d: access.ui; quiet: true; glyph: "folder"; text: d.windowsFolder; onClicked: access.page(4) }
         ZButton { d: access.ui; quiet: true; glyph: "prefs"; text: d.t("本机优先","本機優先","Local control"); onClicked: access.page(3) }
