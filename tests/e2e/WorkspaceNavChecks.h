@@ -2,6 +2,7 @@
 #include "../../endpoints/ui/ServiceFields.h"
 #include <QAccessible>
 #include <QGuiApplication>
+#include <QImage>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QtTest>
@@ -160,7 +161,7 @@ inline void checkWorkspaceNavigation(QQuickWindow *window) {
 // Check the transition too. A correctly held end colour can still have a
 // dark intermediate frame if the fill animates from transparent black.
 inline void checkHoverTransition(QQuickWindow *window, QQuickItem *button,
-                                 const QString &theme) {
+                                 const QString &theme, bool pixels = false) {
   QVERIFY(button && !button->property("selected").toBool());
   auto *bg = button->property("background").value<QQuickItem *>();
   auto *design = button->property("d").value<QObject *>();
@@ -176,6 +177,26 @@ inline void checkHoverTransition(QQuickWindow *window, QQuickItem *button,
   };
   hover(outside);
   QTRY_COMPARE(bg->property("color").value<QColor>().alpha(), 0);
+  // In the opt-in offscreen run, also sample the composited surface. Use
+  // the clear strip between the focus border and the first glyph. Never
+  // grab the host desktop or save an image.
+  auto pixel = [window, button]() -> QColor {
+    const QImage image = window->grabWindow();
+    if (image.isNull())
+      return {};
+    const auto p = button->mapToScene({6., button->height() / 2.});
+    return image.pixelColor(qRound(p.x() * image.width() / window->width()),
+                            qRound(p.y() * image.height() / window->height()));
+  };
+  QColor idle;
+  int frames = 0, middle = 0, excursion = 0;
+  if (pixels) {
+    QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
+    QCOMPARE(qgetenv("QT_QUICK_BACKEND"), QByteArray("software"));
+    QTest::qWait(45);
+    idle = pixel();
+    QVERIFY(idle.isValid() && idle != target);
+  }
   int samples = 0;
   for (int phase = 0; phase < 4; ++phase) {
     const bool enter = !(phase % 2), full = phase < 2;
@@ -200,12 +221,42 @@ inline void checkHoverTransition(QQuickWindow *window, QQuickItem *button,
         if (a < 255)
           ++samples;
       }
+      if (pixels) {
+        const QColor current = pixel();
+        QVERIFY(current.isValid());
+        ++frames;
+        if (current != idle && current != target)
+          ++middle;
+        auto outsideRange = [](int c, int x, int y) {
+          return qMax(qMin(x, y) - c, c - qMax(x, y));
+        };
+        for (auto channel : {&QColor::red, &QColor::green, &QColor::blue})
+          excursion = qMax(excursion,
+                           outsideRange((current.*channel)(), (idle.*channel)(),
+                                        (target.*channel)()));
+        const auto detail =
+            QString("%1 %2 phase %3 %4 -> %5 -> %6")
+                .arg(theme, button->objectName())
+                .arg(phase)
+                .arg(idle.name(), current.name(), target.name());
+        // Allow rounding during premultiplication and composition.
+        QVERIFY2(excursion <= 2, qPrintable(detail));
+      }
       previous = a;
     } while (timer.elapsed() < (full ? 155 : 31));
     if (full && enter)
       QTRY_COMPARE(bg->property("color").value<QColor>(), target);
     if (full && !enter)
       QTRY_COMPARE(bg->property("color").value<QColor>().alpha(), 0);
+    if (pixels && full)
+      QTRY_COMPARE(pixel(), enter ? target : idle);
+  }
+  if (pixels) {
+    if (!design->property("reduce").toBool())
+      QVERIFY2(middle > 0, "no rendered intermediate colour observed");
+    qInfo() << "hover pixels" << theme << window->width()
+            << button->objectName() << idle.name() << target.name() << frames
+            << middle << excursion;
   }
   QTRY_COMPARE(bg->property("color").value<QColor>().alpha(), 0);
   qInfo() << "hover transition" << theme << window->width()
@@ -238,10 +289,18 @@ void checkWorkspaceSizes(QQuickWindow *window, Set pref) {
         QTRY_VERIFY(rect(bar).contains(rect(brand)));
         QTRY_VERIFY(rect(bar).contains(rect(toggle)));
         if (QString(language) == "zh-Hans" && (width == 812 || width == 1036)) {
-          window->setProperty("section", 0);
-          checkHoverTransition(window, item("nav5"), theme);
-          if (QTest::currentTestFailed())
-            return;
+          const bool pixels =
+              qEnvironmentVariableIntValue("ZP_TEST_HOVER_PIXELS") == 1 &&
+              QString(theme) != "system";
+          window->setProperty("section", pixels ? 2 : 0);
+          for (int slot : {5, 0, 1, 3}) {
+            checkHoverTransition(window, item("nav" + QString::number(slot)),
+                                 theme, pixels);
+            if (QTest::currentTestFailed())
+              return;
+            if (!pixels)
+              break;
+          }
         }
         for (int page : {0, 5, 1, 2, 4, 3}) {
           QQuickItem *nav = item("nav" + QString::number(page));
