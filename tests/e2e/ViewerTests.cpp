@@ -252,6 +252,32 @@ private slots:
     click("deviceDetails");
     QTRY_VERIFY(dashboard->property("detailsKey").toString().isEmpty());
     QVERIFY(!v.busy());
+    // A search by name opens details, never the old reverse listener.
+    // An unverified history row must not offer a direct control action.
+    auto *palette = w->findChild<QObject *>("viewerCommands");
+    auto *query = item("paletteQuery");
+    QVERIFY(palette && query);
+    auto paletteResults = [&] {
+      return palette->property("results").value<QJSValue>().toVariant().toList();
+    };
+    auto lookup = [&] {
+      shell.show(10);
+      QTRY_VERIFY(query->hasActiveFocus());
+      query->setProperty("text", "Lab PC");
+      QTRY_VERIFY(!paletteResults().isEmpty());
+    };
+    lookup();
+    QCOMPARE(paletteResults().size(), 1);
+    QCOMPARE(paletteResults().first().toMap()["kind"].toString(), "device");
+    QTest::keyClick(w, Qt::Key_Return);
+    QTRY_VERIFY(!palette->property("visible").toBool());
+    QTRY_COMPARE(dashboard->property("detailsKey").toString(), v.deviceKey());
+    auto detailsFocused = [&] {
+      auto *button = visual(visual, w->contentItem(), "deviceDetails");
+      return button && button->hasActiveFocus();
+    };
+    QTRY_VERIFY(detailsFocused());
+    QVERIFY(!v.busy() && !v.connected());
     click("openAccount");
     QTRY_VERIFY(item("serviceLogin")->isVisible());
     QVERIFY(!item("lanDevices")->isVisible() && !v.busy());

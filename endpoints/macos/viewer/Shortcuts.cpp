@@ -299,8 +299,11 @@ QString Viewer::openShortcut(QString key) {
       return "pending";
     if (!settings.contains("devices/" + dev))
       return "offline";
-    reconnect(dev);
-    return "pair";
+    // An app shortcut requests a window. Reuse the same verified route
+    // as the Devices page even if the first pairing was made in reverse.
+    // Connecting never launches the application on its own.
+    connectDevice(dev, false, "standard");
+    return busy() ? "pair" : "offline";
   }
   if (dev != deviceKey())
     return "different";

@@ -186,8 +186,9 @@ void Viewer::pinDevice(QString key) {
   settings.setValue(record, item);
   emit devicesChanged();
 }
+// Explicit "Reverse" action. Automatic entries go through connectDevice.
 void Viewer::reconnect(QString key) {
-  if (peer || key.size() != 32 || key.contains('/'))
+  if (busy() || key.size() != 32 || key.contains('/'))
     return;
   const auto item = settings.value("devices/" + key).toMap();
   auto address = item["endpoint"].toString();
@@ -197,7 +198,10 @@ void Viewer::reconnect(QString key) {
     auto port = address.section(':', -1);
     address = "listen@" + localAddress().section(':', 0, 0) + ":" + port;
   }
-  loadConnection(address, item["publicKey"].toString());
+  const bool watch = activeTrust(item, zeph::utcSeconds()) &&
+                     !(item.value("trustScope", zeph::standard).toUInt() & zeph::Input);
+  const auto view = item.value("view") == "desktop" ? "desktop" : "standard";
+  loadConnection(address, item["publicKey"].toString(), watch, view);
 }
 void Viewer::connectDevice(QString key, bool watch, QString view,
                            bool requestApproval) {
@@ -231,6 +235,9 @@ void Viewer::connectDevice(QString key, bool watch, QString view,
     if (view != "desktop" && (view != "hd" || !requestApproval))
       view = "standard";
   }
+  if (!requestApproval && activeTrust(item, zeph::utcSeconds()) &&
+      !(item.value("trustScope", zeph::standard).toUInt() & zeph::Input))
+    watch = true;
   if (watch && view == "hd")
     view = "standard";
   loadConnection(address, identity, watch, view, requestApproval || view == "hd");

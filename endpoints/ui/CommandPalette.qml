@@ -9,12 +9,13 @@ Popup {
     required property var pages
     readonly property var s: d.session
     signal go(int page)
+    signal showDevice(string token)
     property string chosen: ""
     function actions() {
         const list = []
-        function add(key, glyph, text, words, kind, data) {
-            if (d.match(query.text, text + " " + words))
-                list.push({key, glyph, text, kind, payload: data})
+        function add(key, glyph, text, words, kind, data, label = "") {
+            if (d.match(query.text, text + " " + words + " " + label))
+                list.push({key, glyph, text, kind, payload: data, label})
         }
         if (d.allowed(3) && !s.inBackground)
             add("mode", "fusion", d.modeTitle, "fusion coherence desktop chuangkou ronghe zhuomian 融合整屏", "mode", 0)
@@ -27,8 +28,17 @@ Popup {
                 add("a" + item.uid, "grid", item.title, item.keywords + " " + item.name, "app", item)
         }
         if (!d.hostSide && !s.busy) {
-            for (const m of s.devices)
-                add("d" + m.key, "devices", m.name, m.group, "device", m)
+            for (const m of s.devices) {
+                const words = (m.group || "") + " Windows "
+                add("d" + m.key, "devices", m.name, words + "xiangqing", "device", m,
+                    d.t("设备详情","裝置詳情","Device details"))
+                if (!m.direct) continue
+                if (m.canInput)
+                    add("c" + m.key, "pc", m.name, words + "kongzhi", "control", m,
+                        m.saved ? d.t("远程控制","遠端控制","Control") : d.t("申请控制","申請控制","Request control"))
+                add("w" + m.key, "view", m.name, words + "guankan", "watch", m,
+                    d.t("仅观看","僅觀看","View only"))
+            }
         }
         for (const page of pages)
             add("p" + page.id, page.icon, page.label, page.keys, "page", page.id)
@@ -48,7 +58,12 @@ Popup {
         close()
         switch (act.kind) {
         case "page": go(act.payload); break
-        case "device": go(0); s.reconnect(act.payload.key); break
+        case "device": go(0); showDevice(act.payload.key); break
+        case "control":
+        case "watch":
+            go(0)
+            s.connectDevice(act.payload.key, act.kind === "watch", "", false)
+            break
         case "app": s.selectEntry(act.payload); break
         case "mode": s.switchMode(); break
         case "preview": s.preview ? s.hidePreview() : s.showDesktop("", true, false); break
@@ -91,9 +106,18 @@ Popup {
                 d: picker.d; start: true; quiet: true; glyph: modelData.glyph
                 text: modelData.text; selected: index === picker.active
                 enabled: modelData.kind !== "app" || !picker.s.paused
-                detail: modelData.kind === "app" ? d.openAction(modelData.payload) : modelData.kind === "device" ? d.t("连接","連線","Connect") : ""
+                detail: modelData.kind === "app" ? d.openAction(modelData.payload) : modelData.label
+                Accessible.name: detail ? text + "  ·  " + detail : text
                 width: list.width - 9; height: 39
-                onClicked: picker.perform(modelData.key)
+                // Presence updates may replace a result during a click.
+                property string pressedKey: ""
+                onPressed: pressedKey = modelData.key
+                onCanceled: pressedKey = ""
+                onClicked: {
+                    const key = pressedKey
+                    pressedKey = ""
+                    if (key && key === modelData.key) picker.perform(key)
+                }
             }
         }
         ZText {

@@ -9,6 +9,7 @@ Popup {
     readonly property var s: d.session
     property string message: ""
     property string requested: ""
+    property bool connecting: false
     property string removing: ""
     property var cards: s.shortcuts
     property string home: "~/Applications/Zephpane"
@@ -17,7 +18,7 @@ Popup {
     height: Math.min(Overlay.overlay.height - 76, form.contentHeight + 40)
     modal: true; focus: true; padding: 22
     background: Rectangle { radius: 17; color: shelf.d.panel; border.color: shelf.d.line }
-    onClosed: { message = ""; requested = ""; removing = "" }
+    onClosed: { connecting = false; message = ""; requested = ""; removing = "" }
     function openFor(key: string) {
         requested = key
         removing = ""
@@ -27,7 +28,10 @@ Popup {
     function run(key: string) {
         const result = s.openShortcut(key)
         if (result === "open" || result === "launch") { close(); return }
-        if (result === "pair") message = d.t("请完成设备确认，再回来打开应用。","請完成裝置確認，再回來開啟應用程式。","Finish pairing, then open the app again.")
+        if (result === "pair") {
+            connecting = true
+            message = d.t("正在连接，连接后可点「打开」。","正在連線，連線後可按「開啟」。","Connecting. Select Open when ready.")
+        }
         else if (result === "pending") message = d.t("请先完成当前连接。","請先完成目前的連線。","Finish the current connection first.")
         else if (result === "offline") message = d.t("请先在「设备」页连接这台 Windows。","請先在「裝置」頁連線至這台 Windows。","Connect to this Windows PC from Devices first.")
         else if (result === "fusion") message = d.t("正在进入融合。应用列表就绪后即可打开。","正在進入融合。應用清單就緒後即可開啟。","Entering Fusion. Open the app once the list is ready.")
@@ -38,6 +42,17 @@ Popup {
     Connections {
         target: shelf.s
         function onShortcutRequested(key: string) { shelf.openFor(key) }
+        function onCodesReady() { if (shelf.visible) shelf.close() }
+        function onChanged() {
+            if (!shelf.visible || !shelf.connecting) return
+            if (!shelf.s.busy) {
+                shelf.connecting = false
+                shelf.message = shelf.d.notice
+            } else if (shelf.s.connected) {
+                shelf.connecting = false
+                shelf.message = ""
+            }
+        }
     }
     contentItem: PageFlow {
         id: form
@@ -77,7 +92,7 @@ Popup {
                     ZButton {
                         d: shelf.d; small: true
                         text: box.confirm ? d.t("取消","取消","Cancel") : !shelf.s.connected ? d.t("连接","連線","Connect") : !shelf.s.fusion ? d.t("进入融合","進入融合","Enter Fusion") : d.t("打开","開啟","Open")
-                        enabled: box.confirm || box.modelData.exists
+                        enabled: box.confirm || (box.modelData.exists && !shelf.connecting)
                         primary: !box.confirm
                         onClicked: if (box.confirm) shelf.removing = ""; else shelf.run(box.token)
                     }

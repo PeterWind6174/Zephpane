@@ -30,6 +30,50 @@ void ViewerTests::workspace() {
       QVERIFY(image.save(directory + "/" + name + ".png"));
   };
   capture("start");
+  const QString mock(64, 'B');
+  v.peerKey = mock;
+  const auto labKey = v.deviceKey();
+  v.peerKey.clear();
+  const auto record = "devices/" + labKey;
+  QVariantMap card{{"name", "Windows · Lab PC"}, {"key", labKey}, {"group", "Office"},
+                   {"publicKey", mock}, {"listen", true}, {"hostEndpoint", "192.0.2.1:48730"},
+                   {"last", QDateTime::currentMSecsSinceEpoch()}, {"trusted", true},
+                   {"trustScope", int(zeph::standard)}, {"trustDays", 30},
+                   {"trustSince", zeph::utcSeconds()}, {"view", "desktop"}};
+  v.setPreference("lanKey", true);
+  v.settings.setValue(record, card);
+  emit v.devicesChanged();
+  auto *page = w->findChild<QQuickItem *>("dashboard");
+  QVERIFY(page);
+  QTRY_VERIFY(!page->property("showPairing").toBool());
+  capture("trusted-list");
+  page->setProperty("detailsKey", labKey);
+  capture("trusted-details");
+  auto *picker = w->findChild<QObject *>("viewerCommands");
+  auto *field = w->findChild<QQuickItem *>("paletteQuery");
+  QVERIFY(picker && field);
+  shell.show(10);
+  QTRY_VERIFY(field->hasActiveFocus());
+  field->setProperty("text", "Lab PC");
+  auto paletteActions = [&] {
+    QStringList order;
+    const auto rows = picker->property("results").value<QJSValue>().toVariant().toList();
+    for (const auto &row : rows)
+      order << row.toMap()["kind"].toString();
+    return order.join("/");
+  };
+  QTRY_COMPARE(paletteActions(), "device/control/watch");
+  capture("trusted-actions");
+  card["trustScope"] = int(zeph::viewingRights);
+  v.settings.setValue(record, card);
+  emit v.devicesChanged();
+  QTRY_COMPARE(paletteActions(), "device/watch");
+  QTest::keyClick(w, Qt::Key_Escape);
+  QTRY_VERIFY(!picker->property("visible").toBool());
+  v.forget(labKey);
+  v.setPreference("lanKey", false);
+  page->setProperty("detailsKey", "");
+  QVERIFY(!v.busy() && !v.connected());
   auto *address = w->findChild<QQuickItem *>("pairAddress");
   QVERIFY(address);
   auto dashboard = w->findChild<QQuickItem *>("dashboard");

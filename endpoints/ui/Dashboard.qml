@@ -33,7 +33,9 @@ PageFlow {
     component DirectAccess: ZToggle {
         d: home.ui; Layout.fillWidth: true
         text: d.t("在这台 Mac 上记住配对","在這部 Mac 上記住配對","Remember pairings on this Mac")
-        caption: d.t("身份密钥保存在钥匙串中。下一步在 Windows 打开「允许此 Mac 无人值守连接」，以后就能直接连接。","身分金鑰儲存在鑰匙圈中。接著在 Windows 開啟「允許此 Mac 無人值守連線」，以後就能直接連線。","Save this Mac’s identity in Keychain. For direct access next time, also allow unattended connections on Windows.")
+        caption: !on
+            ? d.t("关闭时仅连接一次。如需下次直接控制，请先开启。身份密钥将存入钥匙串。","關閉時僅連線一次。若下次要直接控制，請先開啟。身分金鑰會存入鑰匙圈。","Off means one-time access. Turn this on before pairing to store this Mac’s identity in Keychain.")
+            : d.t("身份密钥保存在钥匙串中。下一步在 Windows 打开「允许此 Mac 无人值守连接」，以后就能直接连接。","身分金鑰儲存在鑰匙圈中。接著在 Windows 開啟「允許此 Mac 無人值守連線」，以後就能直接連線。","Save this Mac’s identity in Keychain. For direct access next time, also allow unattended connections on Windows.")
         on: !!d.pref.lanKey && !!d.pref.rememberDevices
         onUpdateValue: value => {
             if (value) home.s.setPreference("rememberDevices", true)
@@ -42,6 +44,23 @@ PageFlow {
     }
     signal page(int section)
     signal toast(string message)
+    function showDevice(token: string) {
+        if (s.busy || s.connected || !s.devices.some(m => m.key === token)) return
+        adding = accountMode = false
+        search = groupFilter = removeKey = chosenView = ""
+        deviceSearch.clear()
+        detailsKey = token
+        Qt.callLater(function() {
+            if (home.detailsKey !== token || home.s.busy) return
+            for (let i = 0; i < lanCards.count; ++i) {
+                const card = lanCards.itemAt(i)
+                if (card && card.modelData.key === token) {
+                    card.reveal()
+                    break
+                }
+            }
+        })
+    }
     function pair() {
         if (!s.busy && address.text.trim())
             s.pairDevice((listen ? "listen@" : "") + address.text.trim(), watchNew)
@@ -188,22 +207,6 @@ PageFlow {
                 : home.s.finding ? d.t("正在查找附近的 Windows，最多 12 秒。选中地址后仍需核对身份。","正在尋找附近的 Windows，最多 12 秒。選取位址後仍需核對身分。","Looking for nearby PCs for 12 seconds. Always verify both codes.")
                 : d.t("在 Windows 选择「允许本机被控」→「添加 Mac」。选择下方设备，或手动输入 Windows 地址。","在 Windows 選擇「允許控制本機」→「新增 Mac」。選擇下方裝置，或輸入 Windows 位址。","On Windows choose Allow access → Add Mac. Select a nearby device or enter its address.")
         }
-        Repeater {
-            model: home.s.nearby
-            delegate: ZButton {
-                required property string modelData
-                d: home.ui; visible: !home.listen && !home.s.busy
-                glyph: "pc"; text: modelData + d.t("  ·  开始配对","  ·  開始配對","  ·  Pair")
-                onClicked: {
-                    address.text = modelData
-                    home.pair()
-                }
-            }
-        }
-        ZText {
-            d: home.ui; strong: true; color: home.s.busy ? d.accent : d.danger
-            visible: !!text; wrap: true; Layout.fillWidth: true; text: d.notice
-        }
         RowLayout {
             visible: !home.s.busy && !home.useService
             ZText { d: home.ui; Layout.fillWidth: true; strong: true; text: d.t("连接方式","連線方式","Access") }
@@ -216,6 +219,22 @@ PageFlow {
         DirectAccess {
             objectName: "usePairKey"
             visible: !home.s.busy && !home.useService
+        }
+        Repeater {
+            model: home.s.nearby
+            delegate: ZButton {
+                required property string modelData
+                d: home.ui; visible: !home.listen && !home.s.busy && !home.useService
+                glyph: "pc"; text: modelData + d.t("  ·  开始配对","  ·  開始配對","  ·  Pair")
+                onClicked: {
+                    address.text = modelData
+                    home.pair()
+                }
+            }
+        }
+        ZText {
+            d: home.ui; strong: true; color: home.s.busy ? d.accent : d.danger
+            visible: !!text; wrap: true; Layout.fillWidth: true; text: d.notice
         }
         Rectangle {
             Layout.fillWidth: true
@@ -330,7 +349,7 @@ PageFlow {
             hint: home.s.devices.length + ""
         }
         ZInput {
-            d: home.ui; visible: home.s.devices.length > 2; glyph: "search"
+            id: deviceSearch; d: home.ui; visible: home.s.devices.length > 2; glyph: "search"
             placeholderText: d.t("搜索名称或分组","搜尋名稱或群組","Name or group")
             Layout.preferredWidth: 190; implicitHeight: 31; onTextEdited: home.search = text
         }
@@ -353,6 +372,7 @@ PageFlow {
         }
     }
     Repeater {
+        id: lanCards
         model: home.useService ? [] : home.filtered
         Box {
             id: device
@@ -365,6 +385,10 @@ PageFlow {
             readonly property string view: expanded && home.chosenView ? home.chosenView
                                            : modelData.view === "desktop" ? "desktop" : "standard"
             readonly property bool fresh: view === "hd"
+            function reveal() {
+                detailsButton.forceActiveFocus(Qt.TabFocusReason)
+                home.contentY = Math.max(0, Math.min(y - 8, home.contentHeight - home.height))
+            }
             function toggleDetails() {
                 home.chosenView = ""
                 home.removeKey = ""
@@ -394,7 +418,7 @@ PageFlow {
                     "   ·   " + (device.view === "desktop" ? d.t("整屏","整個桌面","Desktop") :
                         device.fresh ? d.t("高清融合","高畫質融合","HD Fusion") : d.t("标准融合","標準融合","Fusion"))
                 ZButton {
-                    d: home.ui; objectName: "deviceDetails"
+                    id: detailsButton; d: home.ui; objectName: "deviceDetails"
                     glyph: device.expanded ? "down" : "info"
                     text: home.width > 650 ? (device.expanded ? d.t("收起","收合","Less") : d.t("详情","詳情","Details")) : ""
                     small: true; selected: device.expanded; quiet: !selected

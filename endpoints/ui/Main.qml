@@ -125,6 +125,10 @@ ApplicationWindow {
         }
     }
     ShortcutShelf { id: shelf; d: design }
-    CommandPalette { id: commands; d: design; pages: root.pages; onGo: value => root.navigate(value) }
+    CommandPalette {
+        id: commands; objectName: "viewerCommands"; d: design; pages: root.pages
+        onGo: value => root.navigate(value)
+        onShowDevice: token => dashboard.showDevice(token)
+    }
     WorkspaceNotice { id: notification; objectName: "workspaceNotice"; d: design }
 }
