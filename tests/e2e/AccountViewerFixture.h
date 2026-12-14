@@ -55,6 +55,17 @@ void ViewerTests::accountSessions() {
                         {"requestControl", viewOnly && n == 3}};
     if (!viewOnly && (n == 2 || n == 4 || n == 5))
       request["view"] = view;
+    if (viewOnly && n == 1) {
+      v.accountCommand(request);
+      QTRY_VERIFY_WITH_TIMEOUT(!v.busy() ||
+          v.accountInfo["requestEnded"].toBool(), 20000);
+      QVERIFY(v.busy() && v.selfHosted() && state() == "online" && !v.peer);
+      QVERIFY(!v.connected() && !v.trusted() && !v.rights && !v.watchOnly &&
+              !v.newApproval && v.expectedKey.isEmpty() && v.expectedBinding.isEmpty() &&
+              v.requestedView.isEmpty() && !v.service->ready());
+      QVERIFY(v.currentAccountTarget(request));
+      std::cout << "fixture-refused signed-in no-grant" << std::endl;
+    }
     v.accountCommand(request);
     QVERIFY(QTest::qWaitFor([&] {
       return !v.busy() || v.checkCodes() || v.confirmedPair;

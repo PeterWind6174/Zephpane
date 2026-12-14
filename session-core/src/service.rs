@@ -350,6 +350,15 @@ struct Exchange {
     signals: Option<Signals>,
 }
 impl Exchange {
+    // A named account request can return to the device list if no media
+    // ticket was ever accepted. Guest codes, unpinned requests and active
+    // sessions keep their terminal path and cannot inherit a fresh login.
+    fn pending_for_device(&self) -> bool {
+        self.signals.is_none()
+            && self.private.is_some()
+            && !self.peer.is_null()
+            && self.request["code"].is_null()
+    }
     fn new() -> R<Self> {
         let private =
             agreement::EphemeralPrivateKey::generate(&agreement::X25519, &SystemRandom::new())
@@ -791,6 +800,7 @@ impl ClientState {
         let at = self.clock()?;
         guard(integer(&state["server_time"])?.abs_diff(at) <= 5)?;
         let s = &state["session"];
+        let mut request_ended = false;
         if !s.is_null() {
             // Prefer a reservation already made by the other peer. The server
             // excludes full nodes from its public list even for the last lease.
@@ -803,9 +813,21 @@ impl ClientState {
                 self.node = id.to_owned();
             }
             self.session(s).await?;
-        } else if self.session.is_some() {
-            return Err("ended");
         } else {
+            if let Some(exchange) = &self.session {
+                if self.host
+                    || !exchange.pending_for_device()
+                    || self.io.valid.active()
+                    || integer(&self.device["expires"])? <= at
+                {
+                    return Err("ended");
+                }
+                // Drop the unaccepted key exchange and reject commands from
+                // the old display generation. Only a new local choice can dial.
+                self.session = None;
+                self.io.generation = self.io.generation.checked_add(1).ok_or("closed")?;
+                request_ended = true;
+            }
             self.incoming = J::Null;
         }
         let mut devices = array(&state["devices"])?.to_vec();
@@ -844,8 +866,12 @@ impl ClientState {
         };
         let status = json!({"state":phase,"device":self.device["device"],"key":self.device["public_key"],
       "incoming":incoming,"devices":devices,"nodes":state["nodes"],"assist":self.public_status});
-        if self.previous != status {
-            self.io.state(status.clone())?;
+        if request_ended || self.previous != status {
+            let mut event = status.clone();
+            if request_ended {
+                event["requestEnded"] = J::Bool(true);
+            }
+            self.io.state(event)?;
             self.previous = status;
         }
         Ok(())
@@ -1202,6 +1228,19 @@ mod tests {
         assert!(unsafe { zp_service_poll(&broker, bytes.as_mut_ptr(), bytes.len()) } > 0);
         assert_eq!(send(), 1);
         assert!(!zp_service_valid(&broker));
+    }
+    #[test]
+    fn only_unanswered_pinned_device_requests_can_return_without_a_grant() {
+        let mut x = Exchange::new().unwrap();
+        x.request = json!({"op":"connect","host":b64([3;18])});
+        assert!(!x.pending_for_device());
+        x.peer = json!(b64([4; 32]));
+        assert!(x.pending_for_device());
+        x.request["code"] = json!(b64([5; 12]));
+        assert!(!x.pending_for_device());
+        x.request["code"] = J::Null;
+        x.private = None;
+        assert!(!x.pending_for_device());
     }
     #[test]
     fn receipts_are_scoped_to_the_account_and_both_device_identities() {

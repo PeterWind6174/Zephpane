@@ -82,6 +82,7 @@ QtObject {
         case "授权服务离线": return t(s,"授權服務離線","Authorization server offline.")
         case "请在另一台受信任设备核对本机公钥": return t(s,"在另一部受信任的裝置核對本機公鑰","Verify this key on a trusted device.")
         case "已登录，请选择在线设备": return t(s,"已登入，請選擇線上裝置","Signed in. Select an online device.")
+        case "本次请求未获接受，当前账号仍已登录": return t(s,"本次要求未獲接受，目前帳號仍已登入","This request was not accepted. You’re still signed in.")
         case "正在等待主机接受": return t(s,"正在等候主機接受","Waiting for the host to accept.")
         case "account-closed": return t("账号会话已结束或授权失效","帳號工作階段已結束或授權失效","Session ended or access expired.")
         case "TURN unavailable": case "relay route not selected": return t("中继不可用，已停止连接","中繼無法使用，連線已停止","Relay unavailable. Connection stopped.")
@@ -141,6 +142,8 @@ QtObject {
         return item.open ? t("唤回","喚回","Show") : item.running ? t("新建","新增","New") : t("启动","啟動","Launch")
     }
     function state(): string {
+        if (!hostSide && !session.connected && session.selfHosted && session.account.state === "online")
+            return t("账号在线","帳號上線","Signed in")
         if (!session.connected)
             return session.busy ? t("等待确认", "等候確認", "Pending") : t("未连接","未連線","Disconnected")
         if (session.transfersOnly) return t("仅传输","僅傳輸","Transfers only")

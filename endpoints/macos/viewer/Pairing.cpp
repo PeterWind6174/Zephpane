@@ -698,6 +698,7 @@ void Viewer::accountStatus(const std::string &json) {
     if (!peer) {
       expectedBinding.clear();
       expectedKey.clear();
+      requestedView.clear();
       watchOnly = newApproval = false;
     }
     note = "请求被拒绝。请核对设备状态和权限";
@@ -725,8 +726,17 @@ void Viewer::accountStatus(const std::string &json) {
     if (!peer) {
       if (state == "pending")
         note = "请在另一台受信任设备核对本机公钥";
-      if (state == "online")
-        note = "已登录，请选择在线设备";
+      if (state == "online") {
+        if (status["requestEnded"].toBool()) {
+          expectedBinding.clear();
+          expectedKey.clear();
+          requestedView.clear();
+          watchOnly = newApproval = false;
+          note = "本次请求未获接受，当前账号仍已登录";
+        } else {
+          note = "已登录，请选择在线设备";
+        }
+      }
       if (state == "request")
         note = "正在等待主机接受";
     }

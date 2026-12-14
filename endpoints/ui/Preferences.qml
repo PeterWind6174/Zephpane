@@ -75,6 +75,16 @@ PageFlow {
             caption: d.t("仅保存记录不会授予控制权限。直接连接还需在 Windows 单独授权。","僅儲存記錄不會授予控制權限。直接連線還需在 Windows 個別授權。","History alone gives no access. Direct connections need separate approval on Windows.")
         }
         SwitchLine {
+            setting: "lanKey"; objectName: "rememberPairings"
+            enabled: !!prefs.values.rememberDevices && !prefs.ui.session.busy
+            text: d.t("在这台 Mac 上记住配对","在這部 Mac 上記住配對","Remember pairings on this Mac")
+            caption: !prefs.values.rememberDevices
+                ? d.t("先打开「保存最近连接的设备」。","請先開啟「儲存最近連線的裝置」。","Turn on “Remember recent devices” first.")
+                : d.t("使用钥匙串中的身份连接局域网设备。关闭后不再使用该身份。要撤销已授予的权限，请在 Windows 的设备页操作。",
+                      "使用鑰匙圈中的身分連線到區域網路裝置。關閉後不再使用該身分。若要撤銷已授予的權限，請在 Windows 的裝置頁操作。",
+                      "Use your Keychain identity for nearby PCs. Turning this off stops using that identity. Revoke saved access in Devices on Windows.")
+        }
+        SwitchLine {
             setting: "startFusion"; text: d.t("新设备优先使用标准融合","新裝置優先使用標準融合","Start new devices in standard Fusion")
             caption: d.t("已配对设备沿用上次视图，也可在设备页单独选择。","已配對裝置沿用上次檢視，也能在裝置頁個別選擇。","Paired devices use their last view. You can change it in Devices.")
         }

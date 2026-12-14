@@ -435,6 +435,15 @@ private Q_SLOTS:
     QVERIFY(!starts && !home.account && !session.busy());
     QVERIFY(server->status().value("temporary").toBool() == temporary);
     if (reconnect) {
+      if (viewOnly) {
+        // A refused account request has no media grant. The Mac may
+        // select this device again without entering a password.
+        form.click("denyConnection");
+        QTRY_COMPARE_WITH_TIMEOUT(field("state"), QString("online"), 15000);
+        QVERIFY(!starts && !home.account && field("incomingKey").isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(field("incomingKey"), key, 25000);
+        QVERIFY(!starts && !home.account && !session.busy());
+      }
       form.click("acceptConnection");
       const auto count = AccountRound::count(viewOnly);
       for (int n = 1; n <= count; ++n) {
@@ -1041,6 +1050,8 @@ private Q_SLOTS:
       confirmed = true;
       QTRY_VERIFY(form.item("consentAllow")->isEnabled());
       QCOMPARE(form.item("consentRemember")->isVisible(), i != 1);
+      QVERIFY(form.item("oneTimeHint"));
+      QCOMPARE(form.item("oneTimeHint")->isVisible(), i == 1);
       QCOMPARE(form.item("consentDetails")->isVisible(), i != 2);
       if (i == 3) {
         form.click("consentRemember");

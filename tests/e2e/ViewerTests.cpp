@@ -95,6 +95,16 @@ private slots:
     QTRY_VERIFY(item("pairAddress")->isVisible());
     auto *dashboard = item("dashboard");
     QVERIFY(dashboard);
+    auto *savePair = item("usePairKey");
+    auto *remember = item("rememberPairings");
+    QVERIFY(savePair && remember && savePair->isVisible());
+    v.setPreference("lanKey", false);
+    v.setPreference("rememberDevices", false);
+    QVERIFY(!remember->isEnabled() && !savePair->property("on").toBool());
+    QVERIFY(QMetaObject::invokeMethod(savePair, "click"));
+    QVERIFY(remember->isEnabled() && remember->property("on").toBool());
+    QVERIFY(QMetaObject::invokeMethod(remember, "click"));
+    QVERIFY(!savePair->property("on").toBool() && !v.busy());
     dashboard->setProperty("accountMode", true);
     checkServiceLogin(item("serviceLogin"), false);
     if (QTest::currentTestFailed())

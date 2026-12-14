@@ -394,6 +394,7 @@ void HostWorkspaceModel::updateConsent() {
             {"codes", QString::fromStdWString(offer->codes)},
             {"maximum", offer->maximum},
             {"confirmed", offer->confirmed},
+            {"account", bool(home.account)},
             {"remember", offer->offerTrust && offer->confirmed},
             {"watch", offer->watch},
             {"returning", offer->returning},

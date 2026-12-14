@@ -227,6 +227,16 @@ Popup {
                     text: d.t("本次文件范围  ","本次檔案範圍  ","Files this time  ") + (gate.offer.folder || "Exchange")
                 }
                 Rectangle { color: gate.d.line; implicitHeight: 1; Layout.fillWidth: true }
+                ZText {
+                    objectName: "oneTimeHint"; d: gate.d
+                    visible: !!gate.offer.confirmed && !gate.canRemember
+                    Layout.fillWidth: true; wrap: true; muted: true; px: 12
+                    text: gate.offer.account || gate.offer.folder
+                        ? d.t("此连接只能授权一次，断开后需要重新确认。","此連線僅能授權一次，中斷後需要重新確認。","This connection allows one-time access only.")
+                        : d.t("Mac 未启用配对记忆。若要无人值守，请在 Mac 上打开「在这台 Mac 上记住配对」，然后重新配对。",
+                              "Mac 未開啟配對記憶。若要無人值守，請在 Mac 上開啟「在這部 Mac 上記住配對」，然後重新配對。",
+                              "For unattended access, turn on “Remember pairings on this Mac” on the Mac and pair again.")
+                }
                 ZToggle {
                     objectName: "consentRemember"
                     d: gate.d; Layout.fillWidth: true; visible: gate.canRemember

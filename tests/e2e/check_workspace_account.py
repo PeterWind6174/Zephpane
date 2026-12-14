@@ -180,6 +180,9 @@ def reconnect(win, viewer, config):
             mac.stdin.write(json.dumps({**config, "host": host}).encode() + b"\n")
             key = expect(mac, "Mac", rb"fixture-key ([A-Za-z0-9_-]{43})").group(1)
             win.stdin.write(key + b"\n")
+            if config["viewOnly"]:
+                expect(mac, "Mac", rb"fixture-refused signed-in no-grant")
+                print("workspace refusal=signed-in no-grant", flush=True)
             seen = set()
             grants = [3, 3, 15, 3] if config["viewOnly"] else [15, 3, 15, 31, 65551, 15]
             for number, rights in enumerate(grants, start=1):
