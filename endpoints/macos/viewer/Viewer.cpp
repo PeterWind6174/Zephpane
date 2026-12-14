@@ -45,7 +45,13 @@ static zeph::PointerTrace clickTrace(const QJsonObject &j) {
           quint64(j["op"].toInteger()),
           j["action"] == "down"};
 }
+#ifdef ZP_FIXTURE_BINARY
+Viewer::Viewer(const QTemporaryDir *profile)
+    : settings((profile && profile->isValid() ? *profile : bundles).filePath("test.ini"),
+               QSettings::IniFormat) {
+#else
 Viewer::Viewer() {
+#endif
   soundCenter.command = [this](QJsonObject request) { return send(request); };
   setupAutomation();
   const QVariantMap defaults{{"desktopIme", "windows"},
@@ -422,6 +428,10 @@ void Viewer::setPreference(QString key, QVariant value) {
   settings.setValue(key, value);
   if (key == "lanKey" || key == "rememberDevices")
     emit devicesChanged();
+  if (key == "rememberDevices" && !peer && accountInfo.value("state") == "online") {
+    refreshAccountTrust();
+    emit accountChanged();
+  }
   if (key == "quality" || key == "frameLimit" || key == "bitrate" ||
       key == "stillImages" || key == "codec")
     configureVideo();

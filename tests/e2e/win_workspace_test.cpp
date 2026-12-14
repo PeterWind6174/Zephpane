@@ -579,6 +579,33 @@ private Q_SLOTS:
             session.devices().isEmpty());
     QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
   }
+  void idleTrustExpiry() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    zeph::LocalTrust trust;
+    const auto now = zeph::utcSeconds();
+    const auto stop = now + 2;
+    QVERIFY(trust.remember(std::string(64, 'A'), zeph::Desktop,
+                           stop - 7 * 86400, 7));
+    QVERIFY(trust.remember(std::string(64, 'B'), zeph::Fusion, now, -1));
+    QVERIFY(saveTrust(home.state, trust));
+    HostWorkspaceModel session(home, {});
+    QCOMPARE(session.devices().size(), 2);
+    const auto first = [&] { return session.devices().first().toMap(); };
+    QCOMPARE(first()["validUntil"].toLongLong(), stop);
+    QCOMPARE(first()["days"].toInt(), 1);
+    auto old = first()["ticket"].toString();
+    QVERIFY(!session.busy());
+    QTRY_COMPARE_WITH_TIMEOUT(first()["validUntil"].toLongLong(), 0, 4800);
+    QCOMPARE(first()["grants"].toUInt(), 0u);
+    QCOMPARE(first()["days"].toInt(), 0);
+    QCOMPARE(session.devices().last().toMap()["validUntil"].toLongLong(), -1);
+    QCOMPARE(session.devices().last().toMap()["grants"].toUInt(),
+             uint32_t(zeph::Fusion));
+    QVERIFY(!session.revokeTrust(old));
+    QCOMPARE(loadTrust(home.state).entries.size(), size_t(2));
+  }
   void trustRevalidation() {
     QTemporaryDir folder;
     QVERIFY(folder.isValid());

@@ -389,7 +389,9 @@ void Viewer::observeDevices(bool enabled) {
       closeDiscovery();
     return;
   }
-  bool expired = false;
+  bool expired = earliestExpiry && zeph::utcSeconds() >= earliestExpiry;
+  if (expired)
+    earliestExpiry = 0;
   for (auto &last : presence) {
     if (!last.address.isEmpty() && last.expires.hasExpired()) {
       last.address.clear();
@@ -693,6 +695,28 @@ void Viewer::accountCommand(QVariantMap args) {
   accountInfo["submitting"] = true;
   emit accountChanged();
 }
+void Viewer::refreshAccountTrust() {
+  accountExpiry = 0;
+  const auto now = zeph::utcSeconds();
+  auto devices = accountInfo.value("devices").toList();
+  for (auto &value : devices) {
+    auto row = value.toMap();
+    const auto receipt = accountReceipt(row.value("binding").toString(),
+                                        accountKey(row.value("public_key").toString()));
+    describeReceipt(row, receipt, now);
+    const auto expiry = row["validUntil"].toLongLong();
+    if (expiry > 0 && (!accountExpiry || expiry < accountExpiry))
+      accountExpiry = expiry;
+    row["trusted"] = expiry != 0;
+    row["canInput"] = !expiry || (receipt.value("trustScope").toUInt() & zeph::Input);
+    const auto preferred = receipt.value("view").toString();
+    row["view"] = expiry && (preferred == "desktop" || preferred == "hd")
+                      ? preferred : "standard";
+    value = row;
+  }
+  accountInfo["extended"] = accountExtended;
+  accountInfo["devices"] = devices;
+}
 void Viewer::accountStatus(const std::string &json) {
   auto status =
       QJsonDocument::fromJson(QByteArray::fromStdString(json)).object();
@@ -708,26 +732,14 @@ void Viewer::accountStatus(const std::string &json) {
     }
     note = "请求被拒绝。请核对设备状态和权限";
   } else if (state == "offline") {
+    accountExpiry = 0;
     accountInfo = {{"state", state}};
     note = "授权服务离线";
   } else {
     accountInfo = status.toVariantMap();
-    if (!peer && state == "online") {
-      QVariantList devices;
-      for (const auto &value : status["devices"].toArray()) {
-        auto row = value.toObject().toVariantMap();
-        const auto receipt = accountReceipt(row.value("binding").toString(),
-                                            accountKey(row.value("public_key").toString()));
-        row["trusted"] = !receipt.isEmpty();
-        row["canInput"] = receipt.isEmpty() ||
-                          (receipt.value("trustScope").toUInt() & zeph::Input);
-        auto preferred = receipt.value("view").toString();
-        row["view"] = preferred == "desktop" || preferred == "hd" ? preferred : "standard";
-        devices.append(row);
-      }
-      accountInfo["extended"] = accountExtended;
-      accountInfo["devices"] = devices;
-    }
+    accountExpiry = 0;
+    if (!peer && state == "online")
+      refreshAccountTrust();
     if (!peer) {
       if (state == "pending")
         note = "请在另一台受信任设备核对本机公钥";
@@ -754,6 +766,12 @@ void Viewer::accountTick() {
   auto msg = service->poll();
   if (!msg.empty())
     accountStatus(msg);
+  else if (!peer && accountExpiry && zeph::utcSeconds() >= accountExpiry &&
+           accountInfo.value("state") == "online") {
+    // The server only emits changes. A local grant may expire between them.
+    refreshAccountTrust();
+    emit accountChanged();
+  }
   if (!service)
     return;
   if (!service->error().empty()) {

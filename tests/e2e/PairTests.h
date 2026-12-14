@@ -8,11 +8,22 @@ void ViewerTests::lanPairing() {
   QVERIFY(unused.listen(QHostAddress::LocalHost));
   QString address = QString("127.0.0.1:%1").arg(unused.serverPort());
   unused.close();
-  Viewer v;
-  v.setPreference("lanKey", true);
+  QTemporaryDir profile;
+  QVERIFY(profile.isValid());
+  std::unique_ptr<zeph::DeviceKey> identity;
   QString id;
   std::string pinned;
-  for (int phase = 0; phase < 5; ++phase) {
+  for (int phase = 0; phase < 6; ++phase) {
+    // Reopen preferences from disk with a new Viewer. Only the fixture
+    // identity survives in memory, simulating a successful Keychain lookup.
+    Viewer v(&profile);
+    if (!phase)
+      v.setPreference("lanKey", true);
+    else
+      QVERIFY(v.preferences()["lanKey"].toBool());
+    if (phase != 5)
+      v.memoryKey = std::move(identity);
+    auto restore = qScopeGuard([&] { identity = std::move(v.memoryKey); });
     zeph::Peer host(true, address.toStdString(),
                     (phase == 2 || phase == 4) ? replacement : hostKey);
     QString codes;
@@ -27,7 +38,7 @@ void ViewerTests::lanPairing() {
                   .object());
       }
     };
-    if (phase == 1 || phase == 2)
+    if (phase == 1 || phase == 2 || phase == 5)
       v.reconnect(id);
     else
       v.connectHost(address);
@@ -52,6 +63,14 @@ void ViewerTests::lanPairing() {
         10000));
     QVERIFY(v.status().contains(codes));
     QVERIFY(!v.connected());
+    if (phase == 5) {
+      // Copying device history without the private identity is insufficient.
+      QVERIFY(host.remoteKey() != pinned);
+      QVERIFY(v.checkCodes() && !v.quickPair && !v.confirmedPair &&
+              control.empty() && !v.rights && v.agents.empty());
+      v.disconnectHost();
+      continue;
+    }
     if (phase == 0)
       pinned = host.remoteKey();
     else
@@ -103,6 +122,8 @@ void ViewerTests::lanPairing() {
     QVERIFY(!v.connected() && !v.checkCodes() && !v.trusted() &&
             v.agents.empty());
   }
+  Viewer v(&profile);
+  QCOMPARE(v.devices().size(), 2);
   v.forget(id);
   v.reconnect(id);
   QVERIFY(!v.busy());

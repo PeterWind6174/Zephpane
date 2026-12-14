@@ -463,13 +463,20 @@ PageFlow {
                     }
                 }
                 ZText {
+                    objectName: "deviceTrustLimit"
                     d: home.ui; muted: true; wrap: true; Layout.fillWidth: true
                     text: !device.modelData.direct ? d.t("这条记录来自旧版反向连接。在 Windows 选择「添加 Mac」，即可查找并重新配对。","這筆記錄來自舊版反向連線。在 Windows 選擇「新增 Mac」即可尋找並重新配對。","This is a previous reverse connection. Choose Add Mac on Windows to pair again.")
                         : device.fresh ? d.t("移动窗口到虚拟显示器需 Windows 本次同意。仅观看时使用标准融合。","移動視窗到虛擬顯示器需 Windows 本次同意。僅觀看時使用標準融合。","Moving windows to a virtual display requires Windows approval. View only uses standard Fusion.")
                         : !device.modelData.saved ? d.t("本次需在 Windows 确认。若无法连接，请先在 Windows 选择「添加 Mac」。","本次需在 Windows 確認。若無法連線，請先在 Windows 選擇「新增 Mac」。","Windows approval required. If the PC is unavailable, choose Add Mac on Windows first.")
-                        : (device.modelData.days < 0 ? d.t("长期信任","長期信任","Trusted until revoked")
-                            : d.t("信任剩余 %1 天","信任剩餘 %1 天","Trust expires in %1 days").arg(device.modelData.days))
+                        : d.trustLabel(device.modelData.validUntil || 0)
                           + "   ·   " + (device.modelData.canInput ? d.t("允许控制","允許控制","Control allowed") : d.t("仅观看","僅觀看","View only"))
+                }
+                ZText {
+                    objectName: "deviceSavedExtras"
+                    d: home.ui; muted: true; wrap: true; px: 12; Layout.fillWidth: true
+                    visible: !!device.modelData.saved && !!device.modelData.extraAccess
+                    text: d.t("已记住的额外权限  ·  ","已記住的額外權限  ·  ","Saved extras  ·  ")
+                          + d.savedExtras(device.modelData.extraAccess || 0)
                 }
                 ZText {
                     objectName: "previousHdHint"

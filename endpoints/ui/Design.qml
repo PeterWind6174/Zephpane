@@ -31,6 +31,22 @@ QtObject {
     readonly property color lead: dark ? "#254565" : "#e3f0ff"
     readonly property color end: dark ? "#1e343c" : "#e3f8f7"
     function t(c: string, tw: string, en: string): string { return lang === "en" ? en : lang === "zh-Hant" ? tw : c }
+    function trustLabel(until: real): string {
+        if (until === -1) return t("长期信任","長期信任","Trusted until revoked")
+        if (!(until > 0)) return t("信任已过期","信任已到期","Trust expired")
+        return t("信任至 %1","信任至 %1","Trusted until %1")
+            .arg(Qt.formatDateTime(new Date(until * 1000), "yyyy/MM/dd hh:mm"))
+    }
+    function savedExtras(rights: int): string {
+        const list = []
+        if (rights & 32768) list.push(t("声音","聲音","Audio"))
+        if (rights & 512) list.push(t("剪贴板文字","剪貼簿文字","Clipboard text"))
+        if (rights & 1024) list.push(t("剪贴板图片","剪貼簿圖片","Clipboard images"))
+        if (rights & 2048) list.push(t("剪贴板文件","剪貼簿檔案","Clipboard files"))
+        if (rights & 4096) list.push(t("读取交换目录","讀取交換目錄","Read Exchange"))
+        if (rights & 8192) list.push(t("新建交换文件","新增交換檔案","Add to Exchange"))
+        return list.join("  ·  ")
+    }
     function allowed(bits: int): bool { return !hostSide && session.connected && (session.grants & bits) === bits }
     function routeSummary(kind: string): string {
         if (!kind || kind === "unknown") return t("连接路径待确认","連線路徑待確認","Checking connection path")

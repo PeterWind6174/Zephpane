@@ -41,6 +41,14 @@ HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
     if (saved)
       Q_EMIT notice("saved");
   });
+  // The device list can stay open after standby is paused. Check the wall
+  // clock independently of the media worker, without reopening the trust
+  // store on each tick or invalidating a review of an unchanged grant.
+  expiryTimer.setInterval(1000);
+  connect(&expiryTimer, &QTimer::timeout, this, [this] {
+    if (zeph::utcSeconds() >= earliestExpiry)
+      loadDevices();
+  });
   poll.setInterval(90);
   announceTimer.setInterval(1300);
   retry.setSingleShot(true);
@@ -250,6 +258,8 @@ void HostWorkspaceModel::refresh() {
   loadDevices();
 }
 void HostWorkspaceModel::loadDevices() {
+  expiryTimer.stop();
+  earliestExpiry = 0;
   rows.clear();
   deviceChoices.clear();
   config.remove("trustFailed");
@@ -263,6 +273,9 @@ void HostWorkspaceModel::loadDevices() {
       const bool hosted = domain == TrustDomain::Account;
       for (const auto &[key, grant] : trusts.entries) {
         const int days = grant.remainingDays(now);
+        const auto until = grant.validUntil(now);
+        if (until > 0 && (!earliestExpiry || until < earliestExpiry))
+          earliestExpiry = until;
         const auto ticket = QUuid::createUuid().toString(QUuid::WithoutBraces);
         deviceChoices.insert(ticket, SavedDevice{key, grant.rights, grant.since,
                                                  grant.days, hosted});
@@ -270,7 +283,7 @@ void HostWorkspaceModel::loadDevices() {
             {"ticket", ticket}, {"account", hosted},
             {"name", "Mac  ·  " + QString::fromStdString(key.substr(0, 16)) +
                          QStringLiteral("…") + QString::fromStdString(key.substr(58))},
-            {"days", days},
+            {"days", days}, {"validUntil", qint64(until)},
             {"grants", days ? grant.rights : 0u}});
       }
     }
@@ -278,7 +291,10 @@ void HostWorkspaceModel::loadDevices() {
     rows.clear();
     deviceChoices.clear();
     config["trustFailed"] = true;
+    earliestExpiry = 0;
   }
+  if (earliestExpiry)
+    expiryTimer.start();
   Q_EMIT settingsChanged();
   Q_EMIT activityChanged();
 }

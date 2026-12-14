@@ -110,7 +110,8 @@ private:
   std::function<std::wstring()> endpoint;
   std::future<int> task;
   Workspace::Stage stage{Workspace::Stage::Idle};
-  QTimer poll, announceTimer, retry;
+  QTimer poll, announceTimer, retry, expiryTimer;
+  int64_t earliestExpiry{};
   QPointer<QWindow> window;
   std::unique_ptr<HostTray> tray;
   bool exiting{}, autoHidden{}, rebind{}, hold{}, launched{}, pairingNearby{};

@@ -47,6 +47,16 @@ struct LocalGrant {
     return current(since, days, now) && (rights & viewingRights) &&
            rights == savedScope(rights, optionalSavedRights);
   }
+  // Local display only. Keep the end exclusive, including on the last day.
+  // Return 0 for expired or invalid records and -1 for an indefinite grant.
+  int64_t validUntil(int64_t now) const {
+    if (!valid(now))
+      return 0;
+    if (days == indefinite)
+      return indefinite;
+    const int64_t span = int64_t(days) * 86400;
+    return since > INT64_MAX - span ? INT64_MAX : since + span;
+  }
   int remainingDays(int64_t now) const {
     if (!valid(now))
       return 0;

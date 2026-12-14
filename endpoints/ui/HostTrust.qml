@@ -15,12 +15,8 @@ Popup {
         if (rights & 2) list.push(d.t("窗口融合","視窗融合","Fusion"))
         if (rights & 4) list.push(d.t("键鼠","鍵鼠","Keyboard and mouse"))
         if (rights & 8) list.push(d.t("启动应用","啟動應用程式","Launch apps"))
-        if (rights & 32768) list.push(d.t("声音","聲音","Audio"))
-        if (rights & 512) list.push(d.t("剪贴板文字","剪貼簿文字","Clipboard text"))
-        if (rights & 1024) list.push(d.t("剪贴板图片","剪貼簿圖片","Clipboard images"))
-        if (rights & 2048) list.push(d.t("剪贴板文件","剪貼簿檔案","Clipboard files"))
-        if (rights & 4096) list.push(d.t("读取交换目录","讀取交換目錄","Read Exchange"))
-        if (rights & 8192) list.push(d.t("新建交换文件","新增交換檔案","Add to Exchange"))
+        const extras = d.savedExtras(rights)
+        if (extras) list.push(extras)
         return list.join("  ·  ")
     }
     function review(device: var) {

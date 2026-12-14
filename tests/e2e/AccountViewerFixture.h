@@ -47,6 +47,14 @@ void ViewerTests::accountSessions() {
     QVERIFY2(v.busy() && v.selfHosted() && !v.peer, qPrintable(v.status()));
     QVERIFY(v.devices().isEmpty() && !v.rights && !v.trusted());
     QCOMPARE(row()["trusted"].toBool(), n != 1);
+    QCOMPARE(row()["validUntil"].toLongLong(), n == 1 ? 0 : since + 7 * 86400);
+    QCOMPARE(row()["extraAccess"].toUInt(), 0u);
+    if (n == 2) {
+      v.setPreference("rememberDevices", false);
+      QVERIFY(!row()["trusted"].toBool() && !row()["validUntil"].toLongLong());
+      v.setPreference("rememberDevices", true);
+      QVERIFY(row()["trusted"].toBool());
+    }
     QCOMPARE(row()["canInput"].toBool(), !viewOnly || n == 1);
     const auto [ceiling, grant, quick, watch, view] = AccountRound::get(viewOnly, n);
     QVariantMap request{{"op", "connect"}, {"host", host},

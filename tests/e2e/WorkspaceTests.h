@@ -97,6 +97,39 @@ void ViewerTests::workspace() {
     emit v.devicesChanged();
   }
   capture("trusted-details");
+  {
+    auto soon = card;
+    const qint64 deadline = zeph::utcSeconds() + 2;
+    soon["trustSince"] = deadline - 30 * 86400;
+    soon["trustScope"] = int(zeph::standard | zeph::Audio | zeph::ClipText);
+    v.settings.setValue(record, soon);
+    emit v.devicesChanged();
+    auto label = [&]() {
+      auto *info = findItem(findItem, page, "deviceTrustLimit");
+      return info ? info->property("text").toString() : QString();
+    };
+    QVERIFY(label().contains(QDateTime::fromSecsSinceEpoch(deadline)
+                                 .toString("yyyy/MM/dd hh:mm")));
+    auto extras = [&]() {
+      auto *line = findItem(findItem, page, "deviceSavedExtras");
+      return line && line->isVisible() ? line->property("text").toString()
+                                       : QString();
+    };
+    QVERIFY(extras().contains("声音") && extras().contains("剪贴板文字") &&
+            !extras().contains("剪贴板图片"));
+    capture("trust-extras");
+    QTRY_VERIFY_WITH_TIMEOUT(label().contains("本次需在 Windows 确认"), 4800);
+    QVERIFY(extras().isEmpty() && !v.busy());
+    QVERIFY(!v.devices().first().toMap()["saved"].toBool());
+    capture("trust-ended");
+    soon["trustDays"] = -1;
+    v.settings.setValue(record, soon);
+    emit v.devicesChanged();
+    QTRY_VERIFY(label().contains("长期信任"));
+    v.setPreference("lanKey", false);
+    QTRY_VERIFY(extras().isEmpty());
+    v.setPreference("lanKey", true);
+  }
   card["view"] = "hd";
   v.settings.setValue(record, card);
   emit v.devicesChanged();

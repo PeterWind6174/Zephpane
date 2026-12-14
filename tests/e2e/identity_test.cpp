@@ -70,11 +70,19 @@ int main() {
     VERIFY(g.rights == (standard | optionalSavedRights));
     VERIFY(!g.valid(now - 1));
     VERIFY(g.remainingDays(now) == days);
+    VERIFY(g.validUntil(now - 1) == 0);
+    VERIFY(g.validUntil(now) == (days == LocalGrant::indefinite
+                                      ? -1 : now + int64_t(days) * 86400));
     if (days == LocalGrant::indefinite) {
       VERIFY(g.valid(INT64_MAX));
       VERIFY(g.remainingDays(INT64_MAX) == LocalGrant::indefinite);
     } else {
       VERIFY(g.remainingDays(now + days * 86400 - 1) == 1);
+      VERIFY(g.validUntil(now + days * 86400 - 1) == now + days * 86400);
+      VERIFY(g.validUntil(now + days * 86400) == 0);
+      auto late = g;
+      late.since = INT64_MAX - 1;
+      VERIFY(late.validUntil(INT64_MAX) == INT64_MAX);
       VERIFY(!g.valid(now + days * 86400));
       VERIFY(g.remainingDays(now - 1) == 0);
     }

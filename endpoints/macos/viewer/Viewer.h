@@ -77,7 +77,11 @@ class Viewer : public QObject {
   Q_PROPERTY(QStringList activity READ activity NOTIFY changed)
   Q_PROPERTY(QVariantList shortcuts READ shortcuts NOTIFY shortcutsChanged)
 public:
+#ifdef ZP_FIXTURE_BINARY
+  explicit Viewer(const QTemporaryDir *profile = nullptr);
+#else
   Viewer();
+#endif
   ~Viewer();
   QObject *sound() { return &soundCenter; }
   QVariantMap video() const;
@@ -319,7 +323,7 @@ private:
   void focusApp(const QString &app);
   QVariantMap prefs;
 #ifdef ZP_FIXTURE_BINARY
-  QSettings settings{bundles.filePath("test.ini"), QSettings::IniFormat};
+  QSettings settings;
 #else
   QSettings settings{QStringLiteral("org.zephpane"), QStringLiteral("viewer")};
 #endif
@@ -356,6 +360,9 @@ private:
     QDeadlineTimer expires;
   };
   QMap<QString, LastPresence> presence;
+  // Display deadline only. Actual authorization revalidates both receipts.
+  mutable qint64 earliestExpiry{};
+  static void describeReceipt(QVariantMap &, const QVariantMap &, qint64);
   QString liveEndpoint(const QString &key) const;
   bool recordPresence(const QByteArray &data, QHostAddress from,
                       const QList<QNetworkAddressEntry> &local, qint64 now);
@@ -370,6 +377,8 @@ private:
   bool accountExtended{};
   QString trustRecord() const;
   QVariantMap accountReceipt(const QString &binding, const QString &key) const;
+  void refreshAccountTrust();
+  qint64 accountExpiry{};
   QVariantMap accountInfo;
   bool currentAccountTarget(const QVariantMap &args) const;
   void accountTick();

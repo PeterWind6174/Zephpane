@@ -98,6 +98,12 @@ ColumnLayout {
                 }
             }
             ZText { d: account.d; visible: row.expanded || row.pending; wrap: true; px: 11; font.family: "Menlo"; muted: true; Layout.fillWidth: true; text: row.modelData.public_key }
+            ZText {
+                d: account.d; muted: true; wrap: true; px: 12; Layout.fillWidth: true
+                visible: row.expanded && !!row.modelData.trusted
+                text: d.trustLabel(row.modelData.validUntil || 0) +
+                      (row.modelData.extraAccess ? "  ·  " + d.savedExtras(row.modelData.extraAccess) : "")
+            }
             RowLayout {
                 visible: row.expanded && row.actionable
                 ZChoice {

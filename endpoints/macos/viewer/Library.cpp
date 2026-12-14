@@ -89,8 +89,20 @@ QString Viewer::deviceGroup() const {
       .value("group")
       .toString();
 }
+void Viewer::describeReceipt(QVariantMap &row, const QVariantMap &receipt,
+                             qint64 now) {
+  const zeph::LocalGrant grant{
+      receipt.value("trustScope", zeph::standard).toUInt(),
+      receipt.value("trustSince").toLongLong(),
+      receipt.value("trustDays", zeph::LocalGrant::defaultDays).toInt()};
+  const auto until = grant.validUntil(now);
+  row["validUntil"] = qint64(until);
+  row["extraAccess"] = until ? grant.rights & zeph::optionalSavedRights : 0u;
+}
 QVariantList Viewer::devices() const {
   QVariantList out;
+  earliestExpiry = 0;
+  const auto now = zeph::utcSeconds();
   for (auto &key : settings.allKeys()) {
     if (!key.startsWith("devices/"))
       continue;
@@ -101,13 +113,16 @@ QVariantList Viewer::devices() const {
     const auto identity = item.value("publicKey").toString();
     const bool verified = zeph::deviceId(identity.toStdString()) &&
                           digest("lan:" + identity) == id && key == "devices/" + id;
-    const auto now = zeph::utcSeconds();
     const bool valid = verified && activeTrust(item, now);
     const auto days = item.value("trustDays", zeph::LocalGrant::defaultDays).toInt();
     const auto since = item.value("trustSince").toLongLong();
     item["trusted"] = valid;
     item["saved"] = valid && prefs.value("lanKey").toBool() &&
                     prefs.value("rememberDevices").toBool();
+    describeReceipt(item, item["saved"].toBool() ? item : QVariantMap{}, now);
+    const auto expiry = item["validUntil"].toLongLong();
+    if (expiry > 0 && (!earliestExpiry || expiry < earliestExpiry))
+      earliestExpiry = expiry;
     item["days"] = valid ? (days < 0 ? -1 : days - int((now - since) / 86400)) : 0;
     item["canInput"] = !valid || (item.value("trustScope", zeph::standard).toUInt() &
                                   zeph::Input) != 0;
