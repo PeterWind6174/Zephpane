@@ -305,6 +305,7 @@ private:
   void closeDesktop();
   bool isPreview = false, suspended = false, multi = false;
   bool hostPaused{}, manualPause{}, linkPause{};
+  bool reselectAfterLink{};
   qint64 localControlHolds{}, manualControlHolds{};
   zeph::ViewerPulse viewerPulse;
   qint64 viewerGeneration{};

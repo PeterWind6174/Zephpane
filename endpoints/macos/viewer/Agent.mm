@@ -954,14 +954,17 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
                    [weak endPanelWait];
                  });
 }
-- (void)refreshNotice {
+- (void)refreshNoticeForKey:(BOOL)key {
   if (!self.ready)
     return;
   const BOOL restricted = [self.meta[@"restricted"] boolValue];
   const BOOL slow = [self.config[@"linkPaused"] boolValue];
   const BOOL viewOnly =
       ![self isDesktop] && ![self.config[@"canControl"] boolValue];
-  self.waiting.hidden = !restricted && !slow && !viewOnly;
+  const BOOL reselect = key && [self.config[@"clickToResume"] boolValue] &&
+                        [self.config[@"canControl"] boolValue] &&
+                        ![self.config[@"paused"] boolValue];
+  self.waiting.hidden = !restricted && !slow && !viewOnly && !reselect;
   self.waiting.drawsBackground = !self.waiting.hidden;
   if (!self.waiting.hidden) {
     if (restricted)
@@ -973,6 +976,11 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       self.waiting.stringValue =
           word(self.config, @" 网络延迟 · 输入已暂停 ",
                @" 網路延遲 · 輸入已暫停 ", @" Slow connection · Input paused ");
+    else if (reselect)
+      self.waiting.stringValue =
+          word(self.config, @" 网络已恢复 · 点击目标后继续输入 ",
+               @" 網路已恢復 · 點選目標後繼續輸入 ",
+               @" Reconnected · Click your target to resume typing ");
     else
       self.waiting.stringValue = word(self.config, @" 仅查看 · 未允许远程输入 ",
                                       @" 僅檢視 · 未允許遠端輸入 ",
@@ -981,6 +989,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     self.waiting.lineBreakMode = NSLineBreakByTruncatingTail;
     self.needsLayout = YES;
   }
+}
+- (void)refreshNotice {
+  [self refreshNoticeForKey:self.window.isKeyWindow];
 }
 - (void)configure:(NSDictionary *)options {
   const bool reset =
@@ -1430,9 +1441,13 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   [self reportInterest];
 }
 - (void)windowDidBecomeKey:(NSNotification *)n {
+  if ([self.config[@"clickToResume"] boolValue])
+    [self refreshNoticeForKey:YES];
   [self reportInterest];
 }
 - (void)windowDidResignKey:(NSNotification *)n {
+  if ([self.config[@"clickToResume"] boolValue])
+    [self refreshNoticeForKey:NO];
   if (self.edges && !self.issued.width && self.ready)
     [self recoverSize];
   [self reportInterest];

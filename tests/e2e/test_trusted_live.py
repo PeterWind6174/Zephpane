@@ -1,6 +1,6 @@
 import unittest
 
-from check_trusted_live import continuity, verify
+from check_trusted_live import continuity, device_page, verify
 
 
 def example(idle):
@@ -135,12 +135,132 @@ class TrustedLiveTest(unittest.TestCase):
             with self.subTest(before=before), self.assertRaises(ValueError):
                 continuity(*broken, 10)
 
+        # Add exactly one acknowledged activation of the original target after
+        # recovery. The rejected marker stays rejected and is never replayed.
+        for n in range(11, 7, -1):
+            logs[0] = logs[0].replace(f"op {n} ", f"op {n+1} ")
+            logs[1] = logs[1].replace(f"op={n} ", f"op={n+1} ")
+        logs[0] = logs[0].replace('op 9 "text"',
+                                  'observe-hold 5600 false version 3 utc 8600\n'
+                                  'op 8 "activate" true source 9\n'
+                                  'observe-reselect 1 before 7 at 5678 op 8 ack 12 version 3\n'
+                                  'op 9 "text"')
+        logs[1] = logs[1].replace('op=9 ', 'op=8 source=9 geom=2 action=activate ok=1 '
+                                          'target=9 epoch=17\nop=9 ')
+        result = continuity(*logs, 10, True)
+        self.assertEqual(result["selections"], 1)
+        self.assertEqual(result["resumed_to_layer_ms"], [455])
+        with self.assertRaises(ValueError):
+            continuity(*logs, 10)
+        for index, before, after in [
+            (0, "before 7", "before 6"), (0, "5678", "5510"), (0, "op 8 ack", "op 9 ack"),
+            (0, "ack 12", "ack 400"), (0, "5600 false", "5600 true"),
+            (0, "ack 12 version 3", "ack 12 version 1"), (1, "op=8 source=9", "op=8 source=8"),
+        ]:
+            broken = logs.copy()
+            self.assertIn(before, broken[index])
+            broken[index] = broken[index].replace(before, after, 1)
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                continuity(*broken, 10, True)
+
+    def test_device_page(self):
+        mac = ["test PAIR example"]
+        pc = []
+        for i, (watch, fusion, rights) in enumerate([
+                ("false", "true", 15), ("true", "true", 3), ("false", "false", 15)]):
+            mac += [f'ICE "host/udp A:{100+i} -> B:{200+i}"',
+                    f'home-launch {i} watch {watch} fusion {fusion} trusted '
+                    f'{str(i != 0).lower()} rights {rights} tucked true']
+            pc += [f"ICE host/udp B:{200+i} -> A:{100+i}", "consent=approved",
+                   "peer=verified", f"grants={rights}"]
+            if i:
+                names = ("text", "mode", "text") if i == 1 else ("mode", "activate", "text")
+                for op, name in enumerate(names, 1):
+                    ok = i == 2 or name == "mode"
+                    source = int(name != "mode") * 7
+                    mac.append(f'op {op} "{name}" {str(ok).lower()} source {source}')
+                    pc.append(f"op={op} source={source} geom=1 action={name} ok={int(ok)} "
+                              f"target={source if ok else 0} epoch=4")
+            pc.append("stop=viewer-quit")
+        mac.append("PASS   : ViewerTests::liveDevicePage()")
+        probe = "window=A marker=L foreground=1 shift=0 tick=1234\ndestroyed=A\ndestroyed=B"
+        logs = ["\n".join(mac), "\n".join(pc), probe]
+        self.assertEqual(device_page(*logs)["viewer_instances"], 3)
+        self.assertFalse(device_page(*logs)["host_restarted"])
+        waiting = logs[0].replace('ICE "host/udp A:101',
+                                  'home-await-restart\nhome-resume-after-restart\nICE "host/udp A:101')
+        boot = logs[1].replace("ICE host/udp B:201", "qa-home-host-exited\nICE host/udp B:201")
+        self.assertTrue(device_page(waiting, boot, probe)["host_restarted"])
+        # A denied activation retains the same target, with a single explicit
+        # desktop click in between. The keyboard never goes to the old focus.
+        extra, host_extra = [], []
+        for n, (name, ok, src) in enumerate([("activate", False, 7), ("mode", True, 0),
+                                            ("down", True, 9), ("up", True, 9),
+                                            ("mode", True, 0)], 4):
+            extra.append(f'op {n} "{name}" {str(ok).lower()} source {src}')
+            host_extra.append(f'op={n} source={src} geom=2 action={name} ok={int(ok)} '
+                              f'target={src if ok else 0} epoch=5')
+        client = waiting.replace('op 2 "activate"', '\n'.join(extra) +
+                                 '\nhome-foreground desktop-click true\nop 2 "activate"')
+        host = boot.replace('op=2 source=7 geom=1 action=activate',
+                            '\n'.join(host_extra) + '\nop=2 source=7 geom=1 action=activate')
+        down = "down=A tick=1020\n" + probe
+        self.assertTrue(device_page(client, host, down)["foreground_recovered"])
+        for a, b, c in [(client, host, probe), (client, host, down.replace("down=A", "down=B")),
+                        (client, host, down + "\ndown=A tick=1400"),
+                        (client.replace("false source 7\nop 5", "false source 3\nop 5"),
+                         host.replace("op=4 source=7", "op=4 source=3"), down)]:
+            with self.assertRaises(ValueError):
+                device_page(a, b, c)
+        for client, host in [(waiting, logs[1]), (logs[0], boot),
+                             (waiting.replace("home-await-restart", "home-reboot"), boot),
+                             (waiting, boot.replace("qa-home-host-exited", "qa-home-host-exited\n"
+                                                   "qa-home-host-exited"))]:
+            with self.assertRaises(ValueError):
+                device_page(client, host, probe)
+        for index, before, after in [
+            (0, "test PAIR example", "test PAIR first PAIR second"),
+            (0, "watch true", "watch false"), (0, "tucked true", "tucked false"),
+            (0, "trusted true", "trusted false"), (0, "fusion false", "fusion true"),
+            (0, 'op 3 "text" false', 'op 3 "text" true'),
+            (1, "grants=3", "grants=15"), (1, "A:101", "A:105"),
+            (1, "target=7", "target=8"), (1, "stop=viewer-quit", "stop=error"),
+            (2, "window=A", "window=B"), (2, "marker=L", "marker=R"),
+            (2, "destroyed=A", "window=A marker=L foreground=1 shift=0 tick=1235\ndestroyed=A"),
+        ]:
+            with self.subTest(before=before):
+                broken = logs.copy()
+                self.assertIn(before, broken[index])
+                broken[index] = broken[index].replace(before, after, 1)
+                with self.assertRaises(ValueError):
+                    device_page(*broken)
+
     def test_reconcile(self):
         for idle in (0, 90):
             data = verify(*example(idle), idle=idle, samples=2, wheels=3)
             self.assertEqual((len(data["groups"]), data["samples"], data["wheels"]), (12, 24, 36))
             self.assertEqual(data["markers"], 96 + int(bool(idle)))
             self.assertEqual(data.get("first_response_ms"), 56 if idle else None)
+
+    def test_wheel_displacement(self):
+        mac, host, probe = example(0)
+
+        def combined(a, b):
+            # Keep the tick of the second message, the actual notification.
+            lines = probe.splitlines()
+            i = next(i for i, line in enumerate(lines) if line.startswith(f"wheel={a} "))
+            lines[i + 1] = lines[i + 1].replace("delta=-120", f"delta={b}")
+            lines.pop(i)
+            return "\n".join(lines)
+
+        # This fixture paints 1 and 3. Merging 2 into 3 leaves both possible.
+        result = verify(mac, host, combined(2, -240), samples=2, wheels=3)
+        self.assertEqual((result["wheels"], result["wheel_notifications"]), (36, 35))
+        for bad in (combined(1, -240), combined(2, -120), combined(2, -360),
+                    combined(2, -180), combined(2, 240), combined(2, 0),
+                    probe + "\nunexpected-wheel window=B foreground=1 delta=-120"):
+            with self.assertRaises(ValueError):
+                verify(mac, host, bad, samples=2, wheels=3)
 
     def test_inconsistent_evidence(self):
         for index, before, after in [
@@ -152,6 +272,8 @@ class TrustedLiveTest(unittest.TestCase):
             (0, 'wheel-layer "single" 3', 'wheel-layer "single" 1'),
             (0, "active 2 expected 2", "active 1 expected 2"),
             (0, "QVariant(qlonglong, 1080)", "QVariant(qlonglong, 720)"),
+            (0, "QVariant(qlonglong, 1920) QVariant(qlonglong, 1080)",
+                "QVariant(qlonglong, 0) QVariant(qlonglong, 0)"),
             (0, "MediaFoundation", "software"),
             (1, "B:201", "B:202"), (1, "grants=3", "grants=15"),
             (1, "action=text ok=0", "action=text ok=1"),

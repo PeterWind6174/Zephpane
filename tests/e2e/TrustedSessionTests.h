@@ -179,6 +179,7 @@ void ViewerTests::liveTrusted() {
                              !v.suspended && v.inputVersion > version, 9000);
     QVERIFY(v.connected() && v.quickPair && v.viewerPulse.stats().timeouts > before.timeouts);
     QCOMPARE(find()["id"], target["id"]);
+    QVERIFY(v.reselectAfterLink);
     qInfo() << "heartbeat-recovery" << "hold-ms" << t << "return-ms"
             << pause.elapsed() - t << "generations" << version << v.inputVersion
             << "stale-input-blocked" << true;
@@ -221,6 +222,7 @@ void ViewerTests::liveTrusted() {
     if (fusion) {
       v.selectEntry({{"id", row["id"].toInt()}, {"app", app}});
       QVERIFY(accepted(v.activationOp));
+      QVERIFY(!v.reselectAfterLink);
       if (mode == "multi")
         ++expectedActive;
     }
@@ -256,12 +258,17 @@ void ViewerTests::liveTrusted() {
           return r.toMap();
       return QVariantMap{};
     };
-    QTRY_VERIFY_WITH_TIMEOUT(stats().value("decoded").toInt() > 0 &&
-                                 !stats().value("encoder").toString().isEmpty() &&
-                                 paints.value(track, -1) >= 0, 12000);
-    // Publication count includes paused tracks. Check the actual Windows
-    // scheduling state before interpreting a single versus multi comparison.
-    const auto settled = QTest::qWaitFor([&] { return running() == expectedActive; }, 4500);
+    // After a mode switch a frame and its decoder count can arrive before
+    // WebRTC has published the new inbound dimensions. Wait for the full
+    // comparison workload together, not a sequence of transient states.
+    const auto settled = QTest::qWaitFor([&] {
+      const auto info = stats();
+      return info.value("decoded").toInt() > 0 && paints.value(track, -1) >= 0 &&
+             info.value("width").toInt() == width && info.value("height").toInt() == height &&
+             !info.value("codec").toString().isEmpty() &&
+             !info.value("encoder").toString().isEmpty() &&
+             !info.value("decoder").toString().isEmpty() && running() == expectedActive;
+    }, 12000);
     qInfo() << "compare-start" << mode << path << "canvas" << width << height
             << "rtp" << stats()["width"] << stats()["height"]
             << stats()["codec"] << stats()["encoder"] << stats()["decoder"]
@@ -282,8 +289,12 @@ void ViewerTests::liveTrusted() {
       monitor.start();
       qInfo() << "observe-start" << observe << "utc" << QDateTime::currentMSecsSinceEpoch()
               << "source" << row["id"].toInt() << "version" << generation;
-      int sent = 0, completed = 0;
+      const bool reselect = qEnvironmentVariableIntValue("ZP_TEST_PAIR_RESELECT") == 1;
+      const bool inject = qEnvironmentVariableIntValue("ZP_TEST_OBSERVE_STALL") == 1;
+      QVERIFY(!inject || (reselect && observe >= 15));
+      int sent = 0, completed = 0, selections = 0;
       qint64 due = 0;
+      bool stalled = false;
       bool blocked = false;
       auto changed = [&] {
         if (v.suspended != blocked || v.inputVersion != generation) {
@@ -305,6 +316,37 @@ void ViewerTests::liveTrusted() {
         QVERIFY(ready(current) && current["app"] == app &&
                 current["id"] == row["id"] && current["track"] == row["track"] &&
                 current["geometry"] == row["geometry"]);
+        if (inject && !stalled && sent == 4) {
+          // Block this one QtTest process only. An obsolete event may never
+          // appear at the other end, even after both peers are ready again.
+          stalled = true;
+          const auto before = v.viewerPulse.stats().recovered;
+          const auto prior = v.inputVersion;
+          QThread::msleep(1900);
+          QVERIFY(!post(current, "text", {{"text", ""}}));
+          changed();
+          QVERIFY(QTest::qWaitFor([&] {
+            changed();
+            return !blocked && v.inputVersion > prior &&
+                   v.viewerPulse.stats().recovered > before;
+          }, 9000));
+          QVERIFY(v.reselectAfterLink);
+          qInfo() << "observe-injected" << sent << "stale-input-blocked" << true;
+          continue;
+        }
+        if (reselect && v.reselectAfterLink) {
+          // Simulate a *new* selection in this opt-in test only. The app must
+          // never pick the user's target or replay an interrupted action.
+          const auto selectedAt = monitor.elapsed();
+          v.selectEntry({{"id", current["id"].toInt()}, {"app", app}});
+          const auto activation = v.activationOp;
+          QVERIFY(accepted(activation));
+          QVERIFY(!v.reselectAfterLink && !v.suspended && v.inputVersion == generation);
+          qInfo() << "observe-reselect" << ++selections << "before" << sent + 1
+                  << "at" << selectedAt << "op" << activation
+                  << "ack" << monitor.elapsed() - selectedAt << "version" << generation;
+          continue;
+        }
         const auto paint = paints.value(track, -1);
         QVERIFY(paint == 0 || paint == 1);
         const auto start = monitor.elapsed();
@@ -341,6 +383,10 @@ void ViewerTests::liveTrusted() {
               << "recoveries" << summary.recovered - baseline.recovered
               << "max-hold-ms" << summary.longestHoldMs << "gap-ms" << summary.maxGapMs;
       QVERIFY(completed > 0 && ready(find()) && v.connected() && v.trusted());
+      if (inject)
+        QVERIFY(stalled && selections > 0);
+      if (reselect)
+        QVERIFY(!v.reselectAfterLink && !v.suspended && !v.viewerPulse.waiting());
       QCOMPARE(summary.timeouts - baseline.timeouts, summary.recovered - baseline.recovered);
       return;
     }

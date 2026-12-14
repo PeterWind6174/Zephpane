@@ -280,7 +280,8 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
 int wmain(int argc, wchar_t **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   layoutTrial = argc == 3 && !wcscmp(argv[2], L"--layout");
-  comparison = argc == 3 && !wcscmp(argv[2], L"--compare");
+  const bool longRun = argc == 3 && !wcscmp(argv[2], L"--compare-long");
+  comparison = longRun || (argc == 3 && !wcscmp(argv[2], L"--compare"));
   mediaTrial = comparison || (argc == 3 && !wcscmp(argv[2], L"--media"));
   if ((argc != 2 && !layoutTrial && !mediaTrial) || wcslen(argv[1]) < 6 ||
       wcslen(argv[1]) > 24 ||
@@ -326,7 +327,10 @@ int wmain(int argc, wchar_t **argv) {
   int priorShift = -1;
   bool covered = false;
   std::array<RECT, 3> previous{};
-  auto deadline = GetTickCount64() + 900000;
+  // The optional 30-minute continuity run needs time for initial pairing.
+  // Short trials retain their existing cutoff, stop file and Escape key.
+  const auto deadline = GetTickCount64() + (longRun ? 35 : 15) * 60'000ULL;
+  std::cout << "probe-minutes=" << (longRun ? 35 : 15) << "\n";
   while (GetTickCount64() < deadline &&
          GetFileAttributesW(stopFile.c_str()) == INVALID_FILE_ATTRIBUTES) {
     MSG msg;

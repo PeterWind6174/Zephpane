@@ -84,6 +84,18 @@ QtObject {
                                                            : t("临时桌面", "臨時桌面", "Desktop preview")
     readonly property string codes: hostSide || session.verifyingSaved ? "" : session.status.split("\n").slice(1).join("\n")
     readonly property string notice: hostSide ? "" : describe(session.status.split("\n")[0])
+    // The OS can decline foreground changes after a local interaction.
+    // Offer only an already-authorized desktop. Never retry the old input.
+    readonly property bool focusHelp: allowed(7) && session.fusion && !session.inBackground && !session.paused
+        && (session.status === "窗口激活未确认，请重新选择" || session.status === "Windows 未切换到目标窗口，点击未发送")
+    function focusAdvice(library: bool): string {
+        if (!focusHelp) return notice
+        if (session.preview)
+            return t("请在已打开的临时桌面点一下目标窗口。","請在已開啟的臨時桌面點一下目標視窗。","Click the window in the open desktop preview.")
+        return library
+            ? t("Windows 暂未切换窗口。点「临时桌面」，再点要操作的窗口。","Windows 暫未切換視窗。點「臨時桌面」，再點要操作的視窗。","Windows did not switch focus. Open Desktop preview and click the window.")
+            : t("Windows 暂未切换窗口。点「返回整屏」，再点要操作的窗口。","Windows 暫未切換視窗。點「返回整個桌面」，再點要操作的視窗。","Windows did not switch focus. Return to desktop and click the window.")
+    }
     function describe(s: string): string {
         switch (s) {
         case "传统桌面": case "融合视图": case "等待连接": case "已断开": return ""

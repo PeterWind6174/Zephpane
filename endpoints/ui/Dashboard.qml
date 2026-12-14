@@ -95,6 +95,7 @@ PageFlow {
     }
 
     DeviceBanner {
+        objectName: "deviceBanner"
         d: home.ui
         glyph: home.s.connected ? "link" : "devices"
         wideActions: home.s.connected && d.lang === "en"
@@ -103,7 +104,7 @@ PageFlow {
                     : home.serverOnline ? d.t("已登录自建服务","已登入自建服務","Signed in to your server")
                     : home.s.busy ? d.t("建立安全连接","建立安全連線","Pair your devices")
                     : d.t("在 Mac 上使用 Windows","在 Mac 上使用 Windows","Use Windows on your Mac")
-        summary: home.s.connected ?
+        summary: d.focusHelp ? d.focusAdvice(false) : home.s.connected ?
                     (home.s.transfersOnly ? d.t("画面已收起。仅保留获准的文件传输和端口转发。","畫面已收起。僅保留獲准的檔案傳輸和連接埠轉送。","The desktop is hidden. Only authorized file transfers and ports remain available.")
                     : home.s.inBackground ? d.t("画面已收起。获得授权的 Agent 仍可工作。","畫面已收起。已授權的 Agent 仍能工作。","Video is off. Authorized agents can still work.")
                     : (d.allowed(4) ? d.t("共享当前桌面，本机键鼠优先","共享目前桌面，本機鍵盤和滑鼠優先","Shared session · Local input takes priority")
@@ -299,7 +300,8 @@ PageFlow {
             wrap: true; muted: true; px: 12; Layout.fillWidth: true
         }
         ZText {
-            d: home.ui; text: d.notice; visible: !!text; wrap: true; color: d.warning; Layout.fillWidth: true
+            d: home.ui
+            text: d.notice; visible: !!text && !d.focusHelp; wrap: true; color: d.warning; Layout.fillWidth: true
         }
         Repeater {
             model: home.s.monitors

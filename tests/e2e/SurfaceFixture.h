@@ -1023,6 +1023,22 @@ static int surfaceProbe() {
   [s update:prior];
   if (!s.waiting.hidden)
     return 64;
+  s.config = @{@"inputVersion" : @4, @"canControl" : @YES,
+               @"clickToResume" : @YES, @"language" : @"en"};
+  [s refreshNoticeForKey:NO];
+  if (!s.waiting.hidden)
+    return 121;
+  [s refreshNoticeForKey:YES];
+  [s layoutSubtreeIfNeeded];
+  notice = NSMakePoint(NSMidX(s.waiting.frame), NSMidY(s.waiting.frame));
+  if (s.waiting.hidden || ![s.waiting.stringValue containsString:@"resume typing"] ||
+      [s hitTest:[s convertPoint:notice toView:s.superview]] != s)
+    return 122;
+  [s update:restricted];
+  [s refreshNoticeForKey:YES];
+  if (s.waiting.hidden || ![s.waiting.stringValue containsString:@"View only"])
+    return 123;
+  [s update:prior];
   s.config = @{@"inputVersion" : @4, @"canControl" : @NO, @"language" : @"en"};
   [s refreshNotice];
   if (s.waiting.hidden ||

@@ -215,6 +215,7 @@ void Viewer::closeSession(bool staySignedIn) {
   isFusion = false;
   fileView = supportsFileView = hiddenView = false;
   isPreview = suspended = manualPause = linkPause = multi = false;
+  reselectAfterLink = false;
   viewerPulse = {};
   hostPaused = false;
   ignoreInputThrough = 0;
@@ -387,6 +388,7 @@ void Viewer::configure(Agent &a) {
   j["viewerGeneration"] = viewerGeneration;
   j["paused"] = suspended;
   j["linkPaused"] = linkPaused();
+  j["clickToResume"] = reselectAfterLink && !suspended;
   j["manual"] = manuallyPaused();
   j["canControl"] = bool(rights & zeph::Input);
   j["canReceiveFiles"] = bool(rights & zeph::FileReceive);
@@ -547,6 +549,12 @@ void Viewer::checkPulse(uint64_t now, uint64_t token, uint64_t confirmed,
   emit changed();
 }
 void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
+  // A heartbeat recovery restores the transport, not keyboard focus. Keep
+  // the hint across the host and local halves of the same interruption.
+  if (hiddenView || !(rights & zeph::Input))
+    reselectAfterLink = false;
+  else if (linkPaused())
+    reselectAfterLink = true;
   // A local heartbeat timeout may never change the host input version.
   // Stamp both sides of that pause, including a partial IPC record that
   // will only be decoded once control has returned.
@@ -1478,6 +1486,13 @@ void Viewer::receive(QJsonObject j) {
     const auto action = j["action"].toString();
     const auto op = j["op"].toInteger();
     const bool ok = j["ok"].toBool();
+    if (reselectAfterLink && !suspended && ok && op > qint64(ignoreInputThrough) &&
+        (action == "activate" || action == "down" || action == "key" ||
+         action == "text")) {
+      reselectAfterLink = false;
+      for (auto &[_, agent] : agents)
+        configure(*agent);
+    }
     if (ok && isFusion && !suspended && (rights & zeph::Inspect) &&
         !automationPaused && prefs.value("axEnabled").toBool() &&
         op > qint64(ignoreInputThrough) &&

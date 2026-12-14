@@ -107,6 +107,7 @@ Item {
             }
             ZButton {
                 d: apps.d; glyph: "pc"; visible: d.allowed(1); selected: apps.s.preview; text: d.previewTitle
+                primary: d.focusHelp && !apps.s.preview
                 onClicked: apps.s.preview ? apps.s.hidePreview() : apps.s.showDesktop("", true, false)
             }
         }
@@ -136,7 +137,11 @@ Item {
                 ZButton { d: apps.d; visible: !apps.viewOnly; glyph: "close"; small: true; quiet: true; hint: d.t("知道了","知道了","Got it"); onClicked: apps.s.setPreference("firstLaunch", false) }
             }
         }
-        ZText { d: apps.d; Layout.fillWidth: true; text: d.notice; visible: apps.ready && !!text; color: d.warning; wrap: true; px: 12 }
+        ZText {
+            objectName: "appNotice"
+            d: apps.d; Layout.fillWidth: true; text: d.focusAdvice(true); visible: apps.ready && !!text
+            color: d.warning; wrap: true; px: 12
+        }
         ZText {
             objectName: "emptyApps"
             d: apps.d; visible: apps.ready && !apps.items.length

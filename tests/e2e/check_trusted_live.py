@@ -125,26 +125,43 @@ def compare_block(block, mode, count, wheels):
                 wheel_p50=percentile(delays, 50), wheel_p95=percentile(delays, 95))
 
 
-def check_probe(probe, groups, samples, wheels, idle):
+def check_probe(probe, groups, samples, wheels, idle, rendered):
     wanted = ["S"] if idle else []
     for _ in range(groups):
         wanted += ["L"] * (samples + 4) + ["W"] + list(range(1, wheels + 1)) + ["V"]
     events, ticks = [], []
+    require("unexpected-wheel" not in probe, "unexpected wheel target, direction or overflow")
+    notifications = 0
+    presented = []
     for line in probe.splitlines():
         if "marker=" in line:
             marker = re.fullmatch(r"window=A marker=([LSWV]) foreground=1 shift=0 tick=(\d+)", line)
             require(marker, "wrong window or marker")
             events.append(marker[1])
             ticks.append(int(marker[2]))
+            if marker[1] == "W":
+                presented.append(set())
         elif "wheel=" in line:
-            wheel = re.fullmatch(r"wheel=(\d+) delta=-120 tick=(\d+)", line)
-            require(wheel, "unexpected wheel displacement")
-            events.append(int(wheel[1]))
-            ticks.append(int(wheel[2]))
+            # Windows may combine detents into one WM_MOUSEWHEEL. The
+            # foreground probe increments its serial by the displacement.
+            wheel = re.fullmatch(r"wheel=(\d+) delta=-(\d+) tick=(\d+)", line)
+            require(wheel and presented, "unexpected wheel displacement")
+            serial, delta, tick = map(int, wheel.groups())
+            count, remainder = divmod(delta, 120)
+            require(not remainder and 1 <= count <= serial <= wheels,
+                    "fractional, empty or overflowing wheel displacement")
+            events.extend(range(serial - count + 1, serial + 1))
+            ticks.append(tick)
+            presented[-1].add(serial)
+            notifications += 1
     require(events == wanted and ticks == sorted(ticks), "wrong probe sequence")
+    require(len(rendered) == len(presented) == groups and
+            all(seen <= sent for seen, sent in zip(rendered, presented)),
+            "reported wheel frame never painted on Windows")
     require(probe.count("destroyed=A") == probe.count("destroyed=B") == 1, "probe not closed")
     if idle:
         require(ticks[1] - ticks[0] >= idle * 1000 - 50, "short Windows idle interval")
+    return notifications
 
 
 def verify(mac, host, probe, idle=0, samples=50, wheels=240):
@@ -181,12 +198,13 @@ def verify(mac, host, probe, idle=0, samples=50, wheels=240):
     require([p.splitlines()[0] for p in profiles] ==
             ['compare-profile "balanced"'] * 2 + ['compare-profile "smooth"'],
             "expected two balanced runs and one smooth run")
-    rows, actions = [], []
+    rows, actions, rendered = [], [], []
     for profile in profiles:
         blocks = cuts(profile, r"compare-start ")
         require(len(blocks) == 4, "incomplete view series")
         for mode, block in zip(("single", "desktop", "multi", "desktop"), blocks):
             stats = compare_block(block, mode, samples, wheels)
+            rendered.append(set(map(int, re.findall(r'wheel-layer "\w+" (\d+) ', block))))
             rows.append(dict(profile=profile.split('"')[1], **stats))
             if actions:
                 actions.append("mode")
@@ -195,13 +213,76 @@ def verify(mac, host, probe, idle=0, samples=50, wheels=240):
                 actions.append("text")
             actions.extend(["text"] * (samples + 5) + ["wheel"] * wheels + ["text"])
     require(acks == [(action, True) for action in actions], "wrong input sequence")
-    check_probe(probe, len(rows), samples, wheels, idle)
+    messages = check_probe(probe, len(rows), samples, wheels, idle, rendered)
     result.update(groups=rows, samples=samples * len(rows), wheels=wheels * len(rows),
+                  wheel_notifications=messages,
                   markers=actions.count("text"))
     return result
 
 
-def continuity(mac, host, probe, seconds):
+def device_page(mac, host, probe):
+    """One initial pairing, then view-only and control on separate viewer launches."""
+    require("FAIL!" not in mac and mac.count("PASS   : ViewerTests::liveDevicePage()") == 1
+            and mac.count(" PAIR ") == 1 and mac.count("home-launch ") == 3,
+            "the page test must finish with only one paired identity")
+    viewers, pcs = cuts(mac, r'\bICE "'), cuts(host, r'(?m)^ICE ')
+    require(len(viewers) == len(pcs) == 3, "missing or extra page connection")
+    restarted = "home-await-restart" in mac
+    for trace, section, marker in ((mac, viewers[0], "home-await-restart"),
+                                   (mac, viewers[0], "home-resume-after-restart"),
+                                   (host, pcs[0], "qa-home-host-exited")):
+        require(trace.count(marker) == section.count(marker) == int(restarted),
+                "inconsistent Windows restart evidence")
+    if restarted:
+        require(viewers[0].find("home-launch 0") < viewers[0].find("home-await-restart")
+                < viewers[0].find("home-resume-after-restart") and
+                pcs[0].find("stop=viewer-quit") < pcs[0].find("qa-home-host-exited"),
+                "host restart out of order")
+    fallback = "home-foreground" in mac
+    if fallback:
+        require(restarted and mac.count("home-foreground") == 1 and
+                viewers[2].count("home-foreground desktop-click true") == 1,
+                "desktop recovery requires a cold host and an explicit selection")
+    control = [("mode", True)]
+    if fallback:
+        control += [("activate", False), ("mode", True), ("down", True), ("up", True),
+                    ("mode", True)]
+    control += [("activate", True), ("text", True)]
+    expected = [
+        ("0 false true false 15", []),
+        ("1 true true true 3", [("text", False), ("mode", True), ("text", False)]),
+        ("2 false false true 15", control),
+    ]
+    for viewer, pc, (signature, events) in zip(viewers, pcs, expected):
+        require(trial_routes(viewer, pc) == ["host/udp"], "unexpected device page route")
+        record = re.findall(r'home-launch (\d+) watch (\w+) fusion (\w+) trusted (\w+) '
+                            r'rights (\d+) tucked true\b', viewer)
+        require(len(record) == 1 and " ".join(record[0]) == signature,
+                "wrong device page action, view, permissions or presentation")
+        require(re.findall(r"(?m)^grants=(\d+)\s*$", pc) == [record[0][-1]]
+                and pc.count("consent=approved") == pc.count("peer=verified") ==
+                pc.count("stop=viewer-quit") == 1, "device page grant or exit mismatch")
+        require(operations(viewer, pc) == events, "wrong or repeated device page operation")
+    presses = re.findall(r"(?m)^down=(\w+) tick=(\d+)\s*$", probe)
+    require(len(presses) == probe.count("down=") == int(fallback),
+            "missing or unexpected user press")
+    if fallback:
+        require(presses[0][0] == "A" and probe.index("down=") < probe.index("marker="),
+                "wrong recovery target")
+        activations = re.findall(r"(?m)^op=\d+ source=(\d+) geom=\d+ action=activate ok=(\d+)", pc)
+        require(len(activations) == 2 and activations[0][0] == activations[1][0],
+                "recovered a different window")
+    marks = [x for x in probe.splitlines() if "marker=" in x or "wheel=" in x]
+    require(len(marks) == 1 and re.fullmatch(r"window=A marker=L foreground=1 shift=0 tick=\d+",
+                                             marks[0]) and
+            probe.count("destroyed=A") == probe.count("destroyed=B") == 1,
+            "wrong target, repeated marker or incomplete cleanup")
+    return dict(route="host/udp", pairings=1, viewer_instances=3, watch_denied=2,
+                rejoined_views=["standard", "desktop"], accepted_markers=1,
+                host_restarted=restarted, foreground_recovered=fallback)
+
+
+def continuity(mac, host, probe, seconds, reselect=False):
     """Reconcile a steady one-operation-at-a-time run, including refusals."""
     require(10 <= seconds <= 1800, "invalid duration")
     require("FAIL!" not in mac and mac.count("PASS   : ViewerTests::liveTrusted()") == 1
@@ -234,22 +315,51 @@ def continuity(mac, host, probe, seconds):
     actions = operations(viewer, pc)
     numbers = re.findall(r"(?m)^op=(\d+) source=(\d+) geom=(\d+) action=(activate|text) "
                          r"ok=(\d+) target=\d+ epoch=(\d+)", pc)
+    selected = re.findall(r"observe-reselect (\d+) before (\d+) at (\d+) op (\d+) "
+                          r"ack (\d+) version (\d+)", viewer)
+    resumed = re.findall(r"observe-hold (\d+) false version (\d+) utc \d+", viewer)
+    require(len(selected) == viewer.count("observe-reselect") and
+            (not selected or reselect), "unexpected re-selection")
+    if reselect:
+        require(len(selected) == len(resumed) >= recovered,
+                "expected one selection after each observed recovery")
     require(len(marks) == viewer.count("observe-mark") == total and
-            len(numbers) == len(actions) == total + 1 and actions[0] == ("activate", True) and
+            len(numbers) == len(actions) == total + 1 + len(selected) and actions[0] == ("activate", True) and
             all(int(n[1]) == source and n[2] == numbers[0][2] and n[5] == numbers[0][5]
                 for n in numbers), "wrong source, epoch, geometry or count")
     previous, prior_version, delays, acks = -1000, version, [], []
+    cursor, picked, previous_end = 1, 0, 0
+    recovery_delays = []
     for i, (index, at, op, allowed, ack, frame, gen) in enumerate(marks, 1):
         at, ack, frame, gen = map(int, (at, ack, frame, gen))
         accepted = allowed == "true"
-        require(int(index) == i and op == numbers[i][0] and actions[i] == ("text", accepted)
-                and previous + 1000 <= at < elapsed and prior_version <= gen <= last
+        require(cursor < len(actions), "missing operation")
+        if actions[cursor][0] == "activate":
+            require(picked < len(selected), "unexpected activation")
+            index2, before, when, activation, delay, stamp = map(int, selected[picked])
+            resume, new_gen = map(int, resumed[picked])
+            require(actions[cursor] == ("activate", True) and
+                    activation == int(numbers[cursor][0]) and before == i and
+                    index2 == picked + 1 and previous < resume <= when and
+                    previous_end <= when <= when + delay <= at and
+                    stamp == gen == new_gen and accepted,
+                    "invalid recovery or no visible input after re-selection")
+            recovery_delays.append(at + frame - resume)
+            picked += 1
+            cursor += 1
+        require(cursor < len(actions) and int(index) == i and
+                op == numbers[cursor][0] and actions[cursor] == ("text", accepted)
+                and previous + 1000 <= at < elapsed and previous_end <= at
+                and prior_version <= gen <= last
                 and at + max(ack, frame) <= elapsed and (frame >= 0 if accepted else frame == -1),
                 "missing, repeated or unmatched input")
         if accepted:
             delays.append(frame)
             acks.append(ack)
         previous, prior_version = at, gen
+        previous_end = at + max(ack, frame)
+        cursor += 1
+    require(cursor == len(actions) and picked == len(selected), "trailing recovery")
     events = [x for x in probe.splitlines() if "marker=" in x or "wheel=" in x]
     ticks = re.findall(r"(?m)^window=A marker=L foreground=1 shift=0 tick=(\d+)\s*$", probe)
     require(len(delays) == len(events) == len(ticks) == done and
@@ -257,7 +367,8 @@ def continuity(mac, host, probe, seconds):
             probe.count("destroyed=A") == probe.count("destroyed=B") == 1,
             "unexpected, out-of-order or missing visible input")
     return dict(route="host/udp", duration_ms=elapsed, sent=total, completed=done,
-                refused=total - done, misses=lost, recoveries=recovered,
+                refused=total - done, misses=lost, recoveries=recovered, selections=picked,
+                resumed_to_layer_ms=recovery_delays,
                 max_hold_ms=hold, max_gap_ms=gap, input_generation=[version, last],
                 layer_p50_ms=percentile(delays, 50), layer_p95_ms=percentile(delays, 95),
                 max_layer_ms=max(delays), max_ack_ms=max(acks))
@@ -268,13 +379,22 @@ def main():
     parser.add_argument("logs", type=Path, nargs=3, metavar="LOG",
                         help="Mac log, Windows host log, Windows probe log")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--device-page", action="store_true")
     group.add_argument("--idle", type=int, default=0, choices=range(481), metavar="SECONDS")
     group.add_argument("--observe", type=int, choices=range(10, 1801), metavar="SECONDS")
+    parser.add_argument("--reselect", action="store_true",
+                        help="check new target selections after a pause in an observation")
     args = parser.parse_args()
+    if args.reselect and not args.observe:
+        parser.error("--reselect requires --observe")
     try:
         texts = (path.read_text(encoding="utf-8-sig", errors="replace") for path in args.logs)
-        report = (continuity(*texts, args.observe) if args.observe
-                  else verify(*texts, idle=args.idle))
+        if args.device_page:
+            report = device_page(*texts)
+        elif args.observe:
+            report = continuity(*texts, args.observe, args.reselect)
+        else:
+            report = verify(*texts, idle=args.idle)
         print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError) as error:
         print("FAIL:", error, file=sys.stderr)

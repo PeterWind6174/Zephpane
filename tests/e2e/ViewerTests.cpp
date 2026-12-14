@@ -31,6 +31,7 @@ class ViewerTests : public QObject {
 private slots:
   void livePreparation();
   void liveTrusted();
+  void liveDevicePage();
   void accountSessions();
   void liveAccount();
   void localPresentation();
@@ -440,6 +441,32 @@ private slots:
       const auto time = entry.toMap().value("elapsedMs").toLongLong();
       QVERIFY(time >= prior);
       prior = time;
+    }
+    auto *banner = item("deviceBanner");
+    auto *advice = item("appNotice");
+    QVERIFY(banner && advice);
+    v.isFusion = true;
+    v.epoch = 1;
+    v.rights = zeph::standard;
+    auto hint = [&](const QString &message) {
+      v.note = message;
+      Q_EMIT v.changed();
+      return advice->property("text").toString();
+    };
+    for (const auto &reason : {QString("窗口激活未确认，请重新选择"),
+                               QString("Windows 未切换到目标窗口，点击未发送")}) {
+      QVERIFY(hint(reason).contains("临时桌面"));
+      QVERIFY(banner->property("summary").toString().contains("返回整屏"));
+      v.isPreview = true;
+      QVERIFY(hint(reason).contains("已打开"));
+      v.isPreview = false;
+      for (auto rights : {zeph::Input | zeph::Fusion, zeph::Desktop | zeph::Fusion}) {
+        v.rights = rights;
+        QCOMPARE(hint(reason), reason);
+        QVERIFY(!banner->property("summary").toString().contains("返回整屏"));
+      }
+      v.rights = zeph::standard;
+      QCOMPARE(hint("融合视图"), QString());
     }
     v.disconnectHost();
     QVERIFY(v.routeHistory.isEmpty() && !v.routeClock.isValid());
@@ -916,7 +943,7 @@ private slots:
     QVERIFY(v.linkPaused());
     v.disconnectHost();
     v.checkPulse(9000);
-    QVERIFY(!v.paused() && !v.viewerPulse.overdue(9000));
+    QVERIFY(!v.paused() && !v.viewerPulse.overdue(9000) && !v.reselectAfterLink);
     QVERIFY(!v.viewerPulse.stats().timeouts &&
             !v.video().contains("controlTimeouts"));
   }
@@ -972,7 +999,7 @@ private slots:
     v.activationOp = 11;
     v.pendingActivation = {{"id", 8}};
     access(2, true, false);
-    QVERIFY(v.paused() && !v.manuallyPaused());
+    QVERIFY(v.paused() && !v.manuallyPaused() && !v.reselectAfterLink);
     QCOMPARE(v.status(), "Windows 本机正在操作");
     QVERIFY(!v.activationOp && v.pendingActivation.isEmpty());
     access(3, true, false, true);
@@ -990,11 +1017,14 @@ private slots:
     access(5, false, false);
     QVERIFY(!v.manuallyPaused() && !v.paused() && !v.linkPaused());
     receipt("down", true, 12);
+    QVERIFY(v.reselectAfterLink);
     QCOMPARE(v.status(), "已交还操作，请重新点击目标");
     receipt("blur", false, 13);
     receipt("key", false, 14);
     QCOMPARE(v.status(), "已交还操作，请重新点击目标");
+    QVERIFY(v.reselectAfterLink);
     receipt("activate", true, 15);
+    QVERIFY(!v.reselectAfterLink);
     QCOMPARE(v.status(), "融合视图");
     v.isFusion = false;
     receipt("down", false, 16);
@@ -2741,6 +2771,7 @@ void ViewerTests::livePreparation() {
 #include "FramePipeTests.h"
 #include "PairTests.h"
 #include "TrustedSessionTests.h"
+#include "LiveDevicePage.h"
 #include "AccountViewerFixture.h"
 #include "LiveAccountFixture.h"
 #include "TransferTests.h"
