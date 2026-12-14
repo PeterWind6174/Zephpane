@@ -28,6 +28,9 @@ public:
           Context *context = nullptr, WindowRef previous = {});
   ~Capture();
   WindowRef windowRef() const;
+  // Hold at most one frame on its capture thread until the next scheduled
+  // readback. This never maps GPU memory or submits an extra video frame.
+  void latest();
   // Row pitch may exceed the active content width.
   bool frame(int width, int height,
              const std::function<void(const uint8_t *, int)> &consume);

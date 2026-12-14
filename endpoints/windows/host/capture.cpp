@@ -60,6 +60,7 @@ struct Capture::State {
   Direct3D11CaptureFramePool pool{nullptr};
   GraphicsCaptureSession session{nullptr};
   com_ptr<ID3D11Texture2D> staging;
+  Direct3D11CaptureFrame pending{nullptr};
   State(HWND h, HMONITOR m, bool cursor, Context *owner, WindowRef previous) {
     // One-off captures can share while overlapping, but never retain a
     // device after the last item closes or use another thread's context.
@@ -92,6 +93,7 @@ struct Capture::State {
       }
   }
   ~State() {
+    close(pending);
     close(session);
     close(pool);
   }
@@ -103,11 +105,20 @@ Capture::WindowRef Capture::windowRef() const {
   return s->target->window && !s->target->closed->load() ? s->target : nullptr;
 }
 Capture::~Capture() = default;
+void Capture::latest() {
+  if (s->target->closed->load())
+    return;
+  if (auto newer = s->pool.TryGetNextFrame()) {
+    if (s->pending)
+      s->pending.Close();
+    s->pending = std::move(newer);
+  }
+}
 bool Capture::frame(int w, int h,
                     const std::function<void(const uint8_t *, int)> &consume) {
   if (s->target->closed->load())
     throw std::runtime_error("capture item closed");
-  auto f = s->pool.TryGetNextFrame();
+  auto f = s->pending ? std::move(s->pending) : s->pool.TryGetNextFrame();
   if (!f)
     return false;
   // The frame pool has two slots. When a slow subscription falls behind,

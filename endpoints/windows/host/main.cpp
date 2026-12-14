@@ -2184,8 +2184,23 @@ class Host {
     auto submit = [&](auto &entry) {
       auto &[id, l] = entry;
       auto now = Clock::now();
-      if (!l.capture || !l.cadence.due(now) || !l.interest)
+      if (!l.capture || !l.interest)
         return;
+      if (!l.cadence.due(now)) {
+        // A 60 Hz monitor can fill both WGC buffers between balanced
+        // frames. Keep the newest one without an extra copy or encode.
+        if (!l.source.window && l.interest >= 2 && now < l.responsiveUntil &&
+            policy.hz == 30 && peer.localNetwork()) {
+          try {
+            l.capture->latest();
+          } catch (...) {
+            stopTrack(l);
+            l.retry = Clock::now() + 1s;
+            scan = {};
+          }
+        }
+        return;
+      }
       const bool front = !l.source.window || foreground == l.source.window ||
                          inputSource == id;
       // Window discovery may start a dozen high-resolution keyframes at
