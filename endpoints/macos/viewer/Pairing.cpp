@@ -13,7 +13,8 @@ bool localDeviceKey(zeph::DeviceKey &, bool, const std::string & = {});
 
 void Viewer::connectHost(QString address) { loadConnection(address, {}); }
 void Viewer::pairDevice(QString address, bool watch) {
-  loadConnection(address, {}, watch, "standard");
+  loadConnection(address, {}, watch,
+                 prefs["startFusion"].toBool() ? "standard" : "desktop");
 }
 void Viewer::loadConnection(QString a, QString expected, bool watch,
                             QString view, bool requestApproval) {
@@ -37,7 +38,8 @@ void Viewer::loadConnection(QString a, QString expected, bool watch,
   trustSince = 0;
   device = endpoint = a;
   sequence = revision = 0;
-  persistentKey = prefs.value("lanKey").toBool();
+  persistentKey = prefs.value("lanKey").toBool() &&
+                  prefs.value("rememberDevices").toBool();
   try {
     if (!persistentKey) {
       beginPeer(a, zeph::DeviceKey{});

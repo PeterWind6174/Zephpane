@@ -200,6 +200,7 @@ signals:
   void codesReady();
   void fusionChoiceNeeded(bool enter);
   void showWorkspace(int section);
+  void firstPicture();
   void operationFinished(const QJsonObject &ack);
 
 private:
@@ -340,7 +341,7 @@ private:
   qint64 trustSince{};
   int trustDays{};
   quint32 trustScope{};
-  bool watchOnly{}, newApproval{}, retainable{}, legacyScope{};
+  bool watchOnly{}, newApproval{}, retainable{}, legacyScope{}, presented{};
   QString requestedView, hostAddress;
   struct LastPresence {
     qint64 stamp{};

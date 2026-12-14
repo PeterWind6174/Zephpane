@@ -68,7 +68,8 @@ Viewer::Viewer() {
                              {"bitrate", 8000},
                              {"stillImages", true},
                              {"theme", "system"},
-                             {"startFusion", false},
+                             {"startFusion", true},
+                             {"hideOnShare", true},
                              {"keepMenu", true},
                              {"axEnabled", true},
                              {"axInput", false},
@@ -181,7 +182,7 @@ void Viewer::disconnectHost() {
   pairAlias.clear();
   trustSince = 0;
   trustDays = trustScope = 0;
-  watchOnly = newApproval = retainable = legacyScope = false;
+  watchOnly = newApproval = retainable = legacyScope = presented = false;
   requestedView.clear();
   hostAddress.clear();
   expectedKey.clear();
@@ -391,7 +392,7 @@ void Viewer::setPreference(QString key, QVariant value) {
       pending.key.startsWith("AX:"))
     cancelAutomation("ax-disabled");
   settings.setValue(key, value);
-  if (key == "lanKey")
+  if (key == "lanKey" || key == "rememberDevices")
     emit devicesChanged();
   if (key == "quality" || key == "frameLimit" || key == "bitrate" ||
       key == "stillImages" || key == "codec")
@@ -1013,6 +1014,16 @@ void Viewer::readAgent(Agent &a) {
 #endif
         a.displayed.insert(a.shownTrack);
         requestActivation();
+        // The initial connection is complete only after a proxy has
+        // installed the matching frame. Mode switches are not new sessions.
+        if (connected() && !presented && !hiddenView && j["windows"].toInt() > 0) {
+          presented = true;
+          QTimer::singleShot(0, this, [this, link = keyRequest] {
+            if (connected() && link == keyRequest && !hiddenView &&
+                choiceEpoch != epoch && !agents.empty())
+              emit firstPicture();
+          });
+        }
       }
       a.windowCount = j["windows"].toInt();
       a.busy = false;
@@ -1255,7 +1266,7 @@ void Viewer::receive(QJsonObject j) {
     if (!first || isFusion || requestedView == "desktop")
       saveView();
     const bool preferFusion = requestedView.isEmpty()
-        ? prefs.value("startFusion").toBool() : requestedView != "desktop";
+        ? settings.value("startFusion", false).toBool() : requestedView != "desktop";
     if (first && preferFusion && !isFusion && (rights & zeph::Fusion))
       QTimer::singleShot(0, this, [this, link = keyRequest] {
         if (connected() && link == keyRequest && !isFusion)

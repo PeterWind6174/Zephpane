@@ -956,6 +956,76 @@ private Q_SLOTS:
     }
     QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
   }
+  void standbyLifecycle() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Workspace home(dir.path().toStdWString());
+    zeph::LocalTrust trust;
+    const std::string key(64, 'C');
+    QVERIFY(trust.remember(key, zeph::standard, zeph::utcSeconds(), 7));
+    QVERIFY(saveTrust(home.state, trust));
+    home.prefs.standby = true;
+    QVERIFY(home.prefs.store(home.state));
+    std::atomic<int> starts{};
+    std::atomic<bool> finish{};
+    // Documentation addresses are rejected by discover() before a broadcast.
+    std::wstring local = L"192.0.2.1:48730";
+    HostWorkspaceModel session(home, [&] {
+      ++starts;
+      home.waitForPair();
+      while (!home.cancel && !finish.exchange(false))
+        std::this_thread::sleep_for(5ms);
+      return 0;
+    }, {}, [&] { return local; });
+    QQmlApplicationEngine engine;
+    QVERIFY(session.load(engine));
+    session.initializeDesktop(true);
+    QTRY_VERIFY(session.idleStandby());
+    QCOMPARE(starts.load(), 1);
+    QVERIFY(!session.adding() && !session.announcing());
+    QVERIFY(session.setPreference("hideOnShare", false));
+    QVERIFY(!HostOptions::load(home.state).hideOnShare);
+    QVERIFY(!session.setPreference("login", true)); // never touch user Run
+    QVERIFY(!session.setPreference("delay", 4));
+    QVERIFY(!session.share(true, "192.168.1.25"));
+    QVERIFY(!session.openServer());
+    QVERIFY(session.pairNearby());
+    QVERIFY(session.adding() && home.acceptingPair(GetTickCount64()));
+    QVERIFY(!session.pairNearby());
+    session.cancelPairing();
+    QVERIFY(!home.takePairing(GetTickCount64()));
+    QVERIFY(session.pairNearby());
+    const auto deadline = home.pairingUntil.load();
+    QVERIFY(!home.acceptingPair(deadline));
+    QVERIFY(home.takePairing(deadline - 1));
+    QVERIFY(!home.takePairing(deadline - 1));
+    QTRY_VERIFY(!session.adding());
+    QVERIFY(session.pairNearby());
+    home.pairingUntil = GetTickCount64();
+    QTRY_VERIFY(!session.adding());
+    QVERIFY(session.idleStandby());
+    home.stage = Stage::Sharing;
+    QTRY_COMPARE(session.phase(), QString("sharing"));
+    QVERIFY(!session.pairNearby() && !session.setPreference("theme", "light"));
+    finish = true;
+    QTRY_VERIFY(starts.load() == 2 && session.idleStandby());
+    local = L"192.0.2.2:48730";
+    QTRY_VERIFY_WITH_TIMEOUT(starts.load() == 3 && session.idleStandby(), 8000);
+    QVERIFY(home.address == local);
+    QVERIFY(session.ready(false));
+    QTRY_VERIFY(!session.busy());
+    QVERIFY(!HostOptions::load(home.state).standby);
+    QTest::qWait(450);
+    QCOMPARE(starts.load(), 3);
+    QVERIFY(session.ready(true));
+    QTRY_VERIFY(starts.load() == 4 && session.idleStandby());
+    const auto ticket = session.devices().first().toMap()["ticket"].toString();
+    QVERIFY(session.revokeTrust(ticket));
+    QTRY_VERIFY(!session.busy());
+    QVERIFY(!session.resumable() && !session.ready(true));
+    QVERIFY(loadTrust(home.state).entries.empty());
+    QVERIFY(!HostOptions::load(home.state).standby);
+  }
   void workerLifecycle() {
     QTemporaryDir folder;
     QVERIFY(folder.isValid());

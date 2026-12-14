@@ -25,7 +25,9 @@ PageFlow {
     }
     ZText {
         d: options.ui; Layout.fillWidth: true; wrap: true; visible: options.s.busy; color: d.warning
-        text: d.t("共享期间设置已锁定。结束连接后可以修改。","共享期間設定已鎖定。結束連線後可以修改。","Settings are locked until the session ends.")
+        text: options.s.idleStandby
+            ? d.t("更改应用范围、文件目录、语言或本机优先时长前，请先暂停接入。","變更應用程式範圍、檔案目錄、語言或本機優先時間前，請先暫停接入。","Suspend access to edit app scope, folders, language or local input priority.")
+            : d.t("共享期间设置已锁定。结束连接后可以修改。","共享期間設定已鎖定。結束連線後可以修改。","Settings are locked until the session ends.")
     }
     Box {
         d: options.ui; visible: options.page === 1 || options.agent
@@ -55,10 +57,10 @@ PageFlow {
         }
     }
     Box {
-        d: options.ui; visible: options.page === 3; enabled: !options.s.busy
+        d: options.ui; visible: options.page === 3; enabled: !options.s.busy || options.s.idleStandby
         PanelTitle { d: options.ui; glyph: "prefs"; text: d.t("外观与语言","外觀與語言","Appearance & language") }
         ChoiceLine {
-            setting: "language"; label: options.ui.t("语言","語言","Language")
+            enabled: !options.s.busy; setting: "language"; label: options.ui.t("语言","語言","Language")
             items: [["zh-Hans","简体中文"],["zh-Hant","繁體中文"],["en","English"]]
         }
         ChoiceLine {

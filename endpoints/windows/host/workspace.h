@@ -80,6 +80,11 @@ struct Workspace {
   std::atomic<bool> cancel{};
   ConsentChannel consent;
   std::atomic<bool> viewOnly{}, savedPair{};
+  // A local user may admit one new device without dropping the trusted
+  // listener. This only opens the *prompt*, never any session capability.
+  std::atomic<uint64_t> pairingUntil{};
+  bool acceptingPair(uint64_t now) const { return pairingUntil.load() > now; }
+  bool takePairing(uint64_t now) { return pairingUntil.exchange(0) > now; }
   bool trustedOnly{}, isolated{};
   bool unified{};
   std::filesystem::path state;

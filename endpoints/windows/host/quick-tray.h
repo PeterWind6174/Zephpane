@@ -8,7 +8,7 @@
 
 // Keep a user-visible stop control even when the main window is hidden.
 // No background service is required. The icon belongs to this window only.
-class HostTray final : public QAbstractNativeEventFilter {
+class HostTray final : public QObject, public QAbstractNativeEventFilter {
 public:
   enum Command { Show = 1, Pause, Stop, Exit };
   using Callback = std::function<void(Command)>;
@@ -31,4 +31,6 @@ private:
   bool installed{}, canStop{}, canPause{};
   QStringList commands;
   void install();
+  void popup();
+  bool menuOpen{};
 };

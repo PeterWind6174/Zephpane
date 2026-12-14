@@ -5,6 +5,7 @@ import QtQuick.Layouts
 PageFlow {
     id: access
     signal serverRequested()
+    signal exitRequested()
     required property bool sharing
     required property string stateText
     readonly property Design ui: d
@@ -17,8 +18,10 @@ PageFlow {
     property string pcDraft: s.local.address
     readonly property string guidance: {
         switch (phase) {
-        case "waiting": return s.standby
-            ? ui.t("只接受受信任的 Mac。要配对新设备，请先暂停接入，再添加设备。","只接受受信任的 Mac。若要配對新裝置，請先暫停接入，再新增裝置。","Only trusted Macs can connect. Suspend access before adding a new device.")
+        case "waiting": return s.adding
+            ? ui.t("两分钟内可在新 Mac 上查找此电脑。核对两组代码后才允许连接。","兩分鐘內可在新 Mac 上尋找此電腦。核對兩組代碼後才允許連線。","Find this PC on the new Mac within two minutes. Compare both codes before you allow it.")
+            : s.standby
+            ? ui.t("已授权的 Mac 可以直接连接。添加其他 Mac 时需在本机核对配对码。","已授權的 Mac 可以直接連線。新增其他 Mac 時需在本機核對配對碼。","Trusted Macs can connect directly. Check both codes on this PC when pairing a new Mac.")
             : ui.t("在 Mac 的设备页查找附近设备，核对两端代码。","在 Mac 的裝置頁尋找附近裝置，核對兩端代碼。","Find nearby devices on the Mac, then compare both codes.")
         case "connecting": return ui.t("请保持 Mac 上的 Zephpane 打开，等待连接。","請保持 Mac 上的 Zephpane 開啟，等候連線。","Keep Zephpane open on the Mac while connecting.")
         case "verify": return ui.t("请核对两端显示的代码，在本机的连接请求中选择本次权限。","請核對兩端顯示的代碼，在本機連線要求中選擇本次權限。","Check both codes, then choose permissions in the connection request on this PC.")
@@ -68,9 +71,14 @@ PageFlow {
         }
         ZButton {
             d: access.ui; primary: !access.s.resumable; glyph: "plus"; objectName: "pairMac"
-            visible: !access.s.busy
-            text: d.t("添加 Mac","新增 Mac","Add a Mac")
-            onClicked: { access.listen = true; access.pcDraft = access.s.local.address; access.s.pairNearby() }
+            visible: !access.s.busy || access.s.idleStandby
+            text: access.s.adding ? d.t("取消添加","取消新增","Cancel pairing") : d.t("添加 Mac","新增 Mac","Add a Mac")
+            onClicked: {
+                if (access.s.adding) { access.s.cancelPairing(); return }
+                access.listen = true
+                access.pcDraft = access.s.local.address
+                access.s.pairNearby()
+            }
         }
     }
     ZButton {
@@ -79,7 +87,7 @@ PageFlow {
         onClicked: access.advanced = !access.advanced
     }
     Box {
-        d: access.ui; visible: (access.advanced && !access.s.busy) || (access.phase === "waiting" && !access.s.standby)
+        d: access.ui; visible: (access.advanced && !access.s.busy) || (access.phase === "waiting" && (!access.s.standby || access.s.adding))
         PanelTitle {
             d: access.ui; glyph: "link"; text: d.t("局域网连接","區域網路連線","Local network")
             ZChoice {
@@ -155,28 +163,35 @@ PageFlow {
         ZText {
             d: access.ui; Layout.fillWidth: true; muted: true; wrap: true
             text: access.s.standby
-                ? d.t("已开启。可在设备页撤销信任，暂停接入后可修改设置。","已啟用。可在裝置頁撤銷信任，暫停接入後可修改設定。","Enabled. Revoke trust from Devices or suspend access to edit settings.")
+                ? d.t("已开启。可在设备页查看或撤销已保存的权限。","已啟用。可在裝置頁查看或撤銷已儲存的權限。","Enabled. Review or revoke saved access in Devices.")
                 : access.s.local.folderSelected
                 ? d.t("个人目录只允许本次使用。恢复默认交换目录后可以待命。","個人目錄僅限本次使用。還原預設交換目錄後可待命。","Switch back to Exchange before enabling unattended access.")
                 : d.t("添加 Mac 后，核对代码并勾选「允许此 Mac 无人值守连接」。下次可直接从 Mac 连接。","新增 Mac 後，核對代碼並選擇「允許此 Mac 無人值守連線」。下次可直接從 Mac 連線。","Add a Mac, verify both codes and allow unattended access. Connect directly from that Mac next time.")
         }
         ZToggle {
-            d: access.ui; Layout.fillWidth: true; enabled: !access.s.busy; visible: !!access.s.local.canLogin
+            d: access.ui; Layout.fillWidth: true; enabled: !access.s.busy || access.s.idleStandby; visible: !!access.s.local.canLogin
             text: d.t("登录 Windows 后自动启动","登入 Windows 後自動啟動","Launch when I sign in to Windows")
             on: !!access.s.local.login
             onUpdateValue: value => access.s.setPreference("login", value)
         }
         ZToggle {
-            d: access.ui; Layout.fillWidth: true; enabled: !access.s.busy && !!access.s.local.tray
+            d: access.ui; Layout.fillWidth: true; enabled: (!access.s.busy || access.s.idleStandby) && !!access.s.local.tray
             text: d.t("关闭主窗口后留在托盘","關閉主視窗後留在系統匣","Keep running in the tray when closed")
             on: !!access.s.local.closeToTray && !!access.s.local.tray
             onUpdateValue: value => access.s.setPreference("closeToTray", value)
         }
         ZToggle {
-            d: access.ui; Layout.fillWidth: true; enabled: !access.s.busy
+            d: access.ui; Layout.fillWidth: true; enabled: !access.s.busy || access.s.idleStandby
             text: d.t("开始共享时自动收起主窗口","開始分享時自動收合主視窗","Hide the main window when sharing starts")
             on: !!access.s.local.hideOnShare
             onUpdateValue: value => access.s.setPreference("hideOnShare", value)
+        }
+        ZButton {
+            d: access.ui; small: true; quiet: true; glyph: "off"
+            objectName: "quitWorkspace"; visible: !!access.s.local.tray
+            text: d.t("退出 Zephpane","結束 Zephpane","Quit Zephpane")
+            hint: d.t("彻底退出后，此电脑将不再接受连接。","完全結束後，這部電腦不再接受連線。","Quit completely and stop accepting connections.")
+            onClicked: access.exitRequested()
         }
     }
     RowLayout {

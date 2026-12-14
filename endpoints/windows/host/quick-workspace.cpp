@@ -16,9 +16,10 @@ using namespace std::chrono_literals;
 using Stage = Workspace::Stage;
 
 HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
-                                       QuickScope::Scan provider)
+                                       QuickScope::Scan provider,
+                                       std::function<std::wstring()> address)
     : home(w), appScope(w, std::move(provider)), account(w),
-      run(std::move(start)) {
+      run(std::move(start)), endpoint(std::move(address)) {
   home.unified = true;
   connect(&account, &QuickAccount::verified, this, [this] {
     if (!run || !home.account || !editable()) {
@@ -38,9 +39,9 @@ HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
   retry.setSingleShot(true);
   connect(&retry, &QTimer::timeout, this, &HostWorkspaceModel::arm);
   connect(this, &HostWorkspaceModel::activityChanged, this,
-          &HostWorkspaceModel::updateTray);
+          &HostWorkspaceModel::updateTray, Qt::QueuedConnection);
   connect(this, &HostWorkspaceModel::settingsChanged, this,
-          &HostWorkspaceModel::updateTray);
+          &HostWorkspaceModel::updateTray, Qt::QueuedConnection);
   connect(&poll, &QTimer::timeout, this, &HostWorkspaceModel::tick);
   connect(&announceTimer, &QTimer::timeout, this,
           &HostWorkspaceModel::broadcast);
@@ -129,7 +130,7 @@ void HostWorkspaceModel::arm() {
   refresh();
   if (!resumable())
     return;
-  const auto local = Workspace::localEndpoint();
+  const auto local = endpoint();
   if (local.empty()) {
     Q_EMIT notice("network");
     retry.start(5000);
@@ -202,7 +203,7 @@ bool HostWorkspaceModel::load(QQmlApplicationEngine &engine) {
   return !window.isNull();
 }
 void HostWorkspaceModel::refresh() {
-  if (!editable())
+  if (!editable() && !idleStandby())
     return;
   auto &p = home.prefs;
   appearance = {{"language", p.tr.value == 2   ? "en"
@@ -223,7 +224,7 @@ void HostWorkspaceModel::refresh() {
             {"standby", p.standby},
             {"canLogin", !home.isolated && tray != nullptr},
             {"login", !home.isolated && tray && HostTray::atLogin()},
-            {"address", QString::fromStdWString(Workspace::localEndpoint())},
+            {"address", QString::fromStdWString(endpoint())},
             {"delay", int(p.delay / 1000)},
             {"folderSelected", bool(home.folder)},
             {"hidden", int(p.hide.size())},
@@ -274,7 +275,7 @@ bool HostWorkspaceModel::settingsCurrent() {
   return false;
 }
 bool HostWorkspaceModel::persist(HostOptions options) {
-  if (!editable() || !settingsCurrent())
+  if ((!editable() && !idleStandby()) || !settingsCurrent())
     return false;
   try {
     if (options.store(home.state)) {
@@ -290,7 +291,12 @@ bool HostWorkspaceModel::persist(HostOptions options) {
 }
 bool HostWorkspaceModel::setPreference(const QString &key,
                                        const QVariant &value) {
-  if (!editable())
+  // Only presentation options can change while waiting. The network
+  // worker already took a copy of HostOptions before publishing Waiting.
+  const bool presentation = key == "login" || key == "hideOnShare" ||
+                            key == "closeToTray" || key == "theme" ||
+                            key == "listMode" || key == "compact";
+  if (!editable() && !(idleStandby() && presentation))
     return false;
   auto options = home.prefs;
   const auto text = value.toString();
@@ -435,8 +441,21 @@ bool HostWorkspaceModel::share(bool listen, const QString &address) {
   home.address = listen ? target : L"dial@" + target;
   return start();
 }
+void HostWorkspaceModel::cancelPairing() {
+  home.pairingUntil = 0;
+  pairingOpen = false;
+  Q_EMIT activityChanged();
+}
 bool HostWorkspaceModel::pairNearby() {
-  const auto address = Workspace::localEndpoint();
+  if (idleStandby()) {
+    if (home.stage != Stage::Waiting || adding())
+      return false;
+    home.pairingUntil = GetTickCount64() + 120000;
+    pairingOpen = true;
+    discover(true);
+    return true;
+  }
+  const auto address = endpoint();
   if (address.empty()) {
     Q_EMIT notice("address");
     return false;
@@ -528,8 +547,11 @@ void HostWorkspaceModel::stop() {
   retry.stop();
   if (!busy())
     return;
-  if (!exiting)
+  if (!exiting) {
+    rebind = false;
     hold = true;
+  }
+  home.pairingUntil = 0;
   announceTimer.stop();
   home.cancel = true;
   Q_EMIT activityChanged();
@@ -573,7 +595,8 @@ void HostWorkspaceModel::restore() {
   home.cancel = false;
   home.viewOnly = false;
   home.trustedOnly = false;
-  pairingNearby = false;
+  home.pairingUntil = 0;
+  pairingOpen = pairingNearby = false;
   updateConsent();
   home.pauseRequest = -1;
   refresh();
@@ -615,6 +638,9 @@ void HostWorkspaceModel::tick() {
   }
   updateConsent();
   auto next = home.stage.load();
+  if (pairingOpen && (next != Stage::Waiting ||
+                      !home.acceptingPair(GetTickCount64())))
+    cancelPairing();
   if (stage != next) {
     stage = next;
     if (stage != Stage::Waiting)
@@ -633,7 +659,7 @@ void HostWorkspaceModel::tick() {
   if (standby() && !home.cancel && stage == Stage::Waiting &&
       GetTickCount64() >= nextCheck) {
     nextCheck = GetTickCount64() + 5000;
-    if (home.address != Workspace::localEndpoint() || !resumable()) {
+    if (home.address != endpoint() || !resumable()) {
       rebind = true;
       home.cancel = true;
     }

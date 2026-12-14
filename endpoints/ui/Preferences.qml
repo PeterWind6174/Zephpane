@@ -72,9 +72,16 @@ PageFlow {
         }
         SwitchLine {
             setting: "rememberDevices"; text: d.t("保存最近连接的设备","儲存最近連線的裝置","Remember recent devices")
-            caption: d.t("保存名称和网络地址，不会自动批准控制请求。","儲存名稱與網路位址，不會自動批准控制要求。","Saves names and addresses. Each connection still needs approval.")
+            caption: d.t("仅保存记录不会授予控制权限。直接连接还需在 Windows 单独授权。","僅儲存記錄不會授予控制權限。直接連線還需在 Windows 個別授權。","History alone gives no access. Direct connections need separate approval on Windows.")
         }
-        SwitchLine { setting: "startFusion"; text: d.t("连接后直接进入融合","連線後直接進入融合","Start in Fusion when available") }
+        SwitchLine {
+            setting: "startFusion"; text: d.t("新设备优先使用标准融合","新裝置優先使用標準融合","Start new devices in standard Fusion")
+            caption: d.t("已配对设备沿用上次视图，也可在设备页单独选择。","已配對裝置沿用上次檢視，也能在裝置頁個別選擇。","Paired devices use their last view. You can change it in Devices.")
+        }
+        SwitchLine {
+            setting: "hideOnShare"; text: d.t("远程画面出现后自动收起主窗口","遠端畫面出現後自動收合主視窗","Hide the workspace when video appears")
+            caption: d.t("只在设备页自动收起。断开时恢复窗口。","僅在裝置頁自動收合。中斷時還原視窗。","Only on the Devices page. Restore the window when you disconnect.")
+        }
         SwitchLine {
             setting: "singleApp"; text: d.t("只显示从启动器选中的应用","只顯示從啟動器選取的應用程式","Focus on one app from the launcher")
             caption: d.t("唤回一个窗口后，收起其他应用。保留需要处理的对话框。","喚回視窗後，隱藏其他應用程式。保留待處理的對話框。","After you show a window, other apps hide unless they have a pending dialog.")

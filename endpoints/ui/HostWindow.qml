@@ -18,7 +18,7 @@ ApplicationWindow {
     readonly property string stateText: {
         switch (phase) {
         case "connecting": return design.t("正在连接","正在連線","Connecting")
-        case "waiting": return session.standby ? design.t("已就绪","已就緒","Ready") : design.t("等待 Mac","等候 Mac","Listening")
+        case "waiting": return session.adding ? design.t("正在添加 Mac","正在新增 Mac","Pairing a Mac") : session.standby ? design.t("已就绪","已就緒","Ready") : design.t("等待 Mac","等候 Mac","Listening")
         case "verify": return design.t("等待确认","等候確認","Check codes")
         case "sharing": return session.viewOnly ? design.t("仅观看","僅檢視","Viewing") : design.t("正在共享","正在共享","Sharing")
         case "local": return design.t("本机操作中","本機操作中","Local control")
@@ -77,6 +77,7 @@ ApplicationWindow {
     component NavShortcut: Shortcut {
         enabled: !commands.visible && !appScope.visible && !trusted.visible && !confirmQuit.visible && !serverPanel.visible && !consent.visible
     }
+    NavShortcut { sequence: "Ctrl+Q"; onActivated: root.session.busy ? confirmQuit.open() : root.session.quit() }
     NavShortcut { sequence: "Ctrl+K"; onActivated: commands.open() }
     NavShortcut { sequence: "Ctrl+,"; onActivated: root.navigate(3) }
     NavShortcut { sequence: "Ctrl+1"; onActivated: root.navigate(0) }
@@ -128,7 +129,7 @@ ApplicationWindow {
                         text: d.t("受信任的设备","受信任的裝置","Trusted devices")
                         hint: String(root.session.devices.length)
                         ZButton {
-                            d: design; small: true; enabled: !root.session.busy
+                            d: design; small: true; enabled: !root.session.busy || root.session.idleStandby
                             text: d.t("刷新","重新整理","Refresh")
                             onClicked: root.session.refresh()
                         }
@@ -180,6 +181,7 @@ ApplicationWindow {
                     id: access; d: design; sharing: root.sharing; stateText: root.stateText
                     onPage: value => root.navigate(value)
                     onServerRequested: if (root.session.openServer()) serverPanel.open()
+                    onExitRequested: root.session.busy ? confirmQuit.open() : root.session.quit()
                 }
             }
         }
@@ -208,8 +210,8 @@ ApplicationWindow {
                     d: design; danger: true; text: d.t("结束并退出","結束並離開","End and quit")
                     onClicked: {
                         confirmQuit.close()
-                        if (root.session.busy) { root.quitting = true; root.session.stop() }
-                        else root.close()
+                        root.quitting = true
+                        root.session.quit()
                     }
                 }
             }

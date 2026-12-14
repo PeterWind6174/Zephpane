@@ -854,7 +854,8 @@ bool Workspace::discover() const {
       address.starts_with(L"dial@"))
     return false;
   const auto key = loadHostKey(state);
-  return announce(address, key.get(), trustedOnly);
+  return announce(address, key.get(),
+                  trustedOnly && !acceptingPair(GetTickCount64()));
 }
 bool Workspace::show() {
   paired();

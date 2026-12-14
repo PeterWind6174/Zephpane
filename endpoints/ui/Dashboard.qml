@@ -217,7 +217,7 @@ PageFlow {
             Layout.fillWidth: true
             ZText {
                 d: home.ui; Layout.fillWidth: true; muted: true; wrap: true; px: 12
-                text: (home.useService || d.pref.lanKey) ? "Mac  ·  " + home.s.localKey : d.t("仅本次授权","僅本次授權","One-time approval")
+                text: (home.useService || (d.pref.lanKey && d.pref.rememberDevices)) ? "Mac  ·  " + home.s.localKey : d.t("仅本次授权","僅本次授權","One-time approval")
             }
             ZButton { d: home.ui; danger: true; text: d.t("不一致","不一致","Mismatch"); onClicked: home.s.disconnectHost() }
             ZButton { d: home.ui; primary: true; glyph: "tick"; text: d.t("两组代码一致","兩組代碼一致","Both codes match")

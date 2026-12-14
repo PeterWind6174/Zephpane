@@ -2,10 +2,16 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QSettings>
+#include <QTimer>
 #include <algorithm>
 
 namespace {
 constexpr UINT callback = WM_APP + 719;
+constexpr auto workspaceProperty = L"Zephpane.Host.Workspace";
+UINT revealMessage() {
+  static const UINT msg = RegisterWindowMessageW(L"Zephpane.Host.ShowWorkspace");
+  return msg;
+}
 QString loginCommand() {
   const auto app = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
   return QStringLiteral("\"%1\" --login").arg(app);
@@ -13,6 +19,20 @@ QString loginCommand() {
 const QString startup = QStringLiteral(
     "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 } // namespace
+
+// A second local launch shows the existing workspace. Only the reveal
+// command crosses processes. No session or consent data travels with it.
+bool revealQuickWorkspace() {
+  const auto message = revealMessage();
+  if (!message)
+    return false;
+  HWND current = nullptr;
+  while ((current = FindWindowExW(nullptr, current, nullptr, nullptr))) {
+    if (GetPropW(current, workspaceProperty))
+      return PostMessageW(current, message, 0, 0);
+  }
+  return false;
+}
 
 bool HostTray::atLogin() {
   QSettings settings(startup, QSettings::NativeFormat);
@@ -35,6 +55,7 @@ HostTray::HostTray(QWindow *window, Callback action)
     : owner(window), act(std::move(action)) {
   icon.cbSize = sizeof(icon);
   icon.hWnd = reinterpret_cast<HWND>(window->winId());
+  SetPropW(icon.hWnd, workspaceProperty, reinterpret_cast<HANDLE>(1));
   icon.uID = 1;
   icon.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
   icon.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
@@ -50,6 +71,8 @@ void HostTray::install() {
     reveal();
 }
 HostTray::~HostTray() {
+  if (owner)
+    RemovePropW(icon.hWnd, workspaceProperty);
   QCoreApplication::instance()->removeNativeEventFilter(this);
   if (installed)
     Shell_NotifyIconW(NIM_DELETE, &icon);
@@ -79,6 +102,11 @@ bool HostTray::nativeEventFilter(const QByteArray &, void *message,
   auto *msg = static_cast<MSG *>(message);
   if (msg->hwnd != icon.hWnd || !owner)
     return false;
+  if (revealMessage() && msg->message == revealMessage()) {
+    *result = 0;
+    reveal();
+    return true;
+  }
   if (explorer && msg->message == explorer) {
     install();
     return false;
@@ -90,11 +118,22 @@ bool HostTray::nativeEventFilter(const QByteArray &, void *message,
     reveal();
     return true;
   }
-  if (msg->lParam != WM_RBUTTONUP || commands.size() != 4)
-    return true;
+  if ((msg->lParam == WM_RBUTTONUP || msg->lParam == WM_CONTEXTMENU) &&
+      !menuOpen && commands.size() == 4) {
+    menuOpen = true;
+    // Let Explorer finish dismissing the overflow flyout before starting
+    // the native menu's event loop. The tray cancels this call on exit.
+    QTimer::singleShot(0, this, [this] {
+      popup();
+      menuOpen = false;
+    });
+  }
+  return true;
+}
+void HostTray::popup() {
   auto menu = CreatePopupMenu();
   if (!menu)
-    return true;
+    return;
   auto item = [&](Command which) {
     AppendMenuW(menu, MF_STRING, which, commands[which - 1].toStdWString().c_str());
   };
@@ -109,11 +148,10 @@ bool HostTray::nativeEventFilter(const QByteArray &, void *message,
   GetCursorPos(&point);
   SetForegroundWindow(icon.hWnd);
   auto selected = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY |
-                                            TPM_RIGHTBUTTON,
+                                            TPM_RIGHTBUTTON | TPM_WORKAREA,
                                    point.x, point.y, icon.hWnd, nullptr);
   PostMessageW(icon.hWnd, WM_NULL, 0, 0);
   DestroyMenu(menu);
   if (selected >= Show && selected <= Exit)
     act(Command(selected));
-  return true;
 }

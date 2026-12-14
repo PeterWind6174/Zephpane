@@ -2808,7 +2808,7 @@ public:
     bool confirmed = false, rememberMac = false, supportsPulse = false;
     bool supportsConsentResult = false;
     uint64_t fileVersion = 0;
-    bool quickRequested = false, preferFusion = false;
+    bool quickRequested = false, preferFusion = false, pairingInvited = false;
     auto checkTrust = Clock::now();
     auto permission = [this]() -> zeph::LocalGrant {
       if (workspace && !account) {
@@ -2928,9 +2928,11 @@ public:
           if (!interactiveDesktop())
             return 1;
           const auto known = permission();
-          // In standby an unknown device cannot summon a consent prompt.
-          // New devices can still be paired from the local sharing page.
-          if (workspace && workspace->trustedOnly && !known.rights) {
+          // One local invitation opens one prompt, never an approval.
+          pairingInvited = workspace && workspace->trustedOnly &&
+                           workspace->takePairing(GetTickCount64());
+          if (workspace && workspace->trustedOnly && !pairingInvited &&
+              !known.rights) {
             peer.finish(R"({"type":"pairRequired"})");
             return 0;
           }
@@ -2976,7 +2978,8 @@ public:
           const bool keep = fresh && linkedGrant.rights &&
                             confirm.GetNamedBoolean(L"retain", false);
           if ((quickRequested && !linkedGrant.rights) ||
-              (workspace && workspace->trustedOnly && !quickRequested &&
+              (workspace && workspace->trustedOnly && !pairingInvited &&
+               !quickRequested &&
                !(fresh && linkedGrant.rights))) {
             peer.finish(R"({"type":"pairRequired"})");
             return 0;
@@ -3057,7 +3060,7 @@ public:
           }
           auto targets = fastEntry || watch ? zeph::Targets{} : approval.targets();
           approval.close();
-          panel.show();
+          panel.show(options.theme, !(rights & zeph::Input));
           beginData(std::move(targets));
           approved = true;
           lastVersion = gate.version();
@@ -3183,6 +3186,10 @@ int wmain(int argc, wchar_t **argv) {
     winrt::handle exclusive(
         CreateMutexW(nullptr, FALSE, L"Local\\ZephpanePhaseOneHost"));
     if (!exclusive || GetLastError() == ERROR_ALREADY_EXISTS) {
+#ifdef ZP_WINDOWS_QUICK
+      if (exclusive && gui && !login && revealQuickWorkspace())
+        return 0;
+#endif
       std::cerr << "A host already owns this Windows session.\n";
       return 2;
     }

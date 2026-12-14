@@ -21,6 +21,8 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(QVariantMap request READ request NOTIFY requestChanged)
   Q_PROPERTY(bool viewOnly READ viewOnly NOTIFY activityChanged)
   Q_PROPERTY(bool standby READ standby NOTIFY activityChanged)
+  Q_PROPERTY(bool adding READ adding NOTIFY activityChanged)
+  Q_PROPERTY(bool idleStandby READ idleStandby NOTIFY activityChanged)
   Q_PROPERTY(bool resumable READ resumable NOTIFY activityChanged)
   Q_PROPERTY(QObject *scope READ scope CONSTANT)
   Q_PROPERTY(QObject *server READ server CONSTANT)
@@ -33,7 +35,8 @@ class HostWorkspaceModel final : public QObject {
 
 public:
   HostWorkspaceModel(Workspace &home, std::function<int()> start,
-                     QuickScope::Scan provider = {});
+                     QuickScope::Scan provider = {},
+                     std::function<std::wstring()> endpoint = Workspace::localEndpoint);
   ~HostWorkspaceModel() override;
   bool load(QQmlApplicationEngine &engine);
   QVariantMap preferences() const { return appearance; }
@@ -42,7 +45,12 @@ public:
   QVariantMap request() const { return incoming; }
   bool viewOnly() const { return home.viewOnly.load(); }
   bool standby() const { return busy() && home.trustedOnly; }
+  bool idleStandby() const {
+    return standby() && stage == Workspace::Stage::Waiting && !home.cancel;
+  }
+  bool adding() const { return idleStandby() && pairingOpen; }
   bool resumable() const;
+  Q_INVOKABLE void cancelPairing();
   Q_INVOKABLE bool ready(bool enabled);
   Q_INVOKABLE bool toTray();
   Q_INVOKABLE void quit();
@@ -80,12 +88,14 @@ private:
   QuickScope appScope;
   QuickAccount account;
   std::function<int()> run;
+  std::function<std::wstring()> endpoint;
   std::future<int> task;
   Workspace::Stage stage{Workspace::Stage::Idle};
   QTimer poll, announceTimer, retry;
   QPointer<QWindow> window;
   std::unique_ptr<HostTray> tray;
   bool exiting{}, autoHidden{}, rebind{}, hold{}, launched{}, pairingNearby{};
+  bool pairingOpen{};
   int failures{};
   uint64_t nextCheck{};
   QVariantMap appearance, config, incoming;

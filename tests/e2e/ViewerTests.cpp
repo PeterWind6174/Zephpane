@@ -197,8 +197,22 @@ private slots:
       QCOMPARE(v.routeKind(), QString("unknown"));
       QVERIFY(route->property("text").toString().contains("待确认"));
     }
+    // Only dismiss the Devices page after a matching layer receipt.
+    v.setPreference("hideOnShare", false);
+    Q_EMIT v.firstPicture();
+    QVERIFY(!w->property("autoTucked").toBool());
+    v.setPreference("hideOnShare", true);
+    click("nav3");
+    Q_EMIT v.firstPicture();
+    QVERIFY(!w->property("autoTucked").toBool());
+    click("nav0");
+    Q_EMIT v.firstPicture();
+    QTRY_VERIFY(w->property("autoTucked").toBool());
+    QTRY_COMPARE(w->visibility(), QWindow::Minimized);
     v.epoch = 0;
     Q_EMIT v.changed();
+    QTRY_COMPARE(w->visibility(), QWindow::Windowed);
+    QVERIFY(!w->property("autoTucked").toBool());
     QTRY_VERIFY(!item("pairAddress")->isVisible());
     click("togglePairing");
     QTRY_VERIFY(item("pairAddress")->isVisible());

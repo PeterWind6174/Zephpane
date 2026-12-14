@@ -106,7 +106,8 @@ QVariantList Viewer::devices() const {
     const auto days = item.value("trustDays", zeph::LocalGrant::defaultDays).toInt();
     const auto since = item.value("trustSince").toLongLong();
     item["trusted"] = valid;
-    item["saved"] = valid && prefs.value("lanKey").toBool();
+    item["saved"] = valid && prefs.value("lanKey").toBool() &&
+                    prefs.value("rememberDevices").toBool();
     item["days"] = valid ? (days < 0 ? -1 : days - int((now - since) / 86400)) : 0;
     item["canInput"] = !valid || (item.value("trustScope", zeph::standard).toUInt() &
                                   zeph::Input) != 0;

@@ -1,6 +1,7 @@
 #pragma once
 #include "clipboard.h"
 #include "policy.h"
+#include "sharing-style.h"
 #include "tcp.h"
 #include "workspace.h"
 #include <bcrypt.h>
@@ -312,6 +313,8 @@ public:
 // Kept on the host's message loop. Do not activate over the shared app.
 class SharingPanel {
   Language tr;
+  SharingStyle style;
+  bool observing{};
   HWND panel{}, pauseButton{};
   HWND list{}, restore{}, toggle{}, endData{}, exchangeFolder{};
   bool revokeRequested = false;
@@ -349,6 +352,7 @@ class SharingPanel {
     ShowWindow(endData, !dataNotice.empty() ? SW_SHOWNOACTIVATE : SW_HIDE);
     SetWindowPos(panel, nullptr, 0, 0, panelWidth, rowHeight * rows,
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    style.corners(panel, panelWidth, rowHeight * rows);
     privatePanel =
         active && SetWindowDisplayAffinity(panel, WDA_EXCLUDEFROMCAPTURE);
     if (!active)
@@ -412,6 +416,12 @@ class SharingPanel {
   static LRESULT CALLBACK dispatch(HWND h, UINT msg, WPARAM w, LPARAM l) {
     auto self =
         reinterpret_cast<SharingPanel *>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (self && msg == WM_DRAWITEM && l &&
+        self->style.draw(*reinterpret_cast<const DRAWITEMSTRUCT *>(l)))
+      return TRUE;
+    if (self && msg == WM_CTLCOLORSTATIC)
+      if (auto fill = self->style.background(reinterpret_cast<HDC>(w)))
+        return reinterpret_cast<LRESULT>(fill);
     if (msg == WM_MOUSEACTIVATE)
       return MA_NOACTIVATE;
     if (self && msg == WM_INPUT)
@@ -445,8 +455,8 @@ class SharingPanel {
         return 0;
       }
     }
-    if (self && msg == WM_COMMAND && LOWORD(w) == 2 &&
-        HIWORD(w) == BN_CLICKED) {
+    if (self && !self->observing && msg == WM_COMMAND && LOWORD(w) == 2 &&
+        HIWORD(w) == BN_CLICKED && HWND(l) == self->pauseButton) {
       self->gate.pause(!self->gate.explicitPause(), GetTickCount64());
       return 0;
     }
@@ -510,7 +520,8 @@ public:
   void update() {
     SetWindowTextW(
         pauseButton,
-        gate.explicitPause()
+        observing ? tr(L"仅观看 · 共享中", L"僅檢視 · 分享中", L"View only · Live")
+        : gate.explicitPause()
             ? tr(L"已暂停 · 交还操作", L"已暫停 · 交還操作", L"Resume control")
         : gate.waitingForLink()
             ? tr(L"网络延迟 · 保持暂停", L"網路延遲 · 保持暫停",
@@ -520,8 +531,10 @@ public:
                         L"Keep paused")
                    : tr(L"暂停远程操作", L"暫停遠端操作", L"Pause control")));
   }
-  void show() {
+  void show(std::wstring_view theme = L"system", bool viewOnly = false) {
     remoteInputTag();
+    observing = viewOnly;
+    style.configure(theme);
     WNDCLASSW cls{};
     cls.lpfnWndProc = dispatch;
     cls.hInstance = GetModuleHandleW(nullptr);
@@ -531,54 +544,54 @@ public:
     RECT area{};
     if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0))
       throw std::runtime_error("no work area for stop control");
-    int width = MulDiv(316, GetDpiForSystem(), 96);
-    int height = MulDiv(38, GetDpiForSystem(), 96);
+    int width = style.pixels(352);
+    int height = style.pixels(44);
     panel = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                             cls.lpszClassName, L"Zephpane", WS_POPUP,
-                            area.right - width - 12, area.top + 12, width,
+                            area.left + (area.right - area.left - width) / 2,
+                            area.top + style.pixels(10), width,
                             height, nullptr, nullptr, cls.hInstance, nullptr);
     if (!panel)
       throw std::runtime_error("cannot create stop control");
     SetWindowLongPtrW(panel, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     pauseButton = CreateWindowExW(
         0, L"BUTTON", tr(L"暂停远程操作", L"暫停遠端操作", L"Pause control"),
-        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, width / 2, height, panel,
+        WS_CHILD | WS_VISIBLE | style.button(), 0, 0, width / 2, height, panel,
         reinterpret_cast<HMENU>(2), cls.hInstance, nullptr);
     HWND button = CreateWindowExW(
         0, L"BUTTON",
         tr(L"Zephpane · 结束共享", L"Zephpane · 結束共享", L"Stop sharing"),
-        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, width / 2, 0, width - width / 2,
+        WS_CHILD | WS_VISIBLE | style.button(), width / 2, 0, width - width / 2,
         height, panel, reinterpret_cast<HMENU>(1), cls.hInstance, nullptr);
     if (!button || !pauseButton)
       throw std::runtime_error("cannot create stop button");
     rowHeight = height;
     panelWidth = width;
     toggle = CreateWindowExW(
-        0, L"BUTTON", L"", WS_CHILD | BS_PUSHBUTTON, 0, height, width / 2,
+        0, L"BUTTON", L"", WS_CHILD | style.button(), 0, height, width / 2,
         height, panel, reinterpret_cast<HMENU>(4), cls.hInstance, nullptr);
     restore = CreateWindowExW(
         0, L"BUTTON", tr(L"全部放回原屏", L"全部還原", L"Restore all"),
-        WS_CHILD | BS_PUSHBUTTON, width / 2, height, width - width / 2, height,
+        WS_CHILD | style.button(), width / 2, height, width - width / 2, height,
         panel, reinterpret_cast<HMENU>(3), cls.hInstance, nullptr);
     list = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFT | SS_NOPREFIX,
                            0, 2 * height, width, 2 * height, panel, nullptr,
                            cls.hInstance, nullptr);
     endData = CreateWindowExW(
-        0, L"BUTTON", L"", WS_CHILD | BS_PUSHBUTTON, 0, height, width, height,
+        0, L"BUTTON", L"", WS_CHILD | style.button(), 0, height, width, height,
         panel, reinterpret_cast<HMENU>(5), cls.hInstance, nullptr);
     exchangeFolder = CreateWindowExW(
         0, L"BUTTON", tr(L"交换目录", L"交換目錄", L"Exchange"),
-        WS_CHILD | BS_PUSHBUTTON, 0, height, width / 2, height, panel,
+        WS_CHILD | style.button(), 0, height, width / 2, height, panel,
         reinterpret_cast<HMENU>(6), cls.hInstance, nullptr);
     if (!list || !toggle || !restore || !endData || !exchangeFolder)
       throw std::runtime_error("cannot create layout control");
-    for (auto item : {list, toggle, restore, endData, exchangeFolder})
-      SendMessageW(item, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)),
-                   FALSE);
-    SendMessageW(button, WM_SETFONT, WPARAM(GetStockObject(DEFAULT_GUI_FONT)),
-                 FALSE);
-    SendMessageW(pauseButton, WM_SETFONT,
-                 WPARAM(GetStockObject(DEFAULT_GUI_FONT)), FALSE);
+    for (auto item : {list, toggle, restore, endData, exchangeFolder, button,
+                      pauseButton})
+      SendMessageW(item, WM_SETFONT, WPARAM(style.font()), FALSE);
+    EnableWindow(pauseButton, !observing);
+    update();
+    style.corners(panel, width, height);
     RAWINPUTDEVICE devices[] = {{1, 2, RIDEV_INPUTSINK, panel},
                                 {1, 6, RIDEV_INPUTSINK, panel}};
     receiveActivity =

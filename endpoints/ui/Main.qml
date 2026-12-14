@@ -12,6 +12,29 @@ ApplicationWindow {
     title: "Zephpane"
     color: design.canvas
     property int section: 0
+    property bool autoTucked: false
+    onVisibilityChanged: {
+        if (visibility !== Window.Hidden && visibility !== Window.Minimized)
+            autoTucked = false
+    }
+    Connections {
+        target: root.session
+        function onFirstPicture() {
+            if (!root.session.connected || !design.pref.hideOnShare || !root.visible
+                || root.visibility !== Window.Windowed || root.section !== 0
+                || commands.visible || shelf.visible || chooser.visible
+                || review.visible || clipboard.visible || incomingFiles.containsDrag
+                || root.session.drops.hovering) return
+            root.autoTucked = true
+            if (design.pref.keepMenu && root.shell.available) root.hide()
+            else root.showMinimized()
+        }
+        function onChanged() {
+            if (!root.autoTucked || root.session.connected) return
+            root.autoTucked = false
+            root.showNormal()
+        }
+    }
     readonly property bool compact: design.pref.compact || width < 920
     readonly property var pages: design.pages
     Design { id: design; session: root.session; shell: root.shell }
@@ -84,9 +107,9 @@ ApplicationWindow {
             }
         }
     }
-    FusionChoice { d: design }
-    DocumentReview { d: design }
-    ClipboardDrop { d: design; onToast: message => root.toast(message) }
+    FusionChoice { id: chooser; d: design }
+    DocumentReview { id: review; d: design }
+    ClipboardDrop { id: clipboard; d: design; onToast: message => root.toast(message) }
     DropArea {
         id: incomingFiles
         anchors.fill: parent
