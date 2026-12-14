@@ -5,6 +5,7 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlError>
 #include <QTemporaryDir>
 #include <QUuid>
@@ -719,6 +720,19 @@ static int enter(Workspace *workspace, std::function<int()> start,
   for (int page : {0, 5, 1, 2, 4, 3}) {
     engine.rootObjects().first()->setProperty("section", page);
     QCoreApplication::processEvents();
+  }
+  // The attached tooltip is loaded lazily from QtQuick.Controls even
+  // when the buttons statically import only Controls.Basic. Loading the
+  // workspace alone does not exercise this path in the packaged app.
+  QQmlComponent tip(&engine);
+  tip.setData(R"(import QtQuick
+import QtQuick.Controls.Basic
+Item { readonly property bool ready: !!ToolTip.toolTip })",
+              QUrl("qrc:/ui/PackageTip.qml"));
+  std::unique_ptr<QObject> item(tip.isReady() ? tip.create() : nullptr);
+  if (!item || !item->property("ready").toBool()) {
+    std::cerr << "workspace=missing-tooltip\n";
+    return 1;
   }
   if (!clean || model.busy())
     return 1;
