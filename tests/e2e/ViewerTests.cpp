@@ -31,6 +31,7 @@ private slots:
   void livePreparation();
   void liveTrusted();
   void accountSessions();
+  void liveAccount();
   void localPresentation();
   void standbyDenial();
   void workspace();
@@ -2612,6 +2613,7 @@ void ViewerTests::livePreparation() {
 #include "PairTests.h"
 #include "TrustedSessionTests.h"
 #include "AccountViewerFixture.h"
+#include "LiveAccountFixture.h"
 #include "TransferTests.h"
 #include "WorkspaceTests.h"
 QTEST_MAIN(ViewerTests)
