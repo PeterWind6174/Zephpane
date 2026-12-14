@@ -445,7 +445,106 @@ static int panelProbe() {
   return 0;
 }
 
+// An opaque split image makes both the soft transition and black fill
+// observable without taking a screenshot of the user's desktop.
+static int resizeCoverProbe() {
+  auto w = makeRemoteWindow(NO, NSMakeRect(50, 70, 640, 400));
+  auto s = [[SurfaceProbe alloc] initWithFrame:w.contentView.bounds];
+  w.contentView = s;
+  s.sent = [NSMutableArray array];
+  s.config = @{@"canControl" : @YES, @"inputVersion" : @9};
+  s.meta = @{
+    @"width" : @640, @"height" : @400, @"dpi" : @96, @"geometry" : @7,
+    @"track" : @5, @"id" : @6, @"epoch" : @2, @"owner" : @0,
+    @"display" : @"fixture", @"app" : @"synthetic"
+  };
+  auto frame = [NSMutableData dataWithLength:640 * 400 * 4];
+  auto p = static_cast<uint32_t *>(frame.mutableBytes);
+  for (int i = 0; i < 640 * 400; ++i)
+    p[i] = (i % 640 < 320) ? 0xff404040 : 0xffeeeeee;
+  if (![s frameData:frame width:640 height:400])
+    return 140;
+  [s layout];
+  if (s.resizeCover || s.pixels.hidden)
+    return 141;
+  const double begin = CACurrentMediaTime();
+  s.edges = 2;
+  [w setContentSize:NSMakeSize(890, 400)];
+  [s layout];
+  const double ready = CACurrentMediaTime();
+  auto cover = s.resizeCover;
+  if (!cover.contents || !s.pixels.hidden ||
+      ![cover.contentsGravity isEqual:kCAGravityResizeAspectFill] ||
+      !NSEqualRects(cover.frame, s.bounds) || !cover.masksToBounds)
+    return 142;
+  CGImageRef thumb = (__bridge CGImageRef)cover.contents;
+  const auto width = CGImageGetWidth(thumb), height = CGImageGetHeight(thumb);
+  if (width != 448 || height != 280)
+    return 143;
+  CFDataRef bytes = CGDataProviderCopyData(CGImageGetDataProvider(thumb));
+  const auto mid = CFDataGetBytePtr(bytes) + height / 2 * CGImageGetBytesPerRow(thumb);
+  const int left = mid[0], right = mid[(width - 1) * 4];
+  const int center = mid[width / 2 * 4];
+  CFRelease(bytes);
+  if (left < 56 || left > 72 || right < 230 || right > 245 ||
+      center < 110 || center > 195)
+    return 144;
+  for (int i = 0; i < 50; ++i) {
+    [w setContentSize:NSMakeSize(890 - i * 10, 400)];
+    [s layout];
+    if (s.resizeCover != cover || s.resizeCover.contents != (__bridge id)thumb ||
+        !NSEqualRects(cover.frame, s.bounds))
+      return 145;
+  }
+  fprintf(stderr, "cover=%zux%zu first_ms=%.2f cached=50 ramp=%d,%d,%d\n",
+          width, height, (ready - begin) * 1000, left, center, right);
+  s.edges = 0;
+  s.desired = s.bounds.size;
+  [s requestSize];
+  if (![s frameData:frame width:640 height:400] || s.resizeCover != cover)
+    return 146; // delayed frame at the old geometry
+  NSMutableDictionary *resized = [s.meta mutableCopy];
+  resized[@"geometry"] = @8;
+  resized[@"track"] = @6;
+  resized[@"width"] = @400;
+  [s update:[resized copy]];
+  [s layout];
+  if (s.ready || s.resizeCover != cover ||
+      [s frameData:frame width:640 height:400] || !cover.contents)
+    return 147;
+  auto square = [NSMutableData dataWithLength:400 * 400 * 4];
+  if (![s frameData:square width:400 height:400] || !s.ready ||
+      s.resizeCover || s.pixels.hidden || cover.contents || cover.superlayer)
+    return 148;
+  s.issued = s.desired = NSMakeSize(560, 400);
+  [s layout];
+  if (!s.resizeCover)
+    return 149;
+  [s recoverSize];
+  if (s.resizeCover || s.pixels.hidden || !s.ready)
+    return 150;
+  s.issued = s.desired = NSMakeSize(560, 400);
+  [s layout];
+  [s configure:@{@"paused" : @YES, @"inputVersion" : @10}];
+  if (s.resizeCover || s.pixels.hidden)
+    return 151;
+  s.config = @{@"canControl" : @YES, @"inputVersion" : @11};
+  s.issued = s.desired = NSMakeSize(530, 400);
+  [s layout];
+  resized[@"track"] = @7;
+  resized[@"epoch"] = @3;
+  resized[@"geometry"] = @9;
+  resized[@"width"] = @530;
+  [s update:resized];
+  if (s.ready || s.pixels.contents || s.resizeCover)
+    return 152;
+  [w close];
+  return 0;
+}
+
 static int surfaceProbe() {
+  if (int error = resizeCoverProbe())
+    return error;
   if (int error = compositionProbe())
     return error;
   if (int error = panelProbe())
@@ -976,7 +1075,9 @@ static int surfaceProbe() {
   [s update:[moved copy]];
   [s mouseDown:event(down, 40, 40, 0)];
   [s mouseUp:event(up, 40, 40, 0)];
-  if (s.ready || s.pixels.contents != previous || s.sent.count)
+  [s layout];
+  if (s.ready || s.pixels.contents != previous || s.sent.count ||
+      !s.resizeCover.contents)
     return 23;
   const auto deadline = s.holdToken;
   for (int i = 1; i <= 3; ++i) {
@@ -993,7 +1094,7 @@ static int surfaceProbe() {
       return 89;
   }
   [s expireResizeHold];
-  if (s.pixels.contents || s.waiting.hidden || s.ready)
+  if (s.pixels.contents || s.waiting.hidden || s.ready || s.resizeCover)
     return 24;
   [s frameData:[NSMutableData dataWithLength:520 * 400 * 4]
          width:520
@@ -1010,8 +1111,13 @@ static int surfaceProbe() {
   [s update:[moved copy]];
   if (s.ready || !s.pixels.contents || s.edges != 2 || s.desired.width != 540)
     return 90;
+  [s layout];
+  if (!s.resizeCover)
+    return 153;
   moved[@"restricted"] = @YES;
   [s update:[moved copy]];
+  if (s.resizeCover)
+    return 154;
   if (s.ready || s.pixels.contents || s.edges || s.desired.width ||
       s.issued.width || s.waiting.hidden)
     return 91;

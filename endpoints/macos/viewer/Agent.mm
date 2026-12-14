@@ -6,6 +6,7 @@
 #include "FrameMemory.h"
 #include "KeyBindings.h"
 #include "RemoteAccessibility.h"
+#include "ResizePreview.h"
 #include "Viewport.h"
 #include "pointer-trace.h"
 #include "window-corners.h"
@@ -147,6 +148,7 @@ enum class DeskKey : NSInteger {
 @property(nonatomic, copy) NSString *marked;
 @property(nonatomic) BOOL usedLocalIME;
 @property(nonatomic, strong) CALayer *pixels;
+@property(nonatomic, strong) CALayer *resizeCover;
 @property(nonatomic, strong) CALayer *remoteMarker;
 @property(nonatomic) NSPoint remotePoint;
 @property(nonatomic) zeph::PointerShape pointerShape;
@@ -725,7 +727,47 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
           userInfo:nil];
   [self addTrackingArea:self.tracking];
 }
+- (void)removeResizeCover {
+  if (!self.resizeCover)
+    return;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  self.resizeCover.contents = nil;
+  [self.resizeCover removeFromSuperlayer];
+  self.resizeCover = nil;
+  self.pixels.hidden = NO;
+  [CATransaction commit];
+}
+- (void)layoutResizeCover {
+  // A real window move, viewport zoom or full-screen transition never
+  // requires a new Windows size. Do not cover any of those operations.
+  const bool resizing = self.edges || self.inLiveResize || self.issued.width ||
+                        self.desired.width || !self.ready;
+  if (!resizing || !self.pixels.contents || [self isDesktop] ||
+      self.changingSpace || self.window.styleMask & NSWindowStyleMaskFullScreen ||
+      ![self.config[@"canControl"] boolValue] ||
+      [self.config[@"paused"] boolValue] || [self.meta[@"restricted"] boolValue]) {
+    [self removeResizeCover];
+    return;
+  }
+  if (!self.resizeCover) {
+    auto preview = zeph::makeResizePreview((__bridge CGImageRef)self.pixels.contents);
+    if (!preview)
+      return;
+    self.resizeCover = [CALayer layer];
+    self.resizeCover.contents = (__bridge id)preview;
+    CGImageRelease(preview);
+    self.resizeCover.contentsGravity = kCAGravityResizeAspectFill;
+    self.resizeCover.masksToBounds = YES;
+    self.resizeCover.cornerRadius = 8;
+    self.resizeCover.cornerCurve = kCACornerCurveContinuous;
+    [self.layer insertSublayer:self.resizeCover above:self.pixels];
+    self.pixels.hidden = YES;
+  }
+  self.resizeCover.frame = self.bounds;
+}
 - (void)styleSurface {
+  [self layoutResizeCover];
   self.pixels.mask = nil;
   if ([self isDesktop]) {
     self.layer.backgroundColor = NSColor.blackColor.CGColor;
@@ -738,8 +780,11 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
         [NSColor.windowBackgroundColor colorWithAlphaComponent:.12].CGColor;
     return;
   }
-  // Keep the last frame proportional while an edge is moving. Fill any
-  // exposed strip without stretching pixels or showing a black placeholder.
+  if (self.resizeCover) {
+    self.layer.backgroundColor = NSColor.clearColor.CGColor;
+    return;
+  }
+  // No previous frame or a failed thumbnail allocation.
   if (!self.ready || self.edges || self.inLiveResize || self.desired.width ||
       self.issued.width) {
     self.layer.backgroundColor =
@@ -868,6 +913,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
 }
 - (void)expireResizeHold {
   ++_holdToken;
+  [self removeResizeCover];
   if (!self.ready && self.pixels.contents) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1060,6 +1106,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   [self requestSize];
 }
 - (void)recoverSize {
+  [self removeResizeCover];
   [self.resizeTimer invalidate];
   self.issued = NSZeroSize;
   self.desired = NSZeroSize;
@@ -1222,6 +1269,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   self.pixels.contents = (__bridge id)img;
+  if (!self.edges && !self.inLiveResize && !self.desired.width &&
+      !self.issued.width)
+    [self removeResizeCover];
   [CATransaction commit];
   CGImageRelease(img);
   if (nextLayer.gesture) {
@@ -1277,6 +1327,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.issued = self.desired;
   if (abs(w - [self.meta[@"width"] intValue]) > 1 ||
       abs(h - [self.meta[@"height"] intValue]) > 1) {
+    self.needsLayout = YES;
     const auto token = ++_resizeToken;
     [self
         action:@"resize"
@@ -1289,6 +1340,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   } else {
     self.issued = NSZeroSize;
     self.desired = NSZeroSize;
+    [self removeResizeCover];
     self.needsLayout = YES;
   }
 }
@@ -1357,6 +1409,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   [self reportInterest];
 }
 - (void)windowDidResignKey:(NSNotification *)n {
+  if (self.edges && !self.issued.width && self.ready)
+    [self recoverSize];
   [self reportInterest];
   self.pendingFocus = NO;
   [self action:@"blur" extras:@{}];
@@ -2689,6 +2743,10 @@ static zk::Chord chord(NSEvent *e) {
     if (w.parentWindow)
       [w.parentWindow removeChildWindow:w];
     [w orderOut:nil];
+    Surface *closed = (Surface *)w.contentView;
+    [closed.resizeTimer invalidate];
+    closed.ready = NO;
+    [closed expireResizeHold];
     w.delegate = nil;
     [w close];
     [self.windows removeObjectForKey:key];
