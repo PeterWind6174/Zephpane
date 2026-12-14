@@ -11,7 +11,25 @@ static void require(bool x, const char *error) {
   if (!x)
     throw std::runtime_error(error);
 }
+// WebRTC may learn the remote candidate from a connectivity check before
+// processing its SDP. That direct pair is reported as host+prflx on one
+// side. Neither a relay nor an arbitrary candidate string is acceptable.
+static bool directTestPath(std::string_view route) {
+  const auto slash = route.find('/');
+  if (slash == route.npos)
+    return false;
+  const auto pair = route.substr(0, slash);
+  const auto transport = route.substr(slash + 1);
+  return (pair == "host" || pair == "host+prflx" || pair == "prflx+host") &&
+         (transport == "udp" || transport == "tcp");
+}
 static void gathering() {
+  require(directTestPath("host/udp") && directTestPath("host+prflx/udp") &&
+              directTestPath("prflx+host/tcp") &&
+              !directTestPath("host+relay/udp") && !directTestPath("relay/udp") &&
+              !directTestPath("host+prflx/tls") && !directTestPath("host/udp/udp") &&
+              !directTestPath("host+unknown/udp") && !directTestPath(""),
+          "direct candidate validation");
   using zeph::ice::Gathering;
   using enum Gathering::Result;
   const Gathering::Time now{};
@@ -221,14 +239,17 @@ static void transfer(const std::string &url, const std::string &user,
     if (delivered && ack) {
       for (auto &route : path) {
         if (tcpStart)
-          require((route.ends_with("/tcp") || route.ends_with("/udp")) &&
-                      route.find("relay") == route.npos,
-                  "wrong direct media path");
-        else
-          require(fallback
-                      ? route.find("relay") != std::string::npos
-                      : route.starts_with(url.empty() ? "host/" : "relay/"),
-                  "wrong route");
+          require(directTestPath(route), "wrong direct media path");
+        else {
+          const bool expected = url.empty() ? directTestPath(route)
+                                : fallback ? route.find("relay") != route.npos
+                                           : route.starts_with("relay/");
+          if (!expected)
+            std::cerr << "selected candidates " << path[1] << "," << path[0]
+                      << " automatic=" << fallback << " turn=" << !url.empty()
+                      << std::endl;
+          require(expected, "wrong route");
+        }
       }
       require(host.finish(R"({"goodbye":true})"), "finish");
       std::cout << "route=" << path[1] << "," << path[0]
