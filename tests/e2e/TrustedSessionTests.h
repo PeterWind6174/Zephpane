@@ -165,7 +165,18 @@ void ViewerTests::liveTrusted() {
   const auto width = find()["width"].toInt(), height = find()["height"].toInt();
   const int count = qEnvironmentVariable("ZP_TEST_PAIR_SAMPLES", "50").toInt();
   QVERIFY(count >= 10 && count <= 300);
-  for (const auto &mode : QStringList{"single", "desktop", "multi", "desktop"}) {
+  const auto profiles = qEnvironmentVariable("ZP_TEST_PAIR_PROFILES", "balanced")
+                            .split(',', Qt::SkipEmptyParts);
+  QVERIFY(!profiles.isEmpty() && profiles.size() <= 5);
+  for (int run = 0; run < profiles.size() * 4; ++run) {
+    const auto mode = QStringList{"single", "desktop", "multi", "desktop"}[run % 4];
+    const auto profile = profiles[run / 4];
+    if (run % 4 == 0) {
+      const QStringList choices{"balanced", "office", "smooth", "original", "auto"};
+      QVERIFY(choices.contains(profile));
+      v.setPreference("quality", profile);
+      qInfo() << "compare-profile" << profile;
+    }
     const bool fusion = mode != "desktop";
     if (v.fusion() != fusion) {
       v.switchMode();
@@ -187,15 +198,25 @@ void ViewerTests::liveTrusted() {
     if (fusion) {
       v.selectEntry({{"id", row["id"].toInt()}, {"app", app}});
       QVERIFY(accepted(v.activationOp));
-      v.updateInterest(row, 3);
-      for (const auto &other : std::as_const(v.sources)) {
-        if (other["track"].toInteger() == track)
-          continue;
-        const bool sibling = mode == "multi" && other["title"].toString() == title;
-        expectedActive += int(sibling);
-        v.updateInterest(other, sibling ? 2 : 0);
-      }
+      if (mode == "multi")
+        ++expectedActive;
     }
+    // New sibling tracks can arrive after activation, including the freshly
+    // republished virtual-display window. Hold the requested workload for the
+    // full sample and independently check the host's actual track counts.
+    auto workload = [&] {
+      if (!fusion)
+        return;
+      for (const auto &other : std::as_const(v.sources)) {
+        bool primary = other["track"].toInteger() == track;
+        bool sibling = mode == "multi" && other["title"].toString() == title;
+        v.updateInterest(other, primary ? 3 : sibling ? 2 : 0);
+      }
+    };
+    QTimer refresh;
+    connect(&refresh, &QTimer::timeout, &refresh, workload);
+    refresh.start(100);
+    workload();
     auto running = [&] {
       int n = 0;
       for (const auto &r : v.video()["rows"].toList()) {
@@ -223,7 +244,8 @@ void ViewerTests::liveTrusted() {
             << stats()["codec"] << stats()["encoder"] << stats()["decoder"]
             << "tracks" << v.video()["rows"].toList().size()
             << "active" << running() << "expected" << expectedActive
-            << "target" << stats()["target"].toInt();
+            << "target" << stats()["target"].toInt()
+            << "kbps" << v.video()["kbps"].toInt();
     QVERIFY(settled);
     if (!fusion) {
       // The synthetic surface covers the primary monitor. Require the known
@@ -297,6 +319,132 @@ void ViewerTests::liveTrusted() {
     qInfo() << "compare-summary" << mode << count << "p50"
             << delays[(count - 1) / 2] << "p95" << delays[(count * 95 - 1) / 100]
             << "max" << delays.last();
+    const int wheels = qEnvironmentVariableIntValue("ZP_TEST_PAIR_WHEELS");
+    if (wheels) {
+      QVERIFY(wheels >= 30 && wheels <= 240);
+      // Allow the previous marker to settle. The painted wheel index must
+      // begin at zero, advance monotonically and finish at the requested
+      // count. One video frame may represent several wheel events.
+      v.dispatchProbe = {};
+      v.frameMarker = [&](const zeph::Frame &f) {
+        if (f.track != track || f.width < 640 || f.height < 360)
+          return -1;
+        auto bit = [&](int n, int band) {
+          auto x = size_t(f.width) * (16 + n) / 32;
+          auto y = size_t(f.height) * band / 8;
+          auto *p = f.bgra.data() + 4 * (y * f.width + x);
+          if (std::max({p[0], p[1], p[2]}) < 72)
+            return 1;
+          if (std::min({p[0], p[1], p[2]}) > 180)
+            return 0;
+          return -1;
+        };
+        int code = 0;
+        for (int n = 0; n < 10; ++n) {
+          int a = bit(n, 3), b = bit(n, 5);
+          if (a < 0 || b != 1 - a)
+            return -1;
+          code |= a << n;
+        }
+        return (code >> 8) == 1 ? code : -1;
+      };
+      int observed = -1, stale = 0, rejected = 0, repeats = 0;
+      QVector<qint64> sent{0}, replies{0};
+      QVector<double> motion;
+      QVector<quint64> events;
+      QElapsedTimer continuous;
+      continuous.start();
+      v.layerProbe = [&](qint64 frame, int code) {
+        if (frame != track)
+          return;
+        const int seq = code - 256;
+        if (seq < 0 || seq == observed) {
+          if (observed >= 0)
+            seq < 0 ? ++rejected : ++repeats;
+          return;
+        }
+        if (seq < observed || seq >= sent.size()) {
+          ++stale;
+          return;
+        }
+        observed = seq;
+        if (seq > 0) {
+          const auto now = continuous.nsecsElapsed();
+          motion << (now - sent[seq]) / 1e6;
+          qInfo() << "wheel-layer" << mode << seq << "latency" << motion.last()
+                  << "sent" << sent[seq] / 1e6 << "layer" << now / 1e6;
+          replies << now;
+        }
+      };
+      auto resetProbe = qScopeGuard([&] {
+        v.frameMarker = {};
+        v.layerProbe = {};
+      });
+      QVERIFY(accepted(post(row, "text", {{"text", "W;"}})));
+      QTRY_COMPARE_WITH_TIMEOUT(observed, 0, 3600);
+      continuous.restart();
+      QTimer next;
+      connect(&v, &Viewer::videoChanged, &next, [&] {
+        const auto current = stats();
+        QVariantMap trace;
+        for (auto key : {"capturedRate", "pushedRate", "encodedRate", "sentRate",
+                         "decodedRate", "shownRate", "encodeMs", "decodeMs",
+                         "bufferMs", "width", "height", "delayReports", "limited",
+                         "interest", "target", "lost", "rtt", "fixed"})
+          trace[key] = current[key];
+        for (auto key : {"hostCpu", "macCpu", "mbps", "kbps", "fps"})
+          trace[key] = v.video()[key];
+        qInfo().noquote() << "wheel-update" << profile << mode << continuous.elapsed()
+                          << QJsonDocument(QJsonObject::fromVariantMap(trace))
+                                 .toJson(QJsonDocument::Compact);
+      });
+      next.setSingleShot(true);
+      next.setTimerType(Qt::PreciseTimer);
+      QEventLoop roll;
+      connect(&next, &QTimer::timeout, &roll, [&] {
+        if (!v.connected() || !ready(row) || v.suspended ||
+            v.routeKind() != path || probe()["track"] != row["track"] ||
+            probe()["geometry"] != row["geometry"] || probe()["id"] != row["id"]) {
+          roll.quit();
+          return;
+        }
+        sent << continuous.nsecsElapsed();
+        events << post(row, "wheel", {{"x", 0.25}, {"y", 0.5}, {"delta", -120}});
+        if (!events.last() || events.size() == wheels) {
+          roll.quit();
+          return;
+        }
+        // Keep ~60 inputs/s without replaying an overdue burst.
+        const qint64 target = events.size() * 1000 / 60;
+        next.start(int(std::max<qint64>(8, target - continuous.elapsed())));
+      });
+      next.start(0);
+      roll.exec();
+      QCOMPARE(events.size(), wheels);
+      for (auto event : events)
+        QVERIFY(accepted(event));
+      QTRY_COMPARE_WITH_TIMEOUT(observed, wheels, 5000);
+      QCOMPARE(running(), expectedActive);
+      QCOMPARE(v.routeKind(), path);
+      QVERIFY(motion.size() > 1);
+      QCOMPARE(stale, 0);
+      const double fps = (replies.size() - 2) * 1e9 / (replies.last() - replies[1]);
+      const double hz = (wheels - 1) * 1e9 / (sent.last() - sent[1]);
+      std::sort(motion.begin(), motion.end());
+      qInfo() << "wheel-summary" << mode << "events" << wheels << "hz" << hz
+              << "frames" << motion.size() << "fps" << fps
+              << "unreadable" << rejected << "repeated" << repeats
+              << "p50" << motion[(motion.size() - 1) / 2]
+              << "p95" << motion[(motion.size() * 95 - 1) / 100]
+              << "max" << motion.last();
+      // Include sender statistics, which are polled asynchronously.
+      QTest::qWait(1150);
+      v.frameMarker = {};
+      paints.remove(track);
+      v.layerProbe = [&](qint64 frame, int value) { paints[frame] = value; };
+      QVERIFY(accepted(post(row, "text", {{"text", "V;"}})));
+      QTRY_VERIFY_WITH_TIMEOUT(paints.value(track, -1) >= 0, 4000);
+    }
   }
 
   // Optional operator checkpoints for an isolated profile. This process

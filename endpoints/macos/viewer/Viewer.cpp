@@ -1118,6 +1118,8 @@ void Viewer::pump(Agent &a) {
     a.probe = pixel[0] > 160 && pixel[1] < 110   ? 1
               : pixel[1] > 150 && pixel[0] < 115 ? 0
                                                  : -1;
+    if (frameMarker)
+      a.probe = frameMarker(f);
     if (dispatchProbe)
       dispatchProbe(f.track, a.probe);
   }

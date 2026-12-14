@@ -138,8 +138,10 @@ int wmain(int argc, wchar_t **argv) {
     ShowWindow(w, SW_SHOWNOACTIVATE);
     UpdateWindow(w);
   }
-  std::cout << "load_fixture=ready windows=" << remaining
-            << " token=" << std::string(token.begin(), token.end()) << "\n";
+  std::cout << "load_fixture=ready windows=" << remaining << " token=";
+  for (wchar_t digit : token) // Only ASCII hex digits pass the check above.
+    std::cout << static_cast<char>(digit);
+  std::cout << "\n";
   started = GetTickCount64();
   while (remaining && GetTickCount64() - started < 600000 &&
          GetFileAttributesW(stop.c_str()) == INVALID_FILE_ATTRIBUTES) {

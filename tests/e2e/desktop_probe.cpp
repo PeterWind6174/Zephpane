@@ -12,6 +12,43 @@ static RECT primary{}, secondary{}, original{};
 static bool dual = false;
 static bool layoutTrial = false, comparison = false;
 static bool mediaTrial = false, blue = false, still = false;
+static int scrollSerial = -1;
+// A WM_PAINT contains hundreds of GDI calls. Publish the document and its
+// index together; the capture API can observe intermediate GDI batches.
+struct ScrollBuffer {
+  HDC dc{};
+  HBITMAP bitmap{};
+  HGDIOBJ prior{};
+  int width{}, height{};
+
+  void clear() {
+    if (prior)
+      SelectObject(dc, prior);
+    if (bitmap)
+      DeleteObject(bitmap);
+    if (dc)
+      DeleteDC(dc);
+    dc = nullptr;
+    bitmap = nullptr;
+    prior = nullptr;
+  }
+  ~ScrollBuffer() { clear(); }
+  HDC prepare(HDC source, int w, int h) {
+    if (dc && w == width && h == height)
+      return dc;
+    clear();
+    width = w;
+    height = h;
+    dc = CreateCompatibleDC(source);
+    bitmap = CreateCompatibleBitmap(source, w, h);
+    if (dc && bitmap)
+      prior = SelectObject(dc, bitmap);
+    if (!prior)
+      clear();
+    return dc;
+  }
+};
+static ScrollBuffer scrollBuffer;
 static constexpr wchar_t cls[] = L"ZephpaneDesktopProbe";
 static BOOL CALLBACK monitor(HMONITOR m, HDC, LPRECT, LPARAM) {
   MONITORINFO info{sizeof(info)};
@@ -64,7 +101,7 @@ static bool veto = false;
 static void command(int i, std::string s) {
   // Log only the fixed marker vocabulary, never arbitrary pasted text.
   static const std::string allowed =
-      " A0 A1 A5 B0 B1 B5 RET A2 B2 A3 B3 F P C1 D M R X K BAD REC END L S ";
+      " A0 A1 A5 B0 B1 B5 RET A2 B2 A3 B3 F P C1 D M R X K BAD REC END L S W V ";
   if (s.empty() || s.size() > 3 || s.find(' ') != std::string::npos ||
       allowed.find(" " + s + " ") == std::string::npos)
     return;
@@ -72,6 +109,11 @@ static void command(int i, std::string s) {
             << " foreground=" << (GetForegroundWindow() == windows[i])
             << " shift=" << !!(GetAsyncKeyState(VK_SHIFT) & 0x8000)
             << " tick=" << GetTickCount64() << "\n";
+  if (comparison && !i && (s == "W" || s == "V")) {
+    scrollSerial = s == "W" ? 0 : -1;
+    InvalidateRect(windows[0], nullptr, FALSE);
+    UpdateWindow(windows[0]);
+  }
   if (mediaTrial && i == 0 && (s == "L" || s == "S")) {
     if (s == "L")
       blue = !blue;
@@ -102,6 +144,32 @@ static void command(int i, std::string s) {
     position(0, s == "M" ? "moved" : "restored");
   }
 }
+// Draw a moving document plus a complemented index in two bands. Only
+// synthetic fixture frames are decoded for this index on the viewer side.
+static void drawScroll(HDC dc, RECT r) {
+  const int width = r.right, height = r.bottom;
+  RECT page{width / 3, 0, width, height};
+  FillRect(dc, &page, HBRUSH(GetStockObject(WHITE_BRUSH)));
+  SetTextColor(dc, RGB(32, 42, 56));
+  SetBkMode(dc, TRANSPARENT);
+  for (int y = -(scrollSerial * 17 % 28); y < height; y += 28) {
+    auto n = (scrollSerial * 17 + y) / 28;
+    auto line = std::to_wstring(1001 + n) +
+                L"    Zephpane   Sample document   QA   0123456789   AaBbCcDd";
+    for (int x = page.left + 12; x < width - 270; x += 520)
+      TextOutW(dc, x, y, line.c_str(), int(line.size()));
+  }
+  int code = 0x100 | scrollSerial;
+  for (int j = 0; j < 10; ++j) {
+    int x = width * (16 + j) / 32;
+    for (int k = 0; k < 2; ++k) {
+      int y = height * (k ? 5 : 3) / 8;
+      RECT bit{x - 14, y - 14, x + 14, y + 14};
+      bool black = ((code >> j) & 1) != k;
+      FillRect(dc, &bit, HBRUSH(GetStockObject(black ? BLACK_BRUSH : WHITE_BRUSH)));
+    }
+  }
+}
 static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
   int i = int(GetWindowLongPtrW(h, GWLP_USERDATA)) - 1;
   if (i < 0 || i > 2)
@@ -119,9 +187,18 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
   }
   if (msg == WM_PAINT) {
     PAINTSTRUCT p;
-    auto dc = BeginPaint(h, &p);
+    auto output = BeginPaint(h, &p);
     RECT r;
     GetClientRect(h, &r);
+    HDC dc = output;
+    if (comparison && !i && scrollSerial >= 0) {
+      dc = scrollBuffer.prepare(output, r.right, r.bottom);
+      if (!dc) {
+        EndPaint(h, &p);
+        PostQuitMessage(5);
+        return 0;
+      }
+    }
     auto brush =
         CreateSolidBrush(i == 0   ? (blue ? RGB(26, 66, 222) : RGB(22, 210, 52))
                          : i == 1 ? RGB(35, 55, 220)
@@ -141,13 +218,36 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
         TextOutW(dc, 25, 208, L"Stopped", 7);
     }
     if (comparison && !i) {
+      if (scrollSerial >= 0)
+        drawScroll(dc, r);
       const std::wstring stop = L"Zephpane display test   /   Esc to close";
       TextOutW(dc, 180, 18, stop.c_str(), int(stop.size()));
     }
     std::wstring label = L"Zephpane QA  ";
     label += wchar_t('A' + i);
     TextOutW(dc, 12, 18, label.c_str(), int(label.size()));
+    if (dc != output && !BitBlt(output, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY))
+      PostQuitMessage(6);
     EndPaint(h, &p);
+    return 0;
+  }
+  if (comparison && msg == WM_MOUSEWHEEL) {
+    const int delta = GET_WHEEL_DELTA_WPARAM(w);
+    const bool active = GetForegroundWindow() == h;
+    // Count displacement, not messages. A wheel notification can carry
+    // several detents. Do not hide direction, focus or overflow errors.
+    const int steps = -delta / WHEEL_DELTA;
+    if (i || !active || scrollSerial < 0 || steps <= 0 ||
+        delta % WHEEL_DELTA || scrollSerial + steps > 255) {
+      std::cout << "unexpected-wheel window=" << char('A' + i)
+                << " foreground=" << active << " delta=" << delta << "\n";
+      return 0;
+    }
+    scrollSerial += steps;
+    std::cout << "wheel=" << scrollSerial << " delta=" << delta
+              << " tick=" << GetTickCount64() << "\n";
+    InvalidateRect(h, nullptr, FALSE);
+    UpdateWindow(h);
     return 0;
   }
   if (comparison && msg == WM_KEYDOWN && w == VK_ESCAPE) {

@@ -226,6 +226,7 @@ private:
 #endif
   };
 #ifdef ZP_FIXTURE_BINARY
+  std::function<int(const zeph::Frame &)> frameMarker;
   std::function<void(qint64, int)> layerProbe;
   std::function<bool(int)> yieldProbe;
   bool simulateNoDecoder{};
