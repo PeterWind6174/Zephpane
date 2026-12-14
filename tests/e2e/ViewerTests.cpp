@@ -30,6 +30,7 @@ class ViewerTests : public QObject {
 private slots:
   void livePreparation();
   void liveTrusted();
+  void localPresentation();
   void standbyDenial();
   void workspace();
   void navigation() {

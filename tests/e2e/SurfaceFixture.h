@@ -542,7 +542,47 @@ static int resizeCoverProbe() {
   return 0;
 }
 
+// Odd widths exercise the compositor's padded stride. Overwrite the fake
+// shared slot before reading back the layer and check every visible byte.
+static int layerFrameProbe() {
+  const int w = 657, h = 413;
+  std::vector<uint32_t> source(w * h);
+  for (size_t i = 0; i < source.size(); ++i)
+    source[i] = 0xff000000u | ((i * 73u) & 0xffffffu);
+  const auto length = source.size() * 4;
+  if (zeph::makeLayerFrame(source.data(), length - 1, w, h) ||
+      zeph::makeLayerFrame(nullptr, length, w, h) ||
+      zeph::layerImage(nil))
+    return 161;
+  auto surface = zeph::makeLayerFrame(source.data(), length, w, h);
+  if (!surface || IOSurfaceGetPixelFormat(surface) != uint32_t('BGRA'))
+    return 162;
+  std::fill(source.begin(), source.end(), 0u);
+  auto image = zeph::layerImage((__bridge id)surface);
+  CFRelease(surface);
+  if (!image || CGImageGetWidth(image) != w || CGImageGetHeight(image) != h)
+    return 163;
+  auto stride = CGImageGetBytesPerRow(image);
+  auto copy = CGDataProviderCopyData(CGImageGetDataProvider(image));
+  CGImageRelease(image);
+  if (!copy || stride < w * 4 || size_t(CFDataGetLength(copy)) < stride * h)
+    return 164;
+  for (int y = 0; y < h; ++y) {
+    auto bytes = CFDataGetBytePtr(copy) + y * stride;
+    for (int x = 0; x < w; ++x) {
+      uint32_t pixel{};
+      memcpy(&pixel, bytes + x * 4, 4);
+      if (pixel != (0xff000000u | (((y * w + x) * 73u) & 0xffffffu)))
+        return 165;
+    }
+  }
+  CFRelease(copy);
+  return 0;
+}
+
 static int surfaceProbe() {
+  if (int error = layerFrameProbe())
+    return error;
   if (int error = resizeCoverProbe())
     return error;
   if (int error = compositionProbe())

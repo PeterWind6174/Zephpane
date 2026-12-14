@@ -140,3 +140,75 @@ void ViewerTests::framePipe() {
   QVERIFY(pipe.readAllStandardOutput().isEmpty());
   v.agents.clear();
 }
+
+// Run the real proxy, with no connection or decoder. A mapped write alone
+// doesn't count. The proxy must install the frame and return its serial.
+void ViewerTests::localPresentation() {
+  if (qEnvironmentVariable("ZP_TEST_PRESENT") != "1")
+    QSKIP("Requires an interactive Mac");
+  for (const auto size : {QSize(560, 340), QSize(1920, 1080), QSize(2560, 1440)}) {
+    Viewer v;
+    v.timer.stop();
+    const int w = size.width(), h = size.height(), track = 502;
+    v.receive({{"type", "reset"}, {"epoch", 1}, {"revision", 1},
+               {"mode", "fusion"}, {"device", "fixture"}});
+    v.receive({{"type", "app"}, {"epoch", 1}, {"revision", 2}, {"app", "bench"},
+               {"title", "Zephpane QA"}, {"launchable", true}});
+    v.receive({{"type", "source"}, {"epoch", 1}, {"revision", 3},
+               {"id", 1}, {"app", "bench"}, {"track", track}, {"geometry", 1},
+               {"title", "Zephpane QA"}, {"dpi", 96}, {"width", w}, {"height", h}});
+    QVERIFY(v.agents.contains("bench"));
+    auto &agent = *v.agents.at("bench");
+    QVERIFY(agent.shared.data());
+    QElapsedTimer timer;
+    QEventLoop loop;
+    QTimer limit;
+    limit.setSingleShot(true);
+    connect(&limit, &QTimer::timeout, &loop, &QEventLoop::quit);
+    qint64 dispatch = 0, shown = 0;
+    int color = -1;
+    v.dispatchProbe = [&](qint64 id, int) {
+      if (id == track)
+        dispatch = timer.nsecsElapsed();
+    };
+    v.layerProbe = [&](qint64 id, int state) {
+      if (id == track) {
+        shown = timer.nsecsElapsed();
+        color = state;
+        loop.quit();
+      }
+    };
+    auto clear = qScopeGuard([&] { v.dispatchProbe = {}; v.layerProbe = {}; });
+    QVector<double> samples;
+    for (int n = 0; n < 55; ++n) {
+      std::vector<uint8_t> bgra(size_t(w) * h * 4, 240);
+      // Change only one sample tile, avoiding flashing the entire desktop.
+      const int expected = n % 2;
+      for (int y = h / 2; y < h / 2 + 8; ++y)
+        for (int x = w / 4; x < w / 4 + 8; ++x) {
+          auto *b = bgra.data() + 4 * (y * w + x);
+          b[0] = expected ? 220 : 70;
+          b[1] = expected ? 70 : 220;
+          b[2] = 20;
+          b[3] = 255;
+        }
+      dispatch = shown = 0;
+      timer.start();
+      v.frame({track, w, h, std::move(bgra)});
+      limit.start(5000);
+      loop.exec();
+      limit.stop();
+      QVERIFY(shown > dispatch && dispatch > 0);
+      QCOMPARE(color, expected);
+      if (n >= 5) {
+        samples << (shown - dispatch) / 1e6;
+        qInfo() << "presentation" << w << n << "write" << dispatch / 1e6
+                << "proxy" << (shown - dispatch) / 1e6;
+      }
+      QTest::qWait(19);
+    }
+    std::sort(samples.begin(), samples.end());
+    qInfo() << "presentation-summary" << size << "ms p50" << samples[24]
+            << "p95" << samples[47] << "max" << samples.last();
+  }
+}

@@ -235,7 +235,7 @@ if(APPLE)
   add_executable(ZephpaneAgent endpoints/macos/viewer/Agent.mm)
   target_include_directories(ZephpaneAgent PRIVATE session-core/native)
   target_compile_options(ZephpaneAgent PRIVATE -fobjc-arc)
-  target_link_libraries(ZephpaneAgent PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Accelerate")
+  target_link_libraries(ZephpaneAgent PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Accelerate" "-framework IOSurface")
   set(viewer_sources endpoints/macos/viewer/Viewer.cpp endpoints/macos/viewer/Viewer.h
       endpoints/macos/viewer/ViewerVideo.cpp
       endpoints/macos/viewer/Library.cpp endpoints/macos/viewer/Shortcuts.cpp endpoints/macos/viewer/Fusion.cpp endpoints/macos/viewer/Pairing.cpp
@@ -285,7 +285,7 @@ if(APPLE)
   target_include_directories(ZephpaneFixtureAgent PRIVATE session-core/native)
   target_compile_options(ZephpaneFixtureAgent PRIVATE -fobjc-arc)
   target_compile_definitions(ZephpaneFixtureAgent PRIVATE ZP_AX_FIXTURE=1)
-  target_link_libraries(ZephpaneFixtureAgent PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Accelerate")
+  target_link_libraries(ZephpaneFixtureAgent PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Accelerate" "-framework IOSurface")
   add_test(NAME appkit_shortcuts COMMAND ZephpaneFixtureAgent --key-probe)
   add_test(NAME appkit_surface COMMAND ZephpaneFixtureAgent --surface-probe)
   qt_add_executable(viewer_test tests/e2e/ViewerTests.cpp ${viewer_sources})

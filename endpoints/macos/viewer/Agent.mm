@@ -5,6 +5,7 @@
 #include "CursorStyle.h"
 #include "FrameMemory.h"
 #include "KeyBindings.h"
+#include "LayerFrame.h"
 #include "RemoteAccessibility.h"
 #include "ResizePreview.h"
 #include "Viewport.h"
@@ -185,7 +186,11 @@ enum class DeskKey : NSInteger {
 @property(nonatomic) CFTimeInterval geometryAt, activationAt;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *held;
 - (void)update:(NSDictionary *)row;
+- (BOOL)frameBytes:(const uint8_t *)bytes length:(size_t)length
+             width:(int)w height:(int)h;
+#ifdef ZP_AX_FIXTURE
 - (BOOL)frameData:(NSData *)data width:(int)w height:(int)h;
+#endif
 - (void)action:(NSString *)name extras:(NSDictionary *)extras;
 - (void)configure:(NSDictionary *)options;
 - (void)fitWindow:(id)sender;
@@ -751,7 +756,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     return;
   }
   if (!self.resizeCover) {
-    auto preview = zeph::makeResizePreview((__bridge CGImageRef)self.pixels.contents);
+    auto image = zeph::layerImage(self.pixels.contents);
+    auto preview = zeph::makeResizePreview(image);
+    CGImageRelease(image);
     if (!preview)
       return;
     self.resizeCover = [CALayer layer];
@@ -1259,21 +1266,38 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     }
   }
 }
+#ifdef ZP_AX_FIXTURE
 - (BOOL)frameData:(NSData *)data width:(int)w height:(int)h {
+  return [self frameBytes:static_cast<const uint8_t *>(data.bytes)
+                   length:data.length width:w height:h];
+}
+#endif
+- (BOOL)frameBytes:(const uint8_t *)bytes length:(size_t)length
+             width:(int)w height:(int)h {
   if (!zeph::sameAspect([self.meta[@"width"] doubleValue],
                         [self.meta[@"height"] doubleValue], w, h))
     return NO;
-  CGImageRef img = bitmap(data, w, h);
-  if (!img)
+  if (!bytes || w < 1 || h < 1 || uint64_t(w) * h * 4 != length ||
+      length > zeph::FrameMemory::capacity)
+    return NO;
+  id content = nil;
+#ifdef ZP_AX_FIXTURE
+  if (!getenv("ZP_TEST_BITMAP_FALLBACK"))
+#endif
+    content = CFBridgingRelease(zeph::makeLayerFrame(bytes, length, w, h));
+  if (!content) {
+    NSData *owned = [NSData dataWithBytes:bytes length:length];
+    content = CFBridgingRelease(bitmap(owned, w, h));
+  }
+  if (!content)
     return NO;
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  self.pixels.contents = (__bridge id)img;
+  self.pixels.contents = content;
   if (!self.edges && !self.inLiveResize && !self.desired.width &&
       !self.issued.width)
     [self removeResizeCover];
   [CATransaction commit];
-  CGImageRelease(img);
   if (nextLayer.gesture) {
     // The first subsequent layer update may contain an in-flight frame.
     nextLayer.record("layer");
@@ -2633,10 +2657,9 @@ static zk::Chord chord(NSEvent *e) {
       Surface *s = (Surface *)w.contentView;
       if ([s.meta[@"track"] isEqual:track]) {
         if (frame.pixels) {
-          NSData *buffer = [NSData dataWithBytes:frame.pixels
-                                          length:frame.length];
           BOOL first = !s.ready;
-          shown = [s frameData:buffer width:frame.width height:frame.height];
+          shown = [s frameBytes:frame.pixels length:frame.length
+                          width:frame.width height:frame.height];
           if (shown && first)
             [self followDialog];
         }
