@@ -11,6 +11,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+import check_pointer
 from ice_evidence import trial_routes
 
 
@@ -87,6 +88,100 @@ def burst_evidence(mac, host, mode_results, ids):
     return result
 
 
+def click_dialogs(mac, host, probe):
+    """Match the signed-agent gestures to the exact host activation and dialog sequence."""
+    samples = {}
+    check_pointer.read(mac, check_pointer.MAC, samples)
+    check_pointer.read(host, check_pointer.WIN, samples)
+    data = check_pointer.check_samples(samples)
+    check_pointer.confirm_probe(data, probe)
+    lifecycle = [line for line in host.splitlines() if line.startswith(
+        ("consent=", "peer=", "grants=", "stop=", "input-version="))]
+    require(lifecycle == ["consent=pending", "peer=verified", "grants=15",
+                          "consent=approved", "stop=viewer-quit"], "unexpected click session")
+    start, end = host.index("consent=approved"), host.index("stop=viewer-quit")
+    require(all(start < row.start() < end for row in
+                re.finditer(r"^(?:op|pointer_trace|source)=", host, re.M)),
+            "activity outside approved session")
+    verbs = ["tab", "cancel", "tab", "save", "caption", "tab", "discard"]
+    gestures = re.findall(r'click-probe "(\w+)" paired (\d+)', mac)
+    require(gestures == [(verb, str(key[-1])) for verb, key in zip(verbs, samples)],
+            "unexpected click sequence")
+    keys = list(samples)
+    epoch, owner = keys[0][:2]
+    children = [keys[i][1] for i in (1, 3, 6)]
+    activations = re.findall(r"confirmed_activation op=(\d+) id=(\d+) key=1 active=1", mac)
+    require(len(activations) == 3, "missing activation on Mac")
+    require(mac.count("confirmed_activation ") == len(activations),
+            "extra activation receipt")
+    other = int(activations[1][1])
+    require(len({owner, other, *children}) == 5, "missing fresh dialog or focus switch")
+    surfaces = {}
+    expected_edges = []
+    for key, pair in samples.items():
+        session, source, track, geometry, version, gesture = key
+        require(session == epoch and version == keys[0][4], "click session changed")
+        require(surfaces.setdefault(source, (track, geometry)) == (track, geometry),
+                "published window changed")
+        for edge in ("down", "up"):
+            op = pair[edge]["sent"][0]
+            expected_edges.append((op, edge, source, gesture))
+    edges = [(int(op), edge, int(src), int(gesture)) for op, edge, src, gesture in re.findall(
+        r'\bop (\d+) "(down|up)" true source (\d+) target 0 gesture (\d+)', mac)]
+    require(edges == expected_edges, "click trace does not match receipts")
+
+    # The viewer intentionally omits successful pointer motion from its log.
+    # Permit one such command only between the two edges of the local drag.
+    require(len(surfaces) == 4 and len({t for t, _ in surfaces.values()}) == 4,
+            "unexpected or reused click target")
+    observed, activated = [], []
+    published = set()
+    previous = 0
+    for line in host.splitlines():
+        item = re.match(r"source=(\d+) track=(\d+) geometry=(\d+) ", line)
+        if item:
+            source, track, geometry = map(int, item.groups())
+            if source in surfaces:
+                require(surfaces[source] == (track, geometry), "wrong dialog publication")
+                published.add(source)
+        if not line.startswith("op="):
+            continue
+        item = re.fullmatch(r"op=(\d+) source=(\d+) geom=(\d+) action=(\w+) ok=([01]) "
+                            r"target=(\d+) epoch=(\d+)", line)
+        require(item, "incomplete host receipt")
+        op, src, geom, action, ok, target, session = item.groups()
+        source = int(src)
+        require(int(session) == epoch and int(op) > previous, "stale or reordered operation")
+        previous = int(op)
+        if source in surfaces:
+            require(source in published and int(geom) == surfaces[source][1],
+                    "unknown or stale click target")
+        if action in ("visibility", "pulse"):
+            continue
+        if action == "blur":
+            require(ok == "1", "failed focus cleanup")
+            continue
+        if action == "activate":
+            activated.append((op, src))
+        observed.append((action, source, int(ok), int(target)))
+    require(activations == activated, "wrong activated window")
+
+    def step(kind, window):
+        return kind, window, 1, window
+
+    expected = [step("mode", 0), step("activate", owner), step("text", owner)]
+    for i, dialog in enumerate(children):
+        if i == 1:
+            expected.extend([step("activate", other), step("activate", owner)])
+        if i == 2:
+            expected.extend([step(action, owner) for action in ("down", "move", "up")])
+        expected.extend([step("down", owner), step("up", owner), step("followFocus", dialog),
+                         ("followFocus", owner, 0, dialog), step("down", dialog),
+                         step("up", dialog), step("followFocus", owner)])
+    require(observed == expected, "wrong dialog, owner, activation or input sequence")
+    return dict(clicks=6, local_drags=1, dialog_visits=3, owner_refusals=3, host_moves=1)
+
+
 def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False):
     require(not backlog or case == "media", "backlog probe belongs to media")
     require(not ax_refresh or case == "agent", "AX refresh belongs to agent")
@@ -106,6 +201,9 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False):
     require(host.count("consent=approved") == 1, "consent not unique")
     replies = re.findall(r'\bop (\d+) "(\w+)" (true|false) source (\d+) target (\d+)', mac)
     handled = re.findall(r"op=(\d+) source=(\d+) geom=\d+ action=(\w+) ok=(\d) target=(\d+)", host)
+    if case == "clicks":
+        result.update(click_dialogs(mac, host, probe))
+        handled = [event for event in handled if event[2] != "move"]
     require(len(replies) == len(handled) > 0, "unmatched operation count")
     previous = 0
     activated = {}
@@ -124,6 +222,8 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False):
         require(activated.get(op) == window, f"wrong proxy op {op}")
     result["host_activations"] = len(activated)
     result["mac_key_observed"] = sum(key == "1" for _, _, key in local)
+    if case == "clicks":
+        return result
     if case == "agent":
         require("grants=127\n" in host, "unexpected automation grants")
         require("UIA fixture ready mode=masked" in masked and
@@ -347,7 +447,7 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("case", choices=("all views priority readonly edge button q drop expired denied "
-                                    "abandoned ax agent media browserload browserclose windowload "
+                                    "abandoned ax agent clicks media browserload browserclose windowload "
                                     "cycles layout layout-drop layout-crash").split())
     p.add_argument("mac", type=Path)
     p.add_argument("host", type=Path)

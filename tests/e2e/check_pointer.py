@@ -75,6 +75,10 @@ def check(viewer, host, expect=None):
     samples = {}
     read(viewer, MAC, samples)
     read(host, WIN, samples)
+    return check_samples(samples, expect)
+
+
+def check_samples(samples, expect=None):
     require(samples, "empty traces")
     result = []
     used = set()
