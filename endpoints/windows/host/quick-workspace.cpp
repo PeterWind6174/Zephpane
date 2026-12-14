@@ -22,6 +22,12 @@ HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
     : home(w), appScope(w, std::move(provider)), account(w),
       run(std::move(start)), endpoint(std::move(address)) {
   home.unified = true;
+  connect(&account, &QuickAccount::changed, this, [this] {
+    updateTray();
+    if (account.active() && !account.waiting() &&
+        account.status().contains("incomingKey") && tray)
+      tray->reveal();
+  });
   connect(&account, &QuickAccount::verified, this, [this] {
     if (!run || !home.account || !editable()) {
       home.account.reset();
@@ -110,12 +116,12 @@ void HostWorkspaceModel::updateTray() {
                                 L"End and suspend access")
                         : label(L"停止接入", L"停止接入", L"Stop accepting"),
                 label(L"退出", L"結束", L"Quit")},
-               busy(), sharing && !viewOnly());
+               busy() || account.active(), sharing && !viewOnly());
 }
 bool HostWorkspaceModel::resumable() const {
   const auto now = zeph::utcSeconds();
   for (const auto &row : deviceChoices)
-    if (zeph::LocalGrant::current(row.since, row.days, now))
+    if (!row.account && zeph::LocalGrant::current(row.since, row.days, now))
       return true;
   return false;
 }
@@ -239,23 +245,25 @@ void HostWorkspaceModel::loadDevices() {
   deviceChoices.clear();
   config.remove("trustFailed");
   try {
-    const auto trusts = [this] {
-      std::lock_guard guard(home.trustMutex);
-      return loadTrust(home.state);
-    }();
     const auto now = zeph::utcSeconds();
-    for (const auto &[key, grant] : trusts.entries) {
-      const int days = grant.remainingDays(now);
-      const auto ticket = QUuid::createUuid().toString(QUuid::WithoutBraces);
-      deviceChoices.insert(ticket, SavedDevice{key, grant.rights, grant.since,
-                                               grant.days});
-      rows.push_back(QVariantMap{
-          {"ticket", ticket},
-          {"name", "Mac  ·  " + QString::fromStdString(key.substr(0, 16)) +
-                       QStringLiteral("…") +
-                       QString::fromStdString(key.substr(58))},
-          {"days", days},
-          {"grants", days ? grant.rights : 0u}});
+    for (auto domain : {TrustDomain::Lan, TrustDomain::Account}) {
+      const auto trusts = [this, domain] {
+        std::lock_guard guard(home.trustMutex);
+        return loadTrust(home.state, domain);
+      }();
+      const bool hosted = domain == TrustDomain::Account;
+      for (const auto &[key, grant] : trusts.entries) {
+        const int days = grant.remainingDays(now);
+        const auto ticket = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        deviceChoices.insert(ticket, SavedDevice{key, grant.rights, grant.since,
+                                                 grant.days, hosted});
+        rows.push_back(QVariantMap{
+            {"ticket", ticket}, {"account", hosted},
+            {"name", "Mac  ·  " + QString::fromStdString(key.substr(0, 16)) +
+                         QStringLiteral("…") + QString::fromStdString(key.substr(58))},
+            {"days", days},
+            {"grants", days ? grant.rights : 0u}});
+      }
     }
   } catch (...) {
     rows.clear();
@@ -353,13 +361,15 @@ bool HostWorkspaceModel::revokeTrust(const QString &ticket) {
     std::lock_guard guard(home.trustMutex);
     if (busy() && home.stage == Stage::Verify)
       return false;
-    auto current = loadTrust(home.state);
+    const auto domain = choice.account ? TrustDomain::Account : TrustDomain::Lan;
+    auto current = loadTrust(home.state, domain);
     auto it = current.entries.find(choice.key);
     if (it != current.entries.end() && it->second.rights == choice.rights &&
         it->second.since == choice.since && it->second.days == choice.days) {
       current.revoke(choice.key);
-      saved = saveTrust(home.state, current);
-      if (saved && home.grantPeer == choice.key)
+      saved = saveTrust(home.state, current, domain);
+      if (saved && choice.account == bool(home.account) &&
+          home.grantPeer == choice.key)
         home.grantRevoked = true;
     }
   } catch (...) {
@@ -367,7 +377,7 @@ bool HostWorkspaceModel::revokeTrust(const QString &ticket) {
   }
   if (busy()) {
     loadDevices();
-    if (!resumable())
+    if (!home.account && !resumable())
       stop();
   } else {
     refresh();
@@ -527,6 +537,7 @@ bool HostWorkspaceModel::start() {
   rebind = false;
   home.viewOnly = false;
   home.savedPair = false;
+  home.returnAccount = false;
   home.grantPeer.clear();
   home.grantRevoked = false;
   home.pauseRequest = -1;
@@ -556,6 +567,10 @@ bool HostWorkspaceModel::start() {
 }
 void HostWorkspaceModel::stop() {
   retry.stop();
+  if (account.active()) {
+    hold = true;
+    account.cancel();
+  }
   if (!busy())
     return;
   if (!exiting) {
@@ -628,9 +643,21 @@ void HostWorkspaceModel::tick() {
     const bool remembered = home.savedPair.exchange(false);
     const bool cancelled = home.cancel && !rebind && !exiting;
     const bool wasSharing = autoHidden;
+    auto login = home.account;
+    const bool returnAccount = login && home.returnAccount && !result &&
+                               !home.cancel && !home.grantRevoked;
+    home.returnAccount = false;
     restore();
     if (exiting) {
       QCoreApplication::quit();
+      return;
+    }
+    if (login) {
+      // A signed service session never resumes as a LAN listener. Only a
+      // trusted viewer ending its own session can leave this login waiting.
+      if (returnAccount && account.resume(std::move(login)))
+        return;
+      Q_EMIT notice(result ? "failed" : "ended");
       return;
     }
     if (remembered || cancelled) {

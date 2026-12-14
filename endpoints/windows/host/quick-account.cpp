@@ -1,6 +1,7 @@
 #include "quick-account.h"
 #include "../../ui/ServiceFields.h"
 #include "service.h"
+#include "trust-store.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QUuid>
@@ -15,6 +16,24 @@ bool QuickAccount::begin() {
   editing = true;
   clear({});
   return true;
+}
+bool QuickAccount::resume(std::shared_ptr<zeph::ServiceClient> login) {
+  if (!login || editing || home.account)
+    return false;
+  try {
+    if (!login->returnToLobby())
+      return false;
+    client = std::move(login);
+    editing = true;
+    shown = {{"state", "signing"}};
+    poll.start();
+    renew();
+    Q_EMIT returned();
+    return true;
+  } catch (...) {
+    cancel();
+    return false;
+  }
 }
 void QuickAccount::renew() {
   revision =
@@ -123,12 +142,42 @@ void QuickAccount::update(const QJsonObject &event) {
   }
   // An unrelated node becoming available must not re-enable an approval
   // or change the identity on a pressed confirmation button.
-  if (shown == view && nextRequest == request && pendingDevice == pending)
+  if (nextRequest == request && pendingDevice == pending &&
+      (shown == view || (waiting() && !request.isEmpty() &&
+                         shown.value("trusted").toBool())))
     return;
+  // The broker validates the requesting device's signed command before
+  // publishing incoming. Never authorize from an account list, display
+  // name or server-provided trust flag. Consent is checked again against
+  // the authenticated media peer and the current local grant in Host.
+  if (!nextRequest.isEmpty() && client && !home.folder && home.unified &&
+      !view.value("temporary").toBool()) {
+    const auto incoming = event["incoming"].toObject();
+    const auto binding = incoming["binding"].toString().toStdString();
+    const auto scopes = incoming["scopes"].toArray();
+    // A request for one-session capabilities (including Agent or layout)
+    // always goes through the local prompt, even on a remembered device.
+    if (zeph::deviceId(binding) && !scopes.contains(QStringLiteral("agent.query")) &&
+        !scopes.contains(QStringLiteral("layout")) && !scopes.contains(QStringLiteral("tcp"))) {
+      std::lock_guard guard(home.trustMutex);
+      const auto trust = loadTrust(home.state, TrustDomain::Account);
+      auto it = trust.entries.find(binding);
+      if (it != trust.entries.end() && it->second.valid(zeph::utcSeconds())) {
+        const QJsonObject accept{{"op", "accept"}, {"session", nextRequest},
+                                 {"limit", qint64(it->second.rights)}};
+        if (!client->command(QJsonDocument(accept)
+                                 .toJson(QJsonDocument::Compact).toStdString())) {
+          clear("failed");
+          return;
+        }
+        view["trusted"] = true;
+      }
+    }
+  }
   shown = view;
   pendingDevice = pending;
   request = nextRequest;
-  submitted.clear();
+  submitted = view.value("trusted").toBool() ? QStringLiteral("accept") : QString{};
   checking = false;
   error.clear();
   renew();

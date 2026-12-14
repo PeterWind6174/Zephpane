@@ -1,0 +1,97 @@
+#pragma once
+#include "AccountHandshake.h"
+
+// Replace the Host worker with a synthetic control endpoint. No installed
+// identities, desktop, input, files, real application sources or automation.
+// QuickAccount, the encrypted store, the client broker, WebRTC, the Mac model
+// and both sides' session transitions are the ordinary implementations.
+struct AccountHostFixture {
+  std::string binding;
+  int run(Workspace &home, int n) {
+    using namespace zeph;
+    auto &service = home.account;
+    const bool quick = n != 1 && n != 4;
+    const bool watch = n == 2;
+    const bool extra = n == 4;
+    const auto expected = watch ? viewingRights : quick ? standard : knownRights;
+    if (!service || !service->ready() || service->temporary() ||
+        !deviceId(service->binding()) || service->ceiling() != expected ||
+        (!binding.empty() && service->binding() != binding))
+      return 1;
+    binding = service->binding();
+    auto peer = service->attach();
+    std::string codes;
+    bool admitted = false;
+    QElapsedTimer clock;
+    clock.start();
+    while (!home.cancel && clock.elapsed() < 30000) {
+      for (auto &ev : service->pump(*peer)) {
+        if (ev.kind == Event::Fault) {
+          if (!admitted)
+            return 2;
+          home.returnAccount = true;
+          return 0;
+        }
+        if (ev.kind == Event::Pair) {
+          if (peer->remoteKey() != service->peerIdentity() || ev.text.empty())
+            return 3;
+          codes = ev.text;
+          accountChallenge(codes);
+        }
+        if (ev.kind != Event::Control)
+          continue;
+        auto packet = QJsonDocument::fromJson(QByteArray::fromStdString(ev.text)).object();
+        if (admitted) {
+          if (packet["action"] == "goodbye") {
+            home.returnAccount = true;
+            return 0;
+          }
+          if (packet["action"] == "test-revoke" && n == 5) {
+            std::lock_guard lock(home.trustMutex);
+            auto records = loadTrust(home.state, TrustDomain::Account);
+            records.revoke(binding);
+            if (!saveTrust(home.state, records, TrustDomain::Account))
+              return 4;
+            peer->finish(R"({"type":"trustInvalid"})");
+            return 0;
+          }
+          continue;
+        }
+        if (codes.empty() || packet["action"] != "confirm" ||
+            packet["version"].toInt() != (watch ? 3 : 2) ||
+            packet["viewOnly"].toBool() != watch ||
+            packet["quick"].toBool() != quick || !packet["remember"].toBool() ||
+            packet["fresh"].toBool() != extra || packet["retain"].toBool() != extra)
+          return 5;
+        {
+          std::lock_guard lock(home.trustMutex);
+          if (!loadTrust(home.state).entries.empty())
+            return 6;
+          auto grants = loadTrust(home.state, TrustDomain::Account);
+          if (n == 1) {
+            if (!grants.entries.empty() ||
+                !grants.remember(binding, standard, utcSeconds(), 7) ||
+                !saveTrust(home.state, grants, TrustDomain::Account))
+              return 7;
+          } else if (grants.allows(binding, utcSeconds()) != standard)
+            return 8;
+          home.grantPeer = binding;
+        }
+        const bool desktop = packet["view"] == "desktop";
+        const auto rights = watch ? viewingRights : extra ? standard | Inspect : standard;
+        const QJsonObject reset{
+            {"type", "reset"}, {"epoch", 1}, {"revision", 1},
+            {"device", "{01020304-0000-0000-0000-000000000001}"},
+            {"mode", desktop ? "desktop" : "fusion"}, {"rights", qint64(rights)},
+            {"remembered", true}, {"viewOnly", watch}, {"quickEntry", quick},
+            {"retained", extra}, {"trustDays", 7}, {"trustScope", int(standard)}};
+        if (!peer->send(QJsonDocument(reset).toJson(QJsonDocument::Compact).toStdString()))
+          return 9;
+        home.stage = Workspace::Stage::Sharing;
+        admitted = true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    }
+    return 10;
+  }
+};

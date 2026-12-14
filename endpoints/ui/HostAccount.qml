@@ -17,7 +17,7 @@ Popup {
     height: Math.min(548, parent.height - 42, heading.implicitHeight + body.implicitHeight + footer.implicitHeight + 82)
     padding: 23; modal: true; focus: true
     closePolicy: Popup.CloseOnEscape
-    onOpened: { leaving = false; login.focusAddress() }
+    onOpened: { leaving = false; if (panel.phase === "form") login.focusAddress(); else dismiss.forceActiveFocus() }
     onAboutToHide: {
         leaving = true
         server.cancel()
@@ -26,6 +26,7 @@ Popup {
     }
     Connections {
         target: panel.server
+        function onReturned() { panel.open() }
         function onChanged() {
             if (!panel.visible || panel.leaving) return
             if (!panel.server.active) panel.close()
@@ -78,6 +79,8 @@ Popup {
                     d: panel.d; visible: panel.phase !== "form"; wrap: true; Layout.fillWidth: true
                     color: panel.phase === "offline" ? d.warning : d.quiet
                     text: {
+                        if (panel.info.trusted && panel.server.waiting)
+                            return d.t("正在验证受信任的 Mac…","正在驗證受信任的 Mac…","Verifying the trusted Mac…")
                         if (panel.incoming)
                             return panel.info.temporary
                                 ? d.t("单次协助。接受后仍须核对代码并选择本次权限。协助者不能使用 Agent。",
@@ -91,7 +94,7 @@ Popup {
                                        "請逐字核對另一部裝置顯示的完整公鑰。核准僅允許裝置加入本帳號。",
                                        "Compare the full key with the other device. Approval only adds it to your account.")
                         switch (panel.phase) {
-                        case "online": return d.t("此电脑已在线，等待 Mac 请求连接。","此電腦已上線，等候 Mac 要求連線。","This PC is online and waiting for a Mac.")
+                        case "online": return d.t("已授权的 Mac 可直接连接。退出账号后停止接入。","已授權的 Mac 可直接連線。登出後停止接入。","Previously authorized Macs can connect directly. Sign out to stop accepting requests.")
                         case "pending": return d.t("请在受信任的设备上核对这台电脑的完整公钥并批准。","請在受信任的裝置上核對這部電腦的完整公鑰並核准。","Verify the full key of this PC on a trusted device and approve it.")
                         case "offline": return d.t("服务暂时不可用，正在重新连接。","服務暫時無法使用，正在重新連線。","Service unavailable. Reconnecting…")
                         case "signing": return d.t("正在验证服务…","正在驗證服務…","Verifying server…")
@@ -155,7 +158,7 @@ Popup {
             Layout.fillWidth: true; spacing: 10
             ZButton {
                 id: dismiss; d: panel.d; objectName: "leaveServer"
-                text: panel.phase === "form" ? d.t("关闭","關閉","Close") : d.t("断开服务","中斷服務","Disconnect")
+                text: panel.phase === "form" ? d.t("关闭","關閉","Close") : d.t("退出账号","登出帳號","Sign out")
                 onClicked: panel.close()
             }
             Item { Layout.fillWidth: true }

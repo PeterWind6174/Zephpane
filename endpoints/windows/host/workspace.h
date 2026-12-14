@@ -109,6 +109,8 @@ struct Workspace {
   bool failed = false;
   HWND waiting{};
   std::shared_ptr<zeph::ServiceClient> account;
+  // Written by the session worker, consumed after joining the future.
+  bool returnAccount{};
   explicit Workspace(const std::filesystem::path &directory);
   ~Workspace();
   bool show();

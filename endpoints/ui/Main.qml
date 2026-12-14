@@ -68,7 +68,7 @@ ApplicationWindow {
             d: design; section: root.section; compact: root.compact; canExpand: root.width >= 920
             connected: root.session.connected
             onNavigate: index => root.navigate(index)
-            onStop: root.session.disconnectHost()
+            onStop: root.session.endSession()
             onToggle: root.session.setPreference("compact", !design.pref.compact)
         }
         ColumnLayout {

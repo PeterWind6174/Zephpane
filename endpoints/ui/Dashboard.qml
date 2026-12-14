@@ -79,7 +79,7 @@ PageFlow {
             ZButton { d: home.ui; visible: home.s.inBackground; text: home.s.transfersOnly ? d.t("重新显示桌面","重新顯示桌面","Show desktop") : d.t("接管并显示","接管並顯示","Take over"); primary: true; glyph: "play"; onClicked: home.s.setBackground(false) }
             ZButton { d: home.ui; visible: d.allowed(3) && !home.s.inBackground; text: d.modeTitle; glyph: home.s.fusion ? "pc" : "fusion"; primary: true; onClicked: home.s.switchMode() }
             ZButton { d: home.ui; visible: home.s.fusion && !home.s.inBackground; text: d.t("应用","應用程式","Apps"); glyph: "grid"; onClicked: home.page(1) }
-            ZButton { d: home.ui; text: d.stopTitle; danger: true; glyph: "off"; onClicked: home.s.disconnectHost() }
+            ZButton { d: home.ui; text: d.stopTitle; danger: true; glyph: "off"; onClicked: home.s.endSession() }
         }
         ZButton {
             objectName: "togglePairing"; d: home.ui; small: true

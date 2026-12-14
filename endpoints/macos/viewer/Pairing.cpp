@@ -3,6 +3,7 @@
 #include "trust.h"
 #include "lan-presence.h"
 #include <QCryptographicHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkDatagram>
 #include <QThread>
@@ -100,6 +101,27 @@ void Viewer::beginPeer(QString a, const zeph::DeviceKey &identity) {
   }
   emit changed();
 }
+QString Viewer::trustRecord() const {
+  if (selfHosted())
+    return zeph::deviceId(expectedBinding.toStdString())
+               ? "serviceReceipts/" + expectedBinding
+               : QString{};
+  return "devices/" + deviceKey();
+}
+
+QVariantMap Viewer::accountReceipt(const QString &binding, const QString &key) const {
+  if (!prefs.value("rememberDevices").toBool() ||
+      !zeph::deviceId(binding.toStdString()) || !zeph::deviceId(key.toStdString()))
+    return {};
+  const auto stored = settings.value("serviceReceipts/" + binding).toMap();
+  if (stored.value("publicKey").toString() != key || keyHint.isEmpty() ||
+      stored.value("keyHint").toString() != keyHint ||
+      stored.value("profile").toString() != accountDomain ||
+      !activeTrust(stored, zeph::utcSeconds()))
+    return {};
+  return stored;
+}
+
 bool Viewer::acceptKey(QString code) {
   auto key = QString::fromStdString(peer->remoteKey());
   if (!zeph::deviceId(key.toStdString()) || !peerKey.isEmpty() ||
@@ -111,7 +133,8 @@ bool Viewer::acceptKey(QString code) {
   }
   peerKey = key;
   comparison = code;
-  auto stored = settings.value("devices/" + deviceKey()).toMap();
+  auto stored = selfHosted() ? accountReceipt(expectedBinding, peerKey)
+                             : settings.value(trustRecord()).toMap();
   const bool known = persistentKey && expectedKey == peerKey &&
                      activeTrust(stored, zeph::utcSeconds()) &&
                      stored["keyHint"].toString() == keyHint &&
@@ -203,16 +226,28 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
   if (!pairAlias.isEmpty())
     return remembered == saved;
   pairAlias = alias;
-  if (selfHosted()) {
-    device = "service:" + accountDomain + ":" + peerKey;
-    return !reset["remembered"].toBool() && !quick;
-  }
   remembered = saved;
-  hostAddress = lanAddress(reset["hostEndpoint"].toString());
   if (!quick && !retained)
     trustSince = remembered ? zeph::utcSeconds() : 0;
   if (!remembered)
     trustDays = trustScope = 0;
+  if (selfHosted()) {
+    device = "service:" + accountDomain + ":" + peerKey;
+    if (!service || (granted & ~service->ceiling()) ||
+        (reset["remembered"].toBool() &&
+         (!saved || service->temporary() || trustRecord().isEmpty() ||
+          service->binding() != expectedBinding.toStdString())))
+      return false;
+    if (remembered && prefs.value("rememberDevices").toBool()) {
+      const QVariantMap receipt{{"trusted", true}, {"trustScope", trustScope},
+                                {"trustSince", trustSince}, {"trustDays", trustDays},
+                                {"profile", accountDomain}, {"publicKey", peerKey},
+                                {"keyHint", keyHint}, {"view", requestedView}};
+      settings.setValue(trustRecord(), receipt);
+    }
+    return true;
+  }
+  hostAddress = lanAddress(reset["hostEndpoint"].toString());
   // Keep a project's legacy Dock identifier only for the first verified key
   // claiming its local GUID. A different key must not inherit that namespace,
   // preferences or a previously approved Computer Use app identifier.
@@ -459,6 +494,7 @@ void Viewer::signIn(QString origin, QString pin, QString login,
   auto ticket = ++keyRequest;
   loadingKey = true;
   note = "正在打开本机钥匙串";
+  accountExtended = extended;
   const uint32_t max = extended ? zeph::knownRights : zeph::standard;
   // Pending Keychain operations may outlive the window. Wipe the buffer
   // even when Qt discards the completion callback during shutdown.
@@ -514,7 +550,7 @@ void Viewer::signIn(QString origin, QString pin, QString login,
       keyHint = QString::fromStdString(result->key->publicId().substr(0, 16));
       json = data->toStdString();
       service = std::make_unique<zeph::ServiceClient>(
-          false, std::move(result->key), json);
+          false, std::move(result->key), json, false, true);
       note = "正在验证自建服务";
     } catch (...) {
       accountError("profile");
@@ -577,9 +613,59 @@ bool Viewer::currentAccountTarget(const QVariantMap &args) const {
   }
   return false;
 }
+static QString accountKey(const QString &token) {
+  if (!zeph::fields::token(token, 32))
+    return {};
+  return QString::fromLatin1(
+      QByteArray::fromBase64(token.toLatin1(), QByteArray::Base64UrlEncoding)
+          .toHex().toUpper());
+}
+
 void Viewer::accountCommand(QVariantMap args) {
   if (!service || peer || !currentAccountTarget(args))
     return;
+  if (args.value("op") == "connect") {
+    watchOnly = args.value("watch").toBool();
+    newApproval = args.value("fresh").toBool() && !watchOnly && accountExtended;
+    requestedView = args.value("view").toString();
+    args.remove("watch");
+    args.remove("fresh");
+    args.remove("view");
+    args.remove("limit");
+    expectedKey.clear();
+    expectedBinding.clear();
+    if (!args.contains("code")) {
+      expectedKey = accountKey(args.value("key").toString());
+      for (const auto &device : accountInfo.value("devices").toList()) {
+        const auto row = device.toMap();
+        if (row.value("device") == args.value("host") &&
+            row.value("public_key") == args.value("key")) {
+          expectedBinding = row.value("binding").toString();
+          break;
+        }
+      }
+      if (!zeph::deviceId(expectedBinding.toStdString()) ||
+          !zeph::deviceId(expectedKey.toStdString())) {
+        accountError("invalid-proof");
+        return;
+      }
+      const auto receipt = accountReceipt(expectedBinding, expectedKey);
+      if (!receipt.isEmpty()) {
+        if (requestedView.isEmpty())
+          requestedView = receipt.value("view").toString();
+        if (!newApproval) {
+          const auto scope = receipt.value("trustScope").toUInt();
+          watchOnly |= !(scope & zeph::Input);
+          args["limit"] = scope;
+        }
+      }
+    }
+    if (watchOnly)
+      args["limit"] = zeph::viewingRights;
+    if (requestedView != "desktop" && requestedView != "hd")
+      requestedView = "standard";
+    sequence = revision = 0;
+  }
   if (!service->command(QJsonDocument(QJsonObject::fromVariantMap(args))
                             .toJson(QJsonDocument::Compact)
                             .toStdString())) {
@@ -596,12 +682,33 @@ void Viewer::accountStatus(const std::string &json) {
   const auto before = accountInfo;
   if (state == "action-error") {
     accountInfo.remove("submitting");
+    if (!peer) {
+      expectedBinding.clear();
+      expectedKey.clear();
+      watchOnly = newApproval = false;
+    }
     note = "请求被拒绝。请核对设备状态和权限";
   } else if (state == "offline") {
     accountInfo = {{"state", state}};
     note = "授权服务离线";
   } else {
     accountInfo = status.toVariantMap();
+    if (!peer && state == "online") {
+      QVariantList devices;
+      for (const auto &value : status["devices"].toArray()) {
+        auto row = value.toObject().toVariantMap();
+        const auto receipt = accountReceipt(row.value("binding").toString(),
+                                            accountKey(row.value("public_key").toString()));
+        row["trusted"] = !receipt.isEmpty();
+        row["canInput"] = receipt.isEmpty() ||
+                          (receipt.value("trustScope").toUInt() & zeph::Input);
+        auto preferred = receipt.value("view").toString();
+        row["view"] = preferred == "desktop" || preferred == "hd" ? preferred : "standard";
+        devices.append(row);
+      }
+      accountInfo["extended"] = accountExtended;
+      accountInfo["devices"] = devices;
+    }
     if (!peer) {
       if (state == "pending")
         note = "请在另一台受信任设备核对本机公钥";
@@ -626,6 +733,14 @@ void Viewer::accountTick() {
     accountError(error);
   } else if (service->ready()) {
     try {
+      if (service->temporary() != expectedKey.isEmpty() ||
+          service->binding() != expectedBinding.toStdString() ||
+          (!service->temporary() && service->peerIdentity() != expectedKey.toStdString()) ||
+          (watchOnly && (service->ceiling() & ~zeph::viewingRights))) {
+        accountError("invalid-proof");
+        return;
+      }
+      persistentKey = prefs.value("rememberDevices").toBool() && !service->temporary();
       peer = service->attach();
       note = "正在连接 Windows";
       emit changed();

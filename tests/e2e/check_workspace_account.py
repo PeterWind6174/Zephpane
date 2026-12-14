@@ -1,11 +1,14 @@
 """Exercise the offscreen Windows workspace with disposable accounts.
 
-The host worker is a ticket observer. It cannot access a desktop, authorize
-input or set up media. check_service.py separately tests the actual transport.
+The default worker observes tickets. In the reconnect test both offscreen
+workspaces use a real authenticated control channel with a synthetic host.
+No host worker here can capture a desktop or accept input. check_service.py
+separately tests the video channel and candidate selection.
 """
 import argparse
 import contextlib
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -81,34 +84,47 @@ def read_status(host, ready, timeout=50, marker=None):
             f"offscreen workspace did not complete (line {line}, exit {host.poll()})")
 
 
-def run(server, viewer, host, qt_bin, scenario):
+@contextlib.contextmanager
+def controller(server, linux):
+    if linux:
+        from linux_service import linux_service
+        with linux_service(*linux, []) as (request, setup):
+            yield request, setup, None
+        return
     with tempfile.TemporaryDirectory(prefix="zp-workspace-") as temp:
         directory = Path(temp) / "instance"
         cli(server, directory, "init")
         with instance(server, directory, with_process=True) as (request, child):
-            info = request("/v1/info")
-            base = {"origin": info["origin"], "pin": info["public_key"]}
-            login = {"login": "alpha", "password": secrets.token_urlsafe(32)}
-            admin = request("/v1/setup", {
-                **login, "code": (directory / "setup.key").read_text().strip()})
-            helper = login
-            temporary = scenario in ("assist", "assist-deny")
-            if temporary:
-                helper = {"login": "beta", "password": secrets.token_urlsafe(32)}
-                invite = request("/v1/admin", {"op": "invite"}, admin["token"])
-                request("/v1/register", {**helper, "code": invite["code"]})
-            with workspace(host, qt_bin, {**base, **login, "scenario": scenario}) as win:
-                if scenario == "expire":
-                    read_status(win, False, timeout=370)
-                elif scenario == "interrupt":
-                    read_status(win, False, marker=b"fixture-suspend")
-                    with suspended(child):
-                        read_status(win, False, timeout=18, marker=b"fixture-offline")
-                    read_status(win, False)
-                else:
-                    args = {**base, **helper, "rights": 31, "mode": "direct", "node": ""}
-                    connect(win, viewer, args, scenario, temporary)
+            yield request, (directory / "setup.key").read_text().strip(), child
         cli(server, directory, "check")
+
+
+def run(server, viewer, host, qt_bin, scenario, linux=None):
+    with controller(server, linux) as (request, setup, child):
+        info = request("/v1/info")
+        base = {"origin": info["origin"], "pin": info["public_key"]}
+        login = {"login": "alpha", "password": secrets.token_urlsafe(32)}
+        admin = request("/v1/setup", {
+            **login, "code": setup})
+        helper = login
+        temporary = scenario in ("assist", "assist-deny")
+        if temporary:
+            helper = {"login": "beta", "password": secrets.token_urlsafe(32)}
+            invite = request("/v1/admin", {"op": "invite"}, admin["token"])
+            request("/v1/register", {**helper, "code": invite["code"]})
+        with workspace(host, qt_bin, {**base, **login, "scenario": scenario}) as win:
+            if scenario == "reconnect":
+                reconnect(win, viewer, {**base, **login})
+            elif scenario == "expire":
+                read_status(win, False, timeout=370)
+            elif scenario == "interrupt":
+                read_status(win, False, marker=b"fixture-suspend")
+                with suspended(child):
+                    read_status(win, False, timeout=18, marker=b"fixture-offline")
+                read_status(win, False)
+            else:
+                args = {**base, **helper, "rights": 31, "mode": "direct", "node": ""}
+                connect(win, viewer, args, scenario, temporary)
     print(f"Windows workspace {scenario}: verified", flush=True)
 
 
@@ -132,18 +148,79 @@ def connect(win, viewer, args, scenario, temporary):
                     "unexpected rejection result")
 
 
+def expect(proc, role, pattern, timeout=35):
+    """Consume only our test protocol. Do not echo login or key material."""
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        if not select.select([proc.stdout], [], [], max(0, until - time.monotonic()))[0]:
+            break
+        line = proc.stdout.readline().strip()
+        if not line and proc.poll() is not None:
+            break
+        if line.startswith(b"FAIL!") or b"QFATAL " in line:
+            raise RuntimeError(f"{role} fixture failed during {pattern}")
+        if line.startswith(b"fixture-"):
+            hit = re.fullmatch(pattern, line)
+            require(hit, f"{role} unexpected transition during {pattern}")
+            return hit
+        if line.startswith(b"PASS") and re.fullmatch(pattern, line):
+            return True
+    raise RuntimeError(f"{role} timed out during {pattern}")
+
+
+def reconnect(win, viewer, config):
+    host, code = read_status(win, True)
+    app = viewer.with_name("viewer_test")
+    require(code == "-" and app.is_file(), "expected offscreen account fixtures")
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
+               ZP_ACCOUNT_FIXTURE="1", QML_DISABLE_DISK_CACHE="1", QTEST_FUNCTION_TIMEOUT="300000")
+    with subprocess.Popen([app, "accountSessions", "-o", "-,txt"], env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as mac:
+        try:
+            mac.stdin.write(json.dumps({**config, "host": host}).encode() + b"\n")
+            key = expect(mac, "Mac", rb"fixture-key ([A-Za-z0-9_-]{43})").group(1)
+            win.stdin.write(key + b"\n")
+            seen = set()
+            for number, rights in enumerate([15, 3, 15, 31, 15], start=1):
+                if number > 1:
+                    mac.stdin.write(b"ready\n")
+                pattern = rb"fixture-proof ([0-9a-f]{64})"
+                proof = expect(win, "Windows", pattern).group(1)
+                require(proof not in seen and proof == expect(mac, "Mac", pattern).group(1),
+                        "codes mismatched or repeated")
+                seen.add(proof)
+                quick = number not in (1, 4)
+                if not quick:
+                    mac.stdin.write(b"match\n")
+                expect(mac, "Mac", f"fixture-session {number} {rights} {int(quick)}".encode())
+                if number != 5:
+                    read_status(win, False, marker=f"fixture-returned {number}".encode())
+                print(f"workspace session={number} rights={rights} direct_entry={quick} proof=ok",
+                      flush=True)
+            expect(mac, "Mac", rb"PASS\s+: ViewerTests::accountSessions\(\)")
+            read_status(win, False)
+            require(mac.wait(5) == 0, "viewer teardown")
+        finally:
+            if mac.poll() is None:
+                mac.terminate()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", help="SSH-home-relative path to win_workspace_test.exe")
     parser.add_argument("qt_bin", help="SSH-home-relative path to Qt/bin")
-    parser.add_argument("--scenario", choices=["accept", "deny", "assist", "assist-deny", "expire", "interrupt"],
+    parser.add_argument("--scenario", choices=["accept", "deny", "assist", "assist-deny", "expire", "interrupt", "reconnect"],
                         action="append", help="repeatable, timeouts and interruption are opt-in")
+    parser.add_argument("--linux-controller", nargs=2, metavar=("QA_ROOT", "SHA256"),
+                        help="use a verified private Linux service over SSH")
     args = parser.parse_args()
+    if args.linux_controller and "interrupt" in (args.scenario or []):
+        parser.error("interrupt suspends only our local disposable service")
     for scenario in args.scenario or ["deny", "accept", "assist", "assist-deny"]:
         run(args.server.resolve(strict=True), args.viewer.resolve(strict=True),
-            args.host, args.qt_bin, scenario)
+            args.host, args.qt_bin, scenario, args.linux_controller)
 
 
 if __name__ == "__main__":

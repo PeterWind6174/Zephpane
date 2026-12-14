@@ -174,6 +174,7 @@ public:
   Q_INVOKABLE void pauseAgents(bool value);
   Q_INVOKABLE void connectHost(QString address);
   Q_INVOKABLE void disconnectHost();
+  Q_INVOKABLE void endSession();
   Q_INVOKABLE void switchMode();
   Q_INVOKABLE void planFusion(bool enter);
   Q_INVOKABLE bool chooseFusion(QString screen);
@@ -360,7 +361,10 @@ private:
   int presenceBudget{};
   QDeadlineTimer budgetWindow;
   std::unique_ptr<zeph::ServiceClient> service;
-  QString accountDomain;
+  QString accountDomain, expectedBinding;
+  bool accountExtended{};
+  QString trustRecord() const;
+  QVariantMap accountReceipt(const QString &binding, const QString &key) const;
   QVariantMap accountInfo;
   bool currentAccountTarget(const QVariantMap &args) const;
   void accountTick();
@@ -402,6 +406,7 @@ private:
   void receive(QJsonObject j);
   quint64 send(QJsonObject j);
   void finishConnection();
+  void closeSession(bool staySignedIn);
   void clear();
   void stopAgent(const QString &key);
   Agent *ensureAgent(const QString &key);

@@ -41,7 +41,7 @@ Popup {
             text: trust.confirming ? d.t("撤销这台 Mac 的信任？","撤銷這部 Mac 的信任？","Revoke trust for this Mac?")
                                    : d.t("受信任的设备","受信任的裝置","Trusted device")
         }
-        ZText { d: trust.d; strong: true; text: trust.choice.name || ""; Layout.fillWidth: true; wrap: true }
+        ZText { d: trust.d; strong: true; text: (trust.choice.account ? d.t("自建账号","自建帳號","Self-hosted") : d.t("局域网","區域網路","LAN")) + "  ·  " + (trust.choice.name || ""); Layout.fillWidth: true; wrap: true }
         ZText {
             d: trust.d; visible: !trust.confirming; wrap: true; Layout.fillWidth: true
             text: trust.rights ? trust.permissions : d.t("信任已过期","信任已到期","Trust expired")

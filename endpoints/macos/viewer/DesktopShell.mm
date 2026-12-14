@@ -300,7 +300,7 @@ void DesktopShell::invoke(int command) {
     model.pauseAgents(!model.agentsPaused());
     break;
   case End:
-    model.disconnectHost();
+    model.endSession();
     show(Home);
     break;
   case Background:

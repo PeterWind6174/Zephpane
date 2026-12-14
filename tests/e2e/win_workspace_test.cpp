@@ -10,6 +10,7 @@
 #include <iostream>
 #include <thread>
 #include <winrt/base.h>
+#include "AccountHostFixture.h"
 
 using namespace std::chrono_literals;
 using Stage = Workspace::Stage;
@@ -297,13 +298,21 @@ private Q_SLOTS:
     const bool deny = scenario == "deny" || scenario == "assist-deny";
     const bool expiry = scenario == "expire";
     const bool interrupt = scenario == "interrupt";
-    QVERIFY(temporary || deny || expiry || interrupt || scenario == "accept");
+    const bool reconnect = scenario == "reconnect";
+    QVERIFY(temporary || deny || expiry || interrupt || reconnect || scenario == "accept");
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
     Workspace home(folder.path().toStdWString());
     std::atomic<int> starts{};
     std::atomic<bool> verified{};
+    std::atomic<int> workerResult{};
+    AccountHostFixture fixture;
     HostWorkspaceModel session(home, [&] {
+      if (reconnect) {
+        auto result = fixture.run(home, ++starts);
+        workerResult = result;
+        return result;
+      }
       auto &client = home.account;
       verified = client && client->ready() &&
                  client->temporary() == temporary &&
@@ -422,6 +431,34 @@ private Q_SLOTS:
     QTRY_VERIFY_WITH_TIMEOUT(field("incomingKey") == key, 25000);
     QVERIFY(!starts && !home.account && !session.busy());
     QVERIFY(server->status().value("temporary").toBool() == temporary);
+    if (reconnect) {
+      form.click("acceptConnection");
+      for (int n = 1; n <= 5; ++n) {
+        if (n == 4) {
+          // Additional permissions require a fresh decision, even after
+          // two automatic connections and with a saved office grant.
+          QTRY_COMPARE_WITH_TIMEOUT(field("incomingKey"), key, 30000);
+          QVERIFY(starts == 3 && !server->waiting());
+          form.click("acceptConnection");
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(starts >= n || workerResult, 30000);
+        if (n < 5) {
+          QTRY_VERIFY_WITH_TIMEOUT(workerResult || (server->active() &&
+                                   !session.busy() && field("state") == "online"), 30000);
+          QCOMPARE(workerResult.load(), 0);
+          QCOMPARE(starts.load(), n);
+          QVERIFY(!session.resumable() && !home.account && !home.trustedOnly);
+          QVERIFY(w->findChild<QObject *>("accountDialog")->property("visible").toBool());
+          std::cout << "fixture-returned " << n << std::endl;
+        }
+      }
+      QTRY_VERIFY_WITH_TIMEOUT(!session.busy(), 15000);
+      QCOMPARE(workerResult.load(), 0);
+      QVERIFY(!home.account && !server->active() && session.devices().isEmpty());
+      QVERIFY(loadTrust(home.state, TrustDomain::Account).entries.empty());
+      QVERIFY(warnings.isEmpty());
+      return;
+    }
     if (deny) {
       form.click("denyConnection");
       QTRY_COMPARE_WITH_TIMEOUT(field("state"), QString("online"), 15000);
@@ -876,6 +913,42 @@ private Q_SLOTS:
       QVERIFY(writePrivate(file, value));
       QVERIFY_EXCEPTION_THROWN(loadTrust(home.state), std::runtime_error);
     }
+  }
+  void independentAccountTrust() {
+    using namespace zeph;
+    constexpr auto hosted = TrustDomain::Account;
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    const std::string key(64, 'B');
+    const auto now = utcSeconds();
+    LocalTrust saved;
+    QVERIFY(saved.remember(key, standard, now, 7));
+    QVERIFY(saveTrust(home.state, saved, hosted));
+    HostWorkspaceModel session(home, [] { return 0; });
+    QVERIFY(loadTrust(home.state).entries.empty());
+    QCOMPARE(loadTrust(home.state, hosted).allows(key, now), standard);
+    QCOMPARE(session.devices().size(), 1);
+    const auto receipt = session.devices().first().toMap();
+    QVERIFY(receipt["account"].toBool());
+    QVERIFY(!session.resumable());
+    QVERIFY(!session.ready(true));
+    QVERIFY(saved.remember(key, viewingRights, now, 30));
+    QVERIFY(saveTrust(home.state, saved));
+    QVERIFY(session.revokeTrust(receipt["ticket"].toString()));
+    QVERIFY(loadTrust(home.state, hosted).entries.empty());
+    QCOMPARE(loadTrust(home.state).allows(key, now), viewingRights);
+    QVERIFY(session.resumable());
+    QCOMPARE(session.devices().size(), 1);
+    QVERIFY(!session.devices().first().toMap()["account"].toBool());
+    const auto lan = home.state / L"lan-trust.dat";
+    const auto service = home.state / L"service-grants.dat";
+    const auto lanData = readPrivate(lan);
+    const auto accountData = readPrivate(service);
+    QVERIFY(writePrivate(service, lanData));
+    QVERIFY_EXCEPTION_THROWN(loadTrust(home.state, hosted), std::runtime_error);
+    QVERIFY(writePrivate(lan, accountData));
+    QVERIFY_EXCEPTION_THROWN(loadTrust(home.state), std::runtime_error);
   }
   void unifiedConsent() {
     QTemporaryDir folder;

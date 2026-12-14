@@ -159,7 +159,11 @@ void Viewer::clear() {
   catalogDirty = true;
   displays.clear();
 }
-void Viewer::disconnectHost() {
+void Viewer::disconnectHost() { closeSession(false); }
+void Viewer::endSession() {
+  closeSession(connected() && service && !service->temporary());
+}
+void Viewer::closeSession(bool staySignedIn) {
   clearVideo(true);
   soundCenter.close();
   dataControls.close();
@@ -171,12 +175,23 @@ void Viewer::disconnectHost() {
   epoch = 0;
   clear();
   peer.reset();
-  service.reset();
-  accountDomain.clear();
-  if (!accountInfo.isEmpty()) {
-    accountInfo.clear();
-    emit accountChanged();
+  bool returning = false;
+  if (staySignedIn && service) {
+    try {
+      returning = service->returnToLobby();
+    } catch (...) {
+    }
   }
+  if (!returning) {
+    service.reset();
+    accountDomain.clear();
+    accountExtended = false;
+    keyHint.clear();
+  }
+  const bool notifyAccount = returning || !accountInfo.isEmpty();
+  accountInfo.clear();
+  if (returning)
+    accountInfo["state"] = "returning";
   ++keyRequest;
   peerKey.clear();
   pairAlias.clear();
@@ -186,7 +201,7 @@ void Viewer::disconnectHost() {
   requestedView.clear();
   hostAddress.clear();
   expectedKey.clear();
-  keyHint.clear();
+  expectedBinding.clear();
   comparison.clear();
   loadingKey = persistentKey = confirmedPair = quickPair = remembered = false;
   endpoint.clear();
@@ -202,7 +217,9 @@ void Viewer::disconnectHost() {
   privateOverlay = false;
   stopLayout = localRestore = false;
   path.clear();
-  note = "已断开";
+  note = returning ? "本次控制已结束，正在刷新设备" : "已断开";
+  if (notifyAccount)
+    emit accountChanged();
   emit catalogChanged();
   emit changed();
 }
@@ -415,8 +432,8 @@ void Viewer::applyAccess(const QJsonObject &j) {
   bool wasSuspended = suspended;
   const auto priorVersion = inputVersion;
   const auto priorRights = rights;
-  const auto ceiling = service ? service->ceiling()
-                       : quickPair ? trustScope : zeph::knownRights;
+  const auto ceiling = (service ? service->ceiling() : zeph::knownRights) &
+                       (quickPair ? trustScope : zeph::knownRights);
   rights = zeph::sessionScope(
       uint32_t(j["rights"].toInt(int(zeph::standard))) & ceiling, watchOnly);
   if ((rights ^ priorRights) & zeph::Launch)
@@ -1528,7 +1545,7 @@ void Viewer::tick() {
     if (e.kind == zeph::Event::Control) {
       const auto j =
           QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
-      if (!selfHosted() && !peerKey.isEmpty() && j.size() == 1 &&
+      if (!peerKey.isEmpty() && j.size() == 1 &&
           ((!connected() && j["type"] == "pairRequired") ||
            (trusted() && j["type"] == "trustInvalid"))) {
         expiredPair();

@@ -16,6 +16,8 @@ ApplicationWindow {
     readonly property bool sharing: ["sharing", "local", "link", "paused"].includes(phase)
     readonly property bool held: phase === "paused" || phase === "local" || phase === "link"
     readonly property string stateText: {
+        if (session.server.active && session.server.status.state === "online")
+            return design.t("自建服务在线","自建服務上線","Server online")
         switch (phase) {
         case "connecting": return design.t("正在连接","正在連線","Connecting")
         case "waiting": return session.adding ? design.t("正在添加 Mac","正在新增 Mac","Pairing a Mac") : session.standby ? design.t("已就绪","已就緒","Ready") : design.t("等待 Mac","等候 Mac","Listening")
@@ -156,9 +158,10 @@ ApplicationWindow {
                             inset: d.pref.listMode ? 10 : 16
                             DeviceRow {
                                 d: design; title: device.modelData.name
-                                subtitle: device.modelData.days === -1 ? d.t("长期信任","長期信任","Trusted until revoked")
+                                readonly property string remaining: device.modelData.days === -1 ? d.t("长期信任","長期信任","Trusted until revoked")
                                                               : device.modelData.days ? d.t("信任剩余 %1 天","信任剩餘 %1 天","Trust expires in %1 days").arg(device.modelData.days)
                                                               : d.t("信任已过期","信任已到期","Trust expired")
+                                subtitle: (device.modelData.account ? d.t("自建账号","自建帳號","Self-hosted") : d.t("局域网","區域網路","LAN")) + "  ·  " + remaining
                                 ZButton {
                                     objectName: "trustDetails" + device.index
                                     d: design; enabled: root.session.canReview

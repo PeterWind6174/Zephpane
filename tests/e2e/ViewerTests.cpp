@@ -30,6 +30,7 @@ class ViewerTests : public QObject {
 private slots:
   void livePreparation();
   void liveTrusted();
+  void accountSessions();
   void localPresentation();
   void standbyDenial();
   void workspace();
@@ -2570,6 +2571,7 @@ void ViewerTests::livePreparation() {
 #include "FramePipeTests.h"
 #include "PairTests.h"
 #include "TrustedSessionTests.h"
+#include "AccountViewerFixture.h"
 #include "TransferTests.h"
 #include "WorkspaceTests.h"
 QTEST_MAIN(ViewerTests)

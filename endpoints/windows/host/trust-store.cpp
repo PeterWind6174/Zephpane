@@ -32,14 +32,21 @@ std::unique_ptr<zeph::DeviceKey> loadHostKey(const fs::path &state,
   }
   return device;
 }
-zeph::LocalTrust loadTrust(const fs::path &state) {
+static fs::path trustPath(const fs::path &state, TrustDomain domain) {
+  return state / (domain == TrustDomain::Account ? L"service-grants.dat"
+                                                  : L"lan-trust.dat");
+}
+zeph::LocalTrust loadTrust(const fs::path &state, TrustDomain domain) {
   zeph::LocalTrust trust;
-  auto data = readPrivate(state / L"lan-trust.dat");
+  auto data = readPrivate(trustPath(state, domain));
   if (data.empty())
     return trust;
   std::istringstream entries(data);
   std::string line;
-  if (!std::getline(entries, line) || (line != "ZP-LAN-2" && line != "ZP-LAN-3"))
+  if (!std::getline(entries, line) ||
+      (domain == TrustDomain::Account
+           ? line != "ZP-SERVICE-1"
+           : line != "ZP-LAN-2" && line != "ZP-LAN-3"))
     throw std::runtime_error("unsupported local trust file");
   const bool legacy = line == "ZP-LAN-2";
   while (std::getline(entries, line)) {
@@ -55,15 +62,16 @@ zeph::LocalTrust loadTrust(const fs::path &state) {
   }
   return trust;
 }
-bool saveTrust(const fs::path &state, const zeph::LocalTrust &trust) {
+bool saveTrust(const fs::path &state, const zeph::LocalTrust &trust,
+               TrustDomain domain) {
   std::ostringstream data;
   if (trust.entries.size() > 32)
     return false;
-  data << "ZP-LAN-3\n";
+  data << (domain == TrustDomain::Account ? "ZP-SERVICE-1\n" : "ZP-LAN-3\n");
   for (auto &[k, g] : trust.entries) {
     if (!zeph::deviceId(k) || !g.valid(g.since))
       return false;
     data << k << ' ' << g.rights << ' ' << g.since << ' ' << g.days << '\n';
   }
-  return writePrivate(state / L"lan-trust.dat", data.str());
+  return writePrivate(trustPath(state, domain), data.str());
 }

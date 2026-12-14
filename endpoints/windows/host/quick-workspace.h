@@ -53,7 +53,7 @@ public:
   bool canReview() const {
     if (!busy())
       return editable();
-    return !home.cancel && (standby() || home.savedPair) &&
+    return !home.cancel && (standby() || home.savedPair || home.account) &&
            stage != Workspace::Stage::Verify && stage != Workspace::Stage::Connecting;
   }
   bool resumable() const;
@@ -112,6 +112,7 @@ private:
     uint32_t rights;
     int64_t since;
     int days;
+    bool account{};
   };
   QHash<QString, SavedDevice> deviceChoices;
   bool dialog{};

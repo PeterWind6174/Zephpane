@@ -2826,15 +2826,26 @@ public:
     uint64_t fileVersion = 0;
     bool quickRequested = false, preferFusion = false, pairingInvited = false;
     auto checkTrust = Clock::now();
-    auto permission = [this]() -> zeph::LocalGrant {
-      if (workspace && !account) {
+    const auto domain = account ? TrustDomain::Account : TrustDomain::Lan;
+    const bool canRemember = workspace && (!account ||
+        (workspace->unified && !account->temporary() && !account->binding().empty()));
+    auto trustId = [this]() -> const std::string & {
+      return account ? account->binding() : peer.remoteKey();
+    };
+    auto permission = [&]() -> zeph::LocalGrant {
+      if (canRemember && zeph::deviceId(trustId())) {
         std::lock_guard guard(workspace->trustMutex);
-        const auto trust = loadTrust(workspace->state);
-        auto it = trust.entries.find(peer.remoteKey());
+        const auto trust = loadTrust(workspace->state, domain);
+        auto it = trust.entries.find(trustId());
         if (it != trust.entries.end() && it->second.valid(zeph::utcSeconds()))
           return it->second;
       }
       return {};
+    };
+    auto returnToAccount = [&] {
+      if (account && approved && linked && canRemember && !workspace->cancel &&
+          !workspace->grantRevoked && permission() == linkedGrant)
+        workspace->returnAccount = true;
     };
     auto invalidated = [&] {
       release("trust-invalid");
@@ -2938,7 +2949,9 @@ public:
           }
           if (approval.pending())
             std::cout << "consent=abandoned\n";
-          if (e.text == "peer closed") {
+          if (e.text == "peer closed" ||
+              (account && approved && e.text == "account-closed")) {
+            returnToAccount();
             std::cout << "stop=peer-closed\n";
             return 0;
           }
@@ -2950,7 +2963,8 @@ public:
           changeVideo();
         }
         if (e.kind == zeph::Event::Pair) {
-          if (!interactiveDesktop())
+          if (!interactiveDesktop() ||
+              (account && account->peerIdentity() != peer.remoteKey()))
             return 1;
           const auto known = permission();
           // One local invitation opens one prompt, never an approval.
@@ -2966,7 +2980,7 @@ public:
             workspace->paired();
           }
           approval.show(to_hstring(e.text).c_str(), options.tr,
-                        workspace != nullptr && !account,
+                        canRemember,
                         account ? account->ceiling() : zeph::knownRights,
                         workspace && workspace->folder
                             ? workspace->folder.path()
@@ -2993,8 +3007,7 @@ public:
           supportsPulse = number(confirm, L"inputHeartbeat") == 1;
           supportsConsentResult = number(confirm, L"consentResult") == 1;
           selectCodec(confirm);
-          rememberMac = workspace && !account &&
-                        confirm.GetNamedBoolean(L"remember", false);
+          rememberMac = canRemember && confirm.GetNamedBoolean(L"remember", false);
           quickRequested = rememberMac && !workspace->folder &&
                            confirm.GetNamedBoolean(L"quick", false);
           const bool fresh = rememberMac && confirm.GetNamedBoolean(L"fresh", false);
@@ -3022,6 +3035,7 @@ public:
             refresh();
           receiveControl(J::Parse(to_hstring(e.text)), e.text.size());
           if (closing) {
+            returnToAccount();
             std::cout << "stop=viewer-quit\n";
             return 0;
           }
@@ -3046,8 +3060,9 @@ public:
         }
         if (confirmed && (approval.decision() == IDYES || quickRequested)) {
           fastEntry = quickRequested;
+          const auto ceiling = account ? account->ceiling() : zeph::knownRights;
           rights = zeph::sessionScope(
-              fastEntry ? linkedGrant.rights : approval.rights(), watch);
+              (fastEntry ? linkedGrant.rights : approval.rights()) & ceiling, watch);
           if (!(rights & (zeph::Desktop | zeph::Fusion)))
             return 1;
           if (fastEntry) {
@@ -3056,14 +3071,14 @@ public:
             linked = true;
           } else if (workspace && rememberMac && approval.remember()) {
             std::lock_guard guard(workspace->trustMutex);
-            auto trust = loadTrust(workspace->state);
-            if (!trust.remember(peer.remoteKey(), rights, zeph::utcSeconds(),
+            auto trust = loadTrust(workspace->state, domain);
+            if (!trust.remember(trustId(), rights, zeph::utcSeconds(),
                                 approval.days(), approval.persist()) ||
-                !saveTrust(workspace->state, trust))
+                !saveTrust(workspace->state, trust, domain))
               return 1;
-            linkedGrant = trust.entries.at(peer.remoteKey());
+            linkedGrant = trust.entries.at(trustId());
             linked = true;
-            workspace->savedPair = workspace->unified;
+            workspace->savedPair = workspace->unified && !account;
           } else if (linkedGrant.rights) {
             // Extra rights belong to this session alone. Keep monitoring the
             // original grant, including revocation during manual approval.
@@ -3075,7 +3090,7 @@ public:
             // The UI blocks grant changes during verification. Publish the
             // exact key before changing stage to Sharing.
             std::lock_guard guard(workspace->trustMutex);
-            workspace->grantPeer = peer.remoteKey();
+            workspace->grantPeer = trustId();
           }
           if (workspace)
             workspace->viewOnly = !(rights & zeph::Input);

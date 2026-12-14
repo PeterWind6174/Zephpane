@@ -68,7 +68,8 @@ signInHost(const Workspace &ws, std::wstring_view origin,
   auto identity = loadHostKey(ws.state, profile(pin, login));
   auto args = to_string(cfg.Stringify());
   Wipe<std::string> clearArgs{args};
-  return std::make_shared<zeph::ServiceClient>(true, std::move(identity), args);
+  return std::make_shared<zeph::ServiceClient>(true, std::move(identity), args,
+                                               false, ws.unified);
 }
 
 namespace {

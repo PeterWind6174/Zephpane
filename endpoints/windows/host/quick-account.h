@@ -20,6 +20,7 @@ class QuickAccount final : public QObject {
 public:
   explicit QuickAccount(Workspace &home);
   bool begin();
+  bool resume(std::shared_ptr<zeph::ServiceClient> login);
   bool active() const { return editing; }
   QVariantMap status() const { return shown; }
   QString issue() const { return error; }
@@ -34,6 +35,7 @@ public:
 Q_SIGNALS:
   void changed();
   void verified();
+  void returned();
 
 private:
   friend class HostWorkspaceTest;
