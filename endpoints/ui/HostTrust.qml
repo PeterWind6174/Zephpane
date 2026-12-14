@@ -15,10 +15,16 @@ Popup {
         if (rights & 2) list.push(d.t("窗口融合","視窗融合","Fusion"))
         if (rights & 4) list.push(d.t("键鼠","鍵鼠","Keyboard and mouse"))
         if (rights & 8) list.push(d.t("启动应用","啟動應用程式","Launch apps"))
+        if (rights & 32768) list.push(d.t("声音","聲音","Audio"))
+        if (rights & 512) list.push(d.t("剪贴板文字","剪貼簿文字","Clipboard text"))
+        if (rights & 1024) list.push(d.t("剪贴板图片","剪貼簿圖片","Clipboard images"))
+        if (rights & 2048) list.push(d.t("剪贴板文件","剪貼簿檔案","Clipboard files"))
+        if (rights & 4096) list.push(d.t("读取交换目录","讀取交換目錄","Read Exchange"))
+        if (rights & 8192) list.push(d.t("新建交换文件","新增交換檔案","Add to Exchange"))
         return list.join("  ·  ")
     }
     function review(device: var) {
-        if (!device.ticket || d.session.busy) return
+        if (!device.ticket || (d.session.busy && !d.session.standby)) return
         choice = device
         confirming = false
         open()
@@ -45,15 +51,15 @@ Popup {
             d: trust.d; wrap: true; muted: true; Layout.fillWidth: true
             text: trust.confirming || !trust.rights
                 ? d.t("下次连接时，两台设备需要重新核对代码。","下次連線時，兩部裝置需重新核對代碼。","Both devices must verify their codes on the next connection.")
-                : d.t("只有这台电脑在等待连接，且双方身份验证通过时，才可免确认。文件、剪贴板、声音和 Agent 仍需单独授权。",
-                      "這部電腦須在等候連線且雙方身分驗證通過時，才可免確認。檔案、剪貼簿、聲音和 Agent 仍須另外授權。",
-                      "Quick connect works only while this PC is waiting and both identities match. Files, clipboard, audio and agent access require separate approval.")
+                : d.t("本机待命且双方身份验证通过后，可免确认使用以上权限。Agent、端口、写回和移动到虚拟屏仍需本次授权。",
+                      "本機待命且雙方身分驗證通過後，可免確認使用以上權限。Agent、連接埠、寫回和移至虛擬螢幕仍需本次授權。",
+                      "While this PC is ready, both devices must verify their identities. Agent access, ports, write-back and moving windows to a virtual display require separate approval.")
         }
         RowLayout {
             Layout.fillWidth: true; spacing: 9
             ZButton {
                 objectName: "trustConfirm"; d: trust.d; danger: true; visible: trust.confirming
-                enabled: visible && !d.session.busy && !!trust.choice.ticket
+                enabled: visible && (!d.session.busy || d.session.standby) && !!trust.choice.ticket
                 text: d.t("确认撤销","確認撤銷","Confirm revocation")
                 onClicked: {
                     const ticket = trust.choice.ticket
@@ -70,7 +76,7 @@ Popup {
             }
             ZButton {
                 objectName: "trustRevoke"; d: trust.d; danger: true; visible: !trust.confirming
-                enabled: visible && !d.session.busy && !!trust.choice.ticket
+                enabled: visible && (!d.session.busy || d.session.standby) && !!trust.choice.ticket
                 text: d.t("撤销信任","撤銷信任","Revoke trust")
                 onClicked: {
                     trust.confirming = true

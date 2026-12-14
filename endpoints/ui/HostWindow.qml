@@ -18,9 +18,9 @@ ApplicationWindow {
     readonly property string stateText: {
         switch (phase) {
         case "connecting": return design.t("正在连接","正在連線","Connecting")
-        case "waiting": return design.t("等待 Mac","等候 Mac","Listening")
+        case "waiting": return session.standby ? design.t("已就绪","已就緒","Ready") : design.t("等待 Mac","等候 Mac","Listening")
         case "verify": return design.t("等待确认","等候確認","Check codes")
-        case "sharing": return design.t("正在共享","正在共享","Sharing")
+        case "sharing": return session.viewOnly ? design.t("仅观看","僅檢視","Viewing") : design.t("正在共享","正在共享","Sharing")
         case "local": return design.t("本机操作中","本機操作中","Local control")
         case "link": return design.t("网络延迟","網路延遲","Slow connection")
         case "paused": return design.t("操作已暂停","操作已暫停","Input paused")
@@ -42,6 +42,8 @@ ApplicationWindow {
         case "revoked": return design.t("已撤销信任，下次连接需重新配对。","已撤銷信任，下次連線需重新配對。","Trust revoked. Pair again next time.")
         case "folder": return design.t("目录未更改。请选择本地普通文件夹，避开系统、用户根目录和链接。","目錄未變更。請選擇本機一般資料夾，避開系統、使用者根目錄與連結。","Folder unchanged. Choose a local folder outside the system and profile roots, without links.")
         case "discovery": return design.t("附近发现不可用，请在 Mac 手动输入地址。","附近探索無法使用，請在 Mac 手動輸入位址。","Discovery unavailable. Enter the address on the Mac.")
+        case "network": return design.t("局域网暂不可用，正在等待网络恢复。","區域網路暫不可用，正在等候網路恢復。","Waiting for a local network connection.")
+        case "login": return design.t("无法更改登录启动项，请检查其他版本是否已经启用。","無法變更登入啟動項目，請檢查其他版本是否已啟用。","Cannot change the login item. Check for another installation.")
         case "copied": return design.t("已复制地址","已複製位址","Address copied")
         case "failed": return design.t("连接未完成，请检查两端的地址和版本。","連線未完成，請檢查兩端位址和版本。","Connection failed. Check both addresses and versions.")
         case "ended": return design.t("连接已结束","連線已結束","Session ended")
@@ -53,18 +55,27 @@ ApplicationWindow {
         function onNotice(code: string) { notification.showMessage(root.explain(code)) }
         function onSettingsChanged() { if (trusted.visible) trusted.close() }
         function onActivityChanged() {
-            if (root.session.busy) trusted.close()
+            if (root.session.busy && !root.session.standby) trusted.close()
             if (root.quitting && !root.session.busy) Qt.callLater(root.close)
         }
     }
     onClosing: close => {
+        if (consent.visible) {
+            close.accepted = false
+            consent.deny()
+            return
+        }
+        if (!quitting && session.toTray()) {
+            close.accepted = false
+            return
+        }
         if (session.busy) {
             close.accepted = false
             if (!quitting) confirmQuit.open()
         }
     }
     component NavShortcut: Shortcut {
-        enabled: !commands.visible && !appScope.visible && !trusted.visible && !confirmQuit.visible && !serverPanel.visible
+        enabled: !commands.visible && !appScope.visible && !trusted.visible && !confirmQuit.visible && !serverPanel.visible && !consent.visible
     }
     NavShortcut { sequence: "Ctrl+K"; onActivated: commands.open() }
     NavShortcut { sequence: "Ctrl+,"; onActivated: root.navigate(3) }
@@ -79,7 +90,7 @@ ApplicationWindow {
         WorkspaceSidebar {
             d: design; section: root.section; compact: root.compact
             connected: root.session.busy; canExpand: root.width >= 920 && !root.session.busy
-            stopLabel: root.sharing ? design.t("结束共享","結束共享","End sharing") : design.t("停止连接","停止連線","Cancel")
+            stopLabel: root.sharing ? design.t("结束共享","結束共享","End sharing") : root.session.standby ? design.t("暂停接入","暫停接入","Suspend access") : design.t("停止连接","停止連線","Cancel")
             onNavigate: index => root.navigate(index)
             onStop: root.session.stop()
             onToggle: root.session.setPreference("compact", !design.pref.compact)
@@ -144,11 +155,12 @@ ApplicationWindow {
                             inset: d.pref.listMode ? 10 : 16
                             DeviceRow {
                                 d: design; title: device.modelData.name
-                                subtitle: device.modelData.days ? d.t("信任剩余 %1 天","信任剩餘 %1 天","Trust expires in %1 days").arg(device.modelData.days)
+                                subtitle: device.modelData.days === -1 ? d.t("长期信任","長期信任","Trusted until revoked")
+                                                              : device.modelData.days ? d.t("信任剩余 %1 天","信任剩餘 %1 天","Trust expires in %1 days").arg(device.modelData.days)
                                                               : d.t("信任已过期","信任已到期","Trust expired")
                                 ZButton {
                                     objectName: "trustDetails" + device.index
-                                    d: design; enabled: !root.session.busy
+                                    d: design; enabled: !root.session.busy || root.session.standby
                                     text: d.t("权限","權限","Permissions"); hint: device.modelData.name
                                     onClicked: trusted.review(device.modelData)
                                 }
@@ -174,6 +186,7 @@ ApplicationWindow {
     }
     CommandPalette { id: commands; objectName: "hostCommands"; d: design; pages: design.pages; onGo: value => root.navigate(value) }
     HostTrust { id: trusted; objectName: "trustDialog"; d: design }
+    HostConsent { id: consent; objectName: "consentDialog"; d: design }
     HostAppScope { id: appScope; objectName: "appScopeDialog"; d: design }
     HostAccount { id: serverPanel; objectName: "accountDialog"; d: design }
     WorkspaceNotice { id: notification; objectName: "workspaceNotice"; d: design }

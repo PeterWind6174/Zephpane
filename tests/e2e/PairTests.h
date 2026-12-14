@@ -1,4 +1,5 @@
 #pragma once
+#include "lan-presence.h"
 // A real loopback Peer with synthetic IDs. No keychain, remote desktop, camera
 // or physical device credentials are touched by this test.
 void ViewerTests::lanPairing() {
@@ -129,8 +130,131 @@ void ViewerTests::discovery() {
   QVERIFY(Viewer::activeTrust(trust, 50 + 2591999));
   QVERIFY(!Viewer::activeTrust(trust, 50 + 2592000));
   Viewer v;
+  for (int days : {-1, 7, 30, 90}) {
+    trust["trustDays"] = days;
+    QVERIFY(Viewer::activeTrust(trust, 50));
+    QVERIFY(Viewer::activeTrust(trust, 50 + 86400LL * 90) == (days == -1));
+  }
+  trust["trustDays"] = 0;
+  QVERIFY(!Viewer::activeTrust(trust, 50));
+  trust["trustDays"] = 30;
+  trust["trustScope"] = unsigned(zeph::standard | zeph::Inspect);
+  QVERIFY(!Viewer::activeTrust(trust, 50));
+  zeph::DeviceKey known, other;
+  v.peerKey = QString::fromStdString(known.publicId());
+  const auto id = v.deviceKey();
+  v.settings.setValue("devices/" + id, QVariantMap{
+      {"key", id}, {"publicKey", v.peerKey}, {"listen", true},
+      {"endpoint", "listen@192.168.88.3:48730"}, {"name", "Office PC"}});
+  v.peerKey.clear();
+  auto signal = [](const zeph::DeviceKey &key, QHostAddress from, qint64 when) {
+    auto p = zeph::lan::presence(key, from.toIPv4Address(), 48730, when);
+    return QByteArray(reinterpret_cast<const char *>(p.data()), p.size());
+  };
+  const auto beacon = signal(known, sender, 2900);
+  const auto changed = QHostAddress("192.168.88.24");
+  QVERIFY(!v.devices().first().toMap()["direct"].toBool());
+  QVERIFY(!v.recordPresence(signal(other, sender, 2900), sender, {local}, 2900));
+  QVERIFY(!v.recordPresence(beacon, sender, {local}, 3021));
+  QVERIFY(!v.recordPresence(beacon, changed, {local}, 2900));
+  QVERIFY(!v.recordPresence(beacon + "!", sender, {local}, 2900));
+  QVERIFY(v.recordPresence(beacon, sender, {local}, 2900));
+  QCOMPARE(v.liveEndpoint(id), QString("192.168.88.118:48730"));
+  const auto card = v.devices().first().toMap();
+  QVERIFY(card["direct"].toBool() && card["online"].toBool());
+  QVERIFY(!card["trusted"].toBool());
+  for (auto field : {"publicKey", "endpoint", "hostEndpoint", "keyHint", "trustScope"})
+    QVERIFY(!card.contains(field));
+  QVERIFY(v.recordPresence(signal(known, changed, 2901), changed, {local}, 2901));
+  QVERIFY(!v.recordPresence(beacon, sender, {local}, 2901));
+  QCOMPARE(v.liveEndpoint(id), QString("192.168.88.24:48730"));
+  v.presence[id].expires = QDeadlineTimer(0);
+  QVERIFY(v.liveEndpoint(id).isEmpty());
+  QVERIFY(!v.recordPresence(signal(known, changed, 2901), changed, {local}, 2901));
+  v.forget(id);
+  QVERIFY(v.presence.empty());
+  QVERIFY(!v.recordPresence(signal(known, changed, 2902), changed, {local}, 2902));
   v.findHosts(true);
   QVERIFY(v.finding());
   v.findHosts(false);
   QVERIFY(!v.finding() && v.nearby().isEmpty());
+}
+
+void ViewerTests::savedAccess() {
+  using namespace zeph;
+  DeviceKey key;
+  const auto expected = QString::fromStdString(key.publicId());
+  constexpr auto alias = "{01020304-0000-0000-0000-000000000005}";
+  QTcpServer unused;
+  QVERIFY(unused.listen(QHostAddress::LocalHost));
+  QString address = QString("127.0.0.1:%1").arg(unused.serverPort());
+  unused.close();
+  Viewer v;
+  v.setPreference("lanKey", true);
+  QString id;
+  qint64 originalSince = 0;
+  const auto scope = standard | ClipText;
+  for (int step = 0; step <= 6; ++step) {
+    Peer host(true, address.toStdString(), key);
+    const bool watch = step == 1 || step == 2;
+    QJsonObject confirm;
+    auto poll = [&] {
+      for (auto &e : host.poll())
+        if (e.kind == Event::Control)
+          confirm = QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
+    };
+    v.loadConnection(address, step ? expected : QString{}, watch, "standard");
+    QVERIFY(v.peer);
+    if (!step) {
+      QVERIFY(QTest::qWaitFor([&] { poll(); return v.checkCodes(); }, 8000));
+      v.confirmPeer();
+    }
+    QVERIFY(QTest::qWaitFor([&] { poll(); return !confirm.isEmpty(); }, 8000));
+    QCOMPARE(confirm["action"].toString(), QString("confirm"));
+    QCOMPARE(confirm["quick"].toBool(), step != 0);
+    QCOMPARE(confirm["viewOnly"].toBool(), watch);
+    QCOMPARE(confirm["version"].toInt(), watch ? 3 : 2);
+    QCOMPARE(confirm["view"].toString(), QString("standard"));
+    if (step == 6) {
+      QVERIFY(host.send(R"({"type":"pairRequired"})"));
+      QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 4000);
+      QVERIFY(!v.devices().first().toMap()["trusted"].toBool());
+      QVERIFY(v.status().contains("重新核对"));
+      break;
+    }
+    const auto bits = step == 1 ? viewingRights :
+                      step == 3 ? scope | Inspect : scope;
+    QJsonObject reset{{"type", "reset"}, {"epoch", 1}, {"revision", 1},
+                      {"device", alias}, {"mode", "fusion"}, {"rights", int(bits)},
+                      {"remembered", true}, {"quickEntry", step != 0},
+                      {"viewOnly", watch}, {"trustDays", step == 4 ? -1 : 7},
+                      {"trustScope", int(step == 5 ? scope | Audio : scope)},
+                      {"hostEndpoint", "127.0.0.1:5347"}};
+    QVERIFY(host.send(QJsonDocument(reset).toJson(QJsonDocument::Compact).toStdString()));
+    if (step >= 2) {
+      QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 4000);
+      QVERIFY(!v.connected() && !v.trusted());
+      continue;
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(v.connected(), 4000);
+    QVERIFY(v.isFusion && v.trusted() && v.trustDays == 7);
+    QVERIFY(v.hostAddress.isEmpty());
+    if (!step) {
+      id = v.deviceKey();
+      originalSince = v.trustSince;
+    } else {
+      QCOMPARE(v.deviceKey(), id);
+      QCOMPARE(v.trustSince, originalSince);
+      QCOMPARE(v.rights, viewingRights);
+      v.applyAccess({{"rights", int(knownRights)}, {"fileVersion", 6},
+                     {"writeback", true}, {"openDocuments", true}});
+      QCOMPARE(v.rights, viewingRights);
+      QVERIFY(!v.documentCenter.supportsOpen);
+    }
+    QCOMPARE(v.devices().first().toMap()["days"].toInt(), 7);
+    v.disconnectHost();
+    QVERIFY(!v.watchOnly && !v.quickPair && v.requestedView.isEmpty());
+    v.connectDevice(id, false, "standard");
+    QVERIFY(!v.busy()); // A history entry cannot initiate a loopback dial.
+  }
 }

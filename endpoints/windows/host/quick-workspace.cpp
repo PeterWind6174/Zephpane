@@ -1,4 +1,5 @@
 #include "quick-workspace.h"
+#include "quick-tray.h"
 #include "trust-store.h"
 #include <QClipboard>
 #include <QGuiApplication>
@@ -34,18 +35,130 @@ HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
   });
   poll.setInterval(90);
   announceTimer.setInterval(1300);
+  retry.setSingleShot(true);
+  connect(&retry, &QTimer::timeout, this, &HostWorkspaceModel::arm);
+  connect(this, &HostWorkspaceModel::activityChanged, this,
+          &HostWorkspaceModel::updateTray);
+  connect(this, &HostWorkspaceModel::settingsChanged, this,
+          &HostWorkspaceModel::updateTray);
   connect(&poll, &QTimer::timeout, this, &HostWorkspaceModel::tick);
   connect(&announceTimer, &QTimer::timeout, this,
           &HostWorkspaceModel::broadcast);
   refresh();
 }
 HostWorkspaceModel::~HostWorkspaceModel() {
+  retry.stop();
   announceTimer.stop();
   poll.stop();
   if (busy()) {
     home.cancel = true;
     task.wait();
   }
+}
+void HostWorkspaceModel::initializeDesktop(bool fromLogin) {
+  if (!window || !run || launched)
+    return;
+  launched = true;
+  if (QGuiApplication::platformName() == "windows") {
+    tray = std::make_unique<HostTray>(window, [this](HostTray::Command cmd) {
+      switch (cmd) {
+      case HostTray::Show: tray->reveal(); break;
+      case HostTray::Pause: pause(stage != Stage::Paused); break;
+      case HostTray::Stop: stop(); break;
+      case HostTray::Exit: quit(); break;
+      }
+    });
+    refresh();
+    if (fromLogin && home.prefs.closeToTray && tray->available() &&
+        home.prefs.standby && resumable())
+      window->hide();
+  }
+  arm();
+}
+bool HostWorkspaceModel::toTray() {
+  if (!tray || !tray->available() || !window || !home.prefs.closeToTray ||
+      !incoming.isEmpty() || exiting)
+    return false;
+  window->hide();
+  return true;
+}
+void HostWorkspaceModel::quit() {
+  exiting = true;
+  retry.stop();
+  if (busy())
+    stop();
+  else
+    QCoreApplication::quit();
+}
+void HostWorkspaceModel::updateTray() {
+  if (!tray || !window)
+    return;
+  const auto tr = home.prefs.tr;
+  auto label = [tr](const wchar_t *a, const wchar_t *b, const wchar_t *c) {
+    return QString::fromWCharArray(tr(a, b, c));
+  };
+  const bool sharing = stage == Stage::Sharing || stage == Stage::Local ||
+                       stage == Stage::Link || stage == Stage::Paused;
+  tray->update(window->property("stateText").toString(),
+               {label(L"打开 Zephpane", L"開啟 Zephpane", L"Open Zephpane"),
+                stage == Stage::Paused
+                    ? label(L"恢复操作", L"恢復操作", L"Resume input")
+                    : label(L"暂停操作", L"暫停操作", L"Pause input"),
+                sharing ? label(L"停止共享并暂停接入", L"停止分享並暫停接入",
+                                L"End and suspend access")
+                        : label(L"停止接入", L"停止接入", L"Stop accepting"),
+                label(L"退出", L"結束", L"Quit")},
+               busy(), sharing && !viewOnly());
+}
+bool HostWorkspaceModel::resumable() const {
+  const auto now = zeph::utcSeconds();
+  for (const auto &row : deviceChoices)
+    if (zeph::LocalGrant::current(row.since, row.days, now))
+      return true;
+  return false;
+}
+void HostWorkspaceModel::arm() {
+  if (!run || exiting || hold || !home.prefs.standby || busy())
+    return;
+  if (!editable()) {
+    retry.start(2000);
+    return;
+  }
+  if (!settingsCurrent() || !home.prefs.standby)
+    return;
+  refresh();
+  if (!resumable())
+    return;
+  const auto local = Workspace::localEndpoint();
+  if (local.empty()) {
+    Q_EMIT notice("network");
+    retry.start(5000);
+    return;
+  }
+  home.trustedOnly = true;
+  home.address = local;
+  nextCheck = GetTickCount64() + 5000;
+  if (!start()) {
+    home.trustedOnly = false;
+    retry.start(5000);
+  }
+}
+bool HostWorkspaceModel::ready(bool enabled) {
+  if (!enabled && standby()) {
+    stop();
+    return true;
+  }
+  if (!editable() || !run || (enabled && (!resumable() || home.folder)))
+    return false;
+  auto options = home.prefs;
+  options.standby = enabled;
+  if (!persist(std::move(options)))
+    return false;
+  hold = !enabled;
+  retry.stop();
+  if (enabled)
+    arm();
+  return true;
 }
 QString HostWorkspaceModel::build() const { return QStringLiteral(ZP_BUILD); }
 bool HostWorkspaceModel::contrast() const {
@@ -104,6 +217,12 @@ void HostWorkspaceModel::refresh() {
                 {"accent", "#2361de"},
                 {"useSystemAccent", false}};
   config = {{"mac", QString::fromStdWString(p.mac)},
+            {"closeToTray", p.closeToTray},
+            {"hideOnShare", p.hideOnShare},
+            {"tray", tray && tray->available()},
+            {"standby", p.standby},
+            {"canLogin", !home.isolated && tray != nullptr},
+            {"login", !home.isolated && tray && HostTray::atLogin()},
             {"address", QString::fromStdWString(Workspace::localEndpoint())},
             {"delay", int(p.delay / 1000)},
             {"folderSelected", bool(home.folder)},
@@ -111,19 +230,20 @@ void HostWorkspaceModel::refresh() {
             {"noLaunch", int(p.noLaunch.size())},
             {"inspect", int(p.agentAllow.size())},
             {"screenshots", int(p.agentCapture.size())}};
+  loadDevices();
+}
+void HostWorkspaceModel::loadDevices() {
   rows.clear();
   deviceChoices.clear();
+  config.remove("trustFailed");
   try {
     const auto trusts = loadTrust(home.state);
     const auto now = zeph::utcSeconds();
     for (const auto &[key, grant] : trusts.entries) {
-      int days =
-          grant.valid(now)
-              ? int((grant.since + zeph::LocalGrant::lifetime - now + 86399) /
-                    86400)
-              : 0;
+      const int days = grant.remainingDays(now);
       const auto ticket = QUuid::createUuid().toString(QUuid::WithoutBraces);
-      deviceChoices.insert(ticket, SavedDevice{key, grant.rights, grant.since});
+      deviceChoices.insert(ticket, SavedDevice{key, grant.rights, grant.since,
+                                               grant.days});
       rows.push_back(QVariantMap{
           {"ticket", ticket},
           {"name", "Mac  ·  " + QString::fromStdString(key.substr(0, 16)) +
@@ -138,6 +258,7 @@ void HostWorkspaceModel::refresh() {
     config["trustFailed"] = true;
   }
   Q_EMIT settingsChanged();
+  Q_EMIT activityChanged();
 }
 bool HostWorkspaceModel::settingsCurrent() {
   // An old window must not restore revoked access when changing an
@@ -184,6 +305,18 @@ bool HostWorkspaceModel::setPreference(const QString &key,
     options.compact = value.toBool();
   else if (key == "listMode")
     options.dense = value.toBool();
+  else if (key == "closeToTray")
+    options.closeToTray = value.toBool();
+  else if (key == "hideOnShare")
+    options.hideOnShare = value.toBool();
+  else if (key == "login" && !home.isolated && tray) {
+    if (!HostTray::setAtLogin(value.toBool())) {
+      Q_EMIT notice("login");
+      return false;
+    }
+    refresh();
+    return true;
+  }
   else
     return false;
   return persist(std::move(options));
@@ -202,7 +335,7 @@ bool HostWorkspaceModel::saveMac(const QString &address) {
 bool HostWorkspaceModel::revokeTrust(const QString &ticket) {
   // QML only sees an opaque reference into this exact list. A stale
   // confirmation must not revoke a newer pairing or a similar prefix.
-  if (!editable() || !deviceChoices.contains(ticket))
+  if ((!editable() && !standby()) || !deviceChoices.contains(ticket))
     return false;
   const auto choice = deviceChoices.value(ticket);
   bool saved = false;
@@ -210,16 +343,83 @@ bool HostWorkspaceModel::revokeTrust(const QString &ticket) {
     auto current = loadTrust(home.state);
     auto it = current.entries.find(choice.key);
     if (it != current.entries.end() && it->second.rights == choice.rights &&
-        it->second.since == choice.since) {
+        it->second.since == choice.since && it->second.days == choice.days) {
       current.revoke(choice.key);
       saved = saveTrust(home.state, current);
     }
   } catch (...) {
     saved = false;
   }
-  refresh();
+  if (standby()) {
+    loadDevices();
+    if (!resumable())
+      stop();
+  } else {
+    refresh();
+  }
   Q_EMIT notice(saved ? "revoked" : "trust");
   return saved;
+}
+void HostWorkspaceModel::updateConsent() {
+  const auto now = GetTickCount64();
+  const auto offer = home.consent.visible(now);
+  QVariantMap next;
+  if (offer && busy() && !home.cancel) {
+    next = {{"ticket", QString::number(offer->id)},
+            {"codes", QString::fromStdWString(offer->codes)},
+            {"maximum", offer->maximum},
+            {"confirmed", offer->confirmed},
+            {"remember", offer->offerTrust && offer->confirmed},
+            {"watch", offer->watch},
+            {"seconds", int((offer->deadline - now + 999) / 1000)},
+            {"folder", QString::fromStdWString(offer->folder)}};
+  }
+  if (incoming == next)
+    return;
+  const bool show = !next.isEmpty() && incoming.isEmpty();
+  incoming = next;
+  if (show && window) {
+    if (!window->isVisible() || window->visibility() == QWindow::Minimized)
+      window->showNormal();
+    if (QGuiApplication::platformName() == "windows") {
+      window->raise();
+      window->requestActivate();
+    }
+  }
+  Q_EMIT requestChanged();
+}
+bool HostWorkspaceModel::respond(const QString &ticket,
+                                 const QVariantMap &answer) {
+  if (!busy() || home.cancel || ticket.isEmpty() ||
+      incoming.value("ticket").toString() != ticket)
+    return false;
+  ConsentChannel::Decision choice;
+  if (!answer.isEmpty()) {
+    bool valid = false;
+    choice.scope = answer.value("scope").toUInt(&valid);
+    if (!valid || !choice.scope)
+      return false;
+    choice.days = answer.value("days").toInt(&valid);
+    if (!valid)
+      return false;
+    choice.remember = choice.days != 0;
+    choice.persist = answer.value("persist").toUInt(&valid);
+    if (!valid)
+      return false;
+    choice.writeback = answer.value("writeback").toBool();
+    choice.documents = answer.value("documents").toBool();
+    choice.recycle = answer.value("recycle").toBool();
+    if (choice.scope & zeph::Forward) {
+      const auto ports = answer.value("ports").toString();
+      if (ports.size() > 96 || ports.contains(QChar::Null))
+        return false;
+      choice.ports = zeph::allowedPorts(ports.toStdWString());
+    }
+  }
+  const bool ok = home.consent.submit(ticket.toULongLong(), GetTickCount64(),
+                                      std::move(choice));
+  updateConsent();
+  return ok;
 }
 bool HostWorkspaceModel::share(bool listen, const QString &address) {
   if (!editable() || !run)
@@ -233,6 +433,17 @@ bool HostWorkspaceModel::share(bool listen, const QString &address) {
     return false;
   home.address = listen ? target : L"dial@" + target;
   return start();
+}
+bool HostWorkspaceModel::pairNearby() {
+  const auto address = Workspace::localEndpoint();
+  if (address.empty()) {
+    Q_EMIT notice("address");
+    return false;
+  }
+  if (!share(true, QString::fromStdWString(address)))
+    return false;
+  pairingNearby = true;
+  return true;
 }
 bool HostWorkspaceModel::editApps() {
   return editable() && settingsCurrent() && appScope.begin();
@@ -282,6 +493,11 @@ bool HostWorkspaceModel::start() {
     return false;
   }
   home.cancel = false;
+  retry.stop();
+  autoHidden = false;
+  rebind = false;
+  home.viewOnly = false;
+  home.savedPair = false;
   home.pauseRequest = -1;
   home.stage = stage = Stage::Connecting;
   try {
@@ -308,8 +524,11 @@ bool HostWorkspaceModel::start() {
   return true;
 }
 void HostWorkspaceModel::stop() {
+  retry.stop();
   if (!busy())
     return;
+  if (!exiting)
+    hold = true;
   announceTimer.stop();
   home.cancel = true;
   Q_EMIT activityChanged();
@@ -351,6 +570,10 @@ void HostWorkspaceModel::restore() {
   home.address.clear();
   home.folder = {};
   home.cancel = false;
+  home.viewOnly = false;
+  home.trustedOnly = false;
+  pairingNearby = false;
+  updateConsent();
   home.pauseRequest = -1;
   refresh();
   Q_EMIT activityChanged();
@@ -364,20 +587,60 @@ void HostWorkspaceModel::tick() {
       result = task.get();
     } catch (...) {
     }
+    const bool returning = home.trustedOnly;
+    const bool remembered = home.savedPair.exchange(false);
+    const bool cancelled = home.cancel && !rebind && !exiting;
+    const bool wasSharing = autoHidden;
     restore();
-    Q_EMIT notice(result ? "failed" : "ended");
+    if (exiting) {
+      QCoreApplication::quit();
+      return;
+    }
+    if (remembered || cancelled) {
+      hold = cancelled;
+      auto options = home.prefs;
+      options.standby = !hold;
+      if (options.standby != home.prefs.standby &&
+          !persist(std::move(options)))
+        hold = true;
+    }
+    if (!returning || wasSharing || cancelled)
+      Q_EMIT notice(result ? "failed" : "ended");
+    if (home.prefs.standby && !hold && resumable()) {
+      failures = result && !wasSharing ? std::min(5, failures + 1) : 0;
+      retry.start(failures ? 500 << failures : 250);
+    }
     return;
   }
+  updateConsent();
   auto next = home.stage.load();
   if (stage != next) {
     stage = next;
     if (stage != Stage::Waiting)
       announceTimer.stop();
+    else if (standby() || pairingNearby)
+      discover(true);
+    if (!autoHidden && (stage == Stage::Sharing || stage == Stage::Local ||
+                        stage == Stage::Link || stage == Stage::Paused)) {
+      autoHidden = true;
+      if (window && home.prefs.hideOnShare && !toTray() &&
+          QGuiApplication::platformName() == "windows")
+        window->showMinimized();
+    }
     Q_EMIT activityChanged();
+  }
+  if (standby() && !home.cancel && stage == Stage::Waiting &&
+      GetTickCount64() >= nextCheck) {
+    nextCheck = GetTickCount64() + 5000;
+    if (home.address != Workspace::localEndpoint() || !resumable()) {
+      rebind = true;
+      home.cancel = true;
+    }
   }
 }
 
-static int enter(Workspace *workspace, std::function<int()> start) {
+static int enter(Workspace *workspace, std::function<int()> start,
+                 bool login = false) {
   int argc = 1;
   char name[] = "ZephpaneHost";
   char *argv[] = {name, nullptr};
@@ -406,8 +669,10 @@ static int enter(Workspace *workspace, std::function<int()> start) {
                    });
   if (!model.load(engine))
     return 1;
-  if (!smoke)
+  if (!smoke) {
+    model.initializeDesktop(login);
     return app.exec();
+  }
   for (int page : {0, 5, 1, 2, 4, 3}) {
     engine.rootObjects().first()->setProperty("section", page);
     QCoreApplication::processEvents();
@@ -417,8 +682,9 @@ static int enter(Workspace *workspace, std::function<int()> start) {
   std::cout << "Zephpane " << ZP_BUILD << " workspace=ok platform=offscreen\n";
   return 0;
 }
-int runQuickWorkspace(Workspace &home, std::function<int()> startHost) {
-  return enter(&home, std::move(startHost));
+int runQuickWorkspace(Workspace &home, std::function<int()> startHost,
+                      bool login) {
+  return enter(&home, std::move(startHost), login);
 }
 int smokeQuickWorkspace() {
   qputenv("QT_QPA_PLATFORM", "offscreen");

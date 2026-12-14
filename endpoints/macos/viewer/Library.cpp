@@ -97,11 +97,28 @@ QVariantList Viewer::devices() const {
     auto item = settings.value(key).toMap();
     if (item.isEmpty())
       continue;
-    item.remove("endpoint");
-    item.remove("publicKey");
-    item["trusted"] = activeTrust(item, zeph::utcSeconds());
-    item.remove("keyHint");
-    item.remove("trustSince");
+    const auto id = item.value("key").toString();
+    const auto identity = item.value("publicKey").toString();
+    const bool verified = zeph::deviceId(identity.toStdString()) &&
+                          digest("lan:" + identity) == id && key == "devices/" + id;
+    const auto now = zeph::utcSeconds();
+    const bool valid = verified && activeTrust(item, now);
+    const auto days = item.value("trustDays", zeph::LocalGrant::defaultDays).toInt();
+    const auto since = item.value("trustSince").toLongLong();
+    item["trusted"] = valid;
+    item["saved"] = valid && prefs.value("lanKey").toBool();
+    item["days"] = valid ? (days < 0 ? -1 : days - int((now - since) / 86400)) : 0;
+    item["canInput"] = !valid || (item.value("trustScope", zeph::standard).toUInt() &
+                                  zeph::Input) != 0;
+    const auto online = verified && !liveEndpoint(id).isEmpty();
+    item["online"] = online;
+    item["direct"] = verified && (online || !item.value("listen").toBool() ||
+                                   !item.value("hostEndpoint").toString().isEmpty());
+    item["fingerprint"] = verified ? identity.left(12) : QString();
+    item["view"] = item.value("view", "standard");
+    for (const auto field : {"endpoint", "hostEndpoint", "publicKey", "keyHint",
+                             "trustSince", "trustScope", "trustDays"})
+      item.remove(field);
     out.append(item);
   }
   std::stable_sort(out.begin(), out.end(), [](auto x, auto y) {
@@ -131,6 +148,10 @@ void Viewer::saveDevice(QString label, QString group) {
     item["trusted"] = remembered;
     item["keyHint"] = remembered ? keyHint : QString();
     item["trustSince"] = trustSince;
+    item["trustDays"] = trustDays;
+    item["trustScope"] = trustScope;
+    if (!hostAddress.isEmpty())
+      item["hostEndpoint"] = hostAddress;
   }
   item["listen"] = endpoint.startsWith("listen@");
   item["last"] = QDateTime::currentMSecsSinceEpoch();
@@ -141,6 +162,7 @@ void Viewer::saveDevice(QString label, QString group) {
 void Viewer::forget(QString key) {
   if (key.isEmpty() || key.size() != 32 || key.contains('/'))
     return;
+  presence.remove(key);
   settings.remove("devices/" + key);
   settings.remove("recent/" + key);
   settings.remove("fusion/" + key);
@@ -175,6 +197,76 @@ void Viewer::reconnect(QString key) {
     address = "listen@" + localAddress().section(':', 0, 0) + ":" + port;
   }
   loadConnection(address, item["publicKey"].toString());
+}
+void Viewer::connectDevice(QString key, bool watch, QString view,
+                           bool requestApproval) {
+  if (busy() || key.size() != 32 || key.contains('/') ||
+      (!view.isEmpty() && view != "standard" && view != "desktop" && view != "hd"))
+    return;
+  const auto item = settings.value("devices/" + key).toMap();
+  const auto identity = item.value("publicKey").toString();
+  if (!zeph::deviceId(identity.toStdString()) || digest("lan:" + identity) != key ||
+      item.value("key").toString() != key) {
+    note = "请在 Windows 选择添加 Mac，重新核对配对码";
+    emit changed();
+    return;
+  }
+  auto address = lanAddress(item.value("hostEndpoint").toString());
+  if (!item.value("listen").toBool()) {
+    const auto last = item.value("endpoint").toString();
+    if (!lanAddress(last).isEmpty())
+      address = last;
+  }
+  const auto announced = lanAddress(liveEndpoint(key));
+  if (!announced.isEmpty())
+    address = announced;
+  if (address.isEmpty()) {
+    note = "未找到此设备。请在 Windows 开启待命或选择添加 Mac";
+    emit changed();
+    return;
+  }
+  if (view.isEmpty()) {
+    view = item.value("view", "standard").toString();
+    if (view != "desktop" && (view != "hd" || !requestApproval))
+      view = "standard";
+  }
+  if (watch && view == "hd")
+    view = "standard";
+  loadConnection(address, identity, watch, view, requestApproval || view == "hd");
+}
+void Viewer::expiredPair() {
+  if (!peerKey.isEmpty() && expectedKey == peerKey && quickPair) {
+    const auto record = "devices/" + deviceKey();
+    auto item = settings.value(record).toMap();
+    if (item.value("publicKey").toString() == peerKey) {
+      item["trusted"] = false;
+      item.remove("trustSince");
+      item.remove("keyHint");
+      settings.setValue(record, item);
+      emit devicesChanged();
+    }
+  }
+  disconnectHost();
+  note = "请在 Windows 选择添加 Mac，重新核对配对码";
+  emit changed();
+}
+void Viewer::saveView() {
+  if (selfHosted() || !connected() || isPreview || hiddenView ||
+      !prefs.value("rememberDevices").toBool() || peerKey.isEmpty())
+    return;
+  const auto record = "devices/" + deviceKey();
+  auto item = settings.value(record).toMap();
+  if (item.value("publicKey").toString() != peerKey)
+    return;
+  const auto display = fusionTarget();
+  const bool hd = !display.isEmpty() && display != "standard" &&
+                  zeph::granted(rights, zeph::Layout);
+  const QString view = !isFusion ? "desktop" : hd ? "hd" : "standard";
+  if (item.value("view") != view) {
+    item["view"] = view;
+    settings.setValue(record, item);
+    emit devicesChanged();
+  }
 }
 void Viewer::pinApp(QString app) {
   if (!connected() || !apps.contains(app) || app.isEmpty())

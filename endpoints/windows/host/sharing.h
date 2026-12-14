@@ -42,11 +42,9 @@ class LocalApproval {
 #endif
   // Freeze the grant at the user's decision, including extra choices that
   // are deliberately never persisted with a trusted device.
-  struct Decision {
-    uint32_t scope{};
-    bool remember{}, writeback{}, documents{}, recycle{};
-    zeph::Targets ports;
-  } chosen;
+  ConsentChannel::Decision chosen;
+  ConsentChannel *channel{};
+  uint64_t requestId{};
   HWND dialog{};
   int result{};
   ULONGLONG deadline{};
@@ -180,11 +178,22 @@ class LocalApproval {
 public:
   void show(const wchar_t *codes, Language tr = {}, bool offerTrust = false,
             uint32_t ceiling = zeph::knownRights,
-            const std::filesystem::path &folder = {}) {
+            const std::filesystem::path &folder = {},
+            ConsentChannel *workspace = nullptr, bool known = false) {
     maximum = zeph::sanitize(ceiling & supported);
     lang = tr;
-    if (dialog || result)
+    if (pending() || result)
       throw std::runtime_error("unexpected second pairing");
+    if (workspace) {
+      channel = workspace;
+      const auto now = GetTickCount64();
+      deadline = now + 90000;
+      requestId = channel->begin(codes, maximum, offerTrust, folder.wstring(),
+                                 now, known);
+      if (!requestId)
+        throw std::runtime_error("cannot begin consent");
+      return;
+    }
     dialog =
         CreateDialogParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101),
                            nullptr, dispatch, reinterpret_cast<LPARAM>(this));
@@ -217,9 +226,25 @@ public:
   bool dispatchKey(MSG &msg) const {
     return dialog && IsDialogMessageW(dialog, &msg);
   }
-  bool pending() const { return dialog != nullptr; }
+  bool pending() const { return dialog != nullptr || requestId; }
   bool expired() const { return GetTickCount64() >= deadline; }
-  int decision() const { return result; }
+  int decision() {
+    if (channel && !result) {
+      if (auto answer = channel->decision(requestId)) {
+        chosen = std::move(*answer);
+        result = chosen.scope ? IDYES : IDNO;
+      }
+    }
+    return result;
+  }
+  void confirm(bool persistent, bool watch) {
+    if (channel)
+      channel->confirm(requestId, persistent, watch, GetTickCount64());
+    if (!persistent)
+      oneTime();
+  }
+  int days() const { return chosen.days; }
+  uint32_t persist() const { return chosen.persist; }
   bool remember() const {
     if (result)
       return result == IDYES && chosen.remember;
@@ -272,6 +297,10 @@ public:
     return zeph::sanitize(value & maximum);
   }
   void close() {
+    if (channel)
+      channel->close(requestId);
+    channel = nullptr;
+    requestId = 0;
     if (dialog)
       DestroyWindow(dialog);
     dialog = nullptr;

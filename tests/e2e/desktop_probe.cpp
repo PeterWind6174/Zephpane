@@ -10,7 +10,7 @@ static std::array<std::string, 3> pending;
 static std::wstring title, stopFile;
 static RECT primary{}, secondary{}, original{};
 static bool dual = false;
-static bool layoutTrial = false;
+static bool layoutTrial = false, comparison = false;
 static bool mediaTrial = false, blue = false, still = false;
 static constexpr wchar_t cls[] = L"ZephpaneDesktopProbe";
 static BOOL CALLBACK monitor(HMONITOR m, HDC, LPRECT, LPARAM) {
@@ -36,12 +36,19 @@ static void position(int i, const char *event) {
 static HWND create(int i, RECT area, HWND parent = nullptr) {
   int x = (area.left + area.right) / 2 - 280;
   int y = (area.top + area.bottom) / 2 - 170;
-  if (mediaTrial) {
+  if (comparison && !i) {
+    x = area.left;
+    y = area.top;
+  } else if (mediaTrial) {
     x -= 700;
     y -= 360;
   }
   HWND h = CreateWindowExW(0, cls, (i == 2 ? title + L" modal" : title).c_str(),
-                           WS_OVERLAPPEDWINDOW, x, y, 560, 340, parent, nullptr,
+                           comparison && !i ? WS_POPUP | WS_SYSMENU
+                                            : WS_OVERLAPPEDWINDOW,
+                           x, y, comparison && !i ? area.right - area.left : 560,
+                           comparison && !i ? area.bottom - area.top : 340,
+                           parent, nullptr,
                            GetModuleHandleW(nullptr), nullptr);
   if (!h)
     return nullptr;
@@ -133,10 +140,18 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
       if (still)
         TextOutW(dc, 25, 208, L"Stopped", 7);
     }
+    if (comparison && !i) {
+      const std::wstring stop = L"Zephpane display test   /   Esc to close";
+      TextOutW(dc, 180, 18, stop.c_str(), int(stop.size()));
+    }
     std::wstring label = L"Zephpane QA  ";
     label += wchar_t('A' + i);
     TextOutW(dc, 12, 18, label.c_str(), int(label.size()));
     EndPaint(h, &p);
+    return 0;
+  }
+  if (comparison && msg == WM_KEYDOWN && w == VK_ESCAPE) {
+    PostQuitMessage(0);
     return 0;
   }
   if (msg == WM_CHAR) {
@@ -164,7 +179,8 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
 int wmain(int argc, wchar_t **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   layoutTrial = argc == 3 && !wcscmp(argv[2], L"--layout");
-  mediaTrial = argc == 3 && !wcscmp(argv[2], L"--media");
+  comparison = argc == 3 && !wcscmp(argv[2], L"--compare");
+  mediaTrial = comparison || (argc == 3 && !wcscmp(argv[2], L"--media"));
   if ((argc != 2 && !layoutTrial && !mediaTrial) || wcslen(argv[1]) < 6 ||
       wcslen(argv[1]) > 24 ||
       wcsspn(argv[1], L"0123456789abcdef") != wcslen(argv[1]))
@@ -200,7 +216,7 @@ int wmain(int argc, wchar_t **argv) {
     ShowWindow(sample, SW_SHOWNOACTIVATE);
     UpdateWindow(sample);
   }
-  if (dual && !mediaTrial && !create(1, secondary))
+  if (dual && (comparison || !mediaTrial) && !create(1, secondary))
     return 4;
   if (!create(0, primary))
     return 5;

@@ -1,0 +1,289 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+
+// The controller supplies a local, expiring ticket. The answer is validated
+// against the original offer on the host even if this form goes stale.
+Popup {
+    id: gate
+    required property Design d
+    readonly property var s: d.session
+    readonly property var offer: s.request
+    property string ticket: ""
+    property int scope: 0
+    property int extra: 0
+    property int duration: 30
+    property bool remember: false
+    property bool details: false
+    property bool documents: false
+    property bool writeback: false
+    property bool recycle: false
+    property bool invalid: false
+    readonly property int maximum: Number(offer.maximum || 0)
+    readonly property bool watch: !!offer.watch
+    readonly property bool canRemember: !!offer.remember
+    readonly property int stored: remember && canRemember ? extra & scope : 0
+    readonly property int persistentMask: 32768 | 512 | 1024 | (offer.folder ? 0 : 2048 | 4096 | 8192)
+    readonly property int office: clean(15 & maximum)
+    readonly property int full: clean((15 | 65536) & maximum)
+    readonly property bool canOpen: (scope & 8206) === 8206
+    readonly property bool canEdit: (scope & 12288) === 12288
+    readonly property var codes: String(offer.codes || "").split(" / ")
+    anchors.centerIn: Overlay.overlay
+    width: Math.min(598, Overlay.overlay.width - 40)
+    height: Math.min(Overlay.overlay.height - 48, form.implicitHeight + 46)
+    padding: 22; modal: true; focus: true
+    closePolicy: Popup.NoAutoClose
+    onOpened: reject.forceActiveFocus()
+    background: Rectangle { radius: 17; color: gate.d.panel; border.color: gate.d.line }
+    function clean(bits: int): int {
+        if (!(bits & 2) || !(bits & 4)) bits &= ~(8 | 65536)
+        if (!(bits & 4)) bits &= ~64
+        if (!(bits & 16)) bits &= ~(32 | 64 | 128)
+        if ((bits & 12288) !== 12288) bits &= ~2048
+        return bits
+    }
+    function select(bits: int) {
+        scope = clean(bits & maximum)
+        extra = clean(extra & scope)
+        if (!canOpen) documents = false
+        if (!canEdit) writeback = recycle = false
+        if (!(scope & 16384)) ports.clear()
+        invalid = false
+    }
+    function sync() {
+        if (!offer.ticket) {
+            ticket = ""
+            close()
+            return
+        }
+        if (offer.ticket !== ticket) {
+            ticket = offer.ticket
+            remember = details = invalid = documents = writeback = recycle = false
+            extra = 0
+            duration = 30
+            ports.clear()
+            scroll.contentY = 0
+            select(office)
+            open()
+        } else if (scope & ~maximum) {
+            select(scope)
+        }
+        if (!canRemember) remember = false
+    }
+    function deny() {
+        if (ticket) s.respond(ticket, {})
+    }
+    function allow() {
+        if (!ticket || !offer.confirmed || !(scope & 3)) return
+        invalid = !s.respond(ticket, {
+            scope: scope, days: remember && canRemember ? duration : 0,
+            persist: stored, writeback: writeback && canEdit, recycle: recycle && canEdit,
+            documents: documents && canOpen, ports: ports.text
+        })
+    }
+    Connections {
+        target: gate.s
+        function onRequestChanged() { gate.sync() }
+    }
+    Shortcut { enabled: gate.visible; sequence: "Escape"; onActivated: gate.deny() }
+
+    component Permission: ZToggle {
+        required property int bit
+        d: gate.d; objectName: "permission" + bit
+        Layout.fillWidth: true
+        on: !!(gate.scope & bit)
+        enabled: !!(gate.clean((gate.scope | bit) & gate.maximum) & bit)
+        onUpdateValue: value => gate.select(value ? gate.scope | bit : gate.scope & ~bit)
+    }
+    component Retain: ZToggle {
+        required property int bit
+        d: gate.d; objectName: "retain" + bit
+        Layout.fillWidth: true
+        visible: !!(gate.scope & gate.persistentMask & bit)
+        on: !!(gate.extra & bit)
+        enabled: !!(gate.clean(gate.extra | bit) & bit)
+        onUpdateValue: value => gate.extra = gate.clean(value ? gate.extra | bit : gate.extra & ~bit)
+    }
+    contentItem: ColumnLayout {
+        id: form
+        spacing: 15
+        RowLayout {
+            spacing: 13
+            EntryIcon { d: gate.d; glyph: "shield"; size: 41 }
+            ColumnLayout {
+                spacing: 4
+                ZText {
+                    d: gate.d; strong: true; px: 19; Layout.fillWidth: true
+                    text: gate.watch ? d.t("Mac 请求观看","Mac 要求檢視","Mac wants to view")
+                                     : d.t("来自 Mac 的连接请求","來自 Mac 的連線要求","Connection request from Mac")
+                }
+                ZText {
+                    d: gate.d; muted: true; Layout.fillWidth: true; wrap: true
+                    text: d.t("请逐段比对两台设备的代码，均一致后再允许。","請逐段比對兩部裝置的代碼，均一致後再允許。","Match both groups with the Mac before allowing access.")
+                }
+            }
+            ZText { d: gate.d; text: (gate.offer.seconds || 0) + " s"; muted: true }
+        }
+        RowLayout {
+            Layout.fillWidth: true; spacing: 10
+            Repeater {
+                model: 2
+                Rectangle {
+                    required property int index
+                    Layout.fillWidth: true; implicitHeight: 46; radius: 10; color: gate.d.faint
+                    ZText {
+                        d: gate.d; objectName: "consentCode" + parent.index
+                        anchors.fill: parent; anchors.margins: 5; horizontalAlignment: Text.AlignHCenter
+                        font.family: "Consolas"; px: 16; strong: true
+                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12
+                        text: gate.codes[parent.index] || ""
+                    }
+                }
+            }
+        }
+        Flickable {
+            id: scroll
+            Layout.fillWidth: true; Layout.fillHeight: true
+            Layout.minimumHeight: 90; implicitHeight: body.implicitHeight
+            clip: true; contentHeight: body.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: scroll.contentHeight > scroll.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+            ColumnLayout {
+                id: body
+                width: scroll.width - (scroll.contentHeight > scroll.height ? 12 : 0)
+                spacing: 10
+                ZChoice {
+                    d: gate.d; objectName: "consentPreset"; spread: true
+                    Layout.fillWidth: true; visible: !gate.watch && !!(gate.maximum & 4)
+                    current: gate.scope === (3 & gate.maximum) ? 0 : gate.scope === gate.office ? 1 : gate.scope === gate.full ? 2 : -1
+                    options: {
+                        const a = [[0, d.t("仅观看","僅檢視","View only")], [1, d.t("日常办公","日常辦公","Office")]]
+                        if (gate.full !== gate.office) a.push([2, d.t("完整控制","完整控制","Full control")])
+                        return a
+                    }
+                    onPicked: value => {
+                        gate.select(value === 0 ? 3 : value === 1 ? gate.office : gate.full)
+                        gate.documents = gate.writeback = gate.recycle = false
+                    }
+                }
+                ZText {
+                    Layout.fillWidth: true; wrap: true; d: gate.d; muted: true
+                    text: !(gate.scope & ~3) ? d.t("只共享画面，无法操作键鼠、打开应用或访问数据。","只分享畫面，無法操作鍵鼠、開啟應用程式或存取資料。","Screen only. No input, launch or data access.")
+                        : gate.scope === gate.office ? d.t("共享画面，允许键鼠操作及已授权的应用启动。","分享畫面，允許鍵鼠操作與已授權的程式啟動。","Share the screen and allow input and permitted app launches.")
+                        : gate.scope === gate.full ? d.t("含办公权限及高清融合窗口移动。数据和 Agent 权限另选。","含辦公權限及高畫質融合視窗移動。資料及 Agent 權限另選。","Office controls plus moving windows for HD fusion. Data and agent access are separate.")
+                        : d.t("使用下方自定义权限。","使用下方自訂權限。","Using custom permissions below.")
+                }
+                ZButton {
+                    d: gate.d; small: true; quiet: true; visible: !gate.watch
+                    objectName: "consentDetails"; glyph: gate.details ? "back" : "prefs"
+                    text: gate.details ? d.t("收起自定义权限","收合自訂權限","Hide custom permissions")
+                                       : d.t("自定义权限","自訂權限","Customize permissions")
+                    onClicked: gate.details = !gate.details
+                }
+                GridLayout {
+                    columns: 2; uniformCellWidths: true; columnSpacing: 25; rowSpacing: 1
+                    Layout.fillWidth: true; visible: gate.details && !gate.watch
+                    Permission { bit: 1; text: d.t("整屏桌面","整個桌面","Entire desktop") }
+                    Permission { bit: 2; text: d.t("窗口融合","視窗融合","Window fusion") }
+                    Permission { bit: 4; text: d.t("键盘和鼠标","鍵盤和滑鼠","Keyboard and mouse") }
+                    Permission { bit: 8; text: d.t("启动应用","啟動應用程式","Launch apps") }
+                    Permission { bit: 65536; text: d.t("高清融合移动窗口","高畫質融合移動視窗","Move windows for HD") }
+                    Permission { bit: 32768; text: d.t("声音（含系统）","聲音（含系統）","Audio incl. system") }
+                    Permission { bit: 512; text: d.t("剪贴板文字","剪貼簿文字","Clipboard text") }
+                    Permission { bit: 1024; text: d.t("剪贴板图片","剪貼簿圖片","Clipboard images") }
+                    Permission { bit: 4096; text: d.t("从本机读取文件","從本機讀取檔案","Read files on this PC") }
+                    Permission { bit: 8192; text: d.t("在本机新建文件","在本機新增檔案","Add files on this PC") }
+                    Permission { bit: 2048; text: d.t("剪贴板文件","剪貼簿檔案","Clipboard files") }
+                    ZToggle {
+                        d: gate.d; enabled: gate.canOpen; on: gate.documents; Layout.fillWidth: true
+                        text: d.t("打开收到的文档","開啟收到的文件","Open received documents")
+                        onUpdateValue: value => gate.documents = value
+                    }
+                    ZToggle {
+                        d: gate.d; enabled: gate.canEdit; on: gate.writeback; Layout.fillWidth: true
+                        text: d.t("允许写回","允許寫回","Write back changes")
+                        onUpdateValue: value => gate.writeback = value
+                    }
+                    ZToggle {
+                        d: gate.d; enabled: gate.canEdit; on: gate.recycle; Layout.fillWidth: true
+                        text: d.t("可恢复移除","可還原移除","Recoverable removal")
+                        onUpdateValue: value => gate.recycle = value
+                    }
+                    Permission { bit: 16; text: d.t("Agent 查询","Agent 查詢","Agent queries") }
+                    Permission { bit: 32; text: d.t("窗口截图","視窗截圖","Window screenshots") }
+                    Permission { bit: 64; text: d.t("Agent 操作","Agent 操作","Agent actions") }
+                    Permission { bit: 128; text: d.t("后台 Agent","背景 Agent","Background agent") }
+                    Permission { bit: 16384; text: d.t("指定端口转发","指定連接埠轉送","Specific TCP ports") }
+                    ZInput {
+                        id: ports
+                        d: gate.d; visible: !!(gate.scope & 16384); Layout.fillWidth: true
+                        maximumLength: 96; placeholderText: d.t("本机端口，如 3000,4000","本機連接埠，如 3000,4000","Local ports, e.g. 3000,4000")
+                    }
+                }
+                ZText {
+                    d: gate.d; wrap: true; Layout.fillWidth: true; visible: !!(gate.scope & 12288)
+                    text: d.t("本次文件范围  ","本次檔案範圍  ","Files this time  ") + (gate.offer.folder || "Exchange")
+                }
+                Rectangle { color: gate.d.line; implicitHeight: 1; Layout.fillWidth: true }
+                ZToggle {
+                    objectName: "consentRemember"
+                    d: gate.d; Layout.fillWidth: true; visible: gate.canRemember
+                    text: d.t("允许此 Mac 无人值守连接","允許此 Mac 無人值守連線","Allow unattended access from this Mac")
+                    caption: gate.remember
+                        ? d.t("断开后自动待命。仅记住所选的画面和办公权限，额外项目需另选。","中斷後自動待命。僅記住所選畫面與辦公權限，額外項目需另選。","Stay available after disconnecting. Only selected viewing and office rights are saved by default.")
+                        : d.t("关闭时仅允许本次连接。","關閉時僅允許本次連線。","Leave off for a one-time session.")
+                    on: gate.remember
+                    onUpdateValue: value => { gate.remember = value; gate.extra = 0 }
+                }
+                ZChoice {
+                    objectName: "consentDuration"
+                    d: gate.d; visible: gate.remember; Layout.fillWidth: true; spread: true
+                    current: gate.duration
+                    options: [[7, d.t("7 天","7 天","7 days")], [30, d.t("30 天","30 天","30 days")],
+                              [90, d.t("90 天","90 天","90 days")], [-1, d.t("长期","長期","Until revoked")]]
+                    onPicked: value => gate.duration = value
+                }
+                ZText {
+                    d: gate.d; muted: true; wrap: true; Layout.fillWidth: true
+                    visible: gate.remember && !!(gate.scope & gate.persistentMask)
+                    text: d.t("以后连接也允许（仅指定交换目录）","日後連線也允許（僅指定交換目錄）","Also allow on future visits (Exchange only for files)")
+                }
+                GridLayout {
+                    columns: 2; uniformCellWidths: true; columnSpacing: 20
+                    visible: gate.remember; Layout.fillWidth: true
+                    Retain { bit: 32768; text: d.t("声音","聲音","Audio") }
+                    Retain { bit: 512; text: d.t("剪贴板文字","剪貼簿文字","Clipboard text") }
+                    Retain { bit: 1024; text: d.t("剪贴板图片","剪貼簿圖片","Clipboard images") }
+                    Retain { bit: 4096; text: d.t("读取文件","讀取檔案","Read files") }
+                    Retain { bit: 8192; text: d.t("新建文件","新增檔案","Add files") }
+                    Retain { bit: 2048; text: d.t("剪贴板文件","剪貼簿檔案","Clipboard files") }
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true; spacing: 10
+            ZText {
+                d: gate.d; Layout.fillWidth: true; wrap: true; px: 12
+                color: gate.invalid ? d.danger : d.quiet
+                text: gate.invalid ? d.t("请检查权限和端口。","請檢查權限和連接埠。","Check permissions and ports.")
+                    : !gate.offer.confirmed ? d.t("等待 Mac 确认代码…","等候 Mac 確認代碼…","Waiting for Mac confirmation…")
+                    : gate.remember ? d.t("可在设备页随时撤销。","可在裝置頁隨時撤銷。","Revoke at any time in Devices.")
+                    : d.t("仅本次连接","僅本次連線","This session only")
+            }
+            ZButton {
+                id: reject
+                objectName: "consentDeny"; d: gate.d; danger: true
+                text: d.t("拒绝","拒絕","Deny")
+                onClicked: gate.deny()
+            }
+            ZButton {
+                d: gate.d; objectName: "consentAllow"; primary: true
+                enabled: !!gate.offer.confirmed && !!(gate.scope & 3)
+                text: d.t("允许连接","允許連線","Allow")
+                onClicked: gate.allow()
+            }
+        }
+    }
+}

@@ -63,7 +63,7 @@ QtObject {
     readonly property string stopTitle: t("断开", "中斷連線", "Disconnect")
     readonly property string previewTitle: !hostSide && session.preview ? t("收起临时桌面", "收起臨時桌面", "Hide preview")
                                                            : t("临时桌面", "臨時桌面", "Desktop preview")
-    readonly property string codes: hostSide ? "" : session.status.split("\n").slice(1).join("\n")
+    readonly property string codes: hostSide || session.verifyingSaved ? "" : session.status.split("\n").slice(1).join("\n")
     readonly property string notice: hostSide ? "" : describe(session.status.split("\n")[0])
     function describe(s: string): string {
         switch (s) {
@@ -86,6 +86,9 @@ QtObject {
         case "account-closed": return t("账号会话已结束或授权失效","帳號工作階段已結束或授權失效","Session ended or access expired.")
         case "TURN unavailable": case "relay route not selected": return t("中继不可用，已停止连接","中繼無法使用，連線已停止","Relay unavailable. Connection stopped.")
         case "connection timed out": return t("连接超时","連線逾時","Connection timed out.")
+        case "正在验证已配对设备": return t(s,"正在驗證已配對裝置","Verifying your paired device")
+        case "请在 Windows 选择添加 Mac，重新核对配对码": return t(s,"請在 Windows 選擇新增 Mac，重新核對配對碼","Select Add Mac on Windows and verify both codes again.")
+        case "未找到此设备。请在 Windows 开启待命或选择添加 Mac": return t(s,"找不到此裝置。請在 Windows 開啟待命或選擇新增 Mac","Device not found. Enable standby or select Add Mac on Windows.")
         case "正在连接 Windows": return t(s,"正在連線至 Windows","Connecting to Windows")
         case "请在 Windows 核对两组代码并允许连接": return t(s,"請在 Windows 核對兩組代碼並允許連線","Check both codes on Windows before you approve.")
         case "两组代码均与 Windows 一致后，在两端确认": return t(s,"兩組代碼皆與 Windows 一致後，在兩端確認","Verify both codes on Windows, then confirm on both devices.")

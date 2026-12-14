@@ -11,12 +11,17 @@
 #include <QWindow>
 #include <future>
 class QQmlApplicationEngine;
+class HostTray;
 
 class HostWorkspaceModel final : public QObject {
   Q_OBJECT
   Q_PROPERTY(QVariantMap preferences READ preferences NOTIFY settingsChanged)
   Q_PROPERTY(QVariantMap local READ local NOTIFY settingsChanged)
   Q_PROPERTY(QVariantList devices READ devices NOTIFY settingsChanged)
+  Q_PROPERTY(QVariantMap request READ request NOTIFY requestChanged)
+  Q_PROPERTY(bool viewOnly READ viewOnly NOTIFY activityChanged)
+  Q_PROPERTY(bool standby READ standby NOTIFY activityChanged)
+  Q_PROPERTY(bool resumable READ resumable NOTIFY activityChanged)
   Q_PROPERTY(QObject *scope READ scope CONSTANT)
   Q_PROPERTY(QObject *server READ server CONSTANT)
   Q_PROPERTY(QString phase READ phase NOTIFY activityChanged)
@@ -34,6 +39,15 @@ public:
   QVariantMap preferences() const { return appearance; }
   QVariantMap local() const { return config; }
   QVariantList devices() const { return rows; }
+  QVariantMap request() const { return incoming; }
+  bool viewOnly() const { return home.viewOnly.load(); }
+  bool standby() const { return busy() && home.trustedOnly; }
+  bool resumable() const;
+  Q_INVOKABLE bool ready(bool enabled);
+  Q_INVOKABLE bool toTray();
+  Q_INVOKABLE void quit();
+  void initializeDesktop(bool fromLogin);
+  Q_INVOKABLE bool respond(const QString &ticket, const QVariantMap &answer);
   QuickScope *scope() { return &appScope; }
   QuickAccount *server() { return &account; }
   Q_INVOKABLE bool openServer();
@@ -47,6 +61,7 @@ public:
   Q_INVOKABLE bool setPreference(const QString &key, const QVariant &value);
   Q_INVOKABLE bool saveMac(const QString &address);
   Q_INVOKABLE bool revokeTrust(const QString &ticket);
+  Q_INVOKABLE bool pairNearby();
   Q_INVOKABLE bool share(bool listen, const QString &address);
   Q_INVOKABLE void openLocal(const QString &which);
   Q_INVOKABLE void discover(bool enabled);
@@ -56,6 +71,7 @@ public:
   Q_INVOKABLE void copyEndpoint(const QString &address);
 Q_SIGNALS:
   void settingsChanged();
+  void requestChanged();
   void activityChanged();
   void notice(const QString &code);
 
@@ -66,14 +82,19 @@ private:
   std::function<int()> run;
   std::future<int> task;
   Workspace::Stage stage{Workspace::Stage::Idle};
-  QTimer poll, announceTimer;
+  QTimer poll, announceTimer, retry;
   QPointer<QWindow> window;
-  QVariantMap appearance, config;
+  std::unique_ptr<HostTray> tray;
+  bool exiting{}, autoHidden{}, rebind{}, hold{}, launched{}, pairingNearby{};
+  int failures{};
+  uint64_t nextCheck{};
+  QVariantMap appearance, config, incoming;
   QVariantList rows;
   struct SavedDevice {
     std::string key;
     uint32_t rights;
     int64_t since;
+    int days;
   };
   QHash<QString, SavedDevice> deviceChoices;
   bool dialog{};
@@ -84,6 +105,10 @@ private:
   bool persist(HostOptions options);
   bool start();
   void tick();
+  void updateConsent();
+  void updateTray();
+  void arm();
+  void loadDevices();
   void broadcast();
   void restore();
 };

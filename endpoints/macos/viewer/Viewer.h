@@ -46,6 +46,7 @@ class Viewer : public QObject {
   Q_PROPERTY(bool connected READ connected NOTIFY changed)
   Q_PROPERTY(bool busy READ busy NOTIFY changed)
   Q_PROPERTY(bool checkCodes READ checkCodes NOTIFY changed)
+  Q_PROPERTY(bool verifyingSaved READ verifyingSaved NOTIFY changed)
   Q_PROPERTY(QString localKey READ localKey NOTIFY changed)
   Q_PROPERTY(bool trusted READ trusted NOTIFY changed)
   Q_PROPERTY(QString deviceName READ deviceName NOTIFY changed)
@@ -92,7 +93,8 @@ public:
   }
   QString localAddress() const;
   QStringList nearby() const { return addresses; }
-  bool finding() const { return discovery != nullptr; }
+  bool finding() const { return discovery && scanning; }
+  Q_INVOKABLE void observeDevices(bool enabled);
   Q_INVOKABLE void findHosts(bool start);
   static QString advertised(const QByteArray &message,
                             const QHostAddress &sender,
@@ -120,6 +122,7 @@ public:
     return peer && !peerKey.isEmpty() && !confirmedPair;
   }
   bool trusted() const { return connected() && remembered; }
+  bool verifyingSaved() const { return !connected() && quickPair; }
   QString localKey() const { return keyHint; }
   Q_INVOKABLE void confirmPeer();
   bool inBackground() const { return hiddenView; }
@@ -130,6 +133,9 @@ public:
   Q_INVOKABLE void saveDevice(QString label, QString group);
   Q_INVOKABLE void forget(QString key);
   Q_INVOKABLE void reconnect(QString key);
+  Q_INVOKABLE void connectDevice(QString key, bool watch, QString view,
+                                 bool requestApproval = false);
+  Q_INVOKABLE void pairDevice(QString address, bool watch);
   Q_INVOKABLE void pinDevice(QString key);
   Q_INVOKABLE void pinApp(QString app);
   QVariantList shortcuts() const;
@@ -318,7 +324,12 @@ private:
   QMap<QString, QString> icons, keywords;
   QMap<int, QString> windowKeywords;
   bool catalogDirty = false;
-  void loadConnection(QString address, QString expected);
+  void loadConnection(QString address, QString expected, bool watch = false,
+                      QString view = {}, bool requestApproval = false);
+  void saveView();
+  void expiredPair();
+  static QString lanAddress(const QString &address);
+  static QList<QNetworkAddressEntry> lanInterfaces();
   void beginPeer(QString address, const zeph::DeviceKey &identity);
   bool acceptKey(QString code);
   bool bindDevice(const QJsonObject &reset);
@@ -327,7 +338,25 @@ private:
   quint64 keyRequest{};
   QString keyHint, peerKey, expectedKey, comparison, pairAlias;
   qint64 trustSince{};
+  int trustDays{};
+  quint32 trustScope{};
+  bool watchOnly{}, newApproval{};
+  QString requestedView, hostAddress;
+  struct LastPresence {
+    qint64 stamp{};
+    QString address;
+    QDeadlineTimer expires;
+  };
+  QMap<QString, LastPresence> presence;
+  QString liveEndpoint(const QString &key) const;
+  bool recordPresence(const QByteArray &data, QHostAddress from,
+                      const QList<QNetworkAddressEntry> &local, qint64 now);
+  void closeDiscovery();
+  void openDiscovery(bool manual);
   QUdpSocket *discovery{};
+  bool scanning{};
+  int presenceBudget{};
+  QDeadlineTimer budgetWindow;
   std::unique_ptr<zeph::ServiceClient> service;
   QString accountDomain;
   QVariantMap accountInfo;

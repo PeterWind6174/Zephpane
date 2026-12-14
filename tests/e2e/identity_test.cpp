@@ -1,5 +1,6 @@
 #include "identity.h"
 #include "trust.h"
+#include "lan-presence.h"
 #include <iostream>
 using namespace zeph;
 #define VERIFY(x)                                                              \
@@ -9,6 +10,15 @@ using namespace zeph;
   }
 int main() {
   DeviceKey a, b;
+  constexpr uint32_t lanIp = 0xc0a85819;
+  auto hint = lan::presence(a, lanIp, 48730, 2000);
+  VERIFY(lan::verified(hint, lanIp, a.publicId(), 2000) == 2000);
+  VERIFY(!lan::verified(hint, lanIp, b.publicId(), 2000));
+  VERIFY(!lan::verified(hint, lanIp + 1, a.publicId(), 2000));
+  VERIFY(!lan::verified(hint, lanIp, a.publicId(), 2121));
+  VERIFY(!lan::verified(hint, lanIp, a.publicId(), 1879));
+  hint[4] ^= 1;
+  VERIFY(!lan::verified(hint, lanIp, a.publicId(), 2000));
   auto sdp = [](const std::string &key) {
     Bytes32 bytes{};
     unhex(key, bytes.data(), bytes.size());
@@ -54,6 +64,29 @@ int main() {
   VERIFY(!trust.allows(id, now - 1));
   VERIFY(trust.allows(id, now + LocalGrant::lifetime - 1) == standard);
   VERIFY(!trust.allows(id, now + LocalGrant::lifetime));
+  for (int days : {7, 30, 90, LocalGrant::indefinite}) {
+    VERIFY(trust.remember(id, knownRights, now, days, knownRights));
+    const auto g = trust.entries.at(id);
+    VERIFY(g.rights == (standard | optionalSavedRights));
+    VERIFY(!g.valid(now - 1));
+    VERIFY(g.remainingDays(now) == days);
+    if (days == LocalGrant::indefinite) {
+      VERIFY(g.valid(INT64_MAX));
+      VERIFY(g.remainingDays(INT64_MAX) == LocalGrant::indefinite);
+    } else {
+      VERIFY(g.remainingDays(now + days * 86400 - 1) == 1);
+      VERIFY(!g.valid(now + days * 86400));
+      VERIFY(g.remainingDays(now - 1) == 0);
+    }
+  }
+  for (int invalid : {-2, 0, 1, 31, 91, INT32_MAX})
+    VERIFY(!trust.remember(id, standard, now, invalid));
+  VERIFY(savedScope(standard | Audio | fileRights, Audio) == (standard | Audio));
+  VERIFY(savedScope(standard, Audio) == standard);
+  VERIFY(!(savedScope(knownRights, ClipFile) & ClipFile));
+  VERIFY(sessionScope(knownRights, true) == (Desktop | Fusion));
+  VERIFY(sessionScope(Fusion | Launch | Input, true) == Fusion);
+  VERIFY(sessionScope(standard, false) == standard);
   VERIFY(trust.remember(id, Desktop | Launch, now + 5));
   VERIFY(trust.allows(id, now + 5) == Desktop);
   trust.revoke(id);

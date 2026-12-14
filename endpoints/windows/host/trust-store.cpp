@@ -39,13 +39,16 @@ zeph::LocalTrust loadTrust(const fs::path &state) {
     return trust;
   std::istringstream entries(data);
   std::string line;
-  if (!std::getline(entries, line) || line != "ZP-LAN-2")
+  if (!std::getline(entries, line) || (line != "ZP-LAN-2" && line != "ZP-LAN-3"))
     throw std::runtime_error("unsupported local trust file");
+  const bool legacy = line == "ZP-LAN-2";
   while (std::getline(entries, line)) {
     std::istringstream row(line);
     zeph::LocalGrant grant;
     std::string key;
-    if (!(row >> key >> grant.rights >> grant.since) || !row.eof() ||
+    if (!(row >> key >> grant.rights >> grant.since) ||
+        (legacy ? !!(grant.rights & ~zeph::standard) : !(row >> grant.days)) ||
+        !row.eof() ||
         !zeph::deviceId(key) || !grant.valid(grant.since) ||
         !trust.entries.emplace(key, grant).second || trust.entries.size() > 32)
       throw std::runtime_error("invalid local trust record");
@@ -56,11 +59,11 @@ bool saveTrust(const fs::path &state, const zeph::LocalTrust &trust) {
   std::ostringstream data;
   if (trust.entries.size() > 32)
     return false;
-  data << "ZP-LAN-2\n";
+  data << "ZP-LAN-3\n";
   for (auto &[k, g] : trust.entries) {
     if (!zeph::deviceId(k) || !g.valid(g.since))
       return false;
-    data << k << ' ' << g.rights << ' ' << g.since << '\n';
+    data << k << ' ' << g.rights << ' ' << g.since << ' ' << g.days << '\n';
   }
   return writePrivate(state / L"lan-trust.dat", data.str());
 }

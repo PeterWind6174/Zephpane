@@ -1,0 +1,34 @@
+#pragma once
+#include <QAbstractNativeEventFilter>
+#include <QPointer>
+#include <QWindow>
+#include <functional>
+#include <windows.h>
+#include <shellapi.h>
+
+// Keep a user-visible stop control even when the main window is hidden.
+// No background service is required. The icon belongs to this window only.
+class HostTray final : public QAbstractNativeEventFilter {
+public:
+  enum Command { Show = 1, Pause, Stop, Exit };
+  using Callback = std::function<void(Command)>;
+  HostTray(QWindow *window, Callback action);
+  ~HostTray() override;
+  HostTray(const HostTray &) = delete;
+  HostTray &operator=(const HostTray &) = delete;
+  bool available() const { return installed; }
+  void update(QString status, QStringList labels, bool busy, bool sharing);
+  void reveal();
+  bool nativeEventFilter(const QByteArray &, void *, qintptr *) override;
+  static bool atLogin();
+  static bool setAtLogin(bool enabled);
+
+private:
+  QPointer<QWindow> owner;
+  Callback act;
+  NOTIFYICONDATAW icon{};
+  UINT explorer{};
+  bool installed{}, canStop{}, canPause{};
+  QStringList commands;
+  void install();
+};

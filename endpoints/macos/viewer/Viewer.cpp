@@ -3,6 +3,7 @@
 #include "pointer-trace.h"
 #include "pointer.h"
 #include "policy.h"
+#include "trust.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDataStream>
@@ -179,6 +180,10 @@ void Viewer::disconnectHost() {
   peerKey.clear();
   pairAlias.clear();
   trustSince = 0;
+  trustDays = trustScope = 0;
+  watchOnly = newApproval = false;
+  requestedView.clear();
+  hostAddress.clear();
   expectedKey.clear();
   keyHint.clear();
   comparison.clear();
@@ -386,6 +391,8 @@ void Viewer::setPreference(QString key, QVariant value) {
       pending.key.startsWith("AX:"))
     cancelAutomation("ax-disabled");
   settings.setValue(key, value);
+  if (key == "lanKey")
+    emit devicesChanged();
   if (key == "quality" || key == "frameLimit" || key == "bitrate" ||
       key == "stillImages" || key == "codec")
     configureVideo();
@@ -407,8 +414,10 @@ void Viewer::applyAccess(const QJsonObject &j) {
   bool wasSuspended = suspended;
   const auto priorVersion = inputVersion;
   const auto priorRights = rights;
-  rights = zeph::sanitize(uint32_t(j["rights"].toInt(int(zeph::standard))) &
-                          (service ? service->ceiling() : zeph::knownRights));
+  const auto ceiling = service ? service->ceiling()
+                       : quickPair ? trustScope : zeph::knownRights;
+  rights = zeph::sessionScope(
+      uint32_t(j["rights"].toInt(int(zeph::standard))) & ceiling, watchOnly);
   if ((rights ^ priorRights) & zeph::Launch)
     catalogDirty = true;
   inputVersion = uint32_t(j["inputVersion"].toInteger());
@@ -418,11 +427,12 @@ void Viewer::applyAccess(const QJsonObject &j) {
   auto folder = QDir::home().canonicalPath() +
                 "/Library/Application Support/Zephpane/Exchange";
 #endif
-  fileCenter.bind(peer.get(), rights, j["writeback"].toBool(), folder,
+  const bool fresh = !quickPair && !watchOnly;
+  fileCenter.bind(peer.get(), rights, fresh && j["writeback"].toBool(), folder,
                   j["fileVersion"].toInt(), j["selectedFolder"].toBool(),
-                  j["recycle"].toBool());
+                  fresh && j["recycle"].toBool());
   documentCenter.supportsOpen =
-      j["fileVersion"].toInt() >= 4 && j["openDocuments"].toBool();
+      fresh && j["fileVersion"].toInt() >= 4 && j["openDocuments"].toBool();
   dataControls.bind(peer.get(), rights, folder, &settings,
                     peerKey.isEmpty() ? QString{} : deviceKey());
   const bool alreadyHeld = hostPaused, wasManual = manualPause;
@@ -1226,19 +1236,29 @@ void Viewer::receive(QJsonObject j) {
     separatePointer = j["pointerVersion"].toInt() == 1;
     ignoreInputThrough = sequence;
     isFusion = j["mode"] == "fusion";
-    if (isFusion)
-      plannedDisplay = fusionTarget();
     note = isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
+    if (isFusion)
+      plannedDisplay = fusionTarget();
     supportsMedia = j["mediaVersion"].toInt() == 2;
     supportsDelay = supportsMedia && j["delayVersion"].toInt() == 1;
     configureVideo();
     if (first && prefs.value("rememberDevices").toBool())
       saveDevice({}, {});
-    if (first && prefs.value("startFusion").toBool() && !isFusion &&
-        (rights & zeph::Fusion))
-      QTimer::singleShot(0, this, [this] {
-        if (connected() && !isFusion)
+    if (first && requestedView == "hd" && isFusion &&
+        zeph::granted(rights, zeph::Layout) &&
+        (plannedDisplay.isEmpty() || plannedDisplay == "standard"))
+      QTimer::singleShot(0, this, [this, link = keyRequest] {
+        if (connected() && link == keyRequest && isFusion)
+          planFusion(false);
+      });
+    if (!first || isFusion || requestedView == "desktop")
+      saveView();
+    const bool preferFusion = requestedView.isEmpty()
+        ? prefs.value("startFusion").toBool() : requestedView != "desktop";
+    if (first && preferFusion && !isFusion && (rights & zeph::Fusion))
+      QTimer::singleShot(0, this, [this, link = keyRequest] {
+        if (connected() && link == keyRequest && !isFusion)
           switchMode();
       });
   } else if (t == "report" || t == "videoStats" || t == "resumeVideo" ||
@@ -1492,15 +1512,20 @@ void Viewer::tick() {
       selectedRoute(QString::fromStdString(e.text));
       qInfo() << "ICE" << path;
     }
-    if (e.kind == zeph::Event::Control && !confirmedPair) {
-      disconnectHost();
-      note = "设备验证失败";
-      emit changed();
-      return;
-    }
     if (e.kind == zeph::Event::Control) {
       const auto j =
           QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
+      if (!connected() && !selfHosted() && !peerKey.isEmpty() &&
+          j.size() == 1 && j["type"] == "pairRequired") {
+        expiredPair();
+        return;
+      }
+      if (!confirmedPair) {
+        disconnectHost();
+        note = "设备验证失败";
+        emit changed();
+        return;
+      }
       if (!connected() && !peerKey.isEmpty() && j.size() == 1 &&
           (j["type"] == "consentExpired" || j["type"] == "consentDenied")) {
         disconnectHost();

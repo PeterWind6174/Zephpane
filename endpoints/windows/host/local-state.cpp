@@ -154,6 +154,9 @@ HostOptions HostOptions::load(const fs::path &state) {
     prefs.theme = theme;
   prefs.compact = data.GetNamedBoolean(L"compact", false);
   prefs.dense = data.GetNamedBoolean(L"dense", false);
+  prefs.standby = data.GetNamedBoolean(L"standby", false);
+  prefs.closeToTray = data.GetNamedBoolean(L"closeToTray", true);
+  prefs.hideOnShare = data.GetNamedBoolean(L"hideOnShare", true);
   prefs.mac = data.GetNamedString(L"mac");
   auto seconds = data.GetNamedNumber(L"delay");
   check(seconds >= 1 && seconds <= 30 && prefs.mac.size() <= 96);
@@ -180,6 +183,9 @@ bool HostOptions::store(const fs::path &state) const {
   data.Insert(L"theme", JsonValue::CreateStringValue(theme));
   data.Insert(L"compact", JsonValue::CreateBooleanValue(compact));
   data.Insert(L"dense", JsonValue::CreateBooleanValue(dense));
+  data.Insert(L"standby", JsonValue::CreateBooleanValue(standby));
+  data.Insert(L"closeToTray", JsonValue::CreateBooleanValue(closeToTray));
+  data.Insert(L"hideOnShare", JsonValue::CreateBooleanValue(hideOnShare));
   data.Insert(L"mac", JsonValue::CreateStringValue(mac));
   data.Insert(L"delay", JsonValue::CreateNumberValue(delay / 1000));
   auto put = [&](const wchar_t *name, const auto &strings) {

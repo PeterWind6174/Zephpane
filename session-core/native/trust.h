@@ -15,16 +15,42 @@ inline int64_t utcSeconds() {
   return duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
 }
 
-// A saved local permission is a ceiling. Extra capabilities are intentionally
-// session-only. These records cannot be used as account or support tickets.
+// A local grant can never authorize a remote admin operation, a new agent,
+// writing back originals, port targets, or moving windows across displays.
+// Data access must be selected again for persistence within a local grant.
+constexpr uint32_t viewingRights = Desktop | Fusion;
+constexpr uint32_t optionalSavedRights =
+    Audio | ClipText | ClipImage | ClipFile | fileRights;
+constexpr uint32_t savedScope(uint32_t session, uint32_t optedIn = 0) {
+  return sanitize(sanitize(session) &
+                  (standard | (optedIn & optionalSavedRights)));
+}
+constexpr uint32_t sessionScope(uint32_t allowed, bool viewOnly) {
+  return sanitize(viewOnly ? (allowed & viewingRights) : allowed);
+}
 struct LocalGrant {
+  static constexpr int indefinite = -1;
+  static constexpr int defaultDays = 30;
   static constexpr int64_t lifetime = 30 * 86400;
   uint32_t rights = 0;
   int64_t since = 0;
+  int days = defaultDays;
+  bool operator==(const LocalGrant &) const = default;
+  static constexpr bool period(int days) {
+    return days == 7 || days == defaultDays || days == 90 || days == indefinite;
+  }
+  static constexpr bool current(int64_t start, int days, int64_t now) {
+    return start > 0 && start <= now && period(days) &&
+           (days == indefinite || now - start < int64_t(days) * 86400);
+  }
   bool valid(int64_t now) const {
-    return since > 0 && since <= now && now - since < lifetime &&
-           (rights & (Desktop | Fusion)) &&
-           rights == (sanitize(rights) & standard);
+    return current(since, days, now) && (rights & viewingRights) &&
+           rights == savedScope(rights, optionalSavedRights);
+  }
+  int remainingDays(int64_t now) const {
+    if (!valid(now))
+      return 0;
+    return days == indefinite ? indefinite : days - int((now - since) / 86400);
   }
 };
 struct LocalTrust {
@@ -35,8 +61,9 @@ struct LocalTrust {
       return 0;
     return i->second.rights;
   }
-  bool remember(const std::string &peer, uint32_t rights, int64_t now) {
-    LocalGrant grant{sanitize(rights) & standard, now};
+  bool remember(const std::string &peer, uint32_t rights, int64_t now,
+                int days = LocalGrant::defaultDays, uint32_t optedIn = 0) {
+    LocalGrant grant{savedScope(rights, optedIn), now, days};
     if (!deviceId(peer) || !grant.valid(now))
       return false;
     std::erase_if(entries,

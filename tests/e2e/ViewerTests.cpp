@@ -29,6 +29,8 @@ class ViewerTests : public QObject {
                       zeph::Exchange &host, zeph::Peer &control);
 private slots:
   void livePreparation();
+  void liveTrusted();
+  void standbyDenial();
   void workspace();
   void navigation() {
     QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
@@ -342,6 +344,7 @@ private slots:
   void framePipe_data();
   void framePipe();
   void discovery();
+  void savedAccess();
   void mcpScopeAndRevocation() {
     using J = QJsonObject;
     using A = QJsonArray;
@@ -2551,6 +2554,7 @@ void ViewerTests::livePreparation() {
 #include "AgentInputTests.h"
 #include "FramePipeTests.h"
 #include "PairTests.h"
+#include "TrustedSessionTests.h"
 #include "TransferTests.h"
 #include "WorkspaceTests.h"
 QTEST_MAIN(ViewerTests)

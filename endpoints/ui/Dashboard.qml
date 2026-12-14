@@ -7,7 +7,10 @@ PageFlow {
     objectName: "dashboard"
     readonly property Design ui: d
     readonly property var s: ui.session
-    property bool listen: true
+    property bool listen: false
+    property bool watchNew: false
+    property string detailsKey: ""
+    property string chosenView: ""
     property bool accountMode: false
     readonly property bool useService: s.selfHosted || (accountMode && !s.busy)
     property bool editing: false
@@ -18,11 +21,19 @@ PageFlow {
     property string groupFilter: ""
     property string search: ""
     readonly property var filtered: s.devices.filter(m => ui.match(search, m.name + " " + m.group) && (!groupFilter || m.group === groupFilter))
+    Timer {
+        interval: 1000
+        repeat: true; triggeredOnStart: true
+        running: home.visible && !!home.Window.window && home.Window.window.visible
+                 && !home.s.busy && !home.useService && home.s.devices.length > 0
+        onTriggered: home.s.observeDevices(true)
+        onRunningChanged: if (!running && home.s) home.s.observeDevices(false)
+    }
     signal page(int section)
     signal toast(string message)
     function pair() {
         if (!s.busy && address.text.trim())
-            s.connectHost((listen ? "listen@" : "") + address.text.trim())
+            s.pairDevice((listen ? "listen@" : "") + address.text.trim(), watchNew)
     }
     function copyAddress() {
         ui.shell.copyText(address.text)
@@ -40,7 +51,11 @@ PageFlow {
         target: home.s
         function onChanged() {
             if (!home.s.connected) home.editing = false
-            else home.adding = false
+            else {
+                home.adding = false
+                home.watchNew = false
+                home.detailsKey = ""
+            }
         }
     }
 
@@ -76,7 +91,10 @@ PageFlow {
                 if (home.showPairing) {
                     home.s.findHosts(false)
                     home.adding = home.accountMode = false
-                } else home.focusAddress()
+                } else {
+                    home.focusAddress()
+                    if (!home.listen) home.s.findHosts(true)
+                }
             }
         }
     }
@@ -93,7 +111,7 @@ PageFlow {
                 d: home.ui
                 enabled: !home.s.busy
                 current: home.useService ? "service" : home.listen
-                options: [[true, d.t("由 Windows 发起","由 Windows 發起","From Windows")], [false, d.t("由 Mac 发起","由 Mac 發起","From Mac")], ["service", d.t("自建服务","自建服務","Server")]]
+                options: [[false, d.t("附近设备","附近裝置","Nearby")], [true, d.t("反向连接","反向連線","Reverse")], ["service", d.t("自建服务","自建服務","Server")]]
                 onPicked: value => {
                     home.accountMode = value === "service"
                     if (home.accountMode) {
@@ -119,7 +137,7 @@ PageFlow {
                 d: home.ui; glyph: "link"; code: true
                 Layout.fillWidth: true
                 enabled: !home.s.busy
-                text: home.s.localAddress
+                text: home.listen ? home.s.localAddress : ""
                 maximumLength: 80
                 placeholderText: home.listen ? "Mac IPv4:48730" : "Windows IPv4:48730"
                 onAccepted: home.pair()
@@ -144,18 +162,17 @@ PageFlow {
             text: home.listen
                 ? d.t("点「等待连接」，在 Windows 端输入上方地址。核对两组代码后在两端确认。","點「等候連線」，在 Windows 端輸入上方位址。核對兩組代碼後在兩端確認。","Select Listen, then enter this address on Windows. Check both codes and approve on both devices.")
                 : home.s.finding ? d.t("正在查找附近的 Windows，最多 12 秒。选中地址后仍需核对身份。","正在尋找附近的 Windows，最多 12 秒。選取位址後仍需核對身分。","Looking for nearby PCs for 12 seconds. Always verify both codes.")
-                : d.t("在 Windows 点「等待连接」。输入地址，或在 Windows 勾选允许发现后查找。","在 Windows 點「等候連線」。輸入位址或在 Windows 允許探索後尋找。","Select Listen on Windows. Enter its address or allow discovery there and select Find nearby.")
+                : d.t("在 Windows 选择「允许本机被控」→「添加 Mac」。选择下方设备，或手动输入 Windows 地址。","在 Windows 選擇「允許控制本機」→「新增 Mac」。選擇下方裝置，或輸入 Windows 位址。","On Windows choose Allow access → Add Mac. Select a nearby device or enter its address.")
         }
         Repeater {
             model: home.s.nearby
             delegate: ZButton {
                 required property string modelData
                 d: home.ui; visible: !home.listen && !home.s.busy
-                glyph: "pc"; text: modelData + d.t("  ·  填入地址","  ·  填入位址","  ·  Use address")
+                glyph: "pc"; text: modelData + d.t("  ·  开始配对","  ·  開始配對","  ·  Pair")
                 onClicked: {
                     address.text = modelData
-                    home.s.findHosts(false)
-                    home.focusAddress()
+                    home.pair()
                 }
             }
         }
@@ -163,12 +180,25 @@ PageFlow {
             d: home.ui; strong: true; color: home.s.busy ? d.accent : d.danger
             visible: !!text; wrap: true; Layout.fillWidth: true; text: d.notice
         }
+        RowLayout {
+            visible: !home.s.busy && !home.useService
+            ZText { d: home.ui; Layout.fillWidth: true; strong: true; text: d.t("连接方式","連線方式","Access") }
+            ZChoice {
+                d: home.ui; current: home.watchNew
+                options: [[false, d.t("远程控制","遠端控制","Control")], [true, d.t("仅观看","僅觀看","View only")]]
+                onPicked: value => home.watchNew = value
+            }
+        }
         ZToggle {
+            objectName: "usePairKey"
             d: home.ui; Layout.fillWidth: true; visible: !home.s.busy && !home.useService
-            text: d.t("使用钥匙串保存本机配对密钥","使用鑰匙圈儲存本機配對金鑰","Use Keychain for a persistent Mac identity")
-            caption: d.t("默认仅本次。常用设备需在 Windows 同时选择信任，30 天内可快速连接。","預設僅限本次。Windows 同時選擇信任後，30 天內可快速連線。","Off by default. Trust this Mac on Windows as well to reconnect for 30 days.")
-            on: !!d.pref.lanKey
-            onUpdateValue: value => home.s.setPreference("lanKey", value)
+            text: d.t("下次从这台 Mac 直接连接","下次從這部 Mac 直接連線","Connect directly next time")
+            caption: d.t("将身份密钥保存到 Mac 钥匙串并记住设备。首次配对时，还需在 Windows 上允许这台 Mac 无人值守访问。","將身分金鑰存到 Mac 鑰匙圈並記住裝置。首次配對時，還需在 Windows 允許這部 Mac 無人值守存取。","Save the identity in Keychain and remember the device. Allow unattended access on Windows during pairing.")
+            on: !!d.pref.lanKey && !!d.pref.rememberDevices
+            onUpdateValue: value => {
+                if (value) home.s.setPreference("rememberDevices", true)
+                home.s.setPreference("lanKey", value)
+            }
         }
         Rectangle {
             Layout.fillWidth: true
@@ -310,24 +340,111 @@ PageFlow {
             required property var modelData
             d: home.ui
             inset: d.pref.listMode ? 10 : 16
+            readonly property bool expanded: home.detailsKey === modelData.key
+            readonly property bool idle: !home.s.busy && !home.s.connected
+            readonly property string view: expanded && home.chosenView ? home.chosenView
+                                           : modelData.view === "desktop" ? "desktop" : "standard"
+            readonly property bool fresh: view === "hd"
+            function connectTo(watch, freshPrompt) {
+                if (!modelData.direct) {
+                    home.listen = false
+                    address.text = ""
+                    home.focusAddress()
+                    home.watchNew = watch
+                    home.s.findHosts(true)
+                    return
+                }
+                home.s.connectDevice(modelData.key, watch, view, freshPrompt || (!watch && fresh))
+            }
             DeviceRow {
                 d: home.ui
-                title: device.modelData.name + (device.modelData.trusted ? d.t(" · 已配对"," · 已配對"," · Paired") : "")
-                subtitle: (device.modelData.group ? device.modelData.group + "   ·   " : "") + Qt.formatDateTime(new Date(device.modelData.last), "MM/dd hh:mm")
+                title: device.modelData.name
+                subtitle: (device.modelData.online ? d.t("在线","線上","Online") :
+                           device.modelData.group || "Windows") + "   ·   " +
+                    (device.modelData.saved ? d.t("已信任","已信任","Trusted") :
+                                              d.t("需确认","需確認","Approval required")) +
+                    "   ·   " + (device.view === "desktop" ? d.t("整屏","整個桌面","Desktop") :
+                        device.fresh ? d.t("高清融合","高畫質融合","HD Fusion") : d.t("标准融合","標準融合","Fusion"))
                 ZButton {
-                    d: home.ui; glyph: "pin"; small: true; selected: !!device.modelData.pinned; quiet: true
-                    hint: selected ? d.t("取消固定","取消釘選","Unpin") : d.t("固定设备","釘選裝置","Pin device")
-                    onClicked: home.s.pinDevice(device.modelData.key)
+                    d: home.ui; objectName: "deviceDetails"
+                    glyph: device.expanded ? "down" : "info"
+                    small: true; selected: device.expanded; quiet: !selected
+                    hint: d.t("设备详情与视图","裝置詳細資料與檢視","Device details and view")
+                    onClicked: {
+                        home.chosenView = ""
+                        home.removeKey = ""
+                        home.detailsKey = device.expanded ? "" : device.modelData.key
+                    }
                 }
                 ZButton {
-                    d: home.ui; glyph: "trash"; small: true; quiet: true
-                    hint: d.t("忘记设备","忘記裝置","Forget device")
-                    onClicked: home.removeKey = device.modelData.key
+                    d: home.ui; objectName: "watchDevice"; small: d.pref.listMode
+                    enabled: device.idle; visible: !!device.modelData.direct
+                    text: d.t("仅观看","僅觀看","View only")
+                    onClicked: device.connectTo(true, false)
                 }
                 ZButton {
-                    d: home.ui; small: d.pref.listMode; enabled: !home.s.busy && !home.s.connected
-                    text: device.modelData.listen ? d.t("等候设备","等候裝置","Listen") : d.t("重新连接","重新連線","Reconnect")
-                    onClicked: home.s.reconnect(device.modelData.key)
+                    d: home.ui; objectName: "controlDevice"; small: d.pref.listMode
+                    primary: true; enabled: device.idle
+                    text: !device.modelData.direct ? d.t("查找设备","尋找裝置","Find device")
+                           : device.fresh || !device.modelData.canInput ? d.t("申请控制","申請控制","Request control")
+                           : d.t("远程控制","遠端控制","Control")
+                    onClicked: device.connectTo(false, !device.modelData.canInput)
+                }
+            }
+            ColumnLayout {
+                visible: device.expanded
+                Layout.fillWidth: true; spacing: 10
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: home.ui.line }
+                RowLayout {
+                    ZText {
+                        d: home.ui; strong: true; Layout.fillWidth: true
+                        text: d.t("连接视图","連線檢視","Start in")
+                    }
+                    ZChoice {
+                        objectName: "deviceViews"; d: home.ui; current: device.view
+                        options: [["standard", d.t("标准融合","標準融合","Fusion")],
+                                  ["desktop", d.t("整屏","整個桌面","Desktop")],
+                                  ["hd", d.t("高清融合","高畫質融合","HD Fusion")]]
+                        onPicked: value => home.chosenView = value
+                    }
+                }
+                ZText {
+                    d: home.ui; muted: true; wrap: true; Layout.fillWidth: true
+                    text: !device.modelData.direct ? d.t("这条记录来自旧版反向连接。在 Windows 选择「添加 Mac」，即可查找并重新配对。","這筆記錄來自舊版反向連線。在 Windows 選擇「新增 Mac」即可尋找並重新配對。","This is a previous reverse connection. Choose Add Mac on Windows to pair again.")
+                        : device.fresh ? d.t("移动窗口到虚拟显示器需 Windows 本次同意。仅观看时使用标准融合。","移動視窗到虛擬顯示器需 Windows 本次同意。僅觀看時使用標準融合。","Moving windows to a virtual display requires Windows approval. View only uses standard Fusion.")
+                        : !device.modelData.saved ? d.t("需要在 Windows 确认。要免确认接入，请重新配对并在两端保存信任。","需要在 Windows 確認。若要直接連線，請重新配對並在兩端儲存信任。","Needs Windows approval. Pair again and grant trust on both devices to allow direct access.")
+                        : (device.modelData.days < 0 ? d.t("长期信任","長期信任","Trusted until revoked")
+                            : d.t("信任剩余 %1 天","信任剩餘 %1 天","Trust expires in %1 days").arg(device.modelData.days))
+                          + "   ·   " + (device.modelData.canInput ? d.t("允许控制","允許控制","Control allowed") : d.t("仅观看","僅觀看","View only"))
+                }
+                ZText {
+                    d: home.ui; muted: true; px: 12; wrap: true; Layout.fillWidth: true
+                    text: d.t("上次连接 ","上次連線 ","Last connected ") + Qt.formatDateTime(new Date(device.modelData.last), "yyyy/MM/dd hh:mm")
+                          + (device.modelData.fingerprint ? "   ·   ID  " + device.modelData.fingerprint : "")
+                }
+                RowLayout {
+                    ZButton {
+                        d: home.ui; glyph: "shield"; small: true; enabled: device.idle
+                        visible: !!device.modelData.saved && !!device.modelData.direct
+                        text: d.t("申请本次额外权限","申請本次其他權限","Request extra permissions")
+                        onClicked: device.connectTo(false, true)
+                    }
+                    ZButton {
+                        d: home.ui; small: true; visible: !!device.modelData.listen
+                        enabled: device.idle; text: d.t("反向连接","反向連線","Reverse")
+                        onClicked: home.s.reconnect(device.modelData.key)
+                    }
+                    Item { Layout.fillWidth: true }
+                    ZButton {
+                        d: home.ui; glyph: "pin"; small: true; selected: !!device.modelData.pinned; quiet: true
+                        hint: selected ? d.t("取消固定","取消釘選","Unpin") : d.t("固定设备","釘選裝置","Pin device")
+                        onClicked: home.s.pinDevice(device.modelData.key)
+                    }
+                    ZButton {
+                        d: home.ui; glyph: "trash"; small: true; quiet: true; enabled: device.idle
+                        hint: d.t("忘记设备","忘記裝置","Forget device")
+                        onClicked: home.removeKey = device.modelData.key
+                    }
                 }
             }
             RowLayout {

@@ -6,6 +6,9 @@
 QString Viewer::fusionTarget() const {
   if (!connected() || device.isEmpty())
     return {};
+  if (requestedView == "standard" ||
+      (!requestedView.isEmpty() && !zeph::granted(rights, zeph::Layout)))
+    return "standard";
   return settings.value("fusion/" + deviceKey()).toString();
 }
 void Viewer::planFusion(bool enter) {
@@ -28,6 +31,7 @@ bool Viewer::chooseFusion(QString screen) {
                     (!movedDisplay.isEmpty() && movedDisplay != screen)))
     return false;
   choiceEpoch = 0;
+  requestedView = standard ? "standard" : "hd";
   settings.setValue("fusion/" + deviceKey(), screen);
   plannedDisplay = screen;
   stopLayout = standard;
@@ -41,6 +45,7 @@ bool Viewer::chooseFusion(QString screen) {
   else if (isFusion) {
     scheduling = true;
     layoutDue = QDeadlineTimer(700);
+    saveView();
   }
   emit changed();
   return true;

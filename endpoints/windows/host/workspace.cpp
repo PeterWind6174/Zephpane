@@ -4,6 +4,7 @@
 
 #include "application-scope.h"
 #include "trust-store.h"
+#include "lan-presence.h"
 #include "workspace.h"
 #include <algorithm>
 #include <array>
@@ -714,8 +715,9 @@ INT_PTR CALLBACK home(HWND h, UINT msg, WPARAM w, LPARAM param) noexcept {
   }
 }
 // Send a fixed LAN hint on the interface the host explicitly selected.
-// WebRTC has already initialized Winsock. No listener, identity or key here.
-bool announce(const std::wstring &address) {
+// Only the explicit pairing screen sends the anonymous legacy add hint.
+bool announce(const std::wstring &address, const zeph::DeviceKey *key = nullptr,
+              bool standby = false) {
   const auto colon = address.find(L':');
   if (colon == address.npos)
     return false;
@@ -736,6 +738,8 @@ bool announce(const std::wstring &address) {
                          '2',
                          static_cast<char>(port >> 8),
                          static_cast<char>(port & 255)};
+  if (standby && !key)
+    return false;
   auto sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (sock == INVALID_SOCKET)
     return false;
@@ -751,10 +755,18 @@ bool announce(const std::wstring &address) {
       setsockopt(sock, SOL_SOCKET, SO_BROADCAST,
                  reinterpret_cast<const char *>(&yes), sizeof(yes)) == 0 &&
       setsockopt(sock, IPPROTO_IP, IP_TTL, reinterpret_cast<const char *>(&ttl),
-                 sizeof(ttl)) == 0 &&
-      sendto(sock, bytes, sizeof(bytes), 0,
-             reinterpret_cast<const sockaddr *>(&to),
-             sizeof(to)) == sizeof(bytes);
+                 sizeof(ttl)) == 0;
+  auto send = [&](const char *data, int length) {
+    return sendto(sock, data, length, 0, reinterpret_cast<const sockaddr *>(&to),
+                  sizeof(to)) == length;
+  };
+  if (ok && !standby)
+    ok = send(bytes, sizeof(bytes));
+  if (ok && key) {
+    const auto packet = zeph::lan::presence(*key, a, uint16_t(port),
+                                            zeph::utcSeconds());
+    ok = send(reinterpret_cast<const char *>(packet.data()), int(packet.size()));
+  }
   closesocket(sock);
   return ok;
 }
@@ -809,6 +821,7 @@ INT_PTR CALLBACK waitDialog(HWND h, UINT msg, WPARAM w, LPARAM param) noexcept {
 }
 } // namespace
 Workspace::Workspace(const fs::path &directory) : state(directory) {
+  isolated = !directory.empty();
   if (state.empty()) {
     PWSTR raw{};
     if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw)))
@@ -837,8 +850,11 @@ bool Workspace::validateEndpoint(std::wstring &address) {
   return normalize(address);
 }
 bool Workspace::discover() const {
-  return unified && stage == Stage::Waiting && !cancel &&
-         !address.starts_with(L"dial@") && announce(address);
+  if (!unified || stage != Stage::Waiting || cancel || account ||
+      address.starts_with(L"dial@"))
+    return false;
+  const auto key = loadHostKey(state);
+  return announce(address, key.get(), trustedOnly);
 }
 bool Workspace::show() {
   paired();

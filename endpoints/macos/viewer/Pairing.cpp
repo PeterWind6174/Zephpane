@@ -1,6 +1,7 @@
 #include "../../ui/ServiceFields.h"
 #include "Viewer.h"
 #include "trust.h"
+#include "lan-presence.h"
 #include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QNetworkDatagram>
@@ -11,7 +12,11 @@ bool localDeviceKey(zeph::DeviceKey &, bool, const std::string & = {});
 #endif
 
 void Viewer::connectHost(QString address) { loadConnection(address, {}); }
-void Viewer::loadConnection(QString a, QString expected) {
+void Viewer::pairDevice(QString address, bool watch) {
+  loadConnection(address, {}, watch, "standard");
+}
+void Viewer::loadConnection(QString a, QString expected, bool watch,
+                            QString view, bool requestApproval) {
   if (selfHosted())
     return;
   a = a.trimmed();
@@ -23,6 +28,13 @@ void Viewer::loadConnection(QString a, QString expected) {
     return;
   findHosts(false);
   expectedKey = expected;
+  watchOnly = watch;
+  newApproval = requestApproval;
+  requestedView = view;
+  hostAddress.clear();
+  trustDays = 0;
+  trustScope = 0;
+  trustSince = 0;
   device = endpoint = a;
   sequence = revision = 0;
   persistentKey = prefs.value("lanKey").toBool();
@@ -98,11 +110,15 @@ bool Viewer::acceptKey(QString code) {
   peerKey = key;
   comparison = code;
   auto stored = settings.value("devices/" + deviceKey()).toMap();
-  quickPair = persistentKey && expectedKey == peerKey &&
+  quickPair = !newApproval && persistentKey && expectedKey == peerKey &&
               activeTrust(stored, zeph::utcSeconds()) &&
               stored["keyHint"].toString() == keyHint &&
               stored["publicKey"].toString() == peerKey;
   trustSince = quickPair ? stored["trustSince"].toLongLong() : 0;
+  if (quickPair) {
+    trustDays = stored.value("trustDays", zeph::LocalGrant::defaultDays).toInt();
+    trustScope = stored.value("trustScope", zeph::standard).toUInt();
+  }
   pairTimeout = QDeadlineTimer(100000);
   note = "两组代码均与 Windows 一致后，在两端确认\n" + comparison;
   if (quickPair)
@@ -118,7 +134,9 @@ void Viewer::confirmPeer() {
   if (!checkCodes() || pairTimeout.hasExpired())
     return;
   const QJsonObject confirm{
-      {"action", "confirm"},       {"version", 2},        {"fileVersion", 6},
+      {"action", "confirm"}, {"version", watchOnly ? 3 : 2}, {"fileVersion", 6},
+      {"viewOnly", watchOnly}, {"fresh", newApproval},
+      {"view", requestedView.isEmpty() ? "desktop" : requestedView},
       {"codec", codecChoice()},    {"pointerVersion", 1}, {"inputHeartbeat", 1},
       {"remember", persistentKey}, {"quick", quickPair},  {"consentResult", 1}};
   if (!peer->send(QJsonDocument(confirm)
@@ -128,7 +146,8 @@ void Viewer::confirmPeer() {
     note = "操作发送失败";
   } else {
     confirmedPair = true;
-    note = "请在 Windows 核对两组代码并允许连接\n" + comparison;
+    note = quickPair ? "正在验证已配对设备\n" + comparison
+                     : "请在 Windows 核对两组代码并允许连接\n" + comparison;
   }
   emit changed();
 }
@@ -146,16 +165,39 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
       (!pairAlias.isEmpty() && pairAlias != alias))
     return false;
   const bool quick = reset["quickEntry"].toBool();
-  if (quick && (!quickPair || !reset["remembered"].toBool()))
+  const bool saved = persistentKey && reset["remembered"].toBool();
+  const uint32_t granted = uint32_t(reset["rights"].toInt());
+  if (quick != quickPair || (quick && !saved) ||
+      reset["viewOnly"].toBool() != watchOnly ||
+      (watchOnly && (!granted || (granted & ~zeph::viewingRights))))
     return false;
+  if (saved) {
+    // Older hosts saved only office grants for 30 days. A quick entry
+    // must never extend the local expiry or silently widen the scope.
+    const int days = reset.contains("trustDays") ? reset["trustDays"].toInt()
+                                                : zeph::LocalGrant::defaultDays;
+    const auto scope = reset.contains("trustScope")
+                           ? uint32_t(reset["trustScope"].toInt())
+                           : zeph::savedScope(granted);
+    const auto now = zeph::utcSeconds();
+    const bool reuse = quick || !pairAlias.isEmpty();
+    zeph::LocalGrant receipt{scope, reuse ? trustSince : now, days};
+    if (!receipt.valid(now) ||
+        (reuse && (days != trustDays || scope != trustScope)) ||
+        (quick && (granted & ~scope)))
+      return false;
+    trustDays = days;
+    trustScope = scope;
+  }
   if (!pairAlias.isEmpty())
-    return remembered == (persistentKey && reset["remembered"].toBool());
+    return remembered == saved;
   pairAlias = alias;
   if (selfHosted()) {
     device = "service:" + accountDomain + ":" + peerKey;
     return !reset["remembered"].toBool() && !quick;
   }
-  remembered = persistentKey && reset["remembered"].toBool();
+  remembered = saved;
+  hostAddress = lanAddress(reset["hostEndpoint"].toString());
   if (!quick)
     trustSince = remembered ? zeph::utcSeconds() : 0;
   // Keep a project's legacy Dock identifier only for the first verified key
@@ -182,8 +224,31 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
 
 bool Viewer::activeTrust(const QVariantMap &item, qint64 now) {
   qint64 since = item.value("trustSince").toLongLong();
-  return item.value("trusted").toBool() && since > 0 && since <= now &&
-         now - since < zeph::LocalGrant::lifetime;
+  zeph::LocalGrant grant{
+      item.value("trustScope", zeph::standard).toUInt(), since,
+      item.value("trustDays", zeph::LocalGrant::defaultDays).toInt()};
+  return item.value("trusted").toBool() && grant.valid(now);
+}
+
+QList<QNetworkAddressEntry> Viewer::lanInterfaces() {
+  QList<QNetworkAddressEntry> local;
+  for (const auto &adapter : QNetworkInterface::allInterfaces())
+    if ((adapter.type() == QNetworkInterface::Ethernet ||
+         adapter.type() == QNetworkInterface::Wifi) &&
+        adapter.flags().testFlag(QNetworkInterface::IsRunning))
+      local.append(adapter.addressEntries());
+  return local;
+}
+
+QString Viewer::lanAddress(const QString &address) {
+  auto ip = QHostAddress(address.section(':', 0, 0));
+  const auto port = address.section(':', 1).toUShort();
+  if (port < 1024 || address != ip.toString() + ":" + QString::number(port))
+    return {};
+  QByteArray hint("ZPL2");
+  hint.append(char(port >> 8));
+  hint.append(char(port));
+  return advertised(hint, ip, lanInterfaces());
 }
 
 // Treat discovery as an address suggestion only. Never advertise or accept a
@@ -214,64 +279,143 @@ QString Viewer::advertised(const QByteArray &message,
   }
   return {};
 }
-void Viewer::findHosts(bool start) {
-  if (discovery) {
-    auto old = discovery;
-    discovery = nullptr;
-    old->disconnect(this);
-    old->close();
-    old->deleteLater();
+QString Viewer::liveEndpoint(const QString &key) const {
+  const auto it = presence.constFind(key);
+  return it == presence.constEnd() || it->expires.hasExpired() ? QString()
+                                                               : it->address;
+}
+
+bool Viewer::recordPresence(const QByteArray &data, QHostAddress from,
+                            const QList<QNetworkAddressEntry> &local,
+                            qint64 now) {
+  zeph::lan::Presence packet{};
+  if (data.size() != qsizetype(packet.size()) || !data.startsWith("ZPL3"))
+    return false;
+  const auto endpoint = advertised("ZPL2" + data.mid(4, 2), from, local);
+  if (endpoint.isEmpty())
+    return false;
+  std::copy(data.cbegin(), data.cend(), packet.begin());
+  int keys = 32;
+  settings.beginGroup("devices");
+  const auto records = settings.childKeys();
+  settings.endGroup();
+  for (const auto &key : records) {
+    if (keys-- <= 0)
+      break;
+    const auto item = settings.value("devices/" + key).toMap();
+    const auto pk = item.value("publicKey").toString();
+    if (item.value("key").toString() != key || pk.size() != 64)
+      continue;
+    const auto stamp = zeph::lan::verified(packet, from.toIPv4Address(),
+                                           pk.toStdString(), now);
+    if (!stamp)
+      continue;
+    auto &previous = presence[key];
+    if (stamp <= previous.stamp)
+      return false;
+    const bool update = previous.expires.hasExpired() ||
+                        previous.address != endpoint;
+    previous = {stamp, endpoint, QDeadlineTimer(5500)};
+    return update;
   }
-  const bool had = !addresses.isEmpty();
-  addresses.clear();
-  if (!start || busy()) {
-    if (had || !start)
-      emit changed();
+  return false;
+}
+
+void Viewer::closeDiscovery() {
+  if (!discovery)
+    return;
+  auto old = discovery;
+  discovery = nullptr;
+  old->disconnect(this);
+  old->close();
+  old->deleteLater();
+  scanning = false;
+}
+
+void Viewer::observeDevices(bool enabled) {
+  if (!enabled || busy()) {
+    if (!scanning)
+      closeDiscovery();
     return;
   }
+  bool expired = false;
+  for (auto &last : presence) {
+    if (!last.address.isEmpty() && last.expires.hasExpired()) {
+      last.address.clear();
+      expired = true;
+    }
+  }
+  if (expired)
+    emit devicesChanged();
+  if (!discovery)
+    openDiscovery(false);
+}
+
+void Viewer::findHosts(bool start) {
+  closeDiscovery();
+  addresses.clear();
+  if (start && !busy())
+    openDiscovery(true);
+  emit changed();
+}
+
+void Viewer::openDiscovery(bool manual) {
   auto socket = new QUdpSocket(this);
   if (!socket->bind(QHostAddress::AnyIPv4, 48733,
                     QAbstractSocket::DontShareAddress)) {
     socket->deleteLater();
-    note = "无法发现附近设备，请手动输入地址";
-    emit changed();
+    if (manual)
+      note = "无法发现附近设备，请手动输入地址";
     return;
   }
-  note.clear();
+  if (manual)
+    note.clear();
+  scanning = manual;
   discovery = socket;
-  QList<QNetworkAddressEntry> local;
-  for (auto &adapter : QNetworkInterface::allInterfaces())
-    if ((adapter.type() == QNetworkInterface::Ethernet ||
-         adapter.type() == QNetworkInterface::Wifi) &&
-        adapter.flags().testFlag(QNetworkInterface::IsRunning))
-      local.append(adapter.addressEntries());
-  connect(socket, &QUdpSocket::readyRead, this, [this, socket, local] {
-    bool updated = false;
+  connect(socket, &QUdpSocket::readyRead, this, [this, socket] {
+    bool updated = false, changedAddress = false;
+    QList<QNetworkAddressEntry> local;
     for (int budget = 32;
          discovery == socket && budget > 0 && socket->hasPendingDatagrams();
          --budget) {
-      const auto packet = socket->receiveDatagram(7);
-      auto endpoint = advertised(packet.data(), packet.senderAddress(), local);
-      if (endpoint.isEmpty() || addresses.contains(endpoint) ||
-          addresses.size() >= 12)
+      const auto packet = socket->receiveDatagram(83);
+      const auto data = packet.data();
+      if (budgetWindow.hasExpired()) {
+        budgetWindow = QDeadlineTimer(250);
+        presenceBudget = 4;
+      }
+      if (data.size() == 82 && data.startsWith("ZPL3") && presenceBudget > 0) {
+        --presenceBudget;
+        if (local.empty())
+          local = lanInterfaces();
+        changedAddress |= recordPresence(data, packet.senderAddress(), local,
+                                         zeph::utcSeconds());
         continue;
-      addresses.append(endpoint);
+      }
+      if (!scanning || data.size() != 6 || addresses.size() >= 12)
+        continue;
+      if (local.empty())
+        local = lanInterfaces();
+      auto address = advertised(data, packet.senderAddress(), local);
+      if (address.isEmpty() || addresses.contains(address))
+        continue;
+      addresses.append(address);
       updated = true;
     }
+    if (changedAddress)
+      emit devicesChanged();
     if (updated)
       emit changed();
   });
-  QTimer::singleShot(12000, socket, [this, socket] {
-    if (discovery != socket)
-      return;
-    discovery = nullptr;
-    socket->close();
-    socket->deleteLater();
-    if (addresses.empty())
-      note = "未发现设备，请手动输入地址";
-    emit changed();
-  });
-  emit changed();
+  if (manual)
+    QTimer::singleShot(12000, socket, [this, socket] {
+      if (discovery != socket)
+        return;
+      closeDiscovery();
+      if (addresses.empty())
+        note = "未发现设备，请手动输入地址";
+      emit changed();
+    });
 }
 
 void Viewer::signIn(QString origin, QString pin, QString login,

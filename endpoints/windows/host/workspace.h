@@ -1,5 +1,6 @@
 #pragma once
 #include "catalog.h"
+#include "consent.h"
 #include "session-folder.h"
 #include "uia/frame.h"
 #include <atomic>
@@ -38,6 +39,7 @@ struct HostOptions {
   unsigned delay = 3000;
   std::wstring theme = L"system";
   bool compact{}, dense{};
+  bool standby{}, closeToTray{true}, hideOnShare{true};
   std::wstring mac;
   std::set<std::wstring> hide, noLaunch, agentAllow, agentDeny, agentCapture;
   bool operator==(const HostOptions &) const = default;
@@ -60,8 +62,9 @@ struct HostOptions {
 };
 
 struct Workspace {
-  // Only these signals cross from the desktop controls to a running host.
-  // The Qt thread cannot grant a session or inject an approval response.
+  // The desktop and the worker exchange only the explicitly scoped consent
+  // request and activity signals. All network and capture state stays local
+  // to the worker.
   enum class Stage {
     Idle,
     Connecting,
@@ -75,6 +78,9 @@ struct Workspace {
   std::atomic<Stage> stage{Stage::Idle};
   std::atomic<int> pauseRequest{-1};
   std::atomic<bool> cancel{};
+  ConsentChannel consent;
+  std::atomic<bool> viewOnly{}, savedPair{};
+  bool trustedOnly{}, isolated{};
   bool unified{};
   std::filesystem::path state;
   HostOptions prefs;

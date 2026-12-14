@@ -805,6 +805,155 @@ private Q_SLOTS:
     QVERIFY(!session.busy() && !session.announcing() && home.address.empty());
     QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
   }
+  void consentIsolation() {
+    using namespace zeph;
+    ConsentChannel channel;
+    const auto a = channel.begin(L"AA / BB", knownRights, true, L"", 10, true);
+    QVERIFY(a);
+    QVERIFY(!channel.visible(100));
+    QVERIFY(channel.visible(1300));
+    ConsentChannel::Decision office{standard, true};
+    QVERIFY(!channel.submit(a, 1300, office)); // no peer confirmation
+    channel.confirm(a, true, true, 1301);
+    QVERIFY(!channel.submit(a, 1301, office)); // watch may not elevate
+    QVERIFY(channel.submit(a, 1301, {Desktop | Fusion}));
+    QVERIFY(!channel.submit(a, 1302, {}));
+    QVERIFY(channel.decision(a)->scope == (Desktop | Fusion));
+    channel.close(a);
+    auto b = channel.begin(L"CC / DD", standard, true, L"", 1400, false);
+    channel.confirm(b, false, false, 1410);
+    QVERIFY(!channel.submit(a, 1411, {Desktop}));
+    QVERIFY(!channel.submit(b, 1412, office)); // temporary device
+    QVERIFY(!channel.submit(b, 1412, {standard | Audio}));
+    QVERIFY(!channel.submit(b, 1412, {standard, false, true}));
+    QVERIFY(!channel.submit(b, 91400, {standard}));
+    QVERIFY(!channel.visible(91400));
+    channel.close(b);
+    b = channel.begin(L"CC / DD", knownRights, true, L"personal", 42, false);
+    channel.confirm(b, true, false, 100);
+    office.scope |= fileRights | Audio;
+    office.persist = fileRights;
+    QVERIFY(!channel.submit(b, 111, office));
+    office.persist = Audio;
+    office.days = 88;
+    QVERIFY(!channel.submit(b, 112, office));
+    office.days = 90;
+    office.scope |= Forward;
+    QVERIFY(!channel.submit(b, 113, office));
+    office.ports.insert(8080);
+    QVERIFY(channel.submit(b, 114, office));
+    QVERIFY(channel.decision(b)->persist == Audio);
+    QVERIFY(!channel.decision(a));
+    channel.close(b);
+    b = channel.begin(L"EE / FF", standard, true, L"", 150, false);
+    QVERIFY(channel.submit(b, 151, {}));
+    channel.confirm(b, true, false, 152);
+    QVERIFY(!channel.decision(b)->scope);
+  }
+  void trustStorage() {
+    using namespace zeph;
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    const std::string mac(64, 'A');
+    const auto file = home.state / L"lan-trust.dat";
+    QVERIFY(writePrivate(file, "ZP-LAN-2\n" + mac + " 15 1000\n"));
+    auto trust = loadTrust(home.state);
+    QCOMPARE(trust.entries.at(mac).days, 30);
+    QCOMPARE(trust.allows(mac, 1000), standard);
+    for (int days : {7, 30, 90, -1}) {
+      QVERIFY(trust.remember(mac, knownRights, 1000, days, Audio | fileRights));
+      QVERIFY(saveTrust(home.state, trust));
+      const auto loaded = loadTrust(home.state);
+      QVERIFY(loaded.entries.at(mac) == trust.entries.at(mac));
+    }
+    for (auto value : {"ZP-LAN-2\n" + mac + " 32769 1000\n",
+                       "ZP-LAN-3\n" + mac + " 15 1000 0\n",
+                       "ZP-LAN-3\n" + mac + " 15 1000 -1 x\n",
+                       "ZP-LAN-3\n" + mac + " 31 1000 7\n"}) {
+      QVERIFY(writePrivate(file, value));
+      QVERIFY_EXCEPTION_THROWN(loadTrust(home.state), std::runtime_error);
+    }
+  }
+  void unifiedConsent() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    std::atomic<int> mode{};
+    std::atomic<bool> confirmed{};
+    ConsentChannel::Decision result;
+    HostWorkspaceModel session(home, [&] {
+      home.stage = Stage::Verify;
+      auto id = home.consent.begin(
+          L"01:23:45:67:89:AB:CD:EF / FE:DC:BA:98:76:54:32:10",
+          zeph::knownRights, true, L"", GetTickCount64(), false);
+      while (!home.cancel.load()) {
+        if (confirmed)
+          home.consent.confirm(id, mode != 1, mode == 2, GetTickCount64());
+        if (auto decision = home.consent.decision(id)) {
+          result = *decision;
+          break;
+        }
+        std::this_thread::sleep_for(8ms);
+      }
+      home.consent.close(id);
+      return 0;
+    });
+    QQmlApplicationEngine engine;
+    QStringList warnings;
+    connect(&engine, &QQmlEngine::warnings, this, [&](const auto &list) {
+      for (const auto &e : list) warnings << e.toString();
+    });
+    QVERIFY(session.load(engine));
+    Form form{qobject_cast<QQuickWindow *>(engine.rootObjects().first())};
+    auto *dialog = form.w->findChild<QObject *>("consentDialog");
+    QVERIFY(dialog);
+    QString oldTicket;
+    for (int i = 0; i < 4; ++i) {
+      confirmed = false;
+      mode = i;
+      form.w->resize(i % 2 ? 812 : 1036, i % 2 ? 555 : 706);
+      QVERIFY(session.setPreference("theme", i % 2 ? "dark" : "light"));
+      QVERIFY(session.share(true, "127.0.0.1"));
+      QTRY_VERIFY(dialog->property("visible").toBool());
+      form.settle();
+      QVERIFY(form.item("consentAllow") && !form.item("consentAllow")->isEnabled());
+      QVERIFY(!session.respond(oldTicket, {}));
+      oldTicket = session.request().value("ticket").toString();
+      for (int index : {0, 1}) {
+        auto *label = form.item("consentCode" + QString::number(index));
+        QVERIFY(label && label->property("text").toString().size() == 23);
+        QVERIFY(!label->property("truncated").toBool());
+      }
+      if (!i) {
+        QTest::keyClick(form.w, Qt::Key_Escape);
+        QTRY_VERIFY(!session.busy());
+        QVERIFY(!result.scope);
+        continue;
+      }
+      confirmed = true;
+      QTRY_VERIFY(form.item("consentAllow")->isEnabled());
+      QCOMPARE(form.item("consentRemember")->isVisible(), i != 1);
+      QCOMPARE(form.item("consentDetails")->isVisible(), i != 2);
+      if (i == 3) {
+        form.click("consentRemember");
+        QVERIFY(form.item("consentDuration")->isVisible());
+        form.click("consentDetails");
+        QVERIFY(form.item("permission16")->isVisible());
+        QVERIFY(!form.item("permission32")->isEnabled());
+        form.click("consentDetails");
+      }
+      form.click("consentAllow");
+      QTRY_VERIFY(!session.busy());
+      QCOMPARE(result.scope, i == 2 ? uint32_t(3) : zeph::standard);
+      QCOMPARE(result.remember, i == 3);
+      QCOMPARE(result.days, i == 3 ? 30 : 0);
+      QCOMPARE(result.persist, 0u);
+      QVERIFY(!session.respond(oldTicket, {}));
+      QVERIFY(!session.announcing());
+    }
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+  }
   void workerLifecycle() {
     QTemporaryDir folder;
     QVERIFY(folder.isValid());

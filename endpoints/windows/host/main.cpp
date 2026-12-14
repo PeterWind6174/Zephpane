@@ -181,7 +181,8 @@ class Host {
   bool separatePointer = false;
   zeph::PointerState lastPointer;
   Clock::time_point pollPointer{}, repeatPointer{};
-  bool linked = false, fastEntry = false;
+  bool linked = false, fastEntry = false, watch = false;
+  zeph::LocalGrant linkedGrant;
   bool preview = false, allScreens = false;
   std::wstring display, device;
   std::filesystem::path ruleFile;
@@ -879,6 +880,16 @@ class Host {
       str(j, L"device", device);
       j.Insert(L"remembered", JsonValue::CreateBooleanValue(linked));
       j.Insert(L"quickEntry", JsonValue::CreateBooleanValue(fastEntry));
+      j.Insert(L"viewOnly", JsonValue::CreateBooleanValue(watch));
+      if (linked) {
+        num(j, L"trustDays", linkedGrant.days);
+        num(j, L"trustScope", linkedGrant.rights);
+      }
+      if (workspace && !account) {
+        const auto address = Workspace::localEndpoint();
+        if (!address.empty())
+          str(j, L"hostEndpoint", address);
+      }
       str(j, L"mode", fusion ? L"fusion" : L"desktop");
       stateFields(j);
       send(j);
@@ -2796,12 +2807,16 @@ public:
     bool confirmed = false, rememberMac = false, supportsPulse = false;
     bool supportsConsentResult = false;
     uint64_t fileVersion = 0;
-    uint32_t savedRights = 0;
+    bool quickRequested = false, preferFusion = false;
     auto checkTrust = Clock::now();
-    auto permission = [this]() {
-      return workspace ? loadTrust(workspace->state)
-                             .allows(peer.remoteKey(), zeph::utcSeconds())
-                       : 0u;
+    auto permission = [this]() -> zeph::LocalGrant {
+      if (workspace && !account) {
+        const auto trust = loadTrust(workspace->state);
+        auto it = trust.entries.find(peer.remoteKey());
+        if (it != trust.entries.end() && it->second.valid(zeph::utcSeconds()))
+          return it->second;
+      }
+      return {};
     };
     if (workspace && !account)
       workspace->waitForPair();
@@ -2817,6 +2832,8 @@ public:
       }
       timing.completed("local-messages");
       if (panel.requested()) {
+        if (workspace)
+          workspace->cancel = true;
         std::cout << "stop=local-button\n";
         return 0;
       }
@@ -2845,9 +2862,9 @@ public:
         std::cout << "desktop locked; consent ended\n";
         return 0;
       }
-      if (approved && fastEntry && Clock::now() >= checkTrust) {
+      if (approved && linked && Clock::now() >= checkTrust) {
         checkTrust = Clock::now() + 1s;
-        if (permission() != rights) {
+        if (permission() != linkedGrant) {
           std::cout << "stop=trust-invalid\n";
           return 0;
         }
@@ -2909,6 +2926,13 @@ public:
         if (e.kind == zeph::Event::Pair) {
           if (!interactiveDesktop())
             return 1;
+          const auto known = permission();
+          // In standby an unknown device cannot summon a consent prompt.
+          // New devices can still be paired from the local sharing page.
+          if (workspace && workspace->trustedOnly && !known.rights) {
+            peer.finish(R"({"type":"pairRequired"})");
+            return 0;
+          }
           if (workspace) {
             workspace->stage = Workspace::Stage::Verify;
             workspace->paired();
@@ -2918,15 +2942,22 @@ public:
                         account ? account->ceiling() : zeph::knownRights,
                         workspace && workspace->folder
                             ? workspace->folder.path()
-                            : std::filesystem::path{});
+                            : std::filesystem::path{},
+                        workspace && workspace->unified ? &workspace->consent
+                                                        : nullptr,
+                        known.rights != 0);
           std::cout << "consent=pending\n";
         }
         if (e.kind == zeph::Event::Control && !approved) {
           if (!approval.pending() || confirmed || e.text.size() > 512)
             return 1;
           auto confirm = J::Parse(to_hstring(e.text));
+          watch = confirm.GetNamedBoolean(L"viewOnly", false);
+          const auto initialView = confirm.GetNamedString(L"view", L"desktop");
+          preferFusion = initialView == L"standard" || initialView == L"hd";
+          // A view-only request must fail closed against older peers.
           if (confirm.GetNamedString(L"action", L"") != L"confirm" ||
-              number(confirm, L"version") != 2)
+              number(confirm, L"version") != (watch ? 3u : 2u))
             return 1;
           confirmed = true;
           fileVersion = number(confirm, L"fileVersion");
@@ -2936,11 +2967,19 @@ public:
           selectCodec(confirm);
           rememberMac = workspace && !account &&
                         confirm.GetNamedBoolean(L"remember", false);
-          if (!rememberMac)
-            approval.oneTime();
-          else if (workspace && !workspace->folder &&
-                   confirm.GetNamedBoolean(L"quick", false))
-            savedRights = permission();
+          quickRequested = rememberMac && !workspace->folder &&
+                           confirm.GetNamedBoolean(L"quick", false);
+          if (quickRequested)
+            linkedGrant = permission();
+          if ((quickRequested && !linkedGrant.rights) ||
+              (workspace && workspace->trustedOnly && !quickRequested &&
+               !(rememberMac && confirm.GetNamedBoolean(L"fresh", false) &&
+                 permission().rights))) {
+            peer.finish(R"({"type":"pairRequired"})");
+            return 0;
+          }
+          if (!quickRequested)
+            approval.confirm(rememberMac, watch);
           std::cout << "peer=verified\n";
           continue;
         }
@@ -2971,32 +3010,40 @@ public:
                                 : R"({"type":"consentDenied"})");
           return 0;
         }
-        if (confirmed && (approval.decision() == IDYES || savedRights)) {
-          fastEntry = approval.decision() != IDYES && savedRights != 0;
-          rights = fastEntry ? savedRights : approval.rights();
+        if (confirmed && (approval.decision() == IDYES || quickRequested)) {
+          fastEntry = quickRequested;
+          rights = zeph::sessionScope(
+              fastEntry ? linkedGrant.rights : approval.rights(), watch);
           if (!(rights & (zeph::Desktop | zeph::Fusion)))
             return 1;
           if (fastEntry) {
-            if (permission() != rights)
+            if (permission() != linkedGrant)
               return 1;
             linked = true;
           } else if (workspace && rememberMac && approval.remember()) {
             auto trust = loadTrust(workspace->state);
-            if (!trust.remember(peer.remoteKey(), rights, zeph::utcSeconds()) ||
+            if (!trust.remember(peer.remoteKey(), rights, zeph::utcSeconds(),
+                                approval.days(), approval.persist()) ||
                 !saveTrust(workspace->state, trust))
               return 1;
+            linkedGrant = trust.entries.at(peer.remoteKey());
             linked = true;
+            workspace->savedPair = workspace->unified;
           }
-          fusion = !(rights & zeph::Desktop);
-          allowWriteback = !fastEntry && approval.writeback();
-          allowRecycle = fileVersion >= 6 && !fastEntry && approval.recycle();
-          allowDocuments = !fastEntry && approval.openDocuments();
+          if (workspace)
+            workspace->viewOnly = !(rights & zeph::Input);
+          fusion = !(rights & zeph::Desktop) ||
+                   (preferFusion && (rights & zeph::Fusion));
+          allowWriteback = !watch && !fastEntry && approval.writeback();
+          allowRecycle = !watch && fileVersion >= 6 && !fastEntry &&
+                         approval.recycle();
+          allowDocuments = !watch && !fastEntry && approval.openDocuments();
           if (workspace && workspace->folder && fileVersion < 5) {
             rights &= ~(zeph::fileRights | zeph::ClipFile);
             allowDocuments = allowWriteback = allowRecycle = false;
             std::cout << "exchange=viewer-missing-shared-folder-support\n";
           }
-          auto targets = fastEntry ? zeph::Targets{} : approval.targets();
+          auto targets = fastEntry || watch ? zeph::Targets{} : approval.targets();
           approval.close();
           panel.show();
           beginData(std::move(targets));
@@ -3051,7 +3098,9 @@ public:
   }
 };
 int wmain(int argc, wchar_t **argv) {
-  const bool gui = argc == 1 || (argc == 3 && !wcscmp(argv[1], L"--workspace"));
+  const bool login = argc == 2 && !wcscmp(argv[1], L"--login");
+  const bool gui = login || argc == 1 ||
+                   (argc == 3 && !wcscmp(argv[1], L"--workspace"));
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 #ifdef ZP_WINDOWS_QUICK
   const bool smoke = argc == 2 && !wcscmp(argv[1], L"--workspace-smoke");
@@ -3135,7 +3184,7 @@ int wmain(int argc, wchar_t **argv) {
       return runQuickWorkspace(home, [&home] {
         Host host(to_string(home.address), home.state / L"blacklist.txt", &home);
         return host.run();
-      });
+      }, login);
 #else
       while (home.show()) {
         try {

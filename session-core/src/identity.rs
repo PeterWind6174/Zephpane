@@ -176,8 +176,52 @@ pub extern "C" fn zp_device_public(seed: &Block, pk: &mut Block) -> bool {
     true
 }
 
+// Discovery is a hint about where to dial. Never use this signature as
+// proof of a live connection or as permission to view a desktop.
+const PRESENCE: &[u8] = b"org.zephpane.lan\x00v3\x00address\x00";
+fn presence_message(header: &[u8; 18]) -> Vec<u8> {
+    [PRESENCE, header].concat()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_presence_sign(seed: &Block, header: &[u8; 18], signature: &mut Pair) {
+    *signature = SigningKey::from_bytes(seed)
+        .sign(&presence_message(header))
+        .to_bytes();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_presence_verify(pk: &Block, header: &[u8; 18], signature: &Pair) -> bool {
+    let Ok(key) = VerifyingKey::from_bytes(pk) else {
+        return false;
+    };
+    key.verify_strict(&presence_message(header), &Signature::from_bytes(signature))
+        .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lan_address_signature_binds_every_byte_and_is_not_a_device_proof() {
+        let key = SigningKey::from_bytes(&[91; 32]);
+        let id = key.verifying_key().to_bytes();
+        let mut header = *b"ZPL3--ip--time----";
+        let mut sig = [0; 64];
+        zp_presence_sign(&key.to_bytes(), &header, &mut sig);
+        assert!(zp_presence_verify(&id, &header, &sig));
+        assert!(!zp_presence_verify(&[0; 32], &header, &sig));
+        assert!(!zp_presence_verify(
+            &id,
+            &header,
+            &key.sign(&header).to_bytes()
+        ));
+        for i in 0..header.len() {
+            header[i] ^= 1;
+            assert!(!zp_presence_verify(&id, &header, &sig));
+            header[i] ^= 1;
+        }
+    }
+
     use super::*;
     fn setup() -> (Proof, Proof, Pair) {
         let a = Proof::new(true, &[1; 32], &[0; 32]).unwrap();
