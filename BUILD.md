@@ -1,6 +1,6 @@
 # 第一阶段构建与运行
 
-本版使用已登录、已解锁的 Windows 11 x64 主机和 Apple Silicon Mac 控制端。两端用 `--version` 输出相同的源文件内容编号。最新试用包、实测范围、回退办法见[试用交付](tests/e2e/2026-12-14-handoff.md)，连接步骤见[最小人工清单](tests/e2e/2026-12-14-acceptance.md)。
+本版使用已登录、已解锁的 Windows 11 x64 主机和 Apple Silicon Mac 控制端。两端用 `--version` 输出相同的源文件内容编号。最新试用包、实测范围、回退办法见[试用交付](tests/e2e/2026-12-15-handoff.md)，连接步骤见[最小人工清单](tests/e2e/2026-12-15-acceptance.md)。
 
 ## Mac
 
@@ -20,7 +20,7 @@ scripts/build-mac.sh
 scripts/package-mac.sh
 ```
 
-Mac 构建脚本运行 Cargo 测试、CMake 和 CTest。完整测试会短暂显示测试窗口并退出，套接字测试需要系统允许本地 TCP/UDP。打包脚本收集 QML import scanner 选中的模块，签署代理、Qt 插件、framework 和应用本身，再用 Qt offscreen 平台加载打包的工作区。输出在 `dist/<构建号>/mac/`。还可用 `cargo fmt --all --check`、`cargo clippy --locked --offline --all-targets -- -D warnings` 和 Qt kit 的 `qmllint --max-warnings 0 endpoints/ui/*.qml` 复核格式与静态检查。Rustfmt/Clippy 可用同一项目内的 rustup component add 安装。
+Mac 构建脚本运行 Cargo 测试、CMake 和 CTest。完整测试会短暂显示测试窗口并退出，套接字测试需要系统允许本地 TCP/UDP。运行包含 `discovery` 的测试前，请先断开会话并按 ⌘Q 退出其他 Zephpane。设备页即使显示「未连接」也会独占 UDP 48733 来发现已配对的主机。可用 `lsof -nP -iUDP:48733` 查看占用者。打包脚本收集 QML import scanner 选中的模块，签署代理、Qt 插件、framework 和应用本身，再用 Qt offscreen 平台加载打包的工作区。输出在 `dist/<构建号>/mac/`。还可用 `cargo fmt --all --check`、`cargo clippy --locked --offline --all-targets -- -D warnings` 和 Qt kit 的 `qmllint --max-warnings 0 endpoints/ui/*.qml` 复核格式与静态检查。Rustfmt/Clippy 可用同一项目内的 rustup component add 安装。
 
 ## Windows
 
@@ -52,19 +52,80 @@ $env:CARGO_HOME="$env:USERPROFILE\ZephpanePhase1\tools\cargo-cache"
 
 ## 双机传输、授权与停止
 
-Mac 在「设备」页选择「由 Windows 发起」（已有记录时先点「添加设备」），确认地址为本机局域网 IPv4 和端口，点「等待连接」。在 Windows 登录桌面双击 ZephpaneHost.exe，打开「允许本机被控」，选「由 Windows 发起」，输入 Mac 显示的地址。也可用 Start-Host.cmd 输入 IPv4 走默认端口。在两台机器之间核对代码，左段对左段，右段对右段。同一屏幕的左、右段通常不同。任一对应段不符或过期就拒绝。核对一致后由 Mac 确认，再在 Windows 分项授权。首次建议只用前四项。默认进入主屏。在 Windows 主屏的面板结束共享，或者 Mac 点「断开」。控制台模式也可按英文 Q。启用持久信任需双方选择，额外权限仍须按会话批准。
+### 从 Mac 发起局域网连接
 
-局域网模式独立运行。初始信令默认 TCP 48730。Windows 也可在「允许本机被控」选择「由 Mac 发起」并点「等待连接」或运行 `ZephpaneHost.exe <Windows局域网IP>:48730 blacklist.txt`。Mac 选择「由 Mac 发起」并输入 Windows 地址，这时 Windows 需要允许对应入站信令。两端共享单个原生 WebRTC PeerConnection。视频使用 VP8，条件合适时可协商 Windows 硬件 H.264 编码和 Mac 硬件解码。控制与数据经 DTLS/SCTP 传送，查看实际 ICE 选中路径。另选自建模式需要独立实例、验证过的服务地址和公钥，见[部署说明](server/deploy/README.md)与[选路复测](tests/e2e/2026-12-13-trials.md)。
+1. 两端打开同一版本。Windows 从「设备」页点「添加 Mac」，或在「允许本机被控」中操作。用默认交换目录，在本机核实地址与端口。主机在现有登录会话中运行。Windows 的登录自启、关闭后留托盘、共享时收起分别设置。开启自启不会提供登录或解锁能力。
+2. Mac 在「设备」页打开「连接设备」，已有记录时先点「添加设备」。选「附近设备」和「远程控制」或「仅观看」。需要长期使用时，先打开「在这台 Mac 上记住配对」，再点发现的地址开始配对。也可直接输入 Windows 地址和端口。局域网信令默认 TCP 48730。请仅放行本机所需程序和可信网络。
+3. 在两台机器之间核对代码，左段对左段，右段对右段。同一屏幕的左右两段通常不同。对应段有任何一处不同或超时就拒绝。在 Mac 确认后，在 Windows 的应用内授权。只用一次时保持无人值守关闭。需要下次直连时，在 Windows 选择「日常办公」，打开「允许此 Mac 无人值守连接」，选择 7 天、30 天、90 天或长期。打开开关后默认 30 天。
+4. 信任有效时，Windows 保持待命，Mac 直接从「我的设备」点「仅观看」或「远程控制」。点名称可查有效期并选连接视图。第一次优先标准融合。支持上次的整屏或标准融合。高清融合将移动 Windows 窗口，需要本次授权。只看请求由主机限制到屏幕和窗口图像。若旧记录没有双端确认的信任，需重新核对身份。
+5. 声音、剪贴板、文件收发只有分别勾选记住时才进入保存范围。Agent、端口转发、写回原件、移除文件、跨屏移动等不能由日常办公信任自动取得。临时提升权限不延长旧授权。Windows 可在设备的「权限」中撤销对应授权。只在 Mac 忘记设备不会撤销 Windows 记录。
+6. 看到「网络已恢复」后先点选目标窗口再输入。若 Windows 未允许切换前台，有权限时可在「应用」页打开临时桌面，或在「设备」页返回整屏，直接点选目标后再回融合。软件不会补发过期输入。
+7. Windows 本机可以暂停或结束，Mac 可断开。为防止远程更改自身的授权，远端不能控制 Windows 端的授权和共享控件。开始共享时默认收起主窗口。需要彻底停用时在 Windows 点「退出 Zephpane」，确认退出。控制台测试版可按英文 Q。
+
+### 其他连接方式
+
+反向连接仍由 Mac 控制 Windows。在 Mac 选择「反向连接」，确认本机地址并点「等待连接」。Windows 在「允许本机被控」打开手动连接，选择「由 Windows 发起」，输入 Mac 显示的地址。双击 `Start-Host.cmd` 与直接打开 `ZephpaneHost.exe` 一样，都会启动图形工作区。请在界面内输入地址。控制台联调可使用 `ZephpaneHost.exe <Windows局域网IP>:48730 blacklist.txt`，它保留独立的旧式单次确认窗口，不能建立无人值守信任。两种入口都要核对身份。
+
+局域网模式独立运行。两端共享一个原生 WebRTC PeerConnection，视频按端点能力协商 H.264 或 VP8，控制与数据经 DTLS/SCTP 传送。以双方实际选中的 ICE 路径为准。自建账号另需独立实例、验证过的服务地址和公钥，见[部署说明](server/deploy/README.md)与[双机结果](tests/e2e/2026-12-15-round3.md#自建服务与公网边界)。测试专用的 SSH 转发、回环 TURN 和一次性凭据仅用于隔离联调。
 
 应用列表和黑名单在主机裁决。UTF-8 的 blacklist.txt 每行填写一个应用 ID 或可执行文件名，行首 # 表示注释。可用 `ZephpaneHost.exe --apps` 查看本机目录，`--displays` 查看当前桌面显示器，`--probe` 打印样本应用和目录计数。图形主机默认状态目录为 `%LOCALAPPDATA%\Zephpane\Host`。控制台测试用单独的规则目录，设备标识位于规则文件旁的 device-id.txt。Mac 代理按设备标识与应用标识生成独立 bundle ID，代理通过父进程管道共享会话。模式切换、撤权和断开回收视频绑定，窗口关闭请求单独发送到目标应用。
 
 ## 自动化联测入口
+
+### 可信设备实测
+
+以下用例仅在两台专用测试工作区中运行。测试版 Viewer 使用内存身份和临时偏好，不会替用户启用钥匙串。两端日志可能含短期代码和地址，应放在私有记录目录。测试程序在 Mac 一侧自动确认，操作者必须在 Windows 点允许前查看 Mac 日志中的本次 `PAIR` 行，逐段核对，选择「日常办公」、允许无人值守、7 天，不选数据项。两端不要同时运行其他会话。
+
+在 Windows 交互桌面启动 `desktop_probe.exe 15ac01 --compare`，再从相同工作目录启动 `ZephpaneHost.exe --workspace <新建的专用测试目录>`。两条命令在各自终端分别输出到 probe.log 和 host.log。两端版本相同，构建主机需能找到已部署的 Qt 运行时。在设备首页点「添加 Mac」。本次串可自行换成 6～24 位小写十六进制，不与现有窗口或停止文件重名。确认测试窗口所在主屏能用硬件传输原尺寸图像，再到 Mac 执行下列命令。
+
+```sh
+env QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QTEST_FUNCTION_TIMEOUT=760000 \
+  ZP_TEST_PAIR_AT='<Windows局域网IP>:48730' ZP_TEST_PAIR_TOKEN=15ac01 \
+  ZP_TEST_PAIR_ROUNDS=10 ZP_TEST_PAIR_COMPARE=1 ZP_TEST_PAIR_STALL=1 \
+  ZP_TEST_PAIR_PROFILES=balanced,balanced,smooth ZP_TEST_PAIR_SAMPLES=50 \
+  ZP_TEST_PAIR_WHEELS=240 build/mac/viewer_test liveTrusted -maxwarnings 30000 -o viewer.log,txt
+```
+
+此例先核实十次重连的视图、首帧和五次只看拒绝，再在额外的控制会话中停顿一次测试线程。按单窗、整屏、多窗、整屏的顺序取样。解码尺寸和画布尺寸须一致，同时检查有效轨道数、回执、前台标记和滚轮顺序。结束后在 Windows 的启动目录创建空文件 `stop-15ac01.txt`，等测试窗口按顺序销毁。Windows 本机从设备权限撤销这台测试 Mac，退出测试主机。三份日志齐备后运行下列命令。用例不操作真实文档，失败后不要在同一目录复用已有停止文件的编号。
+
+```sh
+python3 -B tests/e2e/check_trusted_live.py viewer.log host.log probe.log
+```
+
+另可做连续性测试。换新编号、全新工作区，Windows 端使用 `--compare-long`，35 分钟后自动停止，普通 `--compare` 仍为 15 分钟。Mac 只保留上面的地址、对应编号、平台、软件渲染和 `ZP_TEST_PAIR_COMPARE=1`，将轮次改为 `ZP_TEST_PAIR_ROUNDS=0`，加 `ZP_TEST_PAIR_OBSERVE_SECONDS=1200 QTEST_FUNCTION_TIMEOUT=2100000`。使用同一 QtTest 入口。它在首次授权及一次主动重连后，对指定前台测试窗口每秒至多发一项操作，不重试，记录是否被拒绝及恢复时刻。停止测试窗口并检查完整日志时给检查器加 `--observe 1200`。加 `ZP_TEST_PAIR_RESELECT=1` 可在测试中模拟网络恢复后用户重新选择同一窗口。此时给检查器同时加 `--reselect`，要求每次新选择都在恢复后发生，下一次新输入必须落到同一前台窗口。短测可另加 `ZP_TEST_OBSERVE_STALL=1`，仅阻塞当前测试进程 1.9 秒，至少观察 15 秒。正式软件不会主动替用户选择窗口。网络对照需独立记录两端到网关的往返，跨设备时钟未校准时不能直接相减。
+
+### 设备页的真实双机操作
+
+Mac 端还可从渲染后的工作区发起操作。准备与上文一致的 Windows 专用工作区和 `--compare` 窗口，重新选择一个编号。不要在个人工作区使用测试身份。
+
+```sh
+env QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QTEST_FUNCTION_TIMEOUT=475000 \
+  ZP_TEST_HOME_AT='<Windows局域网IP>:48730' ZP_TEST_PAIR_TOKEN=15ac02 \
+  build/mac/viewer_test liveDevicePage -maxwarnings 5000 -o viewer.log,txt
+python3 -B tests/e2e/check_trusted_live.py --device-page viewer.log host.log probe.log
+```
+
+第一条命令等待 Mac 发现所填的 Windows 地址，经设备页开始配对。在 Windows 逐段核实本次代码，选择 7 天日常办公。观察 Mac 首次连接、重新加载同一临时偏好后的仅观看、再次重建控制端后的远程控制。每次均构造新的 Viewer、Shell 和 QML 引擎，在内存中交回同一个临时测试身份，模拟钥匙串成功返回的情况。该测试不读用户钥匙串。可选用 `ZP_TEST_HOME_RESTART` 指向尚不存在的本地检查点文件。出现 `home-await-restart` 后，从 Windows 托盘退出主机，记录 `qa-home-host-exited` 到主机日志，在同一测试工作区重开并追加日志。确认旧进程已退出、新进程自动待命后再创建检查点文件。该变体不修改 Windows 登录自启。仅在隔离的合成窗口完整覆盖测试主屏时，可另加 `ZP_TEST_HOME_CLICK=1`。如果 Windows 未同意切到目标窗口，测试器会按界面提示返回整屏，确认指定区域仍显示合成窗口底色后，在该处点一次再切回融合。联查同时要求相同目标、一次真实按下及一条前台标记。正式程序不会代点。在测试窗口仍可见时不要操作真实应用。等 Mac 结束后用停止文件关闭探针，撤销 Windows 测试授权并退出。取回三份日志再运行第二条命令。
+
+### 原生窗口与传输
 
 Mac 代理的独立交互检查用 `build/mac/ZephpaneFixtureAgent --fullscreen-probe`。它会让一个合成窗口进入并退出系统全屏，单独运行以免打断其他用例。成功时日志应含 `full=1 fits=1` 和 `restored=1`，即全屏按比例适配，退出后恢复无边框尺寸，没有向远端请求改大小。不计入默认 CTest。
 
 经同意接管 Mac 桌面后，单独运行 `build/mac/ZephpaneFixtureAgent --dialog-probe`。仅用测试进程自己的窗口检查弹窗接收键盘焦点、关闭后返回原主窗和切到其他窗口后不抢回，另测暂停、只读、过期和拖动中等情况。成功时输出 `dialog open=1 restore=1 switched=1 guards=1`。实机 `clicks` 另核对 Windows 前台弹窗的直接归属，被禁用的主窗必须拒绝跟随请求。
 
 两端脚本支持 `ZP_NONINTERACTIVE=1`，在 CTest 中排除标为 interactive 的用例。Mac 的 viewer_noninteractive 和 Windows 的 windows_workspace_model 使用 offscreen 和隔离配置。单独执行完整 viewer_test 即使选择 offscreen 仍会启动 AppKit 代理。不要在有人使用电脑时运行完整交互集。
+
+可独立检查 Mac 配对身份的读取与创建分支。`keychain_memory.mm` 只在测试内把系统存取调用接到内存，使用三组固定测试数据，不连接真实钥匙串。正式版本人重开后的系统提示仍需实测。
+
+```sh
+mkdir -p build/qa
+clang++ -std=c++20 -fobjc-arc -Wall -Wextra -Werror -Isession-core/native \
+  tests/e2e/keychain_memory.mm -framework Foundation -framework Security -o build/qa/keychain-memory
+nm -u build/qa/keychain-memory > build/qa/keychain-imports.txt &&
+  ! grep -E '_Sec(Item|Keychain)' build/qa/keychain-imports.txt && build/qa/keychain-memory
+```
+
+导航的常规回归会检查侧栏按钮移入、离开和快速折返过程中背景色与透明度。要复核最终混合后的颜色，可额外设置 `ZP_TEST_HOVER_PIXELS=1`、`QT_QPA_PLATFORM=offscreen`、`QT_QUICK_BACKEND=software`、`QML_DISABLE_DISK_CACHE=1`，分别在 Mac 运行 `build/mac/viewer_test navigation` 和 Windows 的 Qt 开发环境运行 `build\win\win_workspace_test.exe navigation`。浅色和深色各在紧凑与展开布局下检查「设备」「允许本机被控」「应用」「设置」四个入口。`hover pixels` 依次输出主题、宽度、按钮、空闲色、停留色、采样次数、中间色次数、RGB 单通道最大越界值。只读取测试窗口的软件渲染结果，不截取用户桌面。
 
 Mac 单项 `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software build/mac/viewer_test agentInput frameTurns framePipe` 验证代理事件、焦点顺序、调度和像素交接。仅使用合成帧、回环和管道进程。普通 CTest 的非交互组包含 `framePipe:pipe`。独立的 `framePipe:shared` 还要求当前进程能创建并立即取消命名的 POSIX 共享内存。受限环境无法创建映射时，须分别记录两条路径的结果。原生图层、点击和鼠标指针仍需另外验证。
 
@@ -76,7 +137,7 @@ Mac 单项 `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software build/mac/viewer
 2. 在独立局域网测试端口先运行 Mac `native_image_link_test listen@<Mac局域网IP>:49004 viewer --large`，再运行 Windows `native_image_link_test.exe dial@<Mac局域网IP>:49004 host --large`。两端一起替换为 `--large-reverse`，换用另一个空闲端口再测一次。先由 Windows 发图，第二轮改由 Mac 发图。程序只用生成的像素，不接收文件名或用户剪贴板数据作为源。
 3. 每轮核对双方路由、退出码、6 次写入、6 次发送和零跳过。覆盖 24 位白底 DIB、带透明度的 DIBV5、PNG、TIFF、原生富文本插入、拖出前复核和撤权。实际应用粘贴与第三方剪贴板工具共存需另行验证。
 
-Mac 可用 `ctest --test-dir build/mac -R '^viewer_(noninteractive|transfer_isolated)$' --output-on-failure` 单独复测。传入自定义构建目录时替换 `build/mac`。前者用本地回环验证配对、回写和窗口代理管道的事件顺序。后者运行传输工作区，使用临时文件、内存剪贴板与合成声道，不启用播放，并从测试环境移除启动 Finder 和截图的开关。两项均不能替代真实窗口、系统剪贴板和听感验收。
+Mac 可用 `ctest --test-dir build/mac -R '^viewer_(noninteractive|transfer_isolated)$' --output-on-failure` 单独复测。传入自定义构建目录时替换 `build/mac`。前者用本地回环验证配对、回写和窗口代理管道的事件顺序，另需单独绑定本机 UDP 48733。请串行运行 `viewer_noninteractive` 和 `viewer_model_and_signed_agents`，以免两个测试同时发现附近设备。后者运行传输工作区，使用临时文件、内存剪贴板与合成声道，不启用播放，并从测试环境移除启动 Finder 和截图的开关。两项均不能替代真实窗口、系统剪贴板和听感验收。
 
 自建服务登录、签名公钥错误、设备批准、拒绝连接与单次协助可用独立试验。Mac 先构建 `server/deploy/qa.sh` 与 `service_test`，Windows 构建 `win_workspace_test`。最后两个参数是 `ssh win` 登录目录下的相对路径。仅临时转发两端回环端口，使用随机生成的账号和隔离的 Windows 设备密钥目录。单独运行 CTest 时跳过 `isolatedServer`。联测在核对会话票据和权限上限后结束，未连接桌面。媒体、续期与撤销另见 [check_service.py](tests/e2e/check_service.py)。
 
@@ -220,7 +281,7 @@ build/mac/stream_session_test listen@<Mac-IP>:48776 viewer --stall
 | VP8、双向回执、同一窗口遮挡后变色 | `build/mac/peer_test listen@<Mac-IP>:48736 viewer --wgc` | `build\win\peer_test.exe dial@<Mac-IP>:48736 host --wgc` |
 | 1、3、9 窗负载及资源回收 | `build/mac/load_test listen@<Mac-IP>:48737 viewer` | `build\win\load_test.exe dial@<Mac-IP>:48737 host` |
 
-构建工具包固定版本、来源与通知文件见[第三方说明](THIRD_PARTY.md)。正式账号、授权续期和中继在第二阶段接入。变更传输时须保留源实例、授权代际、几何版本、操作回执、视频轨失效和独立代理所有权，并重跑上述测试及 T01–T13。
+构建工具包固定版本、来源与通知文件见[第三方说明](THIRD_PARTY.md)。自建账号续期、强制中继可在隔离环境中复测。公开服务部署与真实跨网验收另行安排。变更传输时须保留源实例、授权代际、几何版本、操作回执、视频轨失效和独立代理所有权，并重跑上述测试及 T01–T13。
 
 另有两项需要同一局域网两端配合的 QtTest。第一项在 Mac 运行 `QT_QPA_PLATFORM=offscreen ZP_TEST_VIEWER_ADDRESS=listen@<Mac-IP>:48738 build/mac/viewer_test liveWindowsCapture`，再在 Windows 交互桌面运行 `build\win\peer_test.exe dial@<Mac-IP>:48738 host --viewer-fixture`。第二项在 Mac 运行 `QT_QPA_PLATFORM=offscreen ZP_TEST_DENIAL_ADDRESS=listen@<Mac-IP>:48739 build/mac/viewer_test liveConsentDenial`，在 Windows 运行 `.\tests\e2e\deny-local.ps1 -HostExe <已解压的ZephpaneHost.exe完整路径> -MacAddress <Mac-IP>:48739`。将占位符连同尖括号替换为实际值。后者只拒绝测试进程自己的授权对话框。实测结果见[双机验证记录](tests/e2e/RESULTS.md)。
 
