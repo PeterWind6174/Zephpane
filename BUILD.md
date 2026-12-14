@@ -1,6 +1,6 @@
 # 第一阶段构建与运行
 
-本版使用已登录、已解锁的 Windows 11 x64 主机和 Apple Silicon Mac 控制端。两端用 `--version` 输出相同的源文件内容编号。最新试用包、实测范围、回退办法见[试用交付](tests/e2e/2026-12-13-handoff.md)，连接步骤见[最小人工清单](tests/e2e/2026-12-13-acceptance.md)。
+本版使用已登录、已解锁的 Windows 11 x64 主机和 Apple Silicon Mac 控制端。两端用 `--version` 输出相同的源文件内容编号。最新试用包、实测范围、回退办法见[试用交付](tests/e2e/2026-12-14-handoff.md)，连接步骤见[最小人工清单](tests/e2e/2026-12-14-acceptance.md)。
 
 ## Mac
 
@@ -52,7 +52,7 @@ $env:CARGO_HOME="$env:USERPROFILE\ZephpanePhase1\tools\cargo-cache"
 
 ## 双机传输、授权与停止
 
-Mac 在「设备」页选择「由 Windows 发起」（已有记录时先点「添加设备」），确认地址为本机局域网 IPv4 和端口，点「等待连接」。在 Windows 登录桌面双击 ZephpaneHost.exe，打开「允许本机被控」，选「由 Windows 发起」，输入 Mac 显示的地址。也可用 Start-Host.cmd 输入 IPv4 走默认端口。两端核对两组代码，Mac 确认后在 Windows 分项授权。首次建议只用前四项。默认进入主屏。在 Windows 主屏的面板结束共享，或者 Mac 点「断开」。控制台模式也可按英文 Q。启用持久信任需双方选择，额外权限仍须按会话批准。
+Mac 在「设备」页选择「由 Windows 发起」（已有记录时先点「添加设备」），确认地址为本机局域网 IPv4 和端口，点「等待连接」。在 Windows 登录桌面双击 ZephpaneHost.exe，打开「允许本机被控」，选「由 Windows 发起」，输入 Mac 显示的地址。也可用 Start-Host.cmd 输入 IPv4 走默认端口。在两台机器之间核对代码，左段对左段，右段对右段。同一屏幕的左、右段通常不同。任一对应段不符或过期就拒绝。核对一致后由 Mac 确认，再在 Windows 分项授权。首次建议只用前四项。默认进入主屏。在 Windows 主屏的面板结束共享，或者 Mac 点「断开」。控制台模式也可按英文 Q。启用持久信任需双方选择，额外权限仍须按会话批准。
 
 局域网模式独立运行。初始信令默认 TCP 48730。Windows 也可在「允许本机被控」选择「由 Mac 发起」并点「等待连接」或运行 `ZephpaneHost.exe <Windows局域网IP>:48730 blacklist.txt`。Mac 选择「由 Mac 发起」并输入 Windows 地址，这时 Windows 需要允许对应入站信令。两端共享单个原生 WebRTC PeerConnection。视频使用 VP8，条件合适时可协商 Windows 硬件 H.264 编码和 Mac 硬件解码。控制与数据经 DTLS/SCTP 传送，查看实际 ICE 选中路径。另选自建模式需要独立实例、验证过的服务地址和公钥，见[部署说明](server/deploy/README.md)与[选路复测](tests/e2e/2026-12-13-trials.md)。
 
@@ -156,7 +156,9 @@ python3 -B tests/e2e/check_trial.py windowload viewer.log host.log load-probe.lo
 python3 -B tests/e2e/analyze_windows.py viewer.log host.log --probe load-probe.log --isolated
 ```
 
-每轮换一个随机串，流畅档用 `ZP_TEST_QUALITY=smooth`。可选编码为 `auto`、`vp8` 或 `avc`，实际编码以统计中每个窗口的值为准。`--isolated` 要求每个采样点的总订阅数恰好等于该组测试窗数量。测额外窗口同时存在的情况时省略此选项，保留统计中的 streams 和额外负载说明。估算实操延迟时不要直接使用含固定 220 毫秒观察时间的 activatedWithWaitMs。额外的 `ZP_TEST_BURST=1` 或 `8` 会在采样前做八次模式往返。在分析命令末尾加 `--burst` 要求八次全部有记录。用原生九窗做长测时，给控制侧进程设置 `QTEST_FUNCTION_TIMEOUT=535000 ZP_TEST_BURST=50`，分析时使用 `--round-trips 50`。每轮顺序切回桌面再切到融合，等九窗都呈现。检查器核对 101 次模式确认、50 次用时和 500 条新轨道与 Windows 发布记录。加 `--continuous` 要求整轮没有心跳超时或等待控制回复，三个阶段里每个滚动窗口的连续两次图层确认间隔不超过 500 毫秒，计入采样边界。发生过停顿的场次另行保留不带此开关的报告。测试程序不进用户包。
+每轮换一个随机串，流畅档用 `ZP_TEST_QUALITY=smooth`。可选编码为 `auto`、`vp8` 或 `avc`，实际编码以统计中每个窗口的值为准。`--isolated` 要求每个采样点的总订阅数恰好等于该组测试窗数量。测额外窗口同时存在的情况时省略此选项，保留统计中的 streams 和额外负载说明。估算实操延迟时不要直接使用含固定 220 毫秒观察时间的 activatedWithWaitMs。额外的 `ZP_TEST_BURST=1` 或 `8` 会在采样前做八次模式往返。在分析命令末尾加 `--burst` 要求八次全部有记录。用原生九窗做长测时，给控制侧进程设置 `QTEST_FUNCTION_TIMEOUT=535000 ZP_TEST_BURST=50`，分析时使用 `--round-trips 50`。每轮顺序切回桌面再切到融合，等九窗都呈现。检查器核对 101 次模式确认、50 次用时和 500 条新轨道。两端分别按顺序检查发布及首帧，每个首帧须在该轮计时结束前出现。
+
+加 `--continuous` 还要求 9、3、1 窗各阶段的采样时间单调且落在区间内，整轮没有心跳超时或等待控制回复。每个滚动窗口的连续两次图层确认间隔不超过 500 毫秒，计入采样边界。原生多轮模式另核对办公授权的权限值和会话起止、模式代次、22 次激活的次序与 Mac 的实际前台确认。`commands.accepted` 统计成功的操作，`commands.rejected_after_switch` 单列紧随模式切换被拒的可见性、心跳或报告消息。发生过停顿、人工接管或重试的场次另行保留不带此开关的报告。测试程序不进用户包。
 
 单独测 Windows 采集启动时，在已登录的测试桌面运行 `build\win\capture_reopen_test.exe --compare`，构建目录按实际路径替换。它仅建立和采集两个自己的纯色窗，不连接其他机器。预热一次后按每次新建、组内复用、组内复用、每次新建各 16 次执行，每组都从新设备开始。检查第一帧的两个色块，其中一个在另一窗口覆盖区内。逐次列出初始化、首帧、关闭、进程句柄数和工作集。所有样本匹配才输出 `verified=64` 并返回 0。计时和资源趋势需另行比较。同一程序改用 `--identity` 时，在前一次采集会话已关闭的间隙更换颜色和尺寸，两次故意提供另一扇窗的引用，检查新窗口不接收旧引用。后 60 次使用同一目标时也必须看到新尺寸、新颜色。此程序不参加默认 CTest，不装入用户包。
 

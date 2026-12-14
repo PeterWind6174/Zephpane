@@ -8,7 +8,7 @@ import argparse
 import json
 import re
 import sys
-from collections import Counter
+from collections import defaultdict
 from pathlib import Path
 
 import check_pointer
@@ -52,9 +52,9 @@ def verify_load_sample(sample, ids, quality=None):
 
 
 def burst_evidence(mac, host, mode_results, ids):
-    restarts = re.findall(r"\bload-burst (\d+) (\d+)\s*$", mac, re.M)
+    restarts = list(re.finditer(r"\bload-burst (\d+) (\d+)[ \t]*\r?$", mac, re.M))
     plans = re.findall(r"\bload-burst-plan (\d+)\s*$", mac, re.M)
-    rows = re.findall(r"\bload-tracks (\d+) ([^\r\n]+)", mac)
+    rows = list(re.finditer(r"\bload-tracks (\d+) ([^\r\n]+)", mac))
     if "load-burst" not in mac and "load-tracks" not in mac:
         return {}
     # Pre-existing eight-round logs do not have a plan or per-track samples.
@@ -62,30 +62,54 @@ def burst_evidence(mac, host, mode_results, ids):
     require(legacy or (plans in (["8"], ["50"]) and mac.count("load-burst-plan") == 1),
             "invalid multi-window plan")
     count = 8 if legacy else int(plans[0])
-    require([int(i) for i, _ in restarts] == list(range(count)) and
+    require([int(m[1]) for m in restarts] == list(range(count)) and
             mac.count("load-burst ") == count and mode_results == ["1"] * (count * 2 + 1),
             "incomplete multi-window restart")
-    result = {"restart_ms": [int(ms) for _, ms in restarts]}
+    result = {"restart_ms": [int(m[2]) for m in restarts]}
+    require(min(result["restart_ms"]) > 0, "invalid restart time")
     if legacy:
         return result
-    require([int(i) for i, _ in rows] == list(range(count)) and
+    require([int(m[1]) for m in rows] == list(range(count)) and
             mac.count("load-tracks") == count, "missing published tracks")
-    published = set(re.findall(r"^source=(\d+) track=(\d+) geometry=\d+ ", host, re.M))
-    shown = Counter(re.findall(
-        r"^metric=geometry_to_layer_ms id=(\d+) track=(\d+) ms=\d+\.\d+\s*$", mac, re.M))
-    last = 0
-    for _, line in rows:
+
+    def positions(pattern, text):
+        by_track = defaultdict(list)
+        for item in re.finditer(pattern, text, re.M):
+            by_track[item.groups()].append(item.start())
+        return by_track
+
+    published = positions(r"^source=(\d+) track=(\d+) geometry=\d+ ", host)
+    shown = positions(r"^metric=geometry_to_layer_ms id=(\d+) track=(\d+) ms=\d+\.\d+\s*$", mac)
+    # Each side has an independent clock. Compare order within that log only.
+    last, previous_host, previous_mac = 0, -1, mac.index("load-burst-plan")
+    for stop, row in zip(restarts, rows):
+        line = row[2]
         pairs = re.findall(r"([1-9]\d*)/([1-9]\d*)", line)
         require(len(pairs) == 10 and line == " ".join(f"{a}/{b}" for a, b in pairs)
-                and all(pair in published for pair in pairs), "unconfirmed video publication")
-        require(all(shown[pair] == 1 for pair in pairs), "unconfirmed first frame")
+                and all(len(published[pair]) == 1 for pair in pairs), "unconfirmed video publication")
+        order = [published[pair][0] for pair in pairs]
+        require(previous_host < order[0] < min(order[1:]), "publication outside its switch")
+        require(stop.end() < row.start() and
+                all(len(shown[pair]) == 1 and previous_mac < shown[pair][0] < stop.start()
+                    for pair in pairs), "missing, late or repeated first frame")
         sources = [int(a) for a, _ in pairs]
         tracks = [int(b) for _, b in pairs]
         require(sources[0] not in ids and sources[1:] == ids and len(set(tracks)) == 10
                 and last < tracks[0] < min(tracks[1:]), "stale or unexpected track")
-        last = max(tracks)
+        last, previous_host, previous_mac = max(tracks), max(order), row.end()
     result["fresh_tracks"] = count * 10
     return result
+
+
+def check_office_grant(host):
+    lifecycle = [line for line in host.splitlines() if line.startswith(
+        ("consent=", "peer=", "grants=", "stop=", "input-version="))]
+    require(lifecycle == ["consent=pending", "peer=verified", "grants=15",
+                          "consent=approved", "stop=viewer-quit"], "unexpected office session")
+    start, end = host.index("consent=approved"), host.index("stop=viewer-quit")
+    require(all(start < row.start() < end for row in
+                re.finditer(r"^(?:op|pointer_trace|source)=", host, re.M)),
+            "activity outside approved session")
 
 
 def click_dialogs(mac, host, probe):
@@ -95,14 +119,7 @@ def click_dialogs(mac, host, probe):
     check_pointer.read(host, check_pointer.WIN, samples)
     data = check_pointer.check_samples(samples)
     check_pointer.confirm_probe(data, probe)
-    lifecycle = [line for line in host.splitlines() if line.startswith(
-        ("consent=", "peer=", "grants=", "stop=", "input-version="))]
-    require(lifecycle == ["consent=pending", "peer=verified", "grants=15",
-                          "consent=approved", "stop=viewer-quit"], "unexpected click session")
-    start, end = host.index("consent=approved"), host.index("stop=viewer-quit")
-    require(all(start < row.start() < end for row in
-                re.finditer(r"^(?:op|pointer_trace|source)=", host, re.M)),
-            "activity outside approved session")
+    check_office_grant(host)
     verbs = ["tab", "cancel", "tab", "save", "caption", "tab", "discard"]
     gestures = re.findall(r'click-probe "(\w+)" paired (\d+)', mac)
     require(gestures == [(verb, str(key[-1])) for verb, key in zip(verbs, samples)],

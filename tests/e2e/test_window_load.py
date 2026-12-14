@@ -1,6 +1,6 @@
 import unittest
 
-from analyze_windows import check_continuity
+from analyze_windows import check_continuity, check_sample_order, check_switch_commands
 from check_trial import burst_evidence, native_windows, verify_load_sample
 
 
@@ -86,6 +86,68 @@ class WindowLoadEvidenceTest(unittest.TestCase):
                 (mac + "\nload-burst 50 x", host, results)):
             with self.assertRaises(ValueError):
                 burst_evidence(lines, source, modes, ids)
+
+    def test_first_frame_belongs_to_timed_switch(self):
+        mac, host, modes, ids = self.switch_log(8)
+        frame = "metric=geometry_to_layer_ms id=2 track=3 ms=49.36"
+        late = mac.replace(frame + "\n", "").replace("load-burst 0 800", "load-burst 0 800\n" + frame)
+        events = mac.splitlines()
+        # Move the record of the first ten tracks into the second round.
+        events.insert(22, events.pop(12))
+        for damaged in (late, "\n".join(events), mac.replace("load-burst 0 800", "load-burst 0 0")):
+            with self.assertRaises(ValueError):
+                burst_evidence(damaged, host, modes, ids)
+        lines = host.splitlines()
+        for damaged in (lines + [lines[3]], [lines[1], lines[0], *lines[2:]],
+                        lines[:9] + [lines[10], lines[9]] + lines[11:]):
+            with self.assertRaises(ValueError):
+                burst_evidence(mac, "\r\n".join(damaged), modes, ids)
+
+    def test_sample_order(self):
+        result = {str(n): dict(samples=2, elapsed_ms=30500) for n in (9, 3, 1)}
+        rows = [dict(count=n, elapsedMs=t) for n in (9, 3, 1) for t in (0, 30500)]
+        check_sample_order(rows, result)
+        for change in (dict(count=8), dict(count=3), dict(elapsedMs=-2),
+                       dict(elapsedMs=0), dict(elapsedMs=True), dict(elapsedMs=30501)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_sample_order([rows[0], {**rows[1], **change}, *rows[2:]], result)
+
+    def test_switch_commands(self):
+        mac, host = [], ["consent=pending", "peer=verified", "grants=15", "consent=approved"]
+
+        def send(action, src, epoch, ok=1):
+            op = len(host)
+            host.append(f"op={op} source={src} geom=2 action={action} ok={ok} target={src} epoch={epoch}")
+            if action == "activate":
+                mac.append(f"confirmed_activation op={op} id={src} key=1 active=1")
+
+        ids = list(range(1, 10))
+        for epoch in (30, 31, 32):
+            send("mode", 0, epoch)
+        send("pulse", 0, 32, 0)
+        send("visibility", 10, 32, 0)
+        send("resize", 1, 32)
+        for source in [1, 2, 3, 1, 2, 1, 2, 3] * 2 + [1] * 6:
+            send("activate", source, 32)
+        host.append("stop=viewer-quit")
+        mac, host = "\n".join(mac), "\r\n".join(host)
+        summary = check_switch_commands(mac, host, ids, 1)
+        self.assertEqual(summary["accepted"], dict(mode=3, resize=1, activate=22))
+        self.assertEqual(summary["rejected_after_switch"], dict(pulse=1, visibility=1))
+        for bad in (mac.split("\n", 1)[1], mac + "\n" + mac.splitlines()[0],
+                    mac.replace("key=1", "key=0", 1), mac.replace("active=1", "active=0", 1),
+                    mac.replace("id=2", "id=3", 1)):
+            with self.assertRaises(ValueError):
+                check_switch_commands(bad, host, ids, 1)
+        for old, new in (("epoch=31", "epoch=30"), ("grants=15", "grants=127\ngrants=15"),
+                         ("action=resize ok=1", "action=resize ok=0"),
+                         ("action=activate ok=1 target=2", "action=activate ok=1 target=1"),
+                         ("action=activate ok=1", "action=down ok=1"),
+                         ("action=pulse ok=0", "action=pulse ok=1"),
+                         ("stop=viewer-quit", "input-version=5\nstop=viewer-quit"),
+                         ("stop=viewer-quit", "stop=viewer-quit\nsource=2 track=6 geometry=1 ")):
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                check_switch_commands(mac, host.replace(old, new, 1), ids, 1)
 
     def test_continuous(self):
         ok = dict(controlTimeouts=0, waitingForReply=False)

@@ -5,9 +5,10 @@ import json
 import math
 import re
 import statistics
+from collections import Counter
 from pathlib import Path
 
-from check_trial import check, require
+from check_trial import check, check_office_grant, require
 
 
 def percentile(values, quantile):
@@ -37,6 +38,64 @@ def check_continuity(samples, mac, host, sections):
     for section in sections:
         for window in section["windows"][:3]:
             require(window["pausesOver500Ms"] == 0, "rolling window stalled")
+
+
+def check_switch_commands(mac, host, ids, rounds):
+    """For a clean switch run prove each activation on both operating systems."""
+    check_office_grant(host)
+    # ViewerTests cycles through the animated windows five times, then brings
+    # each one forward in order before sampling its actual layer submissions.
+    expected = []
+    for count in (9, 3, 1):
+        moving = ids[:min(count, 3)]
+        expected.extend(moving[j % len(moving)] for j in range(5))
+        expected.extend(moving)
+    accepted, ignored = Counter(), Counter()
+    activations = []
+    current = None
+    after_switch = False
+    for line in host.splitlines():
+        if not line.startswith("op="):
+            continue
+        row = re.fullmatch(r"op=(\d+) source=(\d+) geom=\d+ action=(\w+) ok=([01]) "
+                           r"target=(\d+) epoch=(\d+)", line)
+        require(row, "incomplete switch receipt")
+        op, src, action, ok, target, epoch = row.groups()
+        # The host logs its current epoch *after* applying a mode change.
+        # Old visibility, heartbeat and report messages can trail that change.
+        if action == "mode":
+            require(src == target == "0" and (current is None or int(epoch) == current + 1),
+                    "wrong mode target or generation")
+            current = int(epoch)
+        require(int(epoch) == current, "unexpected session generation")
+        if action in ("visibility", "pulse", "report"):
+            require(ok == "0" and after_switch, "unexpected background receipt")
+            ignored[action] += 1
+            continue
+        require(ok == "1" and action in ("activate", "mode", "blur", "resize", "close"),
+                "failed or unexpected window command")
+        after_switch = action == "mode"
+        accepted[action] += 1
+        if action == "activate":
+            require(src == target, "activation redirected to another window")
+            activations.append((op, target))
+    require(accepted["mode"] == 2 * rounds + 1 and
+            [int(active) for _, active in activations] == expected, "wrong activation sequence")
+    local = re.findall(r"\bconfirmed_activation op=(\d+) id=(\d+) key=1 active=1\b", mac)
+    require(local == activations and mac.count("confirmed_activation ") == len(local),
+            "missing or mismatched Mac activation")
+    return dict(accepted=dict(accepted), rejected_after_switch=dict(ignored))
+
+
+def check_sample_order(samples, result):
+    counts = [n for n in (9, 3, 1) for _ in range(result[str(n)]["samples"])]
+    require([s["count"] for s in samples] == counts, "unexpected sample phase")
+    last = {}
+    for sample in samples:
+        n, elapsed = sample["count"], sample.get("elapsedMs")
+        require(type(elapsed) is int and last.get(n, -1) < elapsed <= result[str(n)]["elapsed_ms"],
+                "out-of-order or invalid sample timestamp")
+        last[n] = elapsed
 
 
 def summarize(mac, host, probe="", isolated=False, burst=False, continuous=False):
@@ -91,6 +150,10 @@ def summarize(mac, host, probe="", isolated=False, burst=False, continuous=False
                 item["pausesOver500Ms"] = sum(1 for gap in gaps if gap > 500)
             section["windows"].append(item)
     if continuous:
+        check_sample_order(raw, result)
+        if case == "windowload" and result.get("fresh_tracks"):
+            ids = [int(n) for n in re.findall(r"load-found \d (\d+) \d+ \d+", mac)]
+            result["commands"] = check_switch_commands(mac, host, ids, len(result["restart_ms"]))
         check_continuity(raw, mac, host, (result[str(n)] for n in (9, 3, 1)))
         result["continuous"] = True
     return result
