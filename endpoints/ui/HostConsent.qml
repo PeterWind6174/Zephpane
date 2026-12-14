@@ -230,9 +230,13 @@ Popup {
                 ZToggle {
                     objectName: "consentRemember"
                     d: gate.d; Layout.fillWidth: true; visible: gate.canRemember
-                    text: d.t("允许此 Mac 无人值守连接","允許此 Mac 無人值守連線","Allow unattended access from this Mac")
+                    text: gate.offer.returning
+                        ? d.t("更新此 Mac 的无人值守授权","更新此 Mac 的無人值守授權","Replace saved access for this Mac")
+                        : d.t("允许此 Mac 无人值守连接","允許此 Mac 無人值守連線","Allow unattended access from this Mac")
                     caption: gate.remember
                         ? d.t("断开后自动待命。仅记住所选的画面和办公权限，额外项目需另选。","中斷後自動待命。僅記住所選畫面與辦公權限，額外項目需另選。","Stay available after disconnecting. Only selected viewing and office rights are saved by default.")
+                        : gate.offer.returning
+                        ? d.t("本次选择只对当前连接生效，原权限和到期日不变。","本次選擇僅限目前連線，原權限與到期日不變。","These changes apply once. Saved access and expiry stay the same.")
                         : d.t("关闭时仅允许本次连接。","關閉時僅允許本次連線。","Leave off for a one-time session.")
                     on: gate.remember
                     onUpdateValue: value => { gate.remember = value; gate.extra = 0 }

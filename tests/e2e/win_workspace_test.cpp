@@ -814,14 +814,16 @@ private Q_SLOTS:
     QVERIFY(channel.visible(1300));
     ConsentChannel::Decision office{standard, true};
     QVERIFY(!channel.submit(a, 1300, office)); // no peer confirmation
-    channel.confirm(a, true, true, 1301);
+    channel.confirm(a, true, true, 1301, true);
+    QVERIFY(channel.visible(1301)->returning);
     QVERIFY(!channel.submit(a, 1301, office)); // watch may not elevate
     QVERIFY(channel.submit(a, 1301, {Desktop | Fusion}));
     QVERIFY(!channel.submit(a, 1302, {}));
     QVERIFY(channel.decision(a)->scope == (Desktop | Fusion));
     channel.close(a);
     auto b = channel.begin(L"CC / DD", standard, true, L"", 1400, false);
-    channel.confirm(b, false, false, 1410);
+    channel.confirm(b, false, false, 1410, true);
+    QVERIFY(!channel.visible(1410)->returning);
     QVERIFY(!channel.submit(a, 1411, {Desktop}));
     QVERIFY(!channel.submit(b, 1412, office)); // temporary device
     QVERIFY(!channel.submit(b, 1412, {standard | Audio}));

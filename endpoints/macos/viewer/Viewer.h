@@ -340,7 +340,7 @@ private:
   qint64 trustSince{};
   int trustDays{};
   quint32 trustScope{};
-  bool watchOnly{}, newApproval{};
+  bool watchOnly{}, newApproval{}, retainable{}, legacyScope{};
   QString requestedView, hostAddress;
   struct LastPresence {
     qint64 stamp{};

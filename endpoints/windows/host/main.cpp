@@ -181,7 +181,7 @@ class Host {
   bool separatePointer = false;
   zeph::PointerState lastPointer;
   Clock::time_point pollPointer{}, repeatPointer{};
-  bool linked = false, fastEntry = false, watch = false;
+  bool linked = false, fastEntry = false, watch = false, retained = false;
   zeph::LocalGrant linkedGrant;
   bool preview = false, allScreens = false;
   std::wstring display, device;
@@ -879,6 +879,7 @@ class Host {
       num(j, L"epoch", epoch);
       str(j, L"device", device);
       j.Insert(L"remembered", JsonValue::CreateBooleanValue(linked));
+      j.Insert(L"retained", JsonValue::CreateBooleanValue(retained));
       j.Insert(L"quickEntry", JsonValue::CreateBooleanValue(fastEntry));
       j.Insert(L"viewOnly", JsonValue::CreateBooleanValue(watch));
       if (linked) {
@@ -2969,17 +2970,22 @@ public:
                         confirm.GetNamedBoolean(L"remember", false);
           quickRequested = rememberMac && !workspace->folder &&
                            confirm.GetNamedBoolean(L"quick", false);
-          if (quickRequested)
+          const bool fresh = rememberMac && confirm.GetNamedBoolean(L"fresh", false);
+          if (quickRequested || fresh)
             linkedGrant = permission();
+          const bool keep = fresh && linkedGrant.rights &&
+                            confirm.GetNamedBoolean(L"retain", false);
           if ((quickRequested && !linkedGrant.rights) ||
               (workspace && workspace->trustedOnly && !quickRequested &&
-               !(rememberMac && confirm.GetNamedBoolean(L"fresh", false) &&
-                 permission().rights))) {
+               !(fresh && linkedGrant.rights))) {
             peer.finish(R"({"type":"pairRequired"})");
             return 0;
           }
-          if (!quickRequested)
-            approval.confirm(rememberMac, watch);
+          if (!quickRequested) {
+            if (!keep)
+              linkedGrant = {};
+            approval.confirm(rememberMac, watch, keep);
+          }
           std::cout << "peer=verified\n";
           continue;
         }
@@ -3029,6 +3035,12 @@ public:
             linkedGrant = trust.entries.at(peer.remoteKey());
             linked = true;
             workspace->savedPair = workspace->unified;
+          } else if (linkedGrant.rights) {
+            // Extra rights belong to this session alone. Keep monitoring the
+            // original grant, including revocation during manual approval.
+            if (permission() != linkedGrant)
+              return 1;
+            retained = linked = true;
           }
           if (workspace)
             workspace->viewOnly = !(rights & zeph::Input);

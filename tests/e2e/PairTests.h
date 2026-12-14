@@ -194,7 +194,13 @@ void ViewerTests::savedAccess() {
   QString id;
   qint64 originalSince = 0;
   const auto scope = standard | ClipText;
-  for (int step = 0; step <= 6; ++step) {
+  for (int step = 0; step <= 11; ++step) {
+    const bool fresh = step == 6 || step == 7;
+    if (step == 10) {
+      auto old = v.settings.value("devices/" + id).toMap();
+      old.remove("trustScope");
+      v.settings.setValue("devices/" + id, old);
+    }
     Peer host(true, address.toStdString(), key);
     const bool watch = step == 1 || step == 2;
     QJsonObject confirm;
@@ -203,35 +209,39 @@ void ViewerTests::savedAccess() {
         if (e.kind == Event::Control)
           confirm = QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
     };
-    v.loadConnection(address, step ? expected : QString{}, watch, "standard");
+    v.loadConnection(address, step ? expected : QString{}, watch, "standard", fresh);
     QVERIFY(v.peer);
-    if (!step) {
+    if (!step || fresh) {
       QVERIFY(QTest::qWaitFor([&] { poll(); return v.checkCodes(); }, 8000));
       v.confirmPeer();
     }
     QVERIFY(QTest::qWaitFor([&] { poll(); return !confirm.isEmpty(); }, 8000));
     QCOMPARE(confirm["action"].toString(), QString("confirm"));
-    QCOMPARE(confirm["quick"].toBool(), step != 0);
+    QCOMPARE(confirm["quick"].toBool(), step != 0 && !fresh);
+    QCOMPARE(confirm["retain"].toBool(), fresh);
     QCOMPARE(confirm["viewOnly"].toBool(), watch);
     QCOMPARE(confirm["version"].toInt(), watch ? 3 : 2);
     QCOMPARE(confirm["view"].toString(), QString("standard"));
-    if (step == 6) {
+    if (step == 11) {
       QVERIFY(host.send(R"({"type":"pairRequired"})"));
       QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 4000);
       QVERIFY(!v.devices().first().toMap()["trusted"].toBool());
       QVERIFY(v.status().contains("重新核对"));
       break;
     }
-    const auto bits = step == 1 ? viewingRights :
-                      step == 3 ? scope | Inspect : scope;
+    const auto bits = step == 1 || step == 10 ? viewingRights :
+                      step == 3 || fresh ? scope | Inspect : scope;
+    const auto reported = step == 5 || step == 7 ? scope | Audio :
+                          step == 10 ? viewingRights : scope;
     QJsonObject reset{{"type", "reset"}, {"epoch", 1}, {"revision", 1},
                       {"device", alias}, {"mode", "fusion"}, {"rights", int(bits)},
-                      {"remembered", true}, {"quickEntry", step != 0},
+                      {"remembered", true}, {"quickEntry", step != 0 && !fresh},
+                      {"retained", fresh || step == 8},
                       {"viewOnly", watch}, {"trustDays", step == 4 ? -1 : 7},
-                      {"trustScope", int(step == 5 ? scope | Audio : scope)},
+                      {"trustScope", int(reported)},
                       {"hostEndpoint", "127.0.0.1:5347"}};
     QVERIFY(host.send(QJsonDocument(reset).toJson(QJsonDocument::Compact).toStdString()));
-    if (step >= 2) {
+    if ((step >= 2 && step <= 5) || step == 7 || step == 8) {
       QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 4000);
       QVERIFY(!v.connected() && !v.trusted());
       continue;
@@ -241,11 +251,17 @@ void ViewerTests::savedAccess() {
     QVERIFY(v.hostAddress.isEmpty());
     if (!step) {
       id = v.deviceKey();
-      originalSince = v.trustSince;
+      originalSince = v.trustSince - 120;
+      auto old = v.settings.value("devices/" + id).toMap();
+      old["trustSince"] = originalSince;
+      v.settings.setValue("devices/" + id, old);
     } else {
       QCOMPARE(v.deviceKey(), id);
       QCOMPARE(v.trustSince, originalSince);
-      QCOMPARE(v.rights, viewingRights);
+      QCOMPARE(v.trustScope, reported);
+      QCOMPARE(v.rights, bits);
+    }
+    if (watch) {
       v.applyAccess({{"rights", int(knownRights)}, {"fileVersion", 6},
                      {"writeback", true}, {"openDocuments", true}});
       QCOMPARE(v.rights, viewingRights);

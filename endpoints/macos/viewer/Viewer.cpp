@@ -181,7 +181,7 @@ void Viewer::disconnectHost() {
   pairAlias.clear();
   trustSince = 0;
   trustDays = trustScope = 0;
-  watchOnly = newApproval = false;
+  watchOnly = newApproval = retainable = legacyScope = false;
   requestedView.clear();
   hostAddress.clear();
   expectedKey.clear();

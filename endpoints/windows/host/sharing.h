@@ -237,9 +237,9 @@ public:
     }
     return result;
   }
-  void confirm(bool persistent, bool watch) {
+  void confirm(bool persistent, bool watch, bool returning = false) {
     if (channel)
-      channel->confirm(requestId, persistent, watch, GetTickCount64());
+      channel->confirm(requestId, persistent, watch, GetTickCount64(), returning);
     if (!persistent)
       oneTime();
   }

@@ -14,7 +14,7 @@ public:
     uint64_t id{}, deadline{}, showAfter{};
     std::wstring codes, folder;
     uint32_t maximum{};
-    bool offerTrust{}, confirmed{}, watch{};
+    bool offerTrust{}, confirmed{}, watch{}, returning{};
   };
   struct Decision {
     uint32_t scope{};
@@ -50,12 +50,14 @@ public:
       return {};
     return request;
   }
-  void confirm(uint64_t id, bool persistent, bool watch, uint64_t now) {
+  void confirm(uint64_t id, bool persistent, bool watch, uint64_t now,
+               bool returning = false) {
     std::lock_guard guard(lock);
     if (id && request.id == id && !answer && !request.confirmed) {
       request.confirmed = true;
       request.offerTrust &= persistent;
       request.watch = watch;
+      request.returning = returning && request.offerTrust;
       request.maximum = zeph::sessionScope(request.maximum, watch);
       request.showAfter = now;
     }

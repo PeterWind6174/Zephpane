@@ -110,12 +110,15 @@ bool Viewer::acceptKey(QString code) {
   peerKey = key;
   comparison = code;
   auto stored = settings.value("devices/" + deviceKey()).toMap();
-  quickPair = !newApproval && persistentKey && expectedKey == peerKey &&
-              activeTrust(stored, zeph::utcSeconds()) &&
-              stored["keyHint"].toString() == keyHint &&
-              stored["publicKey"].toString() == peerKey;
-  trustSince = quickPair ? stored["trustSince"].toLongLong() : 0;
-  if (quickPair) {
+  const bool known = persistentKey && expectedKey == peerKey &&
+                     activeTrust(stored, zeph::utcSeconds()) &&
+                     stored["keyHint"].toString() == keyHint &&
+                     stored["publicKey"].toString() == peerKey;
+  quickPair = known && !newApproval;
+  retainable = known && newApproval;
+  legacyScope = known && !stored.contains("trustScope");
+  trustSince = known ? stored["trustSince"].toLongLong() : 0;
+  if (known) {
     trustDays = stored.value("trustDays", zeph::LocalGrant::defaultDays).toInt();
     trustScope = stored.value("trustScope", zeph::standard).toUInt();
   }
@@ -135,7 +138,7 @@ void Viewer::confirmPeer() {
     return;
   const QJsonObject confirm{
       {"action", "confirm"}, {"version", watchOnly ? 3 : 2}, {"fileVersion", 6},
-      {"viewOnly", watchOnly}, {"fresh", newApproval},
+      {"viewOnly", watchOnly}, {"fresh", newApproval}, {"retain", retainable},
       {"view", requestedView.isEmpty() ? "desktop" : requestedView},
       {"codec", codecChoice()},    {"pointerVersion", 1}, {"inputHeartbeat", 1},
       {"remember", persistentKey}, {"quick", quickPair},  {"consentResult", 1}};
@@ -166,8 +169,10 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
     return false;
   const bool quick = reset["quickEntry"].toBool();
   const bool saved = persistentKey && reset["remembered"].toBool();
+  const bool retained = reset["retained"].toBool();
   const uint32_t granted = uint32_t(reset["rights"].toInt());
   if (quick != quickPair || (quick && !saved) ||
+      (retained && (!saved || !retainable || quick)) ||
       reset["viewOnly"].toBool() != watchOnly ||
       (watchOnly && (!granted || (granted & ~zeph::viewingRights))))
     return false;
@@ -180,10 +185,14 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
                            ? uint32_t(reset["trustScope"].toInt())
                            : zeph::savedScope(granted);
     const auto now = zeph::utcSeconds();
-    const bool reuse = quick || !pairAlias.isEmpty();
+    // A one-time grant for a known device can keep its original receipt.
+    // It cannot renew its lifetime, nor add the temporary privileges to it.
+    const bool reuse = quick || retained || !pairAlias.isEmpty();
+    const bool narrowed = legacyScope && pairAlias.isEmpty() &&
+                          !(scope & ~trustScope);
     zeph::LocalGrant receipt{scope, reuse ? trustSince : now, days};
     if (!receipt.valid(now) ||
-        (reuse && (days != trustDays || scope != trustScope)) ||
+        (reuse && (days != trustDays || (!narrowed && scope != trustScope))) ||
         (quick && (granted & ~scope)))
       return false;
     trustDays = days;
@@ -198,8 +207,10 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
   }
   remembered = saved;
   hostAddress = lanAddress(reset["hostEndpoint"].toString());
-  if (!quick)
+  if (!quick && !retained)
     trustSince = remembered ? zeph::utcSeconds() : 0;
+  if (!remembered)
+    trustDays = trustScope = 0;
   // Keep a project's legacy Dock identifier only for the first verified key
   // claiming its local GUID. A different key must not inherit that namespace,
   // preferences or a previously approved Computer Use app identifier.
