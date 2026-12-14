@@ -21,6 +21,7 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(QVariantMap request READ request NOTIFY requestChanged)
   Q_PROPERTY(bool viewOnly READ viewOnly NOTIFY activityChanged)
   Q_PROPERTY(bool standby READ standby NOTIFY activityChanged)
+  Q_PROPERTY(bool canReview READ canReview NOTIFY activityChanged)
   Q_PROPERTY(bool adding READ adding NOTIFY activityChanged)
   Q_PROPERTY(bool idleStandby READ idleStandby NOTIFY activityChanged)
   Q_PROPERTY(bool resumable READ resumable NOTIFY activityChanged)
@@ -49,6 +50,12 @@ public:
     return standby() && stage == Workspace::Stage::Waiting && !home.cancel;
   }
   bool adding() const { return idleStandby() && pairingOpen; }
+  bool canReview() const {
+    if (!busy())
+      return editable();
+    return !home.cancel && (standby() || home.savedPair) &&
+           stage != Workspace::Stage::Verify && stage != Workspace::Stage::Connecting;
+  }
   bool resumable() const;
   Q_INVOKABLE void cancelPairing();
   Q_INVOKABLE bool ready(bool enabled);

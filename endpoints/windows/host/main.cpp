@@ -1164,7 +1164,8 @@ class Host {
       return false;
     pollLink();
     return gate.accepts(number(j, L"inputVersion")) && !panel.requested() &&
-           (!workspace || (!workspace->cancel && workspace->pauseRequest != 1));
+           (!workspace || (!workspace->cancel && !workspace->grantRevoked &&
+                           workspace->pauseRequest != 1));
   }
   bool focusedExecutable(std::wstring_view name, bool chinese = false) const {
     DWORD pid{};
@@ -2812,12 +2813,21 @@ public:
     auto checkTrust = Clock::now();
     auto permission = [this]() -> zeph::LocalGrant {
       if (workspace && !account) {
+        std::lock_guard guard(workspace->trustMutex);
         const auto trust = loadTrust(workspace->state);
         auto it = trust.entries.find(peer.remoteKey());
         if (it != trust.entries.end() && it->second.valid(zeph::utcSeconds()))
           return it->second;
       }
       return {};
+    };
+    auto invalidated = [&] {
+      release("trust-invalid");
+      automation.cancel();
+      if (supportsConsentResult && linked)
+        peer.finish(R"({"type":"trustInvalid"})");
+      std::cout << "stop=trust-invalid\n";
+      return 0;
     };
     if (workspace && !account)
       workspace->waitForPair();
@@ -2847,6 +2857,8 @@ public:
         gate.invalidate();
         scan = {};
       }
+      if (workspace && workspace->grantRevoked)
+        return invalidated();
       if (workspace && workspace->cancel)
         return 0;
       if (approved && workspace && workspace->unified) {
@@ -2865,10 +2877,8 @@ public:
       }
       if (approved && linked && Clock::now() >= checkTrust) {
         checkTrust = Clock::now() + 1s;
-        if (permission() != linkedGrant) {
-          std::cout << "stop=trust-invalid\n";
-          return 0;
-        }
+        if (permission() != linkedGrant)
+          return invalidated();
       }
       if (approved)
         releaseLostFocus();
@@ -3030,6 +3040,7 @@ public:
               return 1;
             linked = true;
           } else if (workspace && rememberMac && approval.remember()) {
+            std::lock_guard guard(workspace->trustMutex);
             auto trust = loadTrust(workspace->state);
             if (!trust.remember(peer.remoteKey(), rights, zeph::utcSeconds(),
                                 approval.days(), approval.persist()) ||
@@ -3044,6 +3055,12 @@ public:
             if (permission() != linkedGrant)
               return 1;
             retained = linked = true;
+          }
+          if (linked && workspace) {
+            // The UI blocks grant changes during verification. Publish the
+            // exact key before changing stage to Sharing.
+            std::lock_guard guard(workspace->trustMutex);
+            workspace->grantPeer = peer.remoteKey();
           }
           if (workspace)
             workspace->viewOnly = !(rights & zeph::Input);

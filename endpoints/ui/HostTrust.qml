@@ -24,7 +24,7 @@ Popup {
         return list.join("  ·  ")
     }
     function review(device: var) {
-        if (!device.ticket || (d.session.busy && !d.session.standby)) return
+        if (!device.ticket || !d.session.canReview) return
         choice = device
         confirming = false
         open()
@@ -50,7 +50,9 @@ Popup {
         ZText {
             d: trust.d; wrap: true; muted: true; Layout.fillWidth: true
             text: trust.confirming || !trust.rights
-                ? d.t("下次连接时，两台设备需要重新核对代码。","下次連線時，兩部裝置需重新核對代碼。","Both devices must verify their codes on the next connection.")
+                ? d.t("这台 Mac 使用该授权的连接会立即断开。再次连接前，需在两端重新核对代码。",
+                      "這部 Mac 使用該授權的連線會立即中斷。再次連線前，需在兩端重新核對代碼。",
+                      "Any session using this grant ends immediately. Verify both codes again to reconnect.")
                 : d.t("本机待命且双方身份验证通过后，可免确认使用以上权限。Agent、端口、写回和移动到虚拟屏仍需本次授权。",
                       "本機待命且雙方身分驗證通過後，可免確認使用以上權限。Agent、連接埠、寫回和移至虛擬螢幕仍需本次授權。",
                       "While this PC is ready, both devices must verify their identities. Agent access, ports, write-back and moving windows to a virtual display require separate approval.")
@@ -59,7 +61,7 @@ Popup {
             Layout.fillWidth: true; spacing: 9
             ZButton {
                 objectName: "trustConfirm"; d: trust.d; danger: true; visible: trust.confirming
-                enabled: visible && (!d.session.busy || d.session.standby) && !!trust.choice.ticket
+                enabled: visible && d.session.canReview && !!trust.choice.ticket
                 text: d.t("确认撤销","確認撤銷","Confirm revocation")
                 onClicked: {
                     const ticket = trust.choice.ticket
@@ -76,7 +78,7 @@ Popup {
             }
             ZButton {
                 objectName: "trustRevoke"; d: trust.d; danger: true; visible: !trust.confirming
-                enabled: visible && (!d.session.busy || d.session.standby) && !!trust.choice.ticket
+                enabled: visible && d.session.canReview && !!trust.choice.ticket
                 text: d.t("撤销信任","撤銷信任","Revoke trust")
                 onClicked: {
                     trust.confirming = true

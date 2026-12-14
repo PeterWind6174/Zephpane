@@ -87,6 +87,7 @@ QtObject {
         case "TURN unavailable": case "relay route not selected": return t("中继不可用，已停止连接","中繼無法使用，連線已停止","Relay unavailable. Connection stopped.")
         case "connection timed out": return t("连接超时","連線逾時","Connection timed out.")
         case "正在验证已配对设备": return t(s,"正在驗證已配對裝置","Verifying your paired device")
+        case "Windows 授权已撤销或过期，请重新配对": return t(s,"Windows 授權已撤銷或到期，請重新配對","Windows access was revoked or expired. Pair again to reconnect.")
         case "请在 Windows 选择添加 Mac，重新核对配对码": return t(s,"請在 Windows 選擇新增 Mac，重新核對配對碼","Select Add Mac on Windows and verify both codes again.")
         case "未找到此设备。请在 Windows 开启待命或选择添加 Mac": return t(s,"找不到此裝置。請在 Windows 開啟待命或選擇新增 Mac","Device not found. Enable standby or select Add Mac on Windows.")
         case "正在连接 Windows": return t(s,"正在連線至 Windows","Connecting to Windows")

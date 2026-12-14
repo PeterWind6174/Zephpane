@@ -956,6 +956,54 @@ private Q_SLOTS:
     }
     QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
   }
+  void liveRevocation() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Workspace home(dir.path().toStdWString());
+    const std::string mac(64, 'A'), sibling(64, 'B');
+    const auto now = zeph::utcSeconds();
+    zeph::LocalTrust trust;
+    QVERIFY(trust.remember(mac, zeph::standard, now, 7));
+    QVERIFY(trust.remember(sibling, zeph::Desktop, now, 90));
+    QVERIFY(saveTrust(home.state, trust));
+    std::atomic<bool> observed{}, finish{};
+    HostWorkspaceModel session(home, [&] {
+      {
+        std::lock_guard guard(home.trustMutex);
+        home.grantPeer = mac;
+      }
+      home.savedPair = true;
+      home.stage = Stage::Sharing;
+      while (!home.cancel && !finish)
+        std::this_thread::sleep_for(3ms);
+      observed = home.grantRevoked.load();
+      return 0;
+    });
+    QVERIFY(session.share(true, "127.0.0.1:48730"));
+    QTRY_COMPARE(session.phase(), QString("sharing"));
+    QVERIFY(session.canReview() && !session.standby());
+    auto ticket = [&](char c) {
+      for (const auto &record : session.devices()) {
+        auto row = record.toMap();
+        if (row["name"].toString().contains(QString(8, QChar(c))))
+          return row["ticket"].toString();
+      }
+      return QString{};
+    };
+    const auto stale = ticket('A');
+    QVERIFY(!stale.isEmpty());
+    QVERIFY(session.revokeTrust(ticket('B')));
+    QVERIFY(!home.grantRevoked && session.busy() && !home.cancel);
+    auto remaining = loadTrust(home.state);
+    QCOMPARE(remaining.entries.size(), size_t(1));
+    QVERIFY(remaining.allows(mac, now) == zeph::standard);
+    QVERIFY(!session.revokeTrust(stale));
+    QVERIFY(session.revokeTrust(ticket('A')));
+    QTRY_VERIFY_WITH_TIMEOUT(!session.busy(), 3000);
+    QVERIFY(observed && !session.resumable());
+    QVERIFY(loadTrust(home.state).entries.empty());
+    QVERIFY(!HostOptions::load(home.state).standby);
+  }
   void standbyLifecycle() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());

@@ -6,6 +6,7 @@
 #include <atomic>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 namespace zeph {
 class ServiceClient;
@@ -80,6 +81,11 @@ struct Workspace {
   std::atomic<bool> cancel{};
   ConsentChannel consent;
   std::atomic<bool> viewOnly{}, savedPair{};
+  // The UI can revoke a grant while the session worker is running. A
+  // single read/modify/write must never copy a revoked sibling back.
+  std::mutex trustMutex;
+  std::string grantPeer; // guarded by trustMutex
+  std::atomic<bool> grantRevoked{};
   // A local user may admit one new device without dropping the trusted
   // listener. This only opens the *prompt*, never any session capability.
   std::atomic<uint64_t> pairingUntil{};

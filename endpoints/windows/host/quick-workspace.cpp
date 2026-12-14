@@ -238,7 +238,10 @@ void HostWorkspaceModel::loadDevices() {
   deviceChoices.clear();
   config.remove("trustFailed");
   try {
-    const auto trusts = loadTrust(home.state);
+    const auto trusts = [this] {
+      std::lock_guard guard(home.trustMutex);
+      return loadTrust(home.state);
+    }();
     const auto now = zeph::utcSeconds();
     for (const auto &[key, grant] : trusts.entries) {
       const int days = grant.remainingDays(now);
@@ -341,22 +344,27 @@ bool HostWorkspaceModel::saveMac(const QString &address) {
 bool HostWorkspaceModel::revokeTrust(const QString &ticket) {
   // QML only sees an opaque reference into this exact list. A stale
   // confirmation must not revoke a newer pairing or a similar prefix.
-  if ((!editable() && !standby()) || !deviceChoices.contains(ticket))
+  if (!canReview() || !deviceChoices.contains(ticket))
     return false;
   const auto choice = deviceChoices.value(ticket);
   bool saved = false;
   try {
+    std::lock_guard guard(home.trustMutex);
+    if (busy() && home.stage == Stage::Verify)
+      return false;
     auto current = loadTrust(home.state);
     auto it = current.entries.find(choice.key);
     if (it != current.entries.end() && it->second.rights == choice.rights &&
         it->second.since == choice.since && it->second.days == choice.days) {
       current.revoke(choice.key);
       saved = saveTrust(home.state, current);
+      if (saved && home.grantPeer == choice.key)
+        home.grantRevoked = true;
     }
   } catch (...) {
     saved = false;
   }
-  if (standby()) {
+  if (busy()) {
     loadDevices();
     if (!resumable())
       stop();
@@ -518,6 +526,8 @@ bool HostWorkspaceModel::start() {
   rebind = false;
   home.viewOnly = false;
   home.savedPair = false;
+  home.grantPeer.clear();
+  home.grantRevoked = false;
   home.pauseRequest = -1;
   home.stage = stage = Stage::Connecting;
   try {
@@ -595,6 +605,8 @@ void HostWorkspaceModel::restore() {
   home.cancel = false;
   home.viewOnly = false;
   home.trustedOnly = false;
+  home.grantPeer.clear();
+  home.grantRevoked = false;
   home.pairingUntil = 0;
   pairingOpen = pairingNearby = false;
   updateConsent();
@@ -650,6 +662,8 @@ void HostWorkspaceModel::tick() {
     if (!autoHidden && (stage == Stage::Sharing || stage == Stage::Local ||
                         stage == Stage::Link || stage == Stage::Paused)) {
       autoHidden = true;
+      if (home.savedPair)
+        loadDevices();
       if (window && home.prefs.hideOnShare && !toTray() &&
           QGuiApplication::platformName() == "windows")
         window->showMinimized();
@@ -671,6 +685,8 @@ static int enter(Workspace *workspace, std::function<int()> start,
   int argc = 1;
   char name[] = "ZephpaneHost";
   char *argv[] = {name, nullptr};
+  // The Windows package ships Basic, including dynamically created tooltips.
+  qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
   QGuiApplication app(argc, argv);
   QGuiApplication::setApplicationDisplayName("Zephpane");
   QGuiApplication::setWindowIcon(QIcon(":/ui/marks/Ribbon.svg"));

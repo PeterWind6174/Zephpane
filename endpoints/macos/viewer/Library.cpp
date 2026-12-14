@@ -236,19 +236,26 @@ void Viewer::connectDevice(QString key, bool watch, QString view,
   loadConnection(address, identity, watch, view, requestApproval || view == "hd");
 }
 void Viewer::expiredPair() {
-  if (!peerKey.isEmpty() && expectedKey == peerKey && quickPair) {
+  const bool active = trusted();
+  if (!peerKey.isEmpty() && (active || (expectedKey == peerKey && (quickPair || retainable)))) {
     const auto record = "devices/" + deviceKey();
     auto item = settings.value(record).toMap();
-    if (item.value("publicKey").toString() == peerKey) {
+    if (item.value("publicKey").toString() == peerKey &&
+        item.value("keyHint").toString() == keyHint &&
+        item.value("trustSince").toLongLong() == trustSince) {
       item["trusted"] = false;
       item.remove("trustSince");
+      item.remove("trustDays");
+      item.remove("trustScope");
       item.remove("keyHint");
+      presence.remove(deviceKey());
       settings.setValue(record, item);
       emit devicesChanged();
     }
   }
   disconnectHost();
-  note = "请在 Windows 选择添加 Mac，重新核对配对码";
+  note = active ? "Windows 授权已撤销或过期，请重新配对"
+                : "请在 Windows 选择添加 Mac，重新核对配对码";
   emit changed();
 }
 void Viewer::saveView() {

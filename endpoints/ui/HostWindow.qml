@@ -55,7 +55,7 @@ ApplicationWindow {
         function onNotice(code: string) { notification.showMessage(root.explain(code)) }
         function onSettingsChanged() { if (trusted.visible) trusted.close() }
         function onActivityChanged() {
-            if (root.session.busy && !root.session.standby) trusted.close()
+            if (!root.session.canReview) trusted.close()
             if (root.quitting && !root.session.busy) Qt.callLater(root.close)
         }
     }
@@ -161,7 +161,7 @@ ApplicationWindow {
                                                               : d.t("信任已过期","信任已到期","Trust expired")
                                 ZButton {
                                     objectName: "trustDetails" + device.index
-                                    d: design; enabled: !root.session.busy || root.session.standby
+                                    d: design; enabled: root.session.canReview
                                     text: d.t("权限","權限","Permissions"); hint: device.modelData.name
                                     onClicked: trusted.review(device.modelData)
                                 }

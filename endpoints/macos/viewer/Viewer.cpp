@@ -1526,8 +1526,9 @@ void Viewer::tick() {
     if (e.kind == zeph::Event::Control) {
       const auto j =
           QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
-      if (!connected() && !selfHosted() && !peerKey.isEmpty() &&
-          j.size() == 1 && j["type"] == "pairRequired") {
+      if (!selfHosted() && !peerKey.isEmpty() && j.size() == 1 &&
+          ((!connected() && j["type"] == "pairRequired") ||
+           (trusted() && j["type"] == "trustInvalid"))) {
         expiredPair();
         return;
       }

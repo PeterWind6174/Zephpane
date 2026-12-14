@@ -183,15 +183,28 @@ void ViewerTests::liveTrusted() {
     QCOMPARE(row["height"].toInt(), height);
     QCOMPARE(v.routeKind(), path);
     QTRY_VERIFY_WITH_TIMEOUT(!v.suspended, 9000);
+    int expectedActive = 1;
     if (fusion) {
       v.selectEntry({{"id", row["id"].toInt()}, {"app", app}});
       QVERIFY(accepted(v.activationOp));
       v.updateInterest(row, 3);
-      for (const auto &other : std::as_const(v.sources))
-        if (other["title"].toString() == title &&
-            other["track"].toInteger() != track)
-          v.updateInterest(other, mode == "multi" ? 2 : 0);
+      for (const auto &other : std::as_const(v.sources)) {
+        if (other["track"].toInteger() == track)
+          continue;
+        const bool sibling = mode == "multi" && other["title"].toString() == title;
+        expectedActive += int(sibling);
+        v.updateInterest(other, sibling ? 2 : 0);
+      }
     }
+    auto running = [&] {
+      int n = 0;
+      for (const auto &r : v.video()["rows"].toList()) {
+        const auto info = r.toMap();
+        if (info["interest"].toInt() > 0 && info["target"].toInt() > 0)
+          ++n;
+      }
+      return n;
+    };
     auto stats = [&] {
       const auto rows = v.video()["rows"].toList();
       for (const auto &r : rows)
@@ -202,10 +215,16 @@ void ViewerTests::liveTrusted() {
     QTRY_VERIFY_WITH_TIMEOUT(stats().value("decoded").toInt() > 0 &&
                                  !stats().value("encoder").toString().isEmpty() &&
                                  paints.value(track, -1) >= 0, 12000);
+    // Publication count includes paused tracks. Check the actual Windows
+    // scheduling state before interpreting a single versus multi comparison.
+    const auto settled = QTest::qWaitFor([&] { return running() == expectedActive; }, 4500);
     qInfo() << "compare-start" << mode << path << "canvas" << width << height
             << "rtp" << stats()["width"] << stats()["height"]
             << stats()["codec"] << stats()["encoder"] << stats()["decoder"]
-            << "tracks" << v.video()["rows"].toList().size();
+            << "tracks" << v.video()["rows"].toList().size()
+            << "active" << running() << "expected" << expectedActive
+            << "target" << stats()["target"].toInt();
+    QVERIFY(settled);
     if (!fusion) {
       // The synthetic surface covers the primary monitor. Require the known
       // color from the previous mode before touching any point on it.
@@ -273,9 +292,27 @@ void ViewerTests::liveTrusted() {
         delays.append(layer / 1e6);
       QTest::qWait(17 + (i + 4) % 5);
     }
+    QCOMPARE(running(), expectedActive);
     std::sort(delays.begin(), delays.end());
     qInfo() << "compare-summary" << mode << count << "p50"
             << delays[(count - 1) / 2] << "p95" << delays[(count * 95 - 1) / 100]
             << "max" << delays.last();
+  }
+
+  // Optional operator checkpoints for an isolated profile. This process
+  // deliberately keeps the same temporary key across a Windows app restart.
+  const auto checkpoint = qEnvironmentVariable("ZP_TEST_PAIR_RESTART");
+  if (!checkpoint.isEmpty()) {
+    QVERIFY(!QFile::exists(checkpoint));
+    QVERIFY(standby());
+    qInfo() << "await-host-restart";
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(checkpoint), 180000);
+    QVERIFY2(join(rounds + 2, false, "desktop"), qPrintable(v.status()));
+    qInfo() << "await-host-revocation";
+    QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 150000);
+    QVERIFY(!v.connected() && v.agents.empty() && v.sources.isEmpty());
+    qInfo() << "host-ended" << v.status();
+    QVERIFY(v.status().contains("授权已撤销"));
+    QVERIFY(!v.devices().first().toMap()["saved"].toBool());
   }
 }

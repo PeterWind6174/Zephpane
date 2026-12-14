@@ -268,6 +268,20 @@ void ViewerTests::savedAccess() {
       QVERIFY(!v.documentCenter.supportsOpen);
     }
     QCOMPARE(v.devices().first().toMap()["days"].toInt(), 7);
+    if (step == 9) {
+      const auto record = "devices/" + id;
+      const auto before = v.settings.value(record).toMap();
+      QVERIFY(host.finish(R"({"type":"trustInvalid"})"));
+      QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 4000);
+      QVERIFY(!v.trusted() && v.status().contains("授权已撤销"));
+      QVERIFY(!v.devices().first().toMap()["saved"].toBool());
+      const auto after = v.settings.value(record).toMap();
+      QCOMPARE(after["name"], before["name"]);
+      QCOMPARE(after["publicKey"], before["publicKey"]);
+      QVERIFY(!after.contains("keyHint") && !after.contains("trustScope") &&
+              !after.contains("trustDays") && !after.contains("trustSince"));
+      v.settings.setValue(record, before); // continue with the legacy grant
+    }
     v.disconnectHost();
     QVERIFY(!v.watchOnly && !v.quickPair && v.requestedView.isEmpty());
     v.connectDevice(id, false, "standard");
