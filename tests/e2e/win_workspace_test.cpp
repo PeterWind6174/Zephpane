@@ -1057,6 +1057,52 @@ private Q_SLOTS:
     QVERIFY(writePrivate(lan, accountData));
     QVERIFY_EXCEPTION_THROWN(loadTrust(home.state), std::runtime_error);
   }
+  void liveAccessIndicator() {
+    using namespace zeph;
+    QCOMPARE(shareAccess(0), ShareAccess::Idle);
+    QCOMPARE(shareAccess(standard), ShareAccess::Control);
+    QCOMPARE(shareAccess(viewingRights), ShareAccess::View);
+    QCOMPARE(shareAccess(Desktop | Inspect), ShareAccess::Custom);
+    QCOMPARE(shareAccess(Fusion | Audio), ShareAccess::Custom);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Workspace home(dir.path().toStdWString());
+    HostWorkspaceModel session(home, [&] {
+      home.access = shareAccess(Desktop | fileRights);
+      home.stage = Stage::Sharing;
+      while (!home.cancel)
+        std::this_thread::sleep_for(4ms);
+      return 0;
+    });
+    QQmlApplicationEngine engine;
+    QVERIFY(session.load(engine));
+    Form form{qobject_cast<QQuickWindow *>(engine.rootObjects().first())};
+    QVERIFY(session.setPreference("language", "en"));
+    QVERIFY(session.setPreference("hideOnShare", false));
+    QVERIFY(form.w->setProperty("section", 5));
+    QVERIFY(session.share(true, "127.0.0.1"));
+    QTRY_VERIFY(session.customAccess());
+    auto title = [&] { return form.w->property("stateText").toString(); };
+    QTRY_COMPARE(title(), QString("Custom sharing"));
+    QVERIFY(!session.viewOnly() && !form.item("pauseRemote")->isVisible());
+    QVERIFY(form.item("stopRemote")->isVisible());
+    session.pause(true);
+    QCOMPARE(home.pauseRequest.load(), -1);
+    // A local revoke removes data without transitioning out of Sharing.
+    home.access = shareAccess(Desktop);
+    QTRY_VERIFY(session.viewOnly());
+    QTRY_COMPARE(title(), QString("View only"));
+    QVERIFY(!session.customAccess() && !form.item("pauseRemote")->isVisible());
+    session.pause(true);
+    QCOMPARE(home.pauseRequest.load(), -1);
+    home.stage = Stage::Local;
+    QTRY_COMPARE(session.phase(), QString("local"));
+    QCOMPARE(title(), QString("View only"));
+    session.stop();
+    QTRY_VERIFY(!session.busy());
+    QVERIFY(!session.customAccess() && !session.viewOnly());
+    QCOMPARE(home.access.load(), ShareAccess::Idle);
+  }
   void unifiedConsent() {
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
@@ -1092,7 +1138,7 @@ private Q_SLOTS:
     auto *dialog = form.w->findChild<QObject *>("consentDialog");
     QVERIFY(dialog);
     QString oldTicket;
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 7; ++i) {
       confirmed = false;
       mode = i;
       QVERIFY(session.setPreference(
@@ -1139,6 +1185,30 @@ private Q_SLOTS:
           QTRY_COMPARE(choice->property("current").toInt(), 2);
         }
       }
+      if (i == 6) {
+        form.click("consentDetails");
+        auto *scroll = form.item("consentScroll");
+        QVERIFY(scroll && form.item("consentScrollBar"));
+        QTRY_VERIFY(scroll->property("contentHeight").toDouble() > scroll->height());
+        QTRY_VERIFY(form.item("consentScrollBar")->isVisible());
+        form.click("permission4");
+        form.click("permission2");
+        form.click("permission4096");
+        form.click("permission8192");
+        form.click("permissionWriteback");
+        auto text = [&](const QString &id) {
+          return form.item(id)->property("text").toString();
+        };
+        QVERIFY(text("consentDecisionHint").contains(QStringLiteral("写回")));
+        form.click("consentDetails");
+        const auto summary = text("consentScopeHint");
+        QVERIFY(summary.contains(QStringLiteral("整屏桌面")));
+        QVERIFY(summary.contains(QStringLiteral("从本机读取文件")));
+        QVERIFY(summary.contains(QStringLiteral("在本机新建文件")));
+        QVERIFY(summary.contains(QStringLiteral("允许写回")));
+        QVERIFY(!summary.contains(QStringLiteral("键盘和鼠标")));
+        QVERIFY(!summary.contains(QStringLiteral("窗口融合")));
+      }
       if (i == 3) {
         form.click("consentRemember");
         QVERIFY(form.item("consentDuration")->isVisible());
@@ -1149,7 +1219,9 @@ private Q_SLOTS:
       }
       form.click("consentAllow");
       QTRY_VERIFY(!session.busy());
-      const uint32_t expected = i == 2   ? zeph::viewingRights
+      QCOMPARE(result.writeback, i == 6);
+      const uint32_t expected = i == 6   ? zeph::Desktop | zeph::fileRights
+                                : i == 2 ? zeph::viewingRights
                                 : i == 5 ? zeph::standard | zeph::Layout
                                          : zeph::standard;
       QCOMPARE(result.scope, expected);
@@ -1432,6 +1504,7 @@ private Q_SLOTS:
       QTRY_COMPARE(session.phase(), QString("verify"));
       session.pause(false);
       QCOMPARE(home.pauseRequest.load(), -1);
+      home.access = shareAccess(zeph::standard);
       home.stage = Stage::Sharing;
       QTRY_COMPARE(session.phase(), QString("sharing"));
       session.pause(true);

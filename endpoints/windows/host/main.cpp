@@ -389,6 +389,9 @@ class Host {
     if (rights & zeph::dataRights)
       notice =
           options.tr(L"停止数据共享", L"停止資料共享", L"Stop data sharing");
+    if (allowWriteback && files)
+      notice = options.tr(L"可写回 · 停止数据共享", L"可寫回 · 停止資料共享",
+                          L"Write back · Stop data");
     if (clipMode)
       notice = options.tr(L"剪贴板 · 停止共享", L"剪貼簿 · 停止共享",
                           L"Clipboard · Stop data");
@@ -398,7 +401,10 @@ class Host {
                                 L"App audio · Stop data")
                    : options.tr(L"系统声音 · 停止共享", L"系統音訊 · 停止共享",
                                 L"System audio · Stop data");
-    panel.data(exchangeFolder, notice, sharedFolder);
+    const auto access = shareAccess(rights);
+    if (workspace)
+      workspace->access = access;
+    panel.data(exchangeFolder, notice, sharedFolder, access);
   }
   void beginData(zeph::Targets targets) {
     if (rights & zeph::Audio) {
@@ -3143,8 +3149,6 @@ public:
             std::lock_guard guard(workspace->trustMutex);
             workspace->grantPeer = trustId();
           }
-          if (workspace)
-            workspace->viewOnly = !(rights & zeph::Input);
           fusion = !(rights & zeph::Desktop) ||
                    (preferFusion && (rights & zeph::Fusion));
           allowWriteback = !watch && !fastEntry && approval.writeback();
@@ -3161,7 +3165,7 @@ public:
           // An idle listener is not a new share. Only an authorized session
           // may shorten a pending recovery, before its first capture.
           layout.prepareShare();
-          panel.show(options.theme, !(rights & zeph::Input));
+          panel.show(options.theme, shareAccess(rights));
           beginData(std::move(targets));
           approved = true;
           lastVersion = gate.version();

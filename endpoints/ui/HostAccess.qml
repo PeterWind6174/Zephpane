@@ -19,6 +19,10 @@ PageFlow {
     property string macDraft: s.local.mac
     property string pcDraft: s.local.address
     readonly property string guidance: {
+        if (sharing && s.viewOnly)
+            return ui.t("Mac 只能观看画面，不能控制键鼠或访问数据。","Mac 只能檢視畫面，不能控制鍵鼠或存取資料。","The Mac can only view the screen. Input and data access are off.")
+        if (sharing && s.customAccess)
+            return ui.t("远程键鼠已关闭。Mac 仍可使用你单独允许的功能。结束共享会收回本次所有权限。","遠端鍵鼠已關閉。Mac 仍可使用你另行允許的功能。結束分享會收回本次所有權限。","Remote input is off. The Mac still has the extra access you allowed. End sharing to stop all access for this session.")
         if (hosted) {
             if (s.server.status.state === "offline")
                 return ui.t("暂时无法接入。正在重连自建服务，局域网接入保持关闭。","暫時無法接入。正在重新連線至自建服務，區域網路接入維持關閉。","Reconnecting to your server. Direct LAN pairing stays off.")
@@ -73,7 +77,7 @@ PageFlow {
         summary: access.guidance
         ZButton {
             d: access.ui; objectName: "pauseRemote"
-            visible: access.sharing && !access.s.viewOnly; glyph: access.paused ? "play" : "pause"
+            visible: access.sharing && !access.s.viewOnly && !access.s.customAccess; glyph: access.paused ? "play" : "pause"
             text: access.paused ? d.t("恢复操作","恢復操作","Resume input") : d.t("暂停操作","暫停操作","Pause input")
             onClicked: access.s.pause(!access.paused)
         }

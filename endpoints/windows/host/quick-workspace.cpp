@@ -128,7 +128,7 @@ void HostWorkspaceModel::updateTray() {
                                 L"End and suspend access")
                         : label(L"停止接入", L"停止接入", L"Stop accepting"),
                 label(L"退出", L"結束", L"Quit")},
-               busy() || account.active(), sharing && !viewOnly());
+               busy() || account.active(), sharing && access == ShareAccess::Control);
 }
 bool HostWorkspaceModel::resumable() const {
   const auto now = zeph::utcSeconds();
@@ -564,7 +564,7 @@ bool HostWorkspaceModel::start() {
   retry.stop();
   autoHidden = false;
   rebind = false;
-  home.viewOnly = false;
+  home.access = access = ShareAccess::Idle;
   home.savedPair = false;
   home.returnAccount = false;
   home.grantPeer.clear();
@@ -622,7 +622,7 @@ void HostWorkspaceModel::stop() {
   Q_EMIT activityChanged();
 }
 void HostWorkspaceModel::pause(bool value) {
-  if (!busy() || home.cancel)
+  if (!busy() || home.cancel || access != ShareAccess::Control)
     return;
   if ((value && (stage == Stage::Sharing || stage == Stage::Local ||
                  stage == Stage::Link)) ||
@@ -658,7 +658,7 @@ void HostWorkspaceModel::restore() {
   home.address.clear();
   home.folder = {};
   home.cancel = false;
-  home.viewOnly = false;
+  home.access = access = ShareAccess::Idle;
   home.trustedOnly = false;
   home.grantPeer.clear();
   home.grantRevoked = false;
@@ -720,6 +720,9 @@ void HostWorkspaceModel::tick() {
   if (pairingOpen && (next != Stage::Waiting ||
                       !home.acceptingPair(GetTickCount64())))
     cancelPairing();
+  const auto nextAccess = home.access.load();
+  const bool accessChanged = nextAccess != access;
+  access = nextAccess;
   if (stage != next) {
     stage = next;
     if (stage != Stage::Waiting)
@@ -735,6 +738,9 @@ void HostWorkspaceModel::tick() {
           QGuiApplication::platformName() == "windows")
         window->showMinimized();
     }
+    Q_EMIT activityChanged();
+  } else if (accessChanged) {
+    // Revoking the last data permission can leave the session running.
     Q_EMIT activityChanged();
   }
   if (standby() && !home.cancel && stage == Stage::Waiting &&

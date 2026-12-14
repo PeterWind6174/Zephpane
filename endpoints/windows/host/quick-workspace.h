@@ -20,6 +20,7 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(QVariantList devices READ devices NOTIFY settingsChanged)
   Q_PROPERTY(QVariantMap request READ request NOTIFY requestChanged)
   Q_PROPERTY(bool viewOnly READ viewOnly NOTIFY activityChanged)
+  Q_PROPERTY(bool customAccess READ customAccess NOTIFY activityChanged)
   Q_PROPERTY(bool standby READ standby NOTIFY activityChanged)
   Q_PROPERTY(bool canReview READ canReview NOTIFY activityChanged)
   Q_PROPERTY(bool adding READ adding NOTIFY activityChanged)
@@ -46,7 +47,8 @@ public:
   QVariantMap local() const { return config; }
   QVariantList devices() const { return rows; }
   QVariantMap request() const { return incoming; }
-  bool viewOnly() const { return home.viewOnly.load(); }
+  bool viewOnly() const { return access == ShareAccess::View; }
+  bool customAccess() const { return access == ShareAccess::Custom; }
   bool standby() const { return retrying() || (task.valid() && home.trustedOnly); }
   bool idleStandby() const {
     return task.valid() && home.trustedOnly &&
@@ -120,6 +122,7 @@ private:
   std::function<std::wstring()> endpoint;
   std::future<int> task;
   Workspace::Stage stage{Workspace::Stage::Idle};
+  ShareAccess access{ShareAccess::Idle};
   QTimer poll, announceTimer, retry, expiryTimer;
   int64_t earliestExpiry{};
   QPointer<QWindow> window;

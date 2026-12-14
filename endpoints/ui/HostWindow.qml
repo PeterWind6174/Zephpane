@@ -19,7 +19,9 @@ ApplicationWindow {
     readonly property bool sharing: ["sharing", "local", "link", "paused"].includes(phase)
     readonly property bool held: phase === "paused" || phase === "local" || phase === "link"
     readonly property string stateText: {
-        if (signedIn) {
+        if (sharing && session.viewOnly) return design.t("仅观看","僅檢視","View only")
+        if (sharing && session.customAccess) return design.t("自定义共享","自訂分享","Custom sharing")
+        if (signedIn && !sharing) {
             switch (session.server.status.state) {
             case "online": return design.t("自建服务在线","自建服務上線","Server online")
             case "pending": return design.t("等待批准","等候核准","Awaiting approval")
@@ -35,7 +37,7 @@ ApplicationWindow {
         case "retrying": return design.t("正在恢复待命","正在恢復待命","Resuming standby")
         case "waiting": return session.adding ? design.t("正在添加 Mac","正在新增 Mac","Pairing a Mac") : session.standby ? design.t("已就绪","已就緒","Ready") : design.t("等待 Mac","等候 Mac","Listening")
         case "verify": return design.t("等待确认","等候確認","Check codes")
-        case "sharing": return session.viewOnly ? design.t("仅观看","僅檢視","Viewing") : design.t("正在共享","正在共享","Sharing")
+        case "sharing": return design.t("正在共享","正在共享","Sharing")
         case "local": return design.t("本机操作中","本機操作中","Local control")
         case "link": return design.t("网络延迟","網路延遲","Slow connection")
         case "paused": return design.t("操作已暂停","操作已暫停","Input paused")

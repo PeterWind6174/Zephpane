@@ -85,6 +85,7 @@ struct AccountHostFixture {
             {"retained", extra}, {"trustDays", 7}, {"trustScope", int(saved)}};
         if (!peer->send(QJsonDocument(reset).toJson(QJsonDocument::Compact).toStdString()))
           return 9;
+        home.access = shareAccess(rights);
         home.stage = Workspace::Stage::Sharing;
         admitted = true;
       }

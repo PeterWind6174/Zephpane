@@ -316,7 +316,7 @@ public:
 class SharingPanel {
   Language tr;
   SharingStyle style;
-  bool observing{};
+  ShareAccess access{ShareAccess::Idle};
   HWND panel{}, pauseButton{};
   HWND list{}, restore{}, toggle{}, endData{}, exchangeFolder{};
   bool revokeRequested = false;
@@ -457,8 +457,8 @@ class SharingPanel {
         return 0;
       }
     }
-    if (self && !self->observing && msg == WM_COMMAND && LOWORD(w) == 2 &&
-        HIWORD(w) == BN_CLICKED && HWND(l) == self->pauseButton) {
+    if (self && self->access == ShareAccess::Control && msg == WM_COMMAND &&
+        LOWORD(w) == 2 && HIWORD(w) == BN_CLICKED && HWND(l) == self->pauseButton) {
       self->gate.pause(!self->gate.explicitPause(), GetTickCount64());
       return 0;
     }
@@ -499,7 +499,12 @@ public:
   }
   bool takeRevoke() { return std::exchange(revokeRequested, false); }
   void data(const std::filesystem::path &folder, const std::wstring &notice,
-            bool shared = false) {
+            bool shared, ShareAccess next) {
+    if (access != next) {
+      access = next;
+      EnableWindow(pauseButton, access == ShareAccess::Control);
+      update();
+    }
     if (localFolder == folder && dataNotice == notice)
       return;
     localFolder = folder;
@@ -522,7 +527,10 @@ public:
   void update() {
     SetWindowTextW(
         pauseButton,
-        observing ? tr(L"仅观看 · 共享中", L"僅檢視 · 分享中", L"View only · Live")
+        access == ShareAccess::View
+            ? tr(L"仅观看 · 共享中", L"僅檢視 · 分享中", L"View only · Live")
+        : access != ShareAccess::Control
+            ? tr(L"自定义 · 键鼠关闭", L"自訂 · 鍵鼠關閉", L"Custom · No input")
         : gate.explicitPause()
             ? tr(L"已暂停 · 交还操作", L"已暫停 · 交還操作", L"Resume control")
         : gate.waitingForLink()
@@ -533,9 +541,9 @@ public:
                         L"Keep paused")
                    : tr(L"暂停远程操作", L"暫停遠端操作", L"Pause control")));
   }
-  void show(std::wstring_view theme = L"system", bool viewOnly = false) {
+  void show(std::wstring_view theme, ShareAccess scope) {
     remoteInputTag();
-    observing = viewOnly;
+    access = scope;
     style.configure(theme);
     WNDCLASSW cls{};
     cls.lpfnWndProc = dispatch;
@@ -591,7 +599,7 @@ public:
     for (auto item : {list, toggle, restore, endData, exchangeFolder, button,
                       pauseButton})
       SendMessageW(item, WM_SETFONT, WPARAM(style.font()), FALSE);
-    EnableWindow(pauseButton, !observing);
+    EnableWindow(pauseButton, access == ShareAccess::Control);
     update();
     style.corners(panel, width, height);
     RAWINPUTDEVICE devices[] = {{1, 2, RIDEV_INPUTSINK, panel},

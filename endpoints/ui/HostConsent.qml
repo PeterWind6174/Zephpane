@@ -44,6 +44,16 @@ Popup {
         if ((bits & 12288) !== 12288) bits &= ~2048
         return bits
     }
+    function selectionLabel(): string {
+        const labels = []
+        // The hidden grid stays alive when the user folds the details.
+        // Use its actual toggle labels, including one-session privileges.
+        for (const option of permissions.children) {
+            if (option instanceof ZToggle && option.on)
+                labels.push(option.text)
+        }
+        return labels.join(" · ")
+    }
     function select(bits: int) {
         scope = clean(bits & maximum)
         extra = clean(extra & scope)
@@ -145,12 +155,15 @@ Popup {
             }
         }
         Flickable {
-            id: scroll
+            id: scroll; objectName: "consentScroll"
             Layout.fillWidth: true; Layout.fillHeight: true
             Layout.minimumHeight: 90; implicitHeight: body.implicitHeight
             clip: true; contentHeight: body.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { policy: scroll.contentHeight > scroll.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+            ScrollBar.vertical: ScrollBar {
+                objectName: "consentScrollBar"
+                policy: scroll.contentHeight > scroll.height + 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+            }
             ColumnLayout {
                 id: body
                 width: scroll.width - (scroll.contentHeight > scroll.height ? 12 : 0)
@@ -172,14 +185,17 @@ Popup {
                 ZText {
                     objectName: "consentScopeHint"
                     Layout.fillWidth: true; wrap: true; d: gate.d; muted: true
-                    text: !(gate.scope & ~3) ? d.t("只共享画面，无法操作键鼠、打开应用或访问数据。","只分享畫面，無法操作鍵鼠、開啟應用程式或存取資料。","Screen only. No input, launch or data access.")
+                    text: !(gate.scope & 3)
+                        ? d.t("请至少选择一种画面。","請至少選擇一種畫面。","Choose at least one view.")
+                        : !(gate.scope & ~3) ? d.t("只共享画面，无法操作键鼠、打开应用或访问数据。","只分享畫面，無法操作鍵鼠、開啟應用程式或存取資料。","Screen only. No input, launch or data access.")
                         : gate.offer.hd && gate.scope === gate.office
                             ? d.t("日常办公使用标准融合。选择「办公与高清融合」可允许本次将窗口移到虚拟显示器。",
                                   "日常辦公使用標準融合。選擇「辦公與高畫質融合」可允許本次將視窗移到虛擬顯示器。",
                                   "Office uses standard fusion. Choose Office + HD to allow moving windows to a virtual display for this session.")
                         : gate.scope === gate.office ? d.t("共享画面，允许键鼠操作及已授权的应用启动。","分享畫面，允許鍵鼠操作與已授權的程式啟動。","Share the screen and allow input and permitted app launches.")
                         : gate.scope === gate.full ? d.t("仅本次允许将窗口移至虚拟显示器。文件和 Agent 权限另选。","僅本次允許將視窗移至虛擬顯示器。檔案與 Agent 權限另選。","Move windows to a virtual display this session only. File and agent access are separate.")
-                        : d.t("使用下方自定义权限。","使用下方自訂權限。","Using custom permissions below.")
+                        : gate.details ? d.t("使用下方自定义权限。","使用下方自訂權限。","Using custom permissions below.")
+                        : gate.selectionLabel()
                 }
                 ZButton {
                     d: gate.d; small: true; quiet: true; visible: !gate.watch
@@ -189,6 +205,7 @@ Popup {
                     onClicked: gate.details = !gate.details
                 }
                 GridLayout {
+                    id: permissions
                     columns: 2; uniformCellWidths: true; columnSpacing: 25; rowSpacing: 1
                     Layout.fillWidth: true; visible: gate.details && !gate.watch
                     Permission { bit: 1; text: d.t("整屏桌面","整個桌面","Entire desktop") }
@@ -208,6 +225,7 @@ Popup {
                         onUpdateValue: value => gate.documents = value
                     }
                     ZToggle {
+                        objectName: "permissionWriteback"
                         d: gate.d; enabled: gate.canEdit; on: gate.writeback; Layout.fillWidth: true
                         text: d.t("允许写回","允許寫回","Write back changes")
                         onUpdateValue: value => gate.writeback = value
@@ -285,10 +303,18 @@ Popup {
         RowLayout {
             Layout.fillWidth: true; spacing: 10
             ZText {
+                objectName: "consentDecisionHint"
                 d: gate.d; Layout.fillWidth: true; wrap: true; px: 12
-                color: gate.invalid ? d.danger : d.quiet
+                color: gate.invalid ? d.danger : gate.writeback || gate.recycle ? d.warning : d.quiet
                 text: gate.invalid ? d.t("请检查权限和端口。","請檢查權限和連接埠。","Check permissions and ports.")
                     : !gate.offer.confirmed ? d.t("等待 Mac 确认代码…","等候 Mac 確認代碼…","Waiting for Mac confirmation…")
+                    : gate.writeback || gate.recycle
+                       ? (gate.writeback && gate.recycle
+                          ? d.t("本次允许写回和移除文件","本次允許寫回和移除檔案","File changes and removal allowed this session")
+                          : gate.writeback
+                          ? d.t("本次允许写回文件","本次允許寫回檔案","File changes allowed this session")
+                          : d.t("本次允许移除文件","本次允許移除檔案","File removal allowed this session"))
+                         + (gate.remember ? d.t(" · 保存所选授权"," · 儲存所選授權"," · Saving chosen access") : "")
                     : gate.remember ? d.t("可在设备页随时撤销。","可在裝置頁隨時撤銷。","Revoke at any time in Devices.")
                     : d.t("仅本次连接","僅本次連線","This session only")
             }

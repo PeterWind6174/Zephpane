@@ -63,6 +63,18 @@ struct HostOptions {
   }
 };
 
+// No keyboard or mouse access does not imply a screen-only grant. Files,
+// clipboard, sound, port forwarding and inspection can be granted separately.
+// This value is for the local indicator, never for authorizing an action.
+enum class ShareAccess { Idle, Control, View, Custom };
+constexpr ShareAccess shareAccess(uint32_t rights) {
+  if (!(rights & zeph::viewingRights))
+    return ShareAccess::Idle;
+  if (rights & zeph::Input)
+    return ShareAccess::Control;
+  return rights & ~zeph::viewingRights ? ShareAccess::Custom : ShareAccess::View;
+}
+
 struct Workspace {
   // The desktop and the worker exchange only the explicitly scoped consent
   // request and activity signals. All network and capture state stays local
@@ -82,7 +94,8 @@ struct Workspace {
   std::atomic<bool> cancel{};
   ConsentChannel consent;
   LayoutRecovery layoutRecovery;
-  std::atomic<bool> viewOnly{}, savedPair{};
+  std::atomic<ShareAccess> access{ShareAccess::Idle};
+  std::atomic<bool> savedPair{};
   // The UI can revoke a grant while the session worker is running. A
   // single read/modify/write must never copy a revoked sibling back.
   std::mutex trustMutex;
