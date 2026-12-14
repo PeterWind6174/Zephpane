@@ -1,6 +1,6 @@
 import unittest
 
-from check_trusted_live import verify
+from check_trusted_live import continuity, verify
 
 
 def example(idle):
@@ -87,6 +87,54 @@ def example(idle):
 
 
 class TrustedLiveTest(unittest.TestCase):
+    def test_continuity(self):
+        mac, pc, probe = [], [], []
+        for n in range(2):
+            mac.append(f'ICE "host/udp A:40{n} -> B:50{n}"')
+            pc += [f"ICE host/udp B:50{n} -> A:40{n}", "peer=verified",
+                   "grants=15", "consent=approved"]
+            if not n:
+                mac += ["test PAIR example", 'live-pair reverse false direct true days 7 route "host/udp"',
+                        "quick-complete 0"]
+                pc.append("stop=viewer-quit")
+        mac += ['quick-session 1 "standard" watch false signed-beacon true route "host/udp" '
+                'open-ms 100 first-layer-ms 600 connected true displayed true',
+                'compare-start "single" "host/udp" canvas 2560 1440 active 1 expected 1',
+                "observe-start 10 utc 3000 source 9 version 1"]
+        for i in range(11):
+            accepted = i != 6
+            key = "text" if i else "activate"
+            mac.append(f'op {i+1} "{key}" {str(accepted).lower()} source 9')
+            pc.append(f"op={i+1} source=9 geom=2 action={key} ok={int(accepted)} "
+                      f"target={9 if accepted else 0} epoch=17")
+            if i:
+                mac.append(f"observe-mark {i} at {1000*i-999} op {i+1} "
+                           f"accepted {str(accepted).lower()} ack 10 layer {54 if accepted else -1} "
+                           f"version {1 if i <= 6 else 3}")
+                if accepted:
+                    probe.append(f"window=A marker=L foreground=1 shift=0 tick={i*1000}")
+        mac += ["observe-end 10004 utc 13004 sent 10 completed 9 version 3 misses 1 "
+                "recoveries 1 max-hold-ms 42 gap-ms 1700", "PASS   : ViewerTests::liveTrusted()"]
+        pc.append("stop=viewer-quit")
+        probe += ["destroyed=A", "destroyed=B"]
+        logs = ["\n".join(lines) for lines in (mac, pc, probe)]
+        result = continuity(*logs, 10)
+        self.assertEqual(result["refused"], 1)
+        self.assertEqual(result["layer_p95_ms"], 54)
+        for index, before, after in [
+            (0, "recoveries 1", "recoveries 0"), (1, "epoch=17", "epoch=19"),
+            (2, "window=A", "window=B"), (0, "op 7 accepted false", "op 7 accepted true"),
+            (0, "at 1001", "at 1000"), (0, "layer -1", "layer 24"),
+            (0, "version 3", "version 4"), (1, "A:401", "A:403"),
+            (1, "op=10 ", "op=9 "), (0, "at 1 op 2", "at 1 op 12"),
+            (2, "destroyed=A", "window=A marker=L foreground=1 shift=0 tick=11000\ndestroyed=A")
+        ]:
+            broken = logs.copy()
+            self.assertIn(before, broken[index])
+            broken[index] = broken[index].replace(before, after, 1)
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                continuity(*broken, 10)
+
     def test_reconcile(self):
         for idle in (0, 90):
             data = verify(*example(idle), idle=idle, samples=2, wheels=3)

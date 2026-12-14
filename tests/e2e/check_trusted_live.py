@@ -201,15 +201,81 @@ def verify(mac, host, probe, idle=0, samples=50, wheels=240):
     return result
 
 
+def continuity(mac, host, probe, seconds):
+    """Reconcile a steady one-operation-at-a-time run, including refusals."""
+    require(10 <= seconds <= 1800, "invalid duration")
+    require("FAIL!" not in mac and mac.count("PASS   : ViewerTests::liveTrusted()") == 1
+            and mac.count(" PAIR ") == 1 and mac.count("quick-complete 0") == 1
+            and 'live-pair reverse false direct true days 7 route "host/udp"' in mac,
+            "missing initial office pairing")
+    viewers, pcs = cuts(mac, r'\bICE "'), cuts(host, r'(?m)^ICE ')
+    require(len(viewers) == len(pcs) == 2, "expected initial pairing and one rejoin")
+    for viewer, pc in zip(viewers, pcs):
+        require(trial_routes(viewer, pc) == ["host/udp"], "unexpected route")
+        require(re.findall(r"(?m)^grants=(\d+)\s*$", pc) == ["15"]
+                and pc.count("consent=approved") == pc.count("peer=verified") ==
+                pc.count("stop=viewer-quit") == 1, "unverified office session")
+    require(not operations(viewers[0], pcs[0]), "input before rejoin")
+    require('quick-session 1 "standard" watch false signed-beacon true route "host/udp"' in viewer
+            and 'connected true displayed true' in viewer and
+            'compare-start "single" "host/udp"' in viewer and "active 1 expected 1" in viewer,
+            "not a single-window rejoin")
+    start = re.findall(r"observe-start (\d+) utc (\d+) source (\d+) version (\d+)", viewer)
+    end = re.findall(r"observe-end (\d+) utc (\d+) sent (\d+) completed (\d+) version (\d+) "
+                     r"misses (\d+) recoveries (\d+) max-hold-ms (\d+) gap-ms (\d+)", viewer)
+    require(len(start) == len(end) == 1, "missing continuity interval")
+    duration, utc, source, version = map(int, start[0])
+    elapsed, finish, total, done, last, lost, recovered, hold, gap = map(int, end[0])
+    require(seconds == duration and 1000 * duration <= elapsed <= 1000 * duration + 28000
+            and finish > utc and 0 < done <= total and 0 < version <= last and lost == recovered,
+            "incomplete interval or recovery")
+    marks = re.findall(r"observe-mark (\d+) at (\d+) op (\d+) accepted (true|false) "
+                       r"ack (\d+) layer (-?\d+) version (\d+)", viewer)
+    actions = operations(viewer, pc)
+    numbers = re.findall(r"(?m)^op=(\d+) source=(\d+) geom=(\d+) action=(activate|text) "
+                         r"ok=(\d+) target=\d+ epoch=(\d+)", pc)
+    require(len(marks) == viewer.count("observe-mark") == total and
+            len(numbers) == len(actions) == total + 1 and actions[0] == ("activate", True) and
+            all(int(n[1]) == source and n[2] == numbers[0][2] and n[5] == numbers[0][5]
+                for n in numbers), "wrong source, epoch, geometry or count")
+    previous, prior_version, delays, acks = -1000, version, [], []
+    for i, (index, at, op, allowed, ack, frame, gen) in enumerate(marks, 1):
+        at, ack, frame, gen = map(int, (at, ack, frame, gen))
+        accepted = allowed == "true"
+        require(int(index) == i and op == numbers[i][0] and actions[i] == ("text", accepted)
+                and previous + 1000 <= at < elapsed and prior_version <= gen <= last
+                and at + max(ack, frame) <= elapsed and (frame >= 0 if accepted else frame == -1),
+                "missing, repeated or unmatched input")
+        if accepted:
+            delays.append(frame)
+            acks.append(ack)
+        previous, prior_version = at, gen
+    events = [x for x in probe.splitlines() if "marker=" in x or "wheel=" in x]
+    ticks = re.findall(r"(?m)^window=A marker=L foreground=1 shift=0 tick=(\d+)\s*$", probe)
+    require(len(delays) == len(events) == len(ticks) == done and
+            list(map(int, ticks)) == sorted(map(int, ticks)) and
+            probe.count("destroyed=A") == probe.count("destroyed=B") == 1,
+            "unexpected, out-of-order or missing visible input")
+    return dict(route="host/udp", duration_ms=elapsed, sent=total, completed=done,
+                refused=total - done, misses=lost, recoveries=recovered,
+                max_hold_ms=hold, max_gap_ms=gap, input_generation=[version, last],
+                layer_p50_ms=percentile(delays, 50), layer_p95_ms=percentile(delays, 95),
+                max_layer_ms=max(delays), max_ack_ms=max(acks))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", type=Path, nargs=3, metavar="LOG",
                         help="Mac log, Windows host log, Windows probe log")
-    parser.add_argument("--idle", type=int, default=0, choices=range(481), metavar="SECONDS")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--idle", type=int, default=0, choices=range(481), metavar="SECONDS")
+    group.add_argument("--observe", type=int, choices=range(10, 1801), metavar="SECONDS")
     args = parser.parse_args()
     try:
         texts = (path.read_text(encoding="utf-8-sig", errors="replace") for path in args.logs)
-        print(json.dumps(verify(*texts, idle=args.idle), sort_keys=True))
+        report = (continuity(*texts, args.observe) if args.observe
+                  else verify(*texts, idle=args.idle))
+        print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError) as error:
         print("FAIL:", error, file=sys.stderr)
         return 1

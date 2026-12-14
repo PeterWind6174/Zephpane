@@ -270,6 +270,80 @@ void ViewerTests::liveTrusted() {
             << "target" << stats()["target"].toInt()
             << "kbps" << v.video()["kbps"].toInt();
     QVERIFY(settled);
+    const int observe = qEnvironmentVariableIntValue("ZP_TEST_PAIR_OBSERVE_SECONDS");
+    if (!run && observe) {
+      // Optional continuity run on a named synthetic window. At most one
+      // outstanding operation. A delayed or rejected one is never retried.
+      QVERIFY(observe >= 10 && observe <= 1800 && !idleSeconds && fusion);
+      QVERIFY(v.viewerPulse.enabled() && path == "host/udp" && rounds == 0);
+      auto baseline = v.viewerPulse.stats();
+      auto generation = v.inputVersion;
+      QElapsedTimer monitor;
+      monitor.start();
+      qInfo() << "observe-start" << observe << "utc" << QDateTime::currentMSecsSinceEpoch()
+              << "source" << row["id"].toInt() << "version" << generation;
+      int sent = 0, completed = 0;
+      qint64 due = 0;
+      bool blocked = false;
+      auto changed = [&] {
+        if (v.suspended != blocked || v.inputVersion != generation) {
+          blocked = v.suspended;
+          generation = v.inputVersion;
+          qInfo() << "observe-hold" << monitor.elapsed() << blocked << "version"
+                  << generation << "utc" << QDateTime::currentMSecsSinceEpoch();
+        }
+      };
+      while (monitor.elapsed() < 1000 * observe) {
+        QTest::qWait(10);
+        changed();
+        QVERIFY(v.connected() && v.trusted() && v.trustSince == since);
+        QCOMPARE(v.rights, zeph::standard);
+        QCOMPARE(v.routeKind(), path);
+        if (blocked || monitor.elapsed() < due)
+          continue;
+        const auto current = find();
+        QVERIFY(ready(current) && current["app"] == app &&
+                current["id"] == row["id"] && current["track"] == row["track"] &&
+                current["geometry"] == row["geometry"]);
+        const auto paint = paints.value(track, -1);
+        QVERIFY(paint == 0 || paint == 1);
+        const auto start = monitor.elapsed();
+        auto version = v.inputVersion;
+        auto op = post(current, "text", {{"text", "L;"}});
+        QVERIFY(op);
+        ++sent;
+        qint64 ack = -1, layer = -1;
+        while (monitor.elapsed() - start < 15000) {
+          QTest::qWait(5);
+          changed();
+          QVERIFY(v.connected() && v.trusted() && v.routeKind() == path);
+          if (layer < 0 && paints.value(track, -1) == 1 - paint)
+            layer = monitor.elapsed() - start;
+          if (ack < 0 && acks.contains(op))
+            ack = monitor.elapsed() - start;
+          if (ack >= 0 && (!acks[op]["ok"].toBool() || layer >= 0))
+            break;
+        }
+        const bool ok = acks.value(op)["ok"].toBool();
+        qInfo() << "observe-mark" << sent << "at" << start << "op" << op
+                << "accepted" << ok << "ack" << ack << "layer" << layer
+                << "version" << version;
+        QVERIFY(ack >= 0 && ok == (layer >= 0));
+        completed += ok;
+        due = std::max(start + 1000, monitor.elapsed() + 75);
+      }
+      QTRY_VERIFY_WITH_TIMEOUT(!v.suspended && v.connected(), 12000);
+      changed();
+      const auto summary = v.viewerPulse.stats();
+      qInfo() << "observe-end" << monitor.elapsed() << "utc" << QDateTime::currentMSecsSinceEpoch()
+              << "sent" << sent << "completed" << completed << "version" << generation
+              << "misses" << summary.timeouts - baseline.timeouts
+              << "recoveries" << summary.recovered - baseline.recovered
+              << "max-hold-ms" << summary.longestHoldMs << "gap-ms" << summary.maxGapMs;
+      QVERIFY(completed > 0 && ready(find()) && v.connected() && v.trusted());
+      QCOMPARE(summary.timeouts - baseline.timeouts, summary.recovered - baseline.recovered);
+      return;
+    }
     const bool pauseStill = !run && idleSeconds;
     if (pauseStill) {
       // Stop the timer on the named test window only. Keep the real media
