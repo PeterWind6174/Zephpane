@@ -147,6 +147,25 @@ ApplicationWindow {
                         text: d.t("受信任的设备","受信任的裝置","Trusted devices")
                         hint: String(root.session.devices.length)
                         ZButton {
+                            objectName: "resumeFromDevices"
+                            d: design; small: true; primary: true; glyph: "play"
+                            visible: !root.occupied && root.session.resumable && !root.session.local.folderSelected
+                            text: d.t("恢复接入","恢復接入","Resume access")
+                            hint: d.t("允许已授权的 Mac 通过局域网连接","允許已授權的 Mac 透過區域網路連線","Allow trusted Macs to connect on the LAN")
+                            onClicked: root.session.ready(true)
+                        }
+                        ZButton {
+                            objectName: "addMacFromDevices"
+                            d: design; small: true; glyph: "plus"; primary: !root.session.resumable
+                            visible: !root.occupied || (root.session.idleStandby && !root.session.adding)
+                            text: d.t("添加 Mac","新增 Mac","Add a Mac")
+                            hint: d.t("允许在局域网查找这台电脑，配对前仍需核对代码","允許在區域網路尋找這部電腦，配對前仍須核對代碼","Make this PC discoverable on the LAN. Verify both codes before pairing.")
+                            onClicked: {
+                                root.navigate(5)
+                                access.addMac()
+                            }
+                        }
+                        ZButton {
                             d: design; small: true; enabled: !root.occupied || root.session.idleAccess
                             text: d.t("刷新","重新整理","Refresh")
                             onClicked: root.session.refresh()
@@ -160,7 +179,7 @@ ApplicationWindow {
                             ZText {
                                 d: design; Layout.fillWidth: true; muted: true; wrap: true
                                 text: root.session.local.trustFailed ? root.explain("trust") :
-                                      d.t("还没有受信任的 Mac。首次连接时核对两组代码，再选择是否信任。","還沒有受信任的 Mac。首次連線時核對兩組代碼，再選擇是否信任。","No trusted Macs. Verify both codes on your first connection, then choose whether to trust that Mac.")
+                                      d.t("还没有受信任的 Mac。首次连接时核对两组代码，再选择是否允许无人值守。","還沒有受信任的 Mac。首次連線時核對兩組代碼，再選擇是否允許無人值守。","No trusted Macs. Verify both codes before allowing unattended access.")
                             }
                         }
                     }

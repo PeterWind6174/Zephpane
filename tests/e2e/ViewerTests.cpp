@@ -108,6 +108,12 @@ private slots:
     QVERIFY(QMetaObject::invokeMethod(remember, "click"));
     QVERIFY(!savePair->property("on").toBool() && !v.busy());
     dashboard->setProperty("accountMode", true);
+    auto *historyHint = item("accountHistoryHint");
+    QVERIFY(historyHint && !historyHint->isVisible());
+    v.setPreference("rememberDevices", false);
+    QTRY_VERIFY(historyHint->isVisible());
+    v.setPreference("rememberDevices", true);
+    QTRY_VERIFY(!historyHint->isVisible());
     checkServiceLogin(item("serviceLogin"), false);
     if (QTest::currentTestFailed())
       return;

@@ -70,7 +70,7 @@ void Viewer::loadConnection(QString a, QString expected, bool watch,
       loadingKey = false;
       if (!result->success) {
         endpoint.clear();
-        note = "无法读取配对密钥。请检查钥匙串或关闭持久身份。";
+        note = "无法读取配对密钥。请检查钥匙串，或关闭「在这台 Mac 上记住配对」后仅连接一次。";
         emit changed();
         return;
       }
@@ -576,7 +576,7 @@ void Viewer::signIn(QString origin, QString pin, QString login,
 void Viewer::accountError(const std::string &reason) {
   disconnectHost();
   if (reason == "keychain")
-    note = "无法读取配对密钥。请检查钥匙串或关闭持久身份。";
+    note = "自建账号需要钥匙串中的设备密钥。请允许 Zephpane 读取后再登录。";
   else if (reason == "pin" || reason == "address" || reason == "invalid-proof")
     note = "自建服务地址或签名校验失败";
   else if (reason == "unauthorized" || reason == "denied")

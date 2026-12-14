@@ -23,6 +23,7 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(bool standby READ standby NOTIFY activityChanged)
   Q_PROPERTY(bool canReview READ canReview NOTIFY activityChanged)
   Q_PROPERTY(bool adding READ adding NOTIFY activityChanged)
+  Q_PROPERTY(QString listeningAddress READ listeningAddress NOTIFY activityChanged)
   Q_PROPERTY(bool idleStandby READ idleStandby NOTIFY activityChanged)
   Q_PROPERTY(bool idleAccess READ idleAccess NOTIFY activityChanged)
   Q_PROPERTY(bool resumable READ resumable NOTIFY activityChanged)
@@ -62,6 +63,15 @@ public:
     return state == "online" || state == "offline";
   }
   bool adding() const { return idleStandby() && pairingOpen; }
+  // During an invitation show the address used by this listener, not the
+  // draft or the address last observed when the workspace was opened.
+  QString listeningAddress() const {
+    return task.valid() && stage == Workspace::Stage::Waiting &&
+                   !home.account && !home.address.starts_with(L"dial@") &&
+                   !home.cancel
+               ? QString::fromStdWString(home.address)
+               : QString{};
+  }
   bool canReview() const {
     if (!busy())
       return editable() || idleAccess();

@@ -1209,6 +1209,63 @@ private Q_SLOTS:
     QVERIFY(loadTrust(home.state).entries.empty());
     QVERIFY(!HostOptions::load(home.state).standby);
   }
+  void pairingFromDevices() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    std::wstring local = L"127.0.0.1:48730";
+    std::atomic<int> starts{};
+    HostWorkspaceModel session(home, [&] {
+      ++starts;
+      home.waitForPair();
+      while (!home.cancel)
+        std::this_thread::sleep_for(5ms);
+      return 0;
+    }, {}, [&] { return local; });
+    QQmlApplicationEngine engine;
+    QVERIFY(session.load(engine));
+    Form form{qobject_cast<QQuickWindow *>(engine.rootObjects().first())};
+    QVERIFY(form.w);
+    session.initializeDesktop(false);
+    QVERIFY(!session.busy() && session.listeningAddress().isEmpty());
+    QVERIFY(form.item("resumeFromDevices") && !form.item("resumeFromDevices")->isVisible());
+    // The current endpoint may change between opening the app and pairing.
+    // The Mac must be shown the address actually used by this listener.
+    local = L"127.0.0.1:48738";
+    form.click("addMacFromDevices");
+    QTRY_COMPARE(session.phase(), QString("waiting"));
+    QCOMPARE(form.w->property("section").toInt(), 5);
+    QCOMPARE(starts.load(), 1);
+    QVERIFY(!session.standby() && !session.viewOnly());
+    auto *field = form.item("hostAddress");
+    QVERIFY(field && field->isVisible() && field->property("readOnly").toBool());
+    QCOMPARE(field->property("text").toString(), QString::fromStdWString(home.address));
+    QVERIFY(home.address == local);
+    QVERIFY(loadTrust(home.state).entries.empty());
+    form.click("stopRemote");
+    QTRY_VERIFY(!session.busy());
+    QVERIFY(session.listeningAddress().isEmpty() && !session.resumable());
+
+    zeph::LocalTrust saved;
+    QVERIFY(saved.remember(std::string(64, 'E'), zeph::standard, zeph::utcSeconds()));
+    QVERIFY(saveTrust(home.state, saved));
+    session.refresh();
+    form.click("nav0");
+    form.click("resumeFromDevices");
+    QTRY_VERIFY(session.idleStandby());
+    QCOMPARE(starts.load(), 2);
+    QVERIFY(!home.acceptingPair(GetTickCount64()));
+    form.click("addMacFromDevices");
+    QTRY_VERIFY(session.adding() && home.acceptingPair(GetTickCount64()));
+    QCOMPARE(starts.load(), 2);
+    form.click("pairMac");
+    QVERIFY(!session.adding() && session.idleStandby());
+    QVERIFY(!home.acceptingPair(GetTickCount64()));
+    form.click("stopRemote");
+    QTRY_VERIFY(!session.busy());
+    QVERIFY(!HostOptions::load(home.state).standby && session.resumable());
+    QVERIFY(loadTrust(home.state).entries == saved.entries);
+  }
   void standbyWithoutNetwork() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());

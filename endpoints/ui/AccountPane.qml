@@ -40,6 +40,14 @@ ColumnLayout {
         }
     }
 
+    ZText {
+        objectName: "accountHistoryHint"
+        d: account.d; wrap: true; muted: true; px: 12; Layout.fillWidth: true
+        visible: !d.pref.rememberDevices && (!account.s.busy || account.available)
+        text: d.t("本机已关闭设备记录，连接时需要双方确认。要直接连接，请在设置中打开「保存最近连接的设备」。",
+                  "本機已關閉裝置記錄，連線時需要雙方確認。若要直接連線，請在設定開啟「儲存最近連線的裝置」。",
+                  "Device history is off. Turn on “Remember recent devices” in Settings for direct access to paired PCs.")
+    }
     ServiceLogin { d: account.d; target: account.s; visible: !account.s.busy }
     ZText {
         d: account.d; visible: !!account.dataView.key; wrap: true; Layout.fillWidth: true; px: 12

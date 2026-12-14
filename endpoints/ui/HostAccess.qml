@@ -32,7 +32,11 @@ PageFlow {
             ? ui.t("两分钟内可在新 Mac 上查找此电脑。核对两组代码后才允许连接。","兩分鐘內可在新 Mac 上尋找此電腦。核對兩組代碼後才允許連線。","Find this PC on the new Mac within two minutes. Compare both codes before you allow it.")
             : s.standby
             ? ui.t("已授权的 Mac 可以直接连接。添加其他 Mac 时需在本机核对配对码。","已授權的 Mac 可以直接連線。新增其他 Mac 時需在本機核對配對碼。","Trusted Macs can connect directly. Check both codes on this PC when pairing a new Mac.")
-            : ui.t("在 Mac 的设备页查找附近设备，核对两端代码。","在 Mac 的裝置頁尋找附近裝置，核對兩端代碼。","Find nearby devices on the Mac, then compare both codes.")
+            : !s.announcing
+            ? ui.t("在 Mac 的设备页输入下方地址，再核对两组代码。","在 Mac 的裝置頁輸入下方位址，再核對兩組代碼。","Enter the address below in Devices on your Mac and check both codes.")
+            : ui.t("在 Mac 上查找附近设备。下次要直接连接，请先打开「在这台 Mac 上记住配对」。",
+                   "在 Mac 上尋找附近裝置。下次要直接連線，請先開啟「在這部 Mac 上記住配對」。",
+                   "Find this PC on the Mac. For direct access next time, turn on “Remember pairings on this Mac” before pairing.")
         case "connecting": return ui.t("请保持 Mac 上的 Zephpane 打开，等待连接。","請保持 Mac 上的 Zephpane 開啟，等候連線。","Keep Zephpane open on the Mac while connecting.")
         case "verify": return ui.t("请核对两端显示的代码，在本机的连接请求中选择本次权限。","請核對兩端顯示的代碼，在本機連線要求中選擇本次權限。","Check both codes, then choose permissions in the connection request on this PC.")
         case "paused": return ui.t("远程输入已暂停，画面仍在共享。结束共享可断开连接。","遠端輸入已暫停，畫面仍在共享。結束共享可中斷連線。","Remote input is paused. The screen is still shared. End sharing to disconnect.")
@@ -50,6 +54,13 @@ PageFlow {
             endpoint.forceActiveFocus()
             endpoint.selectAll()
         }
+    }
+    function addMac() {
+        if (occupied && (!s.idleStandby || s.adding)) return
+        contentY = 0
+        listen = true
+        pcDraft = s.local.address
+        s.pairNearby()
     }
     function start() {
         if (!occupied && endpoint.text.trim()) {
@@ -85,9 +96,7 @@ PageFlow {
             text: access.s.adding ? d.t("取消添加","取消新增","Cancel pairing") : d.t("添加 Mac","新增 Mac","Add a Mac")
             onClicked: {
                 if (access.s.adding) { access.s.cancelPairing(); return }
-                access.listen = true
-                access.pcDraft = access.s.local.address
-                access.s.pairNearby()
+                access.addMac()
             }
         }
     }
@@ -115,7 +124,7 @@ PageFlow {
                 d: access.ui; Layout.fillWidth: true; code: true; glyph: "pc"
                 readOnly: access.s.busy
                 maximumLength: 21
-                text: access.listen ? access.pcDraft : access.macDraft
+                text: access.listen ? (access.s.listeningAddress || access.pcDraft) : access.macDraft
                 placeholderText: access.listen ? d.t("本机局域网地址","本機區域網路位址","This PC’s LAN address") : d.t("输入 Mac 的局域网地址","輸入 Mac 的區域網路位址","Mac LAN address")
                 onTextEdited: { if (access.listen) access.pcDraft = text; else access.macDraft = text }
                 onAccepted: access.start()
