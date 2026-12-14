@@ -1157,6 +1157,74 @@ private Q_SLOTS:
     QVERIFY(loadTrust(home.state).entries.empty());
     QVERIFY(!HostOptions::load(home.state).standby);
   }
+  void standbyWithoutNetwork() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    std::atomic<int> starts{}, recovered{};
+    Workspace home(dir.path().toStdWString());
+    zeph::LocalTrust trust;
+    QVERIFY(trust.remember(std::string(64, 'A'), zeph::standard,
+                           zeph::utcSeconds(), 30));
+    QVERIFY(saveTrust(home.state, trust));
+    home.prefs.standby = true;
+    QVERIFY(home.prefs.store(home.state));
+    std::wstring address;
+    {
+      HostWorkspaceModel session(home, [&] {
+        ++starts;
+        home.waitForPair();
+        while (!home.cancel)
+          std::this_thread::sleep_for(5ms);
+        return 0;
+      }, {}, [&] { return address; });
+      QQmlApplicationEngine engine;
+      QVERIFY(session.load(engine));
+      Form form{qobject_cast<QQuickWindow *>(engine.rootObjects().first())};
+      QVERIFY(form.w);
+      form.w->setProperty("section", 5);
+      session.initializeDesktop(true);
+      QVERIFY(session.busy() && session.standby() && !session.idleStandby());
+      QCOMPARE(session.phase(), QString("retrying"));
+      QVERIFY(!session.announcing() && session.canReview());
+      QVERIFY(!session.openServer() && !session.pairNearby());
+      QVERIFY(!session.share(true, "192.0.2.1:48730"));
+      QVERIFY(!form.item("readyRemote")->isVisible());
+      QVERIFY(session.setPreference("hideOnShare", false));
+      QVERIFY(home.layoutRecovery.schedule(120s, [&] { ++recovered; }));
+      form.click("stopRemote");
+      QTRY_COMPARE_WITH_TIMEOUT(recovered.load(), 1, 3000);
+      home.layoutRecovery.finish();
+      QVERIFY(!session.busy() && !session.standby());
+      QVERIFY(!HostOptions::load(home.state).standby);
+      QVERIFY(form.item("readyRemote")->isVisible());
+      address = L"192.0.2.1:48730";
+      QTest::qWait(5500); // Outlive the first scheduled retry.
+      QCOMPARE(starts.load(), 0);
+      // Resume while offline and let the saved listener return by itself.
+      address.clear();
+      form.click("readyRemote");
+      QCOMPARE(session.phase(), QString("retrying"));
+      address = L"192.0.2.2:48730";
+      QTRY_VERIFY_WITH_TIMEOUT(session.idleStandby(), 8000);
+      QCOMPARE(starts.load(), 1);
+      QVERIFY(home.address == address);
+      // The local panel ends a share from the host worker, not via stop().
+      home.stage = Stage::Sharing;
+      QTRY_COMPARE(session.phase(), QString("sharing"));
+      home.cancel = true;
+      QTRY_VERIFY(!session.busy());
+      QVERIFY(!HostOptions::load(home.state).standby);
+    }
+    Workspace reopened(dir.path().toStdWString());
+    HostWorkspaceModel again(reopened, [&] { ++starts; return 0; }, {},
+                             [&] { return address; });
+    QQmlApplicationEngine engine;
+    QVERIFY(again.load(engine));
+    again.initializeDesktop(true);
+    QTest::qWait(550);
+    QVERIFY(again.resumable() && !again.busy() && !again.standby());
+    QCOMPARE(starts.load(), 1);
+  }
   void standbyLifecycle() {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());

@@ -1,5 +1,6 @@
 // Interactive Windows companion. Only the three windows created here are
 // moved, focused, painted or destroyed. No clipboard or global input hook.
+#include "PanelSample.h"
 #include <array>
 #include <iostream>
 #include <string>
@@ -309,8 +310,9 @@ int wmain(int argc, wchar_t **argv) {
       return 6;
     sample =
         CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, sw.lpszClassName,
-                        L"", WS_POPUP, primary.right - 390, primary.top, 390,
-                        185, nullptr, nullptr, wc.hInstance, nullptr);
+                        L"", WS_POPUP, (primary.left + primary.right) / 2 - 195,
+                        primary.top, 390, 190, nullptr, nullptr, wc.hInstance,
+                        nullptr);
     if (!sample)
       return 7;
     ShowWindow(sample, SW_SHOWNOACTIVATE);
@@ -322,6 +324,7 @@ int wmain(int argc, wchar_t **argv) {
     return 5;
   GetWindowRect(windows[0], &original);
   int priorShift = -1;
+  bool covered = false;
   std::array<RECT, 3> previous{};
   auto deadline = GetTickCount64() + 900000;
   while (GetTickCount64() < deadline &&
@@ -337,6 +340,28 @@ int wmain(int argc, wchar_t **argv) {
     if (priorShift != shift)
       std::cout << "shift-state=" << (priorShift = shift) << "\n";
     if (layoutTrial) {
+      if (!covered) {
+        const auto h = FindWindowW(L"ZephpaneSharing", L"Zephpane");
+        RECT bounds{};
+        if (h && IsWindowVisible(h) && GetWindowRect(h, &bounds) &&
+            bounds.bottom > primary.top + panelSample::rows.back()) {
+          auto hits = [&](int dx, int y) {
+            POINT point{(primary.left + primary.right) / 2 + dx,
+                        primary.top + y};
+            return GetAncestor(WindowFromPoint(point), GA_ROOT) == h;
+          };
+          int n = 0;
+          for (int y : panelSample::rows)
+            for (int dx : panelSample::offsets)
+              n += hits(dx, y);
+          if (n == 16 && hits(panelSample::target, panelSample::targetY)) {
+            std::cout << "panel-hit=16/16 target=1 rect=" << bounds.left << ","
+                      << bounds.top << "," << bounds.right << "," << bounds.bottom
+                      << "\n";
+            covered = true;
+          }
+        }
+      }
       for (int i = 0; i < 3; ++i) {
         RECT rect{};
         if (windows[i] && GetWindowRect(windows[i], &rect) &&

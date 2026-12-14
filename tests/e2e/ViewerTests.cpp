@@ -1,6 +1,7 @@
 #include "../../endpoints/macos/viewer/DesktopShell.h"
 #include "../../endpoints/macos/viewer/Viewer.h"
 #include "McpTestClient.h"
+#include "PanelSample.h"
 #include "WorkspaceNavChecks.h"
 #include "policy.h"
 #include <QAccessible>
@@ -1187,7 +1188,8 @@ void ViewerTests::livePreparation() {
                    "rejected",    "drop",         "views",        "cycles",
                    "media",       "browserload",  "browserclose", "priority",
                    "readonly",    "agent",        "ax",           "layout",
-                   "layout-drop", "layout-crash", "clicks",       "windowload"})
+                   "layout-drop", "layout-crash", "layout-return",
+                   "clicks",       "windowload"})
           .contains(which));
   const auto title = "Zephpane QA " + token;
   const auto previousFixture = qgetenv("ZP_AX_TEST");
@@ -1198,6 +1200,10 @@ void ViewerTests::livePreparation() {
       qputenv("ZP_AX_TEST", previousFixture);
   });
   Viewer v;
+  // This build keeps the test identity in RAM. A temporary Windows
+  // profile may grant the office subset and an additional one-off move.
+  if (which == "layout-return")
+    v.setPreference("lanKey", true);
   const auto videoCodec = qEnvironmentVariable("ZP_TEST_VIDEO", "auto");
   const bool nativeLoad = which == "windowload";
   if (nativeLoad) {
@@ -2352,10 +2358,50 @@ void ViewerTests::livePreparation() {
             << after["height"].toInt() << "dpi" << after["dpi"].toInt();
     QVERIFY(mark(original, "BAD", false));
     QVERIFY(click(after, true, "A2", 0));
-    if (which == "layout-drop") {
+    if (which == "layout-drop" || which == "layout-return") {
+      const auto device = v.deviceKey();
+      const auto key = v.peerKey;
+      const auto receipt = v.trustSince;
+      if (which == "layout-return") {
+        QVERIFY(v.trusted() && !v.quickPair);
+        QCOMPARE(v.trustScope, zeph::standard);
+      }
       qInfo() << "layout-test abrupt transport loss";
-      v.peer.reset();
+      // Simulate a link loss by omitting the application goodbye.
+      // Keep DataPort alive until its still/audio/file readers release it.
+      v.confirmedPair = false;
       v.disconnectHost();
+      QVERIFY(!v.peer && !v.detail && v.agents.empty());
+      if (which == "layout-return") {
+        QElapsedTimer wait;
+        wait.start();
+        acks.clear();
+        v.presence[device].expires = QDeadlineTimer(0);
+        v.observeDevices(true);
+        const auto observer = qScopeGuard([&] {
+          v.disconnectHost();
+          v.observeDevices(false);
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(!v.liveEndpoint(device).isEmpty(), 8000);
+        qInfo() << "layout-return signed-beacon" << wait.elapsed();
+        v.connectDevice(device, false, "standard", false);
+        QVERIFY(v.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || v.connected() || v.checkCodes(), 15000);
+        QVERIFY2(v.connected() && v.quickPair && v.fusion(), qPrintable(v.status()));
+        QVERIFY(v.trusted() && v.trustSince == receipt && v.peerKey == key);
+        QCOMPARE(v.rights, zeph::standard);
+        QTRY_VERIFY_WITH_TIMEOUT(ready(find(title, mainDisplay)), 12000);
+        const auto returned = find(title, mainDisplay);
+        const auto row = v.sources.value(returned);
+        for (auto property : {"x", "y", "width", "height", "display", "dpi"})
+          QCOMPARE(row[property], original[property]);
+        QVERIFY(!row["migrated"].toBool() && v.layoutDisplay().isEmpty());
+        QVERIFY(!v.moveToDisplay(returned, secondary));
+        QVERIFY(accepted(post(row, "layout", {{"display", secondary}}), false));
+        QVERIFY(click(row, true, "RET", 0));
+        qInfo() << "layout-return restored-before-share" << wait.elapsed();
+        QVERIFY(wait.elapsed() < 30000);
+      }
       return;
     }
     if (which == "layout-crash") {
@@ -2382,9 +2428,9 @@ void ViewerTests::livePreparation() {
         if (f.track == quint64(mainFeed()["track"].toInteger()) &&
             f.width == 2560 && f.height == 1440) {
           int matches = 0;
-          for (int y : {29, 69, 104, 142})
-            for (int dx : {49, 114, 202, 279}) {
-              const auto *p = &f.bgra[4 * (y * f.width + f.width - dx)];
+          for (int y : panelSample::rows)
+            for (int dx : panelSample::offsets) {
+              const auto *p = &f.bgra[4 * (y * f.width + f.width / 2 + dx)];
               if (p[0] > 145 && p[1] < 90 && p[2] > 145)
                 ++matches;
             }
@@ -2401,7 +2447,8 @@ void ViewerTests::livePreparation() {
     v.timer.start();
     QVERIFY(unobstructed);
     QVERIFY(accepted(
-        post(mainFeed(), "down", {{"x", 2485. / 2560.}, {"y", 69. / 1440.}}),
+        post(mainFeed(), "down", {{"x", (1280. + panelSample::target) / 2560.},
+                                  {"y", panelSample::targetY / 1440.}}),
         false));
     QVERIFY(migrated());
     v.hidePreview();

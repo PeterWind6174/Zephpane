@@ -32,6 +32,7 @@ ApplicationWindow {
         }
         switch (phase) {
         case "connecting": return design.t("正在连接","正在連線","Connecting")
+        case "retrying": return design.t("正在恢复待命","正在恢復待命","Resuming standby")
         case "waiting": return session.adding ? design.t("正在添加 Mac","正在新增 Mac","Pairing a Mac") : session.standby ? design.t("已就绪","已就緒","Ready") : design.t("等待 Mac","等候 Mac","Listening")
         case "verify": return design.t("等待确认","等候確認","Check codes")
         case "sharing": return session.viewOnly ? design.t("仅观看","僅檢視","Viewing") : design.t("正在共享","正在共享","Sharing")
@@ -114,7 +115,7 @@ ApplicationWindow {
             Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
             WorkspaceHeader {
                 d: design; section: root.section; status: root.stateText
-                statusColor: root.held || root.serverOffline ? design.warning : root.sharing ? design.success : root.occupied ? design.accent : design.dim
+                statusColor: root.held || root.serverOffline || root.phase === "retrying" ? design.warning : root.sharing ? design.success : root.occupied ? design.accent : design.dim
                 onSearch: commands.open()
             }
             StackLayout {

@@ -199,23 +199,7 @@ def click_dialogs(mac, host, probe):
     return dict(clicks=6, local_drags=1, dialog_visits=3, owner_refusals=3, host_moves=1)
 
 
-def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False):
-    require(not backlog or case == "media", "backlog probe belongs to media")
-    require(not ax_refresh or case == "agent", "AX refresh belongs to agent")
-    require("0 failed, 0 skipped" in mac and "FAIL!" not in mac, "QtTest incomplete")
-    require("PASS   : ViewerTests::livePreparation()" in mac, "missing live test")
-    require("consent=pending" in host, "missing consent request")
-    routes = trial_routes(mac, host)
-    result = {"case": case, "route": routes[-1], "routes": routes}
-    if case in ("expired", "denied", "abandoned"):
-        require(f"consent={case}" in host, "wrong consent disposition")
-        require(not re.search(r"consent=approved|\bsource=|\bop=", host), "activity without consent")
-        if case == "expired":
-            t = re.search(r"consent-ended-ms (\d+)", mac)
-            require(t and 88000 < int(t[1]) < 100000, "wrong expiration")
-            result["observed_ms"] = int(t[1])
-        return result
-    require(host.count("consent=approved") == 1, "consent not unique")
+def check_operations(mac, host, probe, case, result):
     replies = re.findall(r'\bop (\d+) "(\w+)" (true|false) source (\d+) target (\d+)', mac)
     handled = re.findall(r"op=(\d+) source=(\d+) geom=\d+ action=(\w+) ok=(\d) target=(\d+)", host)
     if case == "clicks":
@@ -239,6 +223,53 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False):
         require(activated.get(op) == window, f"wrong proxy op {op}")
     result["host_activations"] = len(activated)
     result["mac_key_observed"] = sum(key == "1" for _, _, key in local)
+    return handled, activated
+
+
+def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False):
+    require(not backlog or case == "media", "backlog probe belongs to media")
+    require(not ax_refresh or case == "agent", "AX refresh belongs to agent")
+    require("0 failed, 0 skipped" in mac and "FAIL!" not in mac, "QtTest incomplete")
+    require("PASS   : ViewerTests::livePreparation()" in mac, "missing live test")
+    require("consent=pending" in host, "missing consent request")
+    routes = trial_routes(mac, host)
+    result = {"case": case, "route": routes[-1], "routes": routes}
+    if case in ("expired", "denied", "abandoned"):
+        require(f"consent={case}" in host, "wrong consent disposition")
+        require(not re.search(r"consent=approved|\bsource=|\bop=", host), "activity without consent")
+        if case == "expired":
+            t = re.search(r"consent-ended-ms (\d+)", mac)
+            require(t and 88000 < int(t[1]) < 100000, "wrong expiration")
+            result["observed_ms"] = int(t[1])
+        return result
+    if case == "layout-return":
+        require(host.count("consent=approved") == 2 and
+                mac.count("layout-return signed-beacon") == 1 and
+                host.count("stop=peer-closed") == 1, "unexpected rejoin")
+        left, right = mac.split("layout-return signed-beacon")
+        first, last = host.split("stop=peer-closed")
+        for viewer_log, host_log in ((left, first), (right, last)):
+            trial_routes(viewer_log, host_log)
+            require(host_log.count("consent=approved") == 1, "wrong approvals")
+        actions, _ = check_operations(left, first, probe, case, result)
+        later = {}
+        handled, activated = check_operations(right, last, probe, case, later)
+        for field, value in later.items():
+            result[field] += value
+        require("layout=transport-loss seconds=30" in first and
+                "layout=delayed-recovery ok=1" in last and
+                last.index("layout=delayed-recovery ok=1") < last.index("consent=approved") and
+                "stop=viewer-quit" in last, "incorrect restoration order")
+        require(re.findall(r"^grants=(\d+)$", host, re.M) == ["65551", "15"] and
+                [e[3] for e in actions if e[2] == "layout"] == ["0", "1"] and
+                [e[3] for e in handled if e[2] == "layout"] == ["0"],
+                "one-off layout privilege was not isolated")
+        elapsed = re.search(r"layout-return restored-before-share (\d+)", mac)
+        require(elapsed and 0 < int(elapsed[1]) < 30000, "not a fast rejoin")
+        result["rejoin_ms"] = int(elapsed[1])
+    else:
+        require(host.count("consent=approved") == 1, "consent not unique")
+        handled, activated = check_operations(mac, host, probe, case, result)
     if case == "clicks":
         return result
     if case == "agent":
@@ -393,9 +424,12 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False):
             require("layout=verified" in mac or "layout-verified" in mac, "missing mode switch")
             require("layout=moved child=1" in host and
                     re.search(r"observed=C rect=\S+ dpi=144", probe), "modal did not follow")
+            require("panel-hit=16/16 target=1" in probe, "panel did not cover test pixels")
             require(re.search(r"layout-swatch 1[56] / 16", mac), "missing panel pixel evidence")
             require(sum(e[2:4] == ("down", "0") for e in handled) == 1, "panel hit not refused")
             require("stop=viewer-quit" in host, "graceful close not confirmed")
+        elif case == "layout-return":
+            expected.append("A:RET")
         elif case == "layout-drop":
             require("layout=transport-loss seconds=4" in host, "no restore delay")
         else:
@@ -465,7 +499,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("case", choices=("all views priority readonly edge button q drop expired denied "
                                     "abandoned ax agent clicks media browserload browserclose windowload "
-                                    "cycles layout layout-drop layout-crash").split())
+                                    "cycles layout layout-drop layout-crash layout-return").split())
     p.add_argument("mac", type=Path)
     p.add_argument("host", type=Path)
     p.add_argument("probe", nargs="?", type=Path)

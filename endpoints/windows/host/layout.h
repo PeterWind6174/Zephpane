@@ -4,11 +4,14 @@
 #include <memory>
 #include <optional>
 
+class LayoutRecovery;
+
 // Per-desktop, per-session. A window is never selected by its remote caption.
 // All journal identifiers and placements remain on this machine.
 class WindowLayout {
   struct State;
-  std::unique_ptr<State> state;
+  std::shared_ptr<State> state;
+  LayoutRecovery *recovery;
 
 public:
   static std::wstring adapter(const Source &display);
@@ -16,7 +19,11 @@ public:
   static bool ordinary(const Source &window);
   static int guard(const wchar_t *file, DWORD parent, const wchar_t *ready);
   static bool recover(const std::filesystem::path &file);
-  explicit WindowLayout(const std::filesystem::path &directory);
+  explicit WindowLayout(const std::filesystem::path &directory,
+                        LayoutRecovery *recovery = nullptr);
+  WindowLayout(const WindowLayout &) = delete;
+  WindowLayout &operator=(const WindowLayout &) = delete;
+  void prepareShare();
   ~WindowLayout();
   bool begin(const Source &window, const Source &screen,
              const std::wstring &name);

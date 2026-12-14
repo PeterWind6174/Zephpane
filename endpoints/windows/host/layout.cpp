@@ -1,4 +1,5 @@
 #include "layout.h"
+#include "layout-recovery.h"
 #include <algorithm>
 #include <array>
 #include <bcrypt.h>
@@ -203,7 +204,7 @@ bool recoverJournal(const fs::path &file, DWORD expected = 0) {
   const bool saved = storeJournal(file, journal);
   return saved && journal.records.empty();
 }
-bool startGuard(const fs::path &file) {
+bool startGuard(const fs::path &file, handle &done, handle &process) {
   GUID g{};
   wchar_t token[40]{};
   if (FAILED(CoCreateGuid(&g)) || !StringFromGUID2(g, token, 40))
@@ -211,6 +212,10 @@ bool startGuard(const fs::path &file) {
   auto name = std::wstring(L"Local\\Zephpane.Layout.") + token;
   handle ready{CreateEventW(nullptr, TRUE, FALSE, name.c_str())};
   if (!ready || GetLastError() == ERROR_ALREADY_EXISTS)
+    return false;
+  const auto end = name + L".done";
+  handle completed{CreateEventW(nullptr, TRUE, FALSE, end.c_str())};
+  if (!completed || GetLastError() == ERROR_ALREADY_EXISTS)
     return false;
   auto exe = pathOf(GetCurrentProcess());
   if (exe.empty())
@@ -224,7 +229,14 @@ bool startGuard(const fs::path &file) {
                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
     return false;
   handle proc{pi.hProcess}, thread{pi.hThread};
-  return WaitForSingleObject(ready.get(), 3000) == WAIT_OBJECT_0;
+  const HANDLE pending[]{ready.get(), proc.get()};
+  if (WaitForMultipleObjects(2, pending, FALSE, 3000) != WAIT_OBJECT_0) {
+    SetEvent(completed.get());
+    return false;
+  }
+  done = std::move(completed);
+  process = std::move(proc);
+  return true;
 }
 } // namespace
 
@@ -272,10 +284,18 @@ int WindowLayout::guard(const wchar_t *file, DWORD parent,
                            FALSE, parent)};
   handle notify{OpenEventW(EVENT_MODIFY_STATE, FALSE, ready)};
   auto own = pathOf(GetCurrentProcess());
-  if (!notify || !other || own.empty() || pathOf(other.get()) != own ||
-      !SetEvent(notify.get()))
+  auto end = std::wstring(ready) + L".done";
+  handle completed{OpenEventW(SYNCHRONIZE, FALSE, end.c_str())};
+  if (!notify || !completed || !other || own.empty() ||
+      pathOf(other.get()) != own || !SetEvent(notify.get()))
     return 2;
-  if (WaitForSingleObject(other.get(), INFINITE) != WAIT_OBJECT_0)
+  // A GUI host can serve many sessions before the process exits. Once
+  // this session's journal has been cleared, this guard has no further job.
+  const HANDLE pending[]{completed.get(), other.get()};
+  const DWORD result = WaitForMultipleObjects(2, pending, FALSE, INFINITE);
+  if (result == WAIT_OBJECT_0)
+    return 0;
+  if (result != WAIT_OBJECT_0 + 1)
     return 3;
   Journal journal;
   if (!loadJournal(file, journal))
@@ -315,14 +335,21 @@ struct WindowLayout::State {
   std::set<std::wstring> scopes;
   std::set<HWND> failed;
   std::wstring display;
-  bool available = false, guardRunning = false, deferred = false;
+  handle done, guard;
+  bool available = false, deferred = false;
 
   explicit State(const fs::path &dir)
       : file(fs::absolute(dir / L"layout-state.dpapi")) {
+    journal.header.parent = GetCurrentProcessId();
+  }
+  ~State() {
+    if (done && journal.records.empty())
+      SetEvent(done.get());
+  }
+  void recoverPrevious() {
     available = recoverJournal(file);
     if (!available)
       std::cout << "layout=previous-journal-pending\n";
-    journal.header.parent = GetCurrentProcessId();
   }
   bool save() {
     if (storeJournal(file, journal))
@@ -401,12 +428,10 @@ struct WindowLayout::State {
                         BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0 ||
         !r.marker)
       return false;
-    if (!guardRunning) {
-      guardRunning = startGuard(file);
-      if (!guardRunning) {
-        std::cout << "layout=guard-not-ready\n";
-        return false;
-      }
+    if ((!guard || WaitForSingleObject(guard.get(), 0) != WAIT_TIMEOUT) &&
+        !startGuard(file, done, guard)) {
+      std::cout << "layout=guard-not-ready\n";
+      return false;
     }
     if (!SetPropW(h, property, HANDLE(r.marker))) {
       std::cout << "layout=marker-denied\n";
@@ -473,14 +498,41 @@ struct WindowLayout::State {
   }
 };
 
-WindowLayout::WindowLayout(const fs::path &directory)
-    : state(std::make_unique<State>(directory)) {}
+WindowLayout::WindowLayout(const fs::path &directory, LayoutRecovery *owner)
+    : state(std::make_shared<State>(directory)), recovery(owner) {
+  if (!recovery || !recovery->pending())
+    state->recoverPrevious();
+}
+void WindowLayout::prepareShare() {
+  if (!recovery)
+    return;
+  const bool previous = recovery->pending();
+  recovery->finish();
+  if (previous || !state->available)
+    state->recoverPrevious();
+}
 WindowLayout::~WindowLayout() {
-  if (!state->deferred && active()) {
-    try {
-      restore();
-    } catch (...) {
-    }
+  if (!active())
+    return;
+  if (state->deferred) {
+    if (!recovery)
+      return; // The one-shot CLI exits; the child observes its deadline.
+    const auto now = GetTickCount64();
+    const auto until = state->journal.header.deadline;
+    const auto delay = std::chrono::milliseconds(until > now ? until - now : 0);
+    if (recovery->schedule(delay, [pending = state] {
+          try {
+            const bool ok = pending->restore({});
+            std::cout << "layout=delayed-recovery ok=" << ok << "\n";
+          } catch (...) {
+            std::cout << "layout=delayed-recovery failed\n";
+          }
+        }))
+      return;
+  }
+  try {
+    restore();
+  } catch (...) {
   }
 }
 bool WindowLayout::begin(const Source &s, const Source &screen,

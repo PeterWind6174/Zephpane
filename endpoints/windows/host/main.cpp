@@ -2781,7 +2781,8 @@ public:
         options(workspace ? workspace->prefs
                           : HostOptions::load(rules.parent_path())),
         gate(options.delay), panel(gate, options.tr),
-        layout(rules.parent_path()) {
+        layout(rules.parent_path(),
+               workspace ? &workspace->layoutRecovery : nullptr) {
     destroyed.clear();
     auto file = ruleFile.parent_path() / L"device-id.txt";
     std::ifstream prior(file);
@@ -3107,6 +3108,9 @@ public:
           }
           auto targets = fastEntry || watch ? zeph::Targets{} : approval.targets();
           approval.close();
+          // An idle listener is not a new share. Only an authorized session
+          // may shorten a pending recovery, before its first capture.
+          layout.prepareShare();
           panel.show(options.theme, !(rights & zeph::Input));
           beginData(std::move(targets));
           approved = true;

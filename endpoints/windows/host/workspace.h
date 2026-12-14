@@ -1,6 +1,7 @@
 #pragma once
 #include "catalog.h"
 #include "consent.h"
+#include "layout-recovery.h"
 #include "session-folder.h"
 #include "uia/frame.h"
 #include <atomic>
@@ -80,6 +81,7 @@ struct Workspace {
   std::atomic<int> pauseRequest{-1};
   std::atomic<bool> cancel{};
   ConsentChannel consent;
+  LayoutRecovery layoutRecovery;
   std::atomic<bool> viewOnly{}, savedPair{};
   // The UI can revoke a grant while the session worker is running. A
   // single read/modify/write must never copy a revoked sibling back.

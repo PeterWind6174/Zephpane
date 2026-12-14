@@ -46,15 +46,16 @@ public:
   QVariantList devices() const { return rows; }
   QVariantMap request() const { return incoming; }
   bool viewOnly() const { return home.viewOnly.load(); }
-  bool standby() const { return busy() && home.trustedOnly; }
+  bool standby() const { return retrying() || (task.valid() && home.trustedOnly); }
   bool idleStandby() const {
-    return standby() && stage == Workspace::Stage::Waiting && !home.cancel;
+    return task.valid() && home.trustedOnly &&
+           stage == Workspace::Stage::Waiting && !home.cancel;
   }
   // A signed-in lobby has no media worker. Like LAN standby it permits
   // local revocation and appearance changes, but no edits to sharing policy.
   bool idleAccess() const {
     if (busy())
-      return idleStandby();
+      return retrying() || idleStandby();
     if (!account.active() || account.reviewing() || account.waiting())
       return false;
     const auto state = account.status().value("state").toString();
@@ -82,7 +83,7 @@ public:
   QString build() const;
   bool contrast() const;
   bool reduceMotion() const;
-  bool busy() const { return task.valid(); }
+  bool busy() const { return task.valid() || retrying(); }
   bool announcing() const { return announceTimer.isActive(); }
   Q_INVOKABLE bool setPreference(const QString &key, const QVariant &value);
   Q_INVOKABLE bool saveMac(const QString &address);
@@ -127,6 +128,10 @@ private:
   };
   QHash<QString, SavedDevice> deviceChoices;
   bool dialog{};
+  // A pending retry still owns the LAN slot. It may be suspended just
+  // like an active listener, but there is no worker or socket to cancel.
+  bool retrying() const { return retry.isActive() && !task.valid(); }
+  void retryAfter(int ms);
   bool editable() const {
     return !busy() && !dialog && !appScope.active() && !account.active();
   }

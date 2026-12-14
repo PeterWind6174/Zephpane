@@ -44,7 +44,11 @@ HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
   poll.setInterval(90);
   announceTimer.setInterval(1300);
   retry.setSingleShot(true);
-  connect(&retry, &QTimer::timeout, this, &HostWorkspaceModel::arm);
+  connect(&retry, &QTimer::timeout, this, [this] {
+    arm();
+    if (!busy())
+      Q_EMIT activityChanged();
+  });
   connect(this, &HostWorkspaceModel::activityChanged, this,
           &HostWorkspaceModel::updateTray, Qt::QueuedConnection);
   connect(this, &HostWorkspaceModel::settingsChanged, this,
@@ -125,11 +129,15 @@ bool HostWorkspaceModel::resumable() const {
       return true;
   return false;
 }
+void HostWorkspaceModel::retryAfter(int ms) {
+  retry.start(ms);
+  Q_EMIT activityChanged();
+}
 void HostWorkspaceModel::arm() {
   if (!run || exiting || hold || !home.prefs.standby || busy())
     return;
   if (!editable()) {
-    retry.start(2000);
+    retryAfter(2000);
     return;
   }
   if (!settingsCurrent() || !home.prefs.standby)
@@ -139,8 +147,7 @@ void HostWorkspaceModel::arm() {
     return;
   const auto local = endpoint();
   if (local.empty()) {
-    Q_EMIT notice("network");
-    retry.start(5000);
+    retryAfter(5000);
     return;
   }
   home.trustedOnly = true;
@@ -148,7 +155,7 @@ void HostWorkspaceModel::arm() {
   nextCheck = GetTickCount64() + 5000;
   if (!start()) {
     home.trustedOnly = false;
-    retry.start(5000);
+    retryAfter(5000);
   }
 }
 bool HostWorkspaceModel::ready(bool enabled) {
@@ -180,6 +187,8 @@ bool HostWorkspaceModel::reduceMotion() const {
          !animations;
 }
 QString HostWorkspaceModel::phase() const {
+  if (retrying())
+    return "retrying";
   if (busy() && home.cancel)
     return "stopping";
   switch (stage) {
@@ -382,6 +391,8 @@ bool HostWorkspaceModel::revokeTrust(const QString &ticket) {
   } else {
     refresh();
   }
+  if (saved)
+    home.layoutRecovery.requestNow();
   Q_EMIT notice(saved ? "revoked" : "trust");
   return saved;
 }
@@ -567,7 +578,17 @@ bool HostWorkspaceModel::start() {
   return true;
 }
 void HostWorkspaceModel::stop() {
+  home.layoutRecovery.requestNow();
+  const bool pending = retrying();
   retry.stop();
+  if (pending) {
+    hold = true;
+    auto options = home.prefs;
+    options.standby = false;
+    persist(std::move(options));
+    Q_EMIT activityChanged();
+    return;
+  }
   if (account.active()) {
     hold = true;
     account.cancel();
@@ -632,7 +653,7 @@ void HostWorkspaceModel::restore() {
   Q_EMIT activityChanged();
 }
 void HostWorkspaceModel::tick() {
-  if (!busy())
+  if (!task.valid())
     return;
   if (task.wait_for(0ms) == std::future_status::ready) {
     int result = 1;
@@ -673,7 +694,7 @@ void HostWorkspaceModel::tick() {
       Q_EMIT notice(result ? "failed" : "ended");
     if (home.prefs.standby && !hold && resumable()) {
       failures = result && !wasSharing ? std::min(5, failures + 1) : 0;
-      retry.start(failures ? 500 << failures : 250);
+      retryAfter(failures ? 500 << failures : 250);
     }
     return;
   }

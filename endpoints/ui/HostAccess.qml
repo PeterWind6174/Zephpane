@@ -27,6 +27,7 @@ PageFlow {
             return ui.t("已授权的 Mac 可通过自建账号直接连接。在设备页可查看和撤销权限。","已授權的 Mac 可透過自建帳號直接連線。在裝置頁可檢視和撤銷權限。","Authorized Macs can connect through your account. Review or revoke access in Devices.")
         }
         switch (phase) {
+        case "retrying": return ui.t("暂时不能接入。局域网恢复可用后会自动重试，你也可以暂停接入。","暫時無法接入。區域網路可用後會自動重試，你也可以暫停接入。","This PC is unavailable. Zephpane will retry automatically. You can suspend access at any time.")
         case "waiting": return s.adding
             ? ui.t("两分钟内可在新 Mac 上查找此电脑。核对两组代码后才允许连接。","兩分鐘內可在新 Mac 上尋找此電腦。核對兩組代碼後才允許連線。","Find this PC on the new Mac within two minutes. Compare both codes before you allow it.")
             : s.standby
@@ -154,7 +155,7 @@ PageFlow {
         }
     }
     Box {
-        d: access.ui; visible: !access.s.busy || access.s.idleStandby
+        d: access.ui; visible: !access.s.busy || access.s.idleStandby || access.phase === "retrying"
         DeviceRow {
             d: access.ui; glyph: "link"; objectName: "hostServer"
             interactive: !access.s.busy
@@ -173,12 +174,14 @@ PageFlow {
         }
     }
     Box {
-        d: access.ui; visible: !access.s.busy || access.s.idleStandby
+        d: access.ui; visible: !access.s.busy || access.s.idleStandby || access.phase === "retrying"
         PanelTitle { d: access.ui; glyph: "shield"; text: d.t("无人值守","無人值守","Unattended access") }
         ZText {
             d: access.ui; Layout.fillWidth: true; muted: true; wrap: true
             text: access.hosted
                 ? d.t("本次登录期间有效。退出账号或退出 Zephpane 后需重新登录。","本次登入期間有效。登出帳號或結束 Zephpane 後須重新登入。","Sign in again after quitting Zephpane or signing out of your server.")
+                : access.phase === "retrying"
+                ? d.t("正在尝试恢复待命，当前无法连接。","正在嘗試恢復待命，目前無法連線。","Trying to resume standby. Connections are unavailable.")
                 : access.s.standby
                 ? d.t("已开启。可在设备页查看或撤销已保存的权限。","已啟用。可在裝置頁查看或撤銷已儲存的權限。","Enabled. Review or revoke saved access in Devices.")
                 : access.s.local.folderSelected
