@@ -43,11 +43,59 @@ void ViewerTests::workspace() {
   v.setPreference("lanKey", true);
   v.settings.setValue(record, card);
   emit v.devicesChanged();
+  auto findItem = [&](auto &&self, QQuickItem *parent, const QString &name) -> QQuickItem * {
+    if (parent->objectName() == name)
+      return parent;
+    for (auto *item : parent->childItems())
+      if (auto *found = self(self, item, name))
+        return found;
+    return nullptr;
+  };
   auto *page = w->findChild<QQuickItem *>("dashboard");
   QVERIFY(page);
   QTRY_VERIFY(!page->property("showPairing").toBool());
   capture("trusted-list");
-  page->setProperty("detailsKey", labKey);
+  // A verified device may come online as the user clicks its card. Updating
+  // the status label must not cancel a click or move focus to a different PC.
+  {
+    QPointer<QQuickItem> details = findItem(findItem, page, "deviceDetails");
+    QVERIFY(details && details->isVisible());
+    const auto pos = details->mapToScene(details->boundingRect().center()).toPoint();
+    QTest::mousePress(w, Qt::LeftButton, {}, pos);
+    QVERIFY(details && details->property("pressed").toBool());
+    v.presence[labKey] = {1, "192.0.2.1:48730", QDeadlineTimer(5500)};
+    emit v.devicesChanged();
+    QTest::qWait(35);
+    const bool held = details && details->property("pressed").toBool();
+    QTest::mouseRelease(w, Qt::LeftButton, {}, pos);
+    QVERIFY2(held, "presence beacon cancelled the click");
+    QTRY_COMPARE(page->property("detailsKey").toString(), labKey);
+    auto *header = findItem(findItem, page, "lanDevice0");
+    QVERIFY(header && header->property("subtitle").toString().contains("在线"));
+    v.presence.remove(labKey);
+    emit v.devicesChanged();
+
+    // In contrast, a change in who or what the button would act on must
+    // invalidate the press, even though the number of cards stays the same.
+    QTest::qWait(30);
+    QPointer<QQuickItem> control = findItem(findItem, page, "controlDevice");
+    QVERIFY(control && control->isVisible());
+    const auto point = control->mapToScene(control->boundingRect().center()).toPoint();
+    QTest::mousePress(w, Qt::LeftButton, {}, point);
+    QVERIFY(control && control->property("pressed").toBool());
+    auto restricted = card;
+    restricted["trustScope"] = int(zeph::viewingRights);
+    v.settings.setValue(record, restricted);
+    emit v.devicesChanged();
+    QTest::qWait(35);
+    const bool cancelled = !control || !control->property("pressed").toBool();
+    QTest::mouseRelease(w, Qt::LeftButton, {}, point);
+    QVERIFY(cancelled && !v.busy());
+    auto *changed = findItem(findItem, page, "controlDevice");
+    QVERIFY(changed && changed->property("text").toString() == "申请控制");
+    v.settings.setValue(record, card);
+    emit v.devicesChanged();
+  }
   capture("trusted-details");
   card["view"] = "hd";
   v.settings.setValue(record, card);
@@ -375,14 +423,6 @@ void ViewerTests::workspace() {
   // A background icon may arrive between mouse down and mouse up.
   // Replacing the delegate at that point drops the user's one click.
   {
-    auto findItem = [&](auto &&self, QQuickItem *parent, QString name) -> QQuickItem * {
-      if (parent->objectName() == name)
-        return parent;
-      for (auto *item : parent->childItems())
-        if (auto *found = self(self, item, name))
-          return found;
-      return nullptr;
-    };
     auto find = [&](const QString &name) { return findItem(findItem, list, name); };
     QTRY_VERIFY(find("launcherPin0") && find("launcherArtwork0"));
     QPointer<QQuickItem> pin = find("launcherPin0");

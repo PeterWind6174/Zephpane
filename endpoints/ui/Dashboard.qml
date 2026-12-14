@@ -22,6 +22,10 @@ PageFlow {
     property string groupFilter: ""
     property string search: ""
     readonly property var filtered: s.devices.filter(m => ui.match(search, m.name + " " + m.group) && (!groupFilter || m.group === groupFilter))
+    // Recreate buttons only when their target or action changes. A status
+    // update from a signed LAN beacon must not cancel a press or steal focus.
+    readonly property string cardActions: useService ? "[]" : JSON.stringify(
+        filtered.map(m => [m.key, m.direct, m.canInput, m.saved, m.view, m.listen]))
     Timer {
         interval: 1000
         repeat: true; triggeredOnStart: true
@@ -374,11 +378,11 @@ PageFlow {
     }
     Repeater {
         id: lanCards
-        model: home.useService ? [] : home.filtered
+        model: JSON.parse(home.cardActions)
         Box {
             id: device
-            required property var modelData
             required property int index
+            readonly property var modelData: home.filtered[index] || ({ key: "", name: "", last: 0 })
             d: home.ui
             inset: d.pref.listMode ? 10 : 16
             readonly property bool expanded: home.detailsKey === modelData.key
