@@ -184,6 +184,8 @@ void ViewerTests::liveTrusted() {
             << "stale-input-blocked" << true;
   }
   const auto width = find()["width"].toInt(), height = find()["height"].toInt();
+  const int idleSeconds = qEnvironmentVariable("ZP_TEST_PAIR_IDLE_SECONDS", "0").toInt();
+  QVERIFY(idleSeconds >= 0 && idleSeconds <= 480);
   const int count = qEnvironmentVariable("ZP_TEST_PAIR_SAMPLES", "50").toInt();
   QVERIFY(count >= 10 && count <= 300);
   const auto profiles = qEnvironmentVariable("ZP_TEST_PAIR_PROFILES", "balanced")
@@ -268,6 +270,42 @@ void ViewerTests::liveTrusted() {
             << "target" << stats()["target"].toInt()
             << "kbps" << v.video()["kbps"].toInt();
     QVERIFY(settled);
+    const bool pauseStill = !run && idleSeconds;
+    if (pauseStill) {
+      // Stop the timer on the named test window only. Keep the real media
+      // and control connection alive without refreshing the displayed still.
+      QVERIFY(fusion && find()["id"] == row["id"] && v.viewerPulse.enabled());
+      QVERIFY(accepted(post(row, "text", {{"text", "S;"}})));
+      QTRY_VERIFY_WITH_TIMEOUT(v.held.contains(track), 12000);
+      const auto serial = v.held.value(track);
+      const auto before = v.viewerPulse.stats();
+      const auto mark = paints.value(track, -1);
+      QVERIFY(mark >= 0);
+      QElapsedTimer elapsed;
+      elapsed.start();
+      qInfo() << "idle-still-start" << idleSeconds << "track" << track;
+      int report = 60000;
+      while (elapsed.elapsed() < idleSeconds * 1000) {
+        QTest::qWait(250);
+        QVERIFY(v.connected() && v.trusted() && v.trustSince == since);
+        QCOMPARE(v.rights, zeph::standard);
+        QCOMPARE(v.routeKind(), path);
+        QCOMPARE(v.held.value(track), serial);
+        QCOMPARE(paints.value(track, -1), mark);
+        if (elapsed.elapsed() >= report) {
+          qInfo() << "idle-still-progress" << report / 1000
+                  << "extra-timeouts" << v.viewerPulse.stats().timeouts - before.timeouts;
+          report += 60000;
+        }
+      }
+      const auto after = v.viewerPulse.stats();
+      qInfo() << "idle-still-finish" << elapsed.elapsed() << "max-probe-gap"
+              << after.maxGapMs << "timeouts" << after.timeouts - before.timeouts;
+      // Do not send even a test marker if the route or target has changed.
+      QVERIFY(!v.suspended && ready(find()) && find()["app"] == app &&
+              find()["id"] == row["id"] && find()["track"] == row["track"] &&
+              find()["geometry"] == row["geometry"]);
+    }
     if (!fusion) {
       // The synthetic surface covers the primary monitor. Require the known
       // color from the previous mode before touching any point on it.
@@ -322,6 +360,10 @@ void ViewerTests::liveTrusted() {
       loop.exec();
       deadline.stop();
       QVERIFY(ack && acks.value(op)["ok"].toBool() && dispatched > 0 && layer >= dispatched);
+      if (pauseStill && i == -4) {
+        qInfo() << "idle-still-first-ms" << layer / 1e6 << "ack-ms" << ack / 1e6;
+        QVERIFY(!v.held.contains(track));
+      }
       auto s = stats();
       qInfo() << "compare" << mode << i << "layer" << layer / 1e6
               << "ack" << ack / 1e6 << "dispatch" << dispatched / 1e6
