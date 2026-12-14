@@ -46,30 +46,33 @@ ColumnLayout {
             readonly property bool actionable: modelData.online && !modelData.paused && modelData.state === "active"
             readonly property string identity: modelData.device + "/" + modelData.public_key
             readonly property bool expanded: account.details === identity
-            property string preferred: modelData.view || "standard"
+            property string preferred: modelData.view === "desktop" ? "desktop" : "standard"
+            readonly property bool hdRequested: preferred === "hd" && !!account.dataView.extended
+            function toggleDetails() {
+                account.details = expanded ? "" : identity
+            }
             function request(watch: bool, fresh: bool) {
                 account.s.accountCommand({op:"connect", host:modelData.device, key:modelData.public_key,
-                                          watch:watch, fresh:fresh, view:preferred})
+                                          watch:watch, fresh:fresh, view:preferred,
+                                          requestControl:!watch && !modelData.canInput})
             }
             visible: modelData.device !== account.dataView.device && modelData.state !== "revoked"
             Layout.fillWidth: true; spacing: 6
-            RowLayout {
-                ColumnLayout {
-                    Layout.fillWidth: true; spacing: 2
-                    ZText { d: account.d; Layout.fillWidth: true; strong: true; text: row.modelData.name }
-                    ZText {
-                        d: account.d; Layout.fillWidth: true; muted: true; px: 11
-                        text: row.pending ? d.t("等待批准","等候核准","Pending approval")
-                             : row.modelData.paused ? d.t("已暂停接入","已暫停接入","Paused")
-                             : !row.actionable ? d.t("离线","離線","Offline")
-                             : row.modelData.trusted ? d.t("在线 · 已配对","上線 · 已配對","Online · Paired")
-                             : d.t("在线 · 需双方确认","上線 · 需雙方確認","Online · Approval required")
-                    }
-                }
+            DeviceRow {
+                d: account.d; objectName: "accountDevice" + row.index
+                interactive: !row.pending
+                onActivated: row.toggleDetails()
+                title: row.modelData.name
+                subtitle: row.pending ? d.t("等待批准","等候核准","Pending approval")
+                        : row.modelData.paused ? d.t("已暂停接入","已暫停接入","Paused")
+                        : !row.actionable ? d.t("离线","離線","Offline")
+                        : !row.modelData.trusted ? d.t("在线 · 需双方确认","上線 · 需雙方確認","Online · Approval required")
+                        : row.modelData.canInput ? d.t("在线 · 已配对","上線 · 已配對","Online · Paired")
+                        : d.t("在线 · 仅观看","上線 · 僅觀看","Online · View only")
                 ZButton {
                     d: account.d; small: true; visible: !row.pending
                     text: row.expanded ? d.t("收起","收合","Less") : d.t("详情","詳細資料","Details")
-                    onClicked: account.details = row.expanded ? "" : row.identity
+                    onClicked: row.toggleDetails()
                 }
                 DeviceButton {
                     objectName: "accountWatch" + row.index
@@ -82,9 +85,11 @@ ColumnLayout {
                 DeviceButton {
                     objectName: "accountChoose" + row.index
                     target: (row.pending ? "review/" : "connect/") + row.identity
-                    small: true; primary: row.actionable
-                    visible: row.pending || !!row.modelData.canInput
-                    text: row.pending ? d.t("核对身份","核對身分","Verify") : row.actionable ? d.t("控制","控制","Control") : d.t("不可用","無法使用","Unavailable")
+                    small: true; primary: row.actionable && !!row.modelData.canInput
+                    visible: row.pending || row.actionable
+                    text: row.pending ? d.t("核对身份","核對身分","Verify")
+                        : !row.modelData.canInput || row.hdRequested ? d.t("申请控制","申請控制","Request control")
+                        : d.t("控制","控制","Control")
                     enabled: account.available && (row.pending || row.actionable)
                     onChosen: {
                         if (row.pending) account.candidate = row.identity
@@ -115,7 +120,11 @@ ColumnLayout {
             ZText {
                 d: account.d; wrap: true; muted: true; px: 12; Layout.fillWidth: true
                 visible: row.expanded && row.preferred === "hd"
-                text: d.t("移动至高清屏需在 Windows 单独确认，未授权时使用标准融合。",
+                text: !account.dataView.extended
+                    ? d.t("当前登录仅允许办公权限，将使用标准融合。需要高清融合时，请重新登录并允许申请扩展权限。",
+                          "目前登入僅允許辦公權限，將使用標準融合。需要高畫質融合時，請重新登入並允許申請擴充權限。",
+                          "This sign-in allows office access only. Sign in with extended access to request HD fusion.")
+                    : d.t("移动至高清屏需在 Windows 单独确认，未授权时使用标准融合。",
                           "移至高畫質螢幕需在 Windows 另行確認，未授權時使用標準融合。",
                           "Moving to the HD display requires separate approval on Windows. Otherwise, standard fusion is used.")
             }

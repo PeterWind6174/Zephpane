@@ -145,13 +145,17 @@ PageFlow {
         }
     }
     Box {
-        d: access.ui; visible: !access.s.busy
+        d: access.ui; visible: !access.s.busy || access.s.standby
         DeviceRow {
-            d: access.ui; glyph: "link"
+            d: access.ui; glyph: "link"; objectName: "hostServer"
+            interactive: !access.s.busy
+            onActivated: access.serverRequested()
             title: d.t("自建服务与协助","自建服務與協助","Server & assistance")
-            subtitle: d.t("使用自己的服务器或一次性协助码","使用自己的伺服器或單次協助碼","Use your server or a one-time code")
+            subtitle: access.s.standby
+                ? d.t("先暂停局域网接入，再打开自建服务。","先暫停區域網路接入，再開啟自建服務。","Suspend LAN access before opening your server.")
+                : d.t("使用自己的服务器或一次性协助码","使用自己的伺服器或單次協助碼","Use your server or a one-time code")
             ZButton {
-                objectName: "openServer"
+                objectName: "openServer"; enabled: !access.s.busy
                 d: access.ui; text: d.t("打开","開啟","Open"); glyph: "arrow"
                 onClicked: access.serverRequested()
             }

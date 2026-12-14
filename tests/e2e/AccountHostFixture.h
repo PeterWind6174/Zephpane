@@ -7,13 +7,12 @@
 // and both sides' session transitions are the ordinary implementations.
 struct AccountHostFixture {
   std::string binding;
-  int run(Workspace &home, int n) {
+  int run(Workspace &home, int n, bool viewOnly) {
     using namespace zeph;
     auto &service = home.account;
-    const bool quick = n != 1 && n != 4;
-    const bool watch = n == 2;
-    const bool extra = n == 4;
-    const auto expected = watch ? viewingRights : quick ? standard : knownRights;
+    const auto [expected, rights, quick, watch, view] = AccountRound::get(viewOnly, n);
+    const bool extra = n > 1 && !quick;
+    const auto saved = viewOnly ? viewingRights : standard;
     if (!service || !service->ready() || service->temporary() ||
         !deviceId(service->binding()) || service->ceiling() != expected ||
         (!binding.empty() && service->binding() != binding))
@@ -46,7 +45,7 @@ struct AccountHostFixture {
             home.returnAccount = true;
             return 0;
           }
-          if (packet["action"] == "test-revoke" && n == 5) {
+          if (packet["action"] == "test-revoke" && n == AccountRound::count(viewOnly)) {
             std::lock_guard lock(home.trustMutex);
             auto records = loadTrust(home.state, TrustDomain::Account);
             records.revoke(binding);
@@ -59,7 +58,7 @@ struct AccountHostFixture {
         }
         if (codes.empty() || packet["action"] != "confirm" ||
             packet["version"].toInt() != (watch ? 3 : 2) ||
-            packet["viewOnly"].toBool() != watch ||
+            packet["view"] != view || packet["viewOnly"].toBool() != watch ||
             packet["quick"].toBool() != quick || !packet["remember"].toBool() ||
             packet["fresh"].toBool() != extra || packet["retain"].toBool() != extra)
           return 5;
@@ -70,21 +69,20 @@ struct AccountHostFixture {
           auto grants = loadTrust(home.state, TrustDomain::Account);
           if (n == 1) {
             if (!grants.entries.empty() ||
-                !grants.remember(binding, standard, utcSeconds(), 7) ||
+                !grants.remember(binding, saved, utcSeconds(), 7) ||
                 !saveTrust(home.state, grants, TrustDomain::Account))
               return 7;
-          } else if (grants.allows(binding, utcSeconds()) != standard)
+          } else if (grants.allows(binding, utcSeconds()) != saved)
             return 8;
           home.grantPeer = binding;
         }
         const bool desktop = packet["view"] == "desktop";
-        const auto rights = watch ? viewingRights : extra ? standard | Inspect : standard;
         const QJsonObject reset{
             {"type", "reset"}, {"epoch", 1}, {"revision", 1},
             {"device", "{01020304-0000-0000-0000-000000000001}"},
             {"mode", desktop ? "desktop" : "fusion"}, {"rights", qint64(rights)},
             {"remembered", true}, {"viewOnly", watch}, {"quickEntry", quick},
-            {"retained", extra}, {"trustDays", 7}, {"trustScope", int(standard)}};
+            {"retained", extra}, {"trustDays", 7}, {"trustScope", int(saved)}};
         if (!peer->send(QJsonDocument(reset).toJson(QJsonDocument::Compact).toStdString()))
           return 9;
         home.stage = Workspace::Stage::Sharing;

@@ -121,7 +121,7 @@ PageFlow {
         PanelTitle { d: options.ui; glyph: "speaker"; text: d.t("本次连接的权限","本次連線的權限","Session permissions") }
         ZText {
             d: options.ui; Layout.fillWidth: true; wrap: true; muted: true
-            text: d.t("核对代码时，你可以分别选择剪贴板、文件、端口转发和系统声音。断开后权限自动收回。","核對代碼時，可分別選擇剪貼簿、檔案、連接埠轉送與系統聲音。中斷後會自動收回權限。","Choose clipboard, files, port forwarding and system audio individually when verifying codes. Access ends on disconnect.")
+            text: d.t("配对时可单独允许剪贴板、文件和系统声音。断开后只保留你为该设备保存的授权。端口转发需要每次确认。","配對時可分別允許剪貼簿、檔案和系統聲音。中斷後只保留你為該裝置儲存的授權。連接埠轉送需要每次確認。","Choose clipboard, files and audio during pairing. Only access saved for this device carries over. Port forwarding needs approval each time.")
         }
     }
     ZText { d: options.ui; px: 12; muted: true; visible: options.page === 3; text: "Zephpane   ·   " + options.s.build }

@@ -64,10 +64,23 @@ private slots:
     auto item = [&](const char *name) {
       return w->findChild<QQuickItem *>(name);
     };
+    auto visual = [&](auto &&self, QQuickItem *p, const QString &name) -> QQuickItem * {
+      if (p->objectName() == name && p->isVisible())
+        return p;
+      for (auto *child : p->childItems())
+        if (auto *result = self(self, child, name))
+          return result;
+      return nullptr;
+    };
     auto click = [&](const char *name) {
-      auto *target = item(name);
-      QVERIFY(target);
-      QTRY_VERIFY(target->isVisible() && target->width() > 1);
+      // Repeater delegates follow the visual tree. Wait for layout after
+      // restoring the window before using an item's scene coordinates.
+      QSignalSpy frame(w, &QQuickWindow::frameSwapped);
+      w->update();
+      QTRY_VERIFY_WITH_TIMEOUT(!frame.isEmpty(), 1800);
+      auto *target = visual(visual, w->contentItem(), name);
+      QVERIFY2(target, name);
+      QVERIFY(target->isEnabled() && target->width() > 1);
       QTest::mouseClick(
           w, Qt::LeftButton, {},
           target->mapToScene(target->boundingRect().center()).toPoint());
@@ -152,6 +165,12 @@ private slots:
     update();
     QVERIFY(!v.currentAccountTarget(approve) &&
             v.currentAccountTarget(connectTo));
+    QVERIFY(!item("lanDevices")->isVisible());
+    QVERIFY(dashboard->property("serverOnline").toBool());
+    click("accountDevice0Heading");
+    QTRY_COMPARE(pane->property("details").toString(), host + "/" + key);
+    click("accountDevice0Heading");
+    QTRY_VERIFY(pane->property("details").toString().isEmpty());
     row["paused"] = true;
     update();
     QVERIFY(!v.currentAccountTarget(connectTo));
@@ -216,6 +235,17 @@ private slots:
     QTRY_COMPARE(w->visibility(), QWindow::Windowed);
     QVERIFY(!w->property("autoTucked").toBool());
     QTRY_VERIFY(!item("pairAddress")->isVisible());
+    QVERIFY(item("lanDevices")->isVisible());
+    click("lanDevice0Heading");
+    QTRY_VERIFY(!dashboard->property("detailsKey").toString().isEmpty());
+    click("deviceDetails");
+    QTRY_VERIFY(dashboard->property("detailsKey").toString().isEmpty());
+    QVERIFY(!v.busy());
+    click("openAccount");
+    QTRY_VERIFY(item("serviceLogin")->isVisible());
+    QVERIFY(!item("lanDevices")->isVisible() && !v.busy());
+    click("togglePairing");
+    QTRY_VERIFY(item("lanDevices")->isVisible());
     click("togglePairing");
     QTRY_VERIFY(item("pairAddress")->isVisible());
     click("togglePairing");

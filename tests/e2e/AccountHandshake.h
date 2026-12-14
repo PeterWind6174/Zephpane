@@ -2,9 +2,44 @@
 
 // Only included by the two offscreen test binaries. Exchange a digest with
 // the local driver so mismatched confirmations cannot open even a mock peer.
+#include "trust.h"
 #include <QCryptographicHash>
 #include <QString>
 #include <iostream>
+
+// A view-only receipt can be used for a single manual control session
+// without changing the next automatic session. A separate HD request must
+// not include automation, file, sound, clipboard or port permissions.
+struct AccountRound {
+  uint32_t ceiling;
+  uint32_t grant;
+  bool quick;
+  bool watch;
+  const char *view;
+  static constexpr int count(bool viewOnly) { return viewOnly ? 4 : 6; }
+  static AccountRound get(bool viewOnly, int n) {
+    using namespace zeph;
+    if (viewOnly) {
+      if (n == 3)
+        return {standard, standard, false, false, "standard"};
+      return {viewingRights, viewingRights, n != 1, true, "standard"};
+    }
+    switch (n) {
+    case 1:
+      return {knownRights, standard, false, false, "standard"};
+    case 2:
+      return {viewingRights, viewingRights, true, true, "desktop"};
+    case 3:
+      return {standard, standard, true, false, "desktop"};
+    case 4:
+      return {knownRights, standard | Inspect, false, false, "standard"};
+    case 5:
+      return {standard | Layout, standard | Layout, false, false, "hd"};
+    default:
+      return {standard, standard, true, false, "standard"};
+    }
+  }
+};
 
 inline void accountChallenge(const std::string &code) {
   auto digest = QCryptographicHash::hash(QByteArray::fromStdString(code),

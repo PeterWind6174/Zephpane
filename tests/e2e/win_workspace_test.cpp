@@ -47,11 +47,13 @@ struct Form {
     w->update();
     QTRY_VERIFY_WITH_TIMEOUT(!presented.isEmpty(), 1800);
   }
-  void click(const QString &id) const {
+  void click(const QString &id, const QString &row = {}) const {
     settle();
     QTRY_VERIFY(item(id) && item(id)->isVisible() && item(id)->isEnabled());
     auto *button = item(id);
-    QSignalSpy fired(button, SIGNAL(clicked()));
+    auto *sender = row.isEmpty() ? button : item(row);
+    QVERIFY(sender);
+    QSignalSpy fired(sender, row.isEmpty() ? SIGNAL(clicked()) : SIGNAL(activated()));
     QVERIFY(fired.isValid());
     QVERIFY(button->width() > 1 && button->height() > 1);
     auto p = button->mapToScene(button->boundingRect().center()).toPoint();
@@ -298,7 +300,8 @@ private Q_SLOTS:
     const bool deny = scenario == "deny" || scenario == "assist-deny";
     const bool expiry = scenario == "expire";
     const bool interrupt = scenario == "interrupt";
-    const bool reconnect = scenario == "reconnect";
+    const bool viewOnly = scenario == "view-control";
+    const bool reconnect = scenario == "reconnect" || viewOnly;
     QVERIFY(temporary || deny || expiry || interrupt || reconnect || scenario == "accept");
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
@@ -309,7 +312,7 @@ private Q_SLOTS:
     AccountHostFixture fixture;
     HostWorkspaceModel session(home, [&] {
       if (reconnect) {
-        auto result = fixture.run(home, ++starts);
+        auto result = fixture.run(home, ++starts, viewOnly);
         workerResult = result;
         return result;
       }
@@ -433,16 +436,16 @@ private Q_SLOTS:
     QVERIFY(server->status().value("temporary").toBool() == temporary);
     if (reconnect) {
       form.click("acceptConnection");
-      for (int n = 1; n <= 5; ++n) {
-        if (n == 4) {
-          // Additional permissions require a fresh decision, even after
-          // two automatic connections and with a saved office grant.
+      const auto count = AccountRound::count(viewOnly);
+      for (int n = 1; n <= count; ++n) {
+        if (n > 1 && !AccountRound::get(viewOnly, n).quick) {
+          // No new scope may be accepted on the strength of a past grant.
           QTRY_COMPARE_WITH_TIMEOUT(field("incomingKey"), key, 30000);
-          QVERIFY(starts == 3 && !server->waiting());
+          QVERIFY(starts == n - 1 && !server->waiting());
           form.click("acceptConnection");
         }
         QTRY_VERIFY_WITH_TIMEOUT(starts >= n || workerResult, 30000);
-        if (n < 5) {
+        if (n < count) {
           QTRY_VERIFY_WITH_TIMEOUT(workerResult || (server->active() &&
                                    !session.busy() && field("state") == "online"), 30000);
           QCOMPARE(workerResult.load(), 0);
@@ -506,7 +509,10 @@ private Q_SLOTS:
     QVERIFY(popup);
     const Form form{w};
     for (bool revoke : {false, true}) {
-      form.click("trustDetails0");
+      if (revoke)
+        form.click("trustDetails0");
+      else
+        form.click("trustedDevice0Heading", "trustedDevice0");
       QTRY_VERIFY(popup->property("visible").toBool());
       QCOMPARE(popup->property("rights").toUInt(),
                uint32_t(zeph::Desktop | zeph::Input));

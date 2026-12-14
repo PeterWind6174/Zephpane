@@ -113,8 +113,8 @@ def run(server, viewer, host, qt_bin, scenario, linux=None):
             invite = request("/v1/admin", {"op": "invite"}, admin["token"])
             request("/v1/register", {**helper, "code": invite["code"]})
         with workspace(host, qt_bin, {**base, **login, "scenario": scenario}) as win:
-            if scenario == "reconnect":
-                reconnect(win, viewer, {**base, **login})
+            if scenario in ("reconnect", "view-control"):
+                reconnect(win, viewer, {**base, **login, "viewOnly": scenario == "view-control"})
             elif scenario == "expire":
                 read_status(win, False, timeout=370)
             elif scenario == "interrupt":
@@ -181,7 +181,8 @@ def reconnect(win, viewer, config):
             key = expect(mac, "Mac", rb"fixture-key ([A-Za-z0-9_-]{43})").group(1)
             win.stdin.write(key + b"\n")
             seen = set()
-            for number, rights in enumerate([15, 3, 15, 31, 15], start=1):
+            grants = [3, 3, 15, 3] if config["viewOnly"] else [15, 3, 15, 31, 65551, 15]
+            for number, rights in enumerate(grants, start=1):
                 if number > 1:
                     mac.stdin.write(b"ready\n")
                 pattern = rb"fixture-proof ([0-9a-f]{64})"
@@ -189,11 +190,11 @@ def reconnect(win, viewer, config):
                 require(proof not in seen and proof == expect(mac, "Mac", pattern).group(1),
                         "codes mismatched or repeated")
                 seen.add(proof)
-                quick = number not in (1, 4)
+                quick = number not in ((1, 3) if config["viewOnly"] else (1, 4, 5))
                 if not quick:
                     mac.stdin.write(b"match\n")
                 expect(mac, "Mac", f"fixture-session {number} {rights} {int(quick)}".encode())
-                if number != 5:
+                if number != len(grants):
                     read_status(win, False, marker=f"fixture-returned {number}".encode())
                 print(f"workspace session={number} rights={rights} direct_entry={quick} proof=ok",
                       flush=True)
@@ -211,7 +212,7 @@ def main():
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", help="SSH-home-relative path to win_workspace_test.exe")
     parser.add_argument("qt_bin", help="SSH-home-relative path to Qt/bin")
-    parser.add_argument("--scenario", choices=["accept", "deny", "assist", "assist-deny", "expire", "interrupt", "reconnect"],
+    parser.add_argument("--scenario", choices=["accept", "deny", "assist", "assist-deny", "expire", "interrupt", "reconnect", "view-control"],
                         action="append", help="repeatable, timeouts and interruption are opt-in")
     parser.add_argument("--linux-controller", nargs=2, metavar=("QA_ROOT", "SHA256"),
                         help="use a verified private Linux service over SSH")

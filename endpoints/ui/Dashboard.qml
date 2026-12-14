@@ -13,6 +13,7 @@ PageFlow {
     property string chosenView: ""
     property bool accountMode: false
     readonly property bool useService: s.selfHosted || (accountMode && !s.busy)
+    readonly property bool serverOnline: useService && s.account.state === "online"
     property bool editing: false
     property bool adding: false
     readonly property bool showPairing: !s.connected && (adding || s.busy || useService || !s.devices.length)
@@ -28,6 +29,16 @@ PageFlow {
                  && !home.s.busy && !home.useService && home.s.devices.length > 0
         onTriggered: home.s.observeDevices(true)
         onRunningChanged: if (!running && home.s) home.s.observeDevices(false)
+    }
+    component DirectAccess: ZToggle {
+        d: home.ui; Layout.fillWidth: true
+        text: d.t("在这台 Mac 上记住配对","在這部 Mac 上記住配對","Remember pairings on this Mac")
+        caption: d.t("身份密钥保存在钥匙串中。下一步在 Windows 打开「允许此 Mac 无人值守连接」，以后就能直接连接。","身分金鑰儲存在鑰匙圈中。接著在 Windows 開啟「允許此 Mac 無人值守連線」，以後就能直接連線。","Save this Mac’s identity in Keychain. For direct access next time, also allow unattended connections on Windows.")
+        on: !!d.pref.lanKey && !!d.pref.rememberDevices
+        onUpdateValue: value => {
+            if (value) home.s.setPreference("rememberDevices", true)
+            home.s.setPreference("lanKey", value)
+        }
     }
     signal page(int section)
     signal toast(string message)
@@ -64,13 +75,16 @@ PageFlow {
         glyph: home.s.connected ? "link" : "devices"
         wideActions: home.s.connected && d.lang === "en"
         eyebrow: home.s.connected ? d.state() : home.useService ? d.t("自建服务  /  账号","自建服務  /  帳號","SELF-HOSTED  /  ACCOUNT") : d.t("附近设备  /  局域网","附近裝置  /  區域網路","NEARBY  /  LOCAL NETWORK")
-        title: home.s.connected ? home.s.deviceName : home.s.busy ? d.t("建立安全连接","建立安全連線","Pair your devices")
+        title: home.s.connected ? home.s.deviceName
+                    : home.serverOnline ? d.t("已登录自建服务","已登入自建服務","Signed in to your server")
+                    : home.s.busy ? d.t("建立安全连接","建立安全連線","Pair your devices")
                     : d.t("在 Mac 上使用 Windows","在 Mac 上使用 Windows","Use Windows on your Mac")
         summary: home.s.connected ?
                     (home.s.transfersOnly ? d.t("画面已收起。仅保留获准的文件传输和端口转发。","畫面已收起。僅保留獲准的檔案傳輸和連接埠轉送。","The desktop is hidden. Only authorized file transfers and ports remain available.")
                     : home.s.inBackground ? d.t("画面已收起。获得授权的 Agent 仍可工作。","畫面已收起。已授權的 Agent 仍能工作。","Video is off. Authorized agents can still work.")
                     : (d.allowed(4) ? d.t("共享当前桌面，本机键鼠优先","共享目前桌面，本機鍵盤和滑鼠優先","Shared session · Local input takes priority")
                                    : d.t("仅查看 · Windows 未授权输入","僅檢視 · Windows 未授權輸入","View only · Input is disabled")))
+                    : home.serverOnline ? d.t("在下方选择在线电脑，点设备名称可查看身份和连接视图。","在下方選擇上線的電腦，點裝置名稱可檢視身分及連線檢視。","Select an online PC. Click its name to check its identity or change the starting view.")
                     : home.useService ? d.t("选择信任的服务，连接自己的 Windows，或用一次性协助码临时访问。","選擇信任的服務，連接自己的 Windows，或以單次協助碼暫時存取。","Choose your own server to connect to your devices or offer one-time assistance.")
                     : d.t("两台设备接入同一网络。查看整个桌面，或让两个系统的应用并排工作。","兩部裝置連上同一網路。檢視整個桌面，或讓兩個系統的應用程式並排工作。","Join the same network. Use the full desktop or work with individual windows side by side.")
         RowLayout {
@@ -95,6 +109,16 @@ PageFlow {
                     home.focusAddress()
                     if (!home.listen) home.s.findHosts(true)
                 }
+            }
+        }
+        ZButton {
+            d: home.ui; small: true; glyph: "link"; objectName: "openAccount"
+            visible: !home.s.connected && !home.showPairing
+            text: d.t("自建服务","自建服務","Server")
+            onClicked: {
+                home.s.findHosts(false)
+                home.accountMode = true
+                home.contentY = 0
             }
         }
     }
@@ -189,16 +213,9 @@ PageFlow {
                 onPicked: value => home.watchNew = value
             }
         }
-        ZToggle {
+        DirectAccess {
             objectName: "usePairKey"
-            d: home.ui; Layout.fillWidth: true; visible: !home.s.busy && !home.useService
-            text: d.t("下次从这台 Mac 直接连接","下次從這部 Mac 直接連線","Connect directly next time")
-            caption: d.t("将身份密钥保存到 Mac 钥匙串并记住设备。首次配对时，还需在 Windows 上允许这台 Mac 无人值守访问。","將身分金鑰存到 Mac 鑰匙圈並記住裝置。首次配對時，還需在 Windows 允許這部 Mac 無人值守存取。","Save the identity in Keychain and remember the device. Allow unattended access on Windows during pairing.")
-            on: !!d.pref.lanKey && !!d.pref.rememberDevices
-            onUpdateValue: value => {
-                if (value) home.s.setPreference("rememberDevices", true)
-                home.s.setPreference("lanKey", value)
-            }
+            visible: !home.s.busy && !home.useService
         }
         Rectangle {
             Layout.fillWidth: true
@@ -305,6 +322,8 @@ PageFlow {
         }
     }
     RowLayout {
+        objectName: "lanDevices"
+        visible: !home.useService
         PanelTitle {
             d: home.ui
             text: d.t("我的设备","我的裝置","My devices")
@@ -322,7 +341,7 @@ PageFlow {
         }
     }
     Box {
-        d: home.ui; visible: !home.filtered.length
+        d: home.ui; visible: !home.useService && !home.filtered.length
         RowLayout {
             spacing: 14
             EntryIcon { d: home.ui; size: 39; glyph: "pc" }
@@ -334,10 +353,11 @@ PageFlow {
         }
     }
     Repeater {
-        model: home.filtered
+        model: home.useService ? [] : home.filtered
         Box {
             id: device
             required property var modelData
+            required property int index
             d: home.ui
             inset: d.pref.listMode ? 10 : 16
             readonly property bool expanded: home.detailsKey === modelData.key
@@ -345,6 +365,11 @@ PageFlow {
             readonly property string view: expanded && home.chosenView ? home.chosenView
                                            : modelData.view === "desktop" ? "desktop" : "standard"
             readonly property bool fresh: view === "hd"
+            function toggleDetails() {
+                home.chosenView = ""
+                home.removeKey = ""
+                home.detailsKey = expanded ? "" : modelData.key
+            }
             function connectTo(watch, freshPrompt) {
                 if (!modelData.direct) {
                     home.listen = false
@@ -358,7 +383,10 @@ PageFlow {
             }
             DeviceRow {
                 d: home.ui
+                objectName: "lanDevice" + device.index
                 title: device.modelData.name
+                interactive: true
+                onActivated: device.toggleDetails()
                 subtitle: (device.modelData.online ? d.t("在线","線上","Online") :
                            device.modelData.group || "Windows") + "   ·   " +
                     (device.modelData.saved ? d.t("已信任","已信任","Trusted") :
@@ -368,13 +396,10 @@ PageFlow {
                 ZButton {
                     d: home.ui; objectName: "deviceDetails"
                     glyph: device.expanded ? "down" : "info"
+                    text: home.width > 650 ? (device.expanded ? d.t("收起","收合","Less") : d.t("详情","詳情","Details")) : ""
                     small: true; selected: device.expanded; quiet: !selected
                     hint: d.t("设备详情与视图","裝置詳細資料與檢視","Device details and view")
-                    onClicked: {
-                        home.chosenView = ""
-                        home.removeKey = ""
-                        home.detailsKey = device.expanded ? "" : device.modelData.key
-                    }
+                    onClicked: device.toggleDetails()
                 }
                 ZButton {
                     d: home.ui; objectName: "watchDevice"; small: d.pref.listMode
@@ -412,10 +437,14 @@ PageFlow {
                     d: home.ui; muted: true; wrap: true; Layout.fillWidth: true
                     text: !device.modelData.direct ? d.t("这条记录来自旧版反向连接。在 Windows 选择「添加 Mac」，即可查找并重新配对。","這筆記錄來自舊版反向連線。在 Windows 選擇「新增 Mac」即可尋找並重新配對。","This is a previous reverse connection. Choose Add Mac on Windows to pair again.")
                         : device.fresh ? d.t("移动窗口到虚拟显示器需 Windows 本次同意。仅观看时使用标准融合。","移動視窗到虛擬顯示器需 Windows 本次同意。僅觀看時使用標準融合。","Moving windows to a virtual display requires Windows approval. View only uses standard Fusion.")
-                        : !device.modelData.saved ? d.t("需要在 Windows 确认。要免确认接入，请重新配对并在两端保存信任。","需要在 Windows 確認。若要直接連線，請重新配對並在兩端儲存信任。","Needs Windows approval. Pair again and grant trust on both devices to allow direct access.")
+                        : !device.modelData.saved ? d.t("本次需在 Windows 确认。若无法连接，请先在 Windows 选择「添加 Mac」。","本次需在 Windows 確認。若無法連線，請先在 Windows 選擇「新增 Mac」。","Windows approval required. If the PC is unavailable, choose Add Mac on Windows first.")
                         : (device.modelData.days < 0 ? d.t("长期信任","長期信任","Trusted until revoked")
                             : d.t("信任剩余 %1 天","信任剩餘 %1 天","Trust expires in %1 days").arg(device.modelData.days))
                           + "   ·   " + (device.modelData.canInput ? d.t("允许控制","允許控制","Control allowed") : d.t("仅观看","僅觀看","View only"))
+                }
+                DirectAccess {
+                    objectName: "devicePairKey"
+                    visible: device.idle && !!device.modelData.direct && !device.modelData.saved && !home.showPairing
                 }
                 ZText {
                     d: home.ui; muted: true; px: 12; wrap: true; Layout.fillWidth: true

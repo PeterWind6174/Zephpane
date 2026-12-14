@@ -629,8 +629,13 @@ void Viewer::accountCommand(QVariantMap args) {
     return;
   if (args.value("op") == "connect") {
     watchOnly = args.value("watch").toBool();
-    newApproval = args.value("fresh").toBool() && !watchOnly && accountExtended;
+    const bool extended = args.value("fresh").toBool() && !watchOnly &&
+                          accountExtended && !args.contains("code");
+    const bool requestControl = args.take("requestControl").toBool() && !watchOnly;
     requestedView = args.value("view").toString();
+    const bool hd = requestedView == "hd" && !watchOnly && accountExtended &&
+                    !args.contains("code");
+    newApproval = extended || hd;
     args.remove("watch");
     args.remove("fresh");
     args.remove("view");
@@ -653,20 +658,24 @@ void Viewer::accountCommand(QVariantMap args) {
         return;
       }
       const auto receipt = accountReceipt(expectedBinding, expectedKey);
-      if (!receipt.isEmpty()) {
-        if (requestedView.isEmpty())
-          requestedView = receipt.value("view").toString();
-        if (!newApproval) {
-          const auto scope = receipt.value("trustScope").toUInt();
-          watchOnly |= !(scope & zeph::Input);
-          args["limit"] = scope;
-        }
+      const auto scope = receipt.value("trustScope").toUInt();
+      if (requestedView.isEmpty() && !receipt.isEmpty())
+        requestedView = receipt.value("view").toString();
+      // Explicitly requesting control on a view-only pairing must prompt
+      // the host, even on a standard login. Never request all extended
+      // rights just to move a window to the HD display.
+      if (!extended && (hd || (requestControl && !(scope & zeph::Input)))) {
+        newApproval = true;
+        args["limit"] = uint32_t(zeph::standard | (hd ? zeph::Layout : 0u));
+      } else if (!newApproval && !receipt.isEmpty()) {
+        watchOnly |= !(scope & zeph::Input);
+        args["limit"] = scope;
       }
     }
     if (watchOnly)
       args["limit"] = args.value("limit", zeph::viewingRights).toUInt() &
                       zeph::viewingRights;
-    if (requestedView != "desktop" && requestedView != "hd")
+    if (requestedView != "desktop" && !hd)
       requestedView = "standard";
     sequence = revision = 0;
   }

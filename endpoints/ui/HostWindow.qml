@@ -158,6 +158,9 @@ ApplicationWindow {
                             inset: d.pref.listMode ? 10 : 16
                             DeviceRow {
                                 d: design; title: device.modelData.name
+                                objectName: "trustedDevice" + device.index
+                                interactive: root.session.canReview
+                                onActivated: trusted.review(device.modelData)
                                 readonly property string remaining: device.modelData.days === -1 ? d.t("长期信任","長期信任","Trusted until revoked")
                                                               : device.modelData.days ? d.t("信任剩余 %1 天","信任剩餘 %1 天","Trust expires in %1 days").arg(device.modelData.days)
                                                               : d.t("信任已过期","信任已到期","Trust expired")

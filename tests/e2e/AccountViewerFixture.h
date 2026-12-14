@@ -14,11 +14,14 @@ void ViewerTests::accountSessions() {
   QVERIFY(QRegularExpression("^http://127[.]0[.]0[.]1:[0-9]{4,5}$")
               .match(origin).hasMatch());
   const auto host = config["host"].toString();
+  const bool viewOnly = config["viewOnly"].toBool();
+  const auto saved = viewOnly ? zeph::viewingRights : zeph::standard;
+  const auto count = AccountRound::count(viewOnly);
   Viewer v;
   v.setPreference("rememberDevices", true);
   v.setPreference("lanKey", false);
   v.signIn(origin, config["pin"].toString(), config["login"].toString(),
-           config["password"].toString(), "direct", {}, true);
+           config["password"].toString(), "direct", {}, !viewOnly);
   config = {};
   std::fill(input.begin(), input.end(), 0);
   auto state = [&] { return v.accountInfo.value("state").toString(); };
@@ -34,7 +37,7 @@ void ViewerTests::accountSessions() {
   };
   qint64 since{};
   QString last, record;
-  for (int n = 1; n <= 5; ++n) {
+  for (int n = 1; n <= count; ++n) {
     if (n > 1) {
       QVERIFY(std::getline(std::cin, input));
       QVERIFY(input == "ready");
@@ -44,17 +47,14 @@ void ViewerTests::accountSessions() {
     QVERIFY2(v.busy() && v.selfHosted() && !v.peer, qPrintable(v.status()));
     QVERIFY(v.devices().isEmpty() && !v.rights && !v.trusted());
     QCOMPARE(row()["trusted"].toBool(), n != 1);
-    const bool quick = n != 1 && n != 4;
-    const bool watch = n == 2;
-    const auto grant = watch ? zeph::viewingRights :
-                       n == 4 ? zeph::standard | zeph::Inspect : zeph::standard;
+    QCOMPARE(row()["canInput"].toBool(), !viewOnly || n == 1);
+    const auto [ceiling, grant, quick, watch, view] = AccountRound::get(viewOnly, n);
     QVariantMap request{{"op", "connect"}, {"host", host},
                         {"key", row()["public_key"]}, {"watch", watch},
-                        {"fresh", n == 4}};
-    if (n == 2)
-      request["view"] = "desktop";
-    if (n == 4)
-      request["view"] = "standard";
+                        {"fresh", !viewOnly && n == 4},
+                        {"requestControl", viewOnly && n == 3}};
+    if (!viewOnly && (n == 2 || n == 4 || n == 5))
+      request["view"] = view;
     v.accountCommand(request);
     QVERIFY(QTest::qWaitFor([&] {
       return !v.busy() || v.checkCodes() || v.confirmedPair;
@@ -74,10 +74,11 @@ void ViewerTests::accountSessions() {
     QVERIFY2(v.connected() && v.trusted(), qPrintable(v.status()));
     QCOMPARE(v.watchOnly, watch);
     QCOMPARE(v.rights, grant);
-    QCOMPARE(v.trustScope, zeph::standard);
+    QCOMPARE(v.trustScope, saved);
+    QCOMPARE(v.service->ceiling(), ceiling);
     QCOMPARE(v.trustDays, 7);
-    QCOMPARE(v.isFusion, n != 2 && n != 3);
-    if (n == 3) {
+    QCOMPARE(v.isFusion, QString(view) != "desktop");
+    if (!viewOnly && n == 3) {
       QJsonObject reset{{"device", v.pairAlias}, {"rights", qint64(grant)},
                         {"remembered", true}, {"quickEntry", true},
                         {"viewOnly", false}, {"trustDays", 7},
@@ -94,7 +95,7 @@ void ViewerTests::accountSessions() {
     QVERIFY(v.devices().isEmpty() && v.trustSince == since && v.trustRecord() == record);
     QVERIFY(v.settings.value(record).toMap().value("trusted").toBool());
     std::cout << "fixture-session " << n << ' ' << v.rights << ' ' << quick << std::endl;
-    if (n < 5) {
+    if (n < count) {
       v.endSession();
       QVERIFY(v.busy() && v.selfHosted() && !v.peer && !v.connected() &&
               v.sources.isEmpty() && v.comparison.isEmpty() && !v.rights);

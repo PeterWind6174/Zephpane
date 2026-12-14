@@ -14,7 +14,7 @@ ApplicationWindow {
     property int section: 0
     property bool autoTucked: false
     onVisibilityChanged: {
-        if (visibility !== Window.Hidden && visibility !== Window.Minimized)
+        if (root.visibility !== Window.Hidden && root.visibility !== Window.Minimized)
             autoTucked = false
     }
     Connections {
