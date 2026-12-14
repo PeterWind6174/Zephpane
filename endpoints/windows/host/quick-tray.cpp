@@ -1,6 +1,7 @@
 #include "quick-tray.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QDebug>
 #include <QSettings>
 #include <QTimer>
 #include <algorithm>
@@ -57,7 +58,7 @@ HostTray::HostTray(QWindow *window, Callback action)
   icon.hWnd = reinterpret_cast<HWND>(window->winId());
   SetPropW(icon.hWnd, workspaceProperty, reinterpret_cast<HANDLE>(1));
   icon.uID = 1;
-  icon.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
+  icon.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
   icon.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
   icon.uCallbackMessage = callback;
   wcscpy_s(icon.szTip, L"Zephpane");
@@ -67,6 +68,8 @@ HostTray::HostTray(QWindow *window, Callback action)
 }
 void HostTray::install() {
   installed = Shell_NotifyIconW(NIM_ADD, &icon);
+  icon.uVersion = NOTIFYICON_VERSION_4;
+  modern = installed && Shell_NotifyIconW(NIM_SETVERSION, &icon);
   if (!installed && owner && !owner->isVisible())
     reveal();
 }
@@ -111,26 +114,39 @@ bool HostTray::nativeEventFilter(const QByteArray &, void *message,
     install();
     return false;
   }
-  if (msg->message != callback || msg->wParam != icon.uID)
+  if (msg->message != callback ||
+      (modern ? HIWORD(msg->lParam) : msg->wParam) != icon.uID)
     return false;
   *result = 0;
-  if (msg->lParam == WM_LBUTTONUP) {
+  const auto event = modern ? LOWORD(msg->lParam) : UINT(msg->lParam);
+  if (event != WM_MOUSEMOVE && qEnvironmentVariableIsSet("ZP_QA_TRAY"))
+    qInfo() << "tray-event" << event << "v4" << modern;
+  if (event == NIN_SELECT || event == NIN_KEYSELECT ||
+      (!modern && event == WM_LBUTTONUP)) {
     reveal();
     return true;
   }
-  if ((msg->lParam == WM_RBUTTONUP || msg->lParam == WM_CONTEXTMENU) &&
+  if ((event == WM_CONTEXTMENU || (!modern && event == WM_RBUTTONUP)) &&
       !menuOpen && commands.size() == 4) {
+    POINT point{};
+    if (modern)
+      point = {SHORT(LOWORD(msg->wParam)), SHORT(HIWORD(msg->wParam))};
+    if (!modern || (point.x == -1 && point.y == -1))
+      GetCursorPos(&point);
     menuOpen = true;
-    // Let Explorer finish dismissing the overflow flyout before starting
-    // the native menu's event loop. The tray cancels this call on exit.
-    QTimer::singleShot(0, this, [this] {
-      popup();
+    // Take foreground permission during the shell callback, even if the
+    // workspace is hidden. Return to Explorer before the nested menu loop.
+    SetForegroundWindow(icon.hWnd);
+    QTimer::singleShot(0, this, [this, point] {
+      popup(point);
       menuOpen = false;
     });
   }
   return true;
 }
-void HostTray::popup() {
+void HostTray::popup(POINT point) {
+  if (!owner || !installed)
+    return;
   auto menu = CreatePopupMenu();
   if (!menu)
     return;
@@ -144,14 +160,16 @@ void HostTray::popup() {
     item(Stop);
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   item(Exit);
-  POINT point{};
-  GetCursorPos(&point);
   SetForegroundWindow(icon.hWnd);
   auto selected = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY |
                                             TPM_RIGHTBUTTON | TPM_WORKAREA,
                                    point.x, point.y, icon.hWnd, nullptr);
   PostMessageW(icon.hWnd, WM_NULL, 0, 0);
   DestroyMenu(menu);
+  if (qEnvironmentVariableIsSet("ZP_QA_TRAY"))
+    qInfo() << "tray-command" << selected;
+  if (!selected)
+    Shell_NotifyIconW(NIM_SETFOCUS, &icon);
   if (selected >= Show && selected <= Exit)
     act(Command(selected));
 }

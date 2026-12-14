@@ -28,9 +28,9 @@ private:
   Callback act;
   NOTIFYICONDATAW icon{};
   UINT explorer{};
-  bool installed{}, canStop{}, canPause{};
+  bool installed{}, modern{}, canStop{}, canPause{};
   QStringList commands;
   void install();
-  void popup();
+  void popup(POINT point);
   bool menuOpen{};
 };
