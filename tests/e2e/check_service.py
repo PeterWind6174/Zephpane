@@ -91,26 +91,32 @@ class Desk:
         self.process.stdout.close()
 
 
-def run(server, peer, port, secret, temporary, via, hold=0, windows=None, outage=False):
+def run(server, peer, port, secret, temporary, via, hold=0, windows=None, outage=False,
+        controller_host=None):
     transport = "tcp" if windows else "udp"
     with tempfile.TemporaryDirectory(prefix="zp-selfhost-") as tmp:
         directory = Path(tmp) / "instance"
-        cli(server, directory, "init")
         report = secrets.token_urlsafe(32)
         digest = base64.urlsafe_b64encode(hashlib.sha256(report.encode()).digest()).decode().rstrip("=")
         node = {"id": "local", "secret": secret, "report_hash": digest,
                 "urls": [f"turn:127.0.0.1:{port}?transport={transport}"]}
-        config = directory / "config.json"
-        config.touch(mode=0o600, exist_ok=False)
-        config.write_text(json.dumps({"nodes": [node]}))
         with contextlib.ExitStack() as controller, contextlib.ExitStack() as clients:
-            req = controller.enter_context(instance(server, directory))
+            if controller_host:
+                from linux_service import linux_service
+                req, setup = controller.enter_context(linux_service(*controller_host, [node]))
+            else:
+                cli(server, directory, "init")
+                config = directory / "config.json"
+                config.touch(mode=0o600, exist_ok=False)
+                config.write_text(json.dumps({"nodes": [node]}))
+                req = controller.enter_context(instance(server, directory))
+                setup = (directory / "setup.key").read_text().strip()
             info = req("/v1/info")
             require(info.get("time_proof") is True, "expected signed time support")
             base = {"origin": info["origin"], "pin": info["public_key"], "mode": via,
                     "node": "local" if via == "relay" else "", "rights": 31}
             creds = {"login": "alpha", "password": secrets.token_urlsafe(32)}
-            admin = req("/v1/setup", {**creds, "code": (directory / "setup.key").read_text().strip()})
+            admin = req("/v1/setup", {**creds, "code": setup})
             token = admin["token"]
             def admin_op(op, **args):
                 return req("/v1/admin", {"op": op, **args}, token)
@@ -252,6 +258,8 @@ def main():
     parser.add_argument("--only", choices=("direct", "auto", "relay"))
     parser.add_argument("--linux-relay", nargs=2, metavar=("QA_ROOT", "SHA256"),
                         help="one-shot remote loopback coturn on ssh relay")
+    parser.add_argument("--linux-controller", nargs=2, metavar=("QA_ROOT", "SHA256"),
+                        help="one-shot isolated control plane on ssh relay")
     args = parser.parse_args()
     if (args.outage or args.renew) and args.only not in (None, "direct"):
         parser.error("long tests require direct mode")
@@ -269,7 +277,7 @@ def main():
         for mode in ["direct"] if args.outage else modes:
             run(server, app, port, secret, mode == "relay", mode,
                 625 if args.renew and mode == "direct" else 0, windows=args.windows_host,
-                outage=args.outage)
+                outage=args.outage, controller_host=args.linux_controller)
 
 
 if __name__ == "__main__":
