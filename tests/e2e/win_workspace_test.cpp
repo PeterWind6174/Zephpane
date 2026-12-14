@@ -896,7 +896,8 @@ private Q_SLOTS:
     QVERIFY(channel.visible(1300));
     ConsentChannel::Decision office{standard, true};
     QVERIFY(!channel.submit(a, 1300, office)); // no peer confirmation
-    channel.confirm(a, true, true, 1301, true);
+    channel.confirm(a, true, true, 1301, true, true);
+    QVERIFY(!channel.visible(1301)->hd);
     QVERIFY(channel.visible(1301)->returning);
     QVERIFY(!channel.submit(a, 1301, office)); // watch may not elevate
     QVERIFY(channel.submit(a, 1301, {Desktop | Fusion}));
@@ -904,7 +905,8 @@ private Q_SLOTS:
     QVERIFY(channel.decision(a)->scope == (Desktop | Fusion));
     channel.close(a);
     auto b = channel.begin(L"CC / DD", standard, true, L"", 1400, false);
-    channel.confirm(b, false, false, 1410, true);
+    channel.confirm(b, false, false, 1410, true, true);
+    QVERIFY(!channel.visible(1410)->hd);
     QVERIFY(!channel.visible(1410)->returning);
     QVERIFY(!channel.submit(a, 1411, {Desktop}));
     QVERIFY(!channel.submit(b, 1412, office)); // temporary device
@@ -1042,7 +1044,8 @@ private Q_SLOTS:
           zeph::knownRights, true, L"", GetTickCount64(), false);
       while (!home.cancel.load()) {
         if (confirmed)
-          home.consent.confirm(id, mode != 1, mode == 2, GetTickCount64());
+          home.consent.confirm(id, mode != 1, mode == 2, GetTickCount64(),
+                               false, mode >= 4 || mode == 2);
         if (auto decision = home.consent.decision(id)) {
           result = *decision;
           break;
@@ -1062,9 +1065,11 @@ private Q_SLOTS:
     auto *dialog = form.w->findChild<QObject *>("consentDialog");
     QVERIFY(dialog);
     QString oldTicket;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 6; ++i) {
       confirmed = false;
       mode = i;
+      QVERIFY(session.setPreference(
+          "language", i == 5 ? "en" : i == 3 ? "zh-Hant" : "zh-Hans"));
       form.w->resize(i % 2 ? 812 : 1036, i % 2 ? 555 : 706);
       QVERIFY(session.setPreference("theme", i % 2 ? "dark" : "light"));
       QVERIFY(session.share(true, "127.0.0.1"));
@@ -1090,6 +1095,23 @@ private Q_SLOTS:
       QVERIFY(form.item("oneTimeHint"));
       QCOMPARE(form.item("oneTimeHint")->isVisible(), i == 1);
       QCOMPARE(form.item("consentDetails")->isVisible(), i != 2);
+      QCOMPARE(session.request().value("hd").toBool(), i >= 4);
+      if (i >= 4) {
+        auto *choice = form.item("consentPreset");
+        QVERIFY(choice && choice->isVisible());
+        QCOMPARE(choice->property("current").toInt(), 1);
+        auto *hint = form.item("consentScopeHint");
+        QVERIFY(hint && hint->isVisible());
+        QVERIFY(hint->property("text").toString().contains(
+            i == 5 ? QStringLiteral("Office + HD") : QStringLiteral("办公与高清融合")));
+        if (i == 5) {
+          form.settle();
+          auto point = choice->mapToScene(
+              QPointF(choice->width() * .84, choice->height() / 2)).toPoint();
+          QTest::mouseClick(form.w, Qt::LeftButton, {}, point);
+          QTRY_COMPARE(choice->property("current").toInt(), 2);
+        }
+      }
       if (i == 3) {
         form.click("consentRemember");
         QVERIFY(form.item("consentDuration")->isVisible());
@@ -1100,7 +1122,10 @@ private Q_SLOTS:
       }
       form.click("consentAllow");
       QTRY_VERIFY(!session.busy());
-      QCOMPARE(result.scope, i == 2 ? uint32_t(3) : zeph::standard);
+      const uint32_t expected = i == 2   ? zeph::viewingRights
+                                : i == 5 ? zeph::standard | zeph::Layout
+                                         : zeph::standard;
+      QCOMPARE(result.scope, expected);
       QCOMPARE(result.remember, i == 3);
       QCOMPARE(result.days, i == 3 ? 30 : 0);
       QCOMPARE(result.persist, 0u);

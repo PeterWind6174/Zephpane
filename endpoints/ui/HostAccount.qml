@@ -171,6 +171,7 @@ Popup {
                         case "fields": return d.t("请检查服务地址、签名公钥、账号和节点。","請檢查服務位址、簽章公鑰、帳號與節點。","Check the URL, signing key, account and node.")
                         case "pin": return d.t("服务签名公钥不匹配，请向管理员核实。","服務簽章公鑰不相符，請向管理員核實。","Signing key mismatch. Check with your administrator.")
                         case "clock": return d.t("请检查电脑和服务器的时间。","請檢查電腦和伺服器的時間。","Check the clock on this PC and the server.")
+                        case "relay": return d.t("中继节点不可用或已达限额。请核对节点名称和服务端设置。","中繼節點無法使用或已達限額。請核對節點名稱和伺服器設定。","Relay unavailable or quota reached. Check the node name and server settings.")
                         case "network": return d.t("未能连接自建服务，请检查网络后重新登录。","未能連線至自建服務，請檢查網路後重新登入。","Server unreachable. Check your network and sign in again.")
                         case "login": return d.t("登录或设备授权失败。","登入或裝置授權失敗。","Sign-in or device authorization failed.")
                         case "denied": return d.t("请求未通过，请检查设备状态与权限。","請求未通過，請檢查裝置狀態與權限。","Request denied. Check the device and permissions.")

@@ -85,6 +85,7 @@ PageFlow {
                 home.adding = false
                 home.watchNew = false
                 home.detailsKey = ""
+                home.chosenView = ""
             }
         }
     }
@@ -465,6 +466,12 @@ PageFlow {
                         : (device.modelData.days < 0 ? d.t("长期信任","長期信任","Trusted until revoked")
                             : d.t("信任剩余 %1 天","信任剩餘 %1 天","Trust expires in %1 days").arg(device.modelData.days))
                           + "   ·   " + (device.modelData.canInput ? d.t("允许控制","允許控制","Control allowed") : d.t("仅观看","僅觀看","View only"))
+                }
+                ZText {
+                    objectName: "previousHdHint"
+                    d: home.ui; muted: true; px: 12; wrap: true; Layout.fillWidth: true
+                    visible: device.modelData.view === "hd" && !home.chosenView && !!device.modelData.saved
+                    text: d.previousHd
                 }
                 DirectAccess {
                     objectName: "devicePairKey"

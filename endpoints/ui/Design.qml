@@ -60,6 +60,9 @@ QtObject {
     ]
     readonly property string modeTitle: !hostSide && session.fusion ? t("返回整屏", "返回整個桌面", "Return to desktop")
                                                        : t("进入融合", "進入融合", "Enter Fusion")
+    readonly property string previousHd: t("上次使用高清融合。直接连接会打开标准融合，重新选择高清融合需 Windows 本次同意。",
+                                           "上次使用高畫質融合。直接連線會開啟標準融合，重新選擇高畫質融合需 Windows 本次同意。",
+                                           "Last used HD fusion. Quick connections use standard fusion. Select HD again to request Windows approval.")
     readonly property string stopTitle: t("断开", "中斷連線", "Disconnect")
     readonly property string previewTitle: !hostSide && session.preview ? t("收起临时桌面", "收起臨時桌面", "Hide preview")
                                                            : t("临时桌面", "臨時桌面", "Desktop preview")

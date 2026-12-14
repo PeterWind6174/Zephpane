@@ -117,6 +117,7 @@ Popup {
                 ZText {
                     d: gate.d; strong: true; px: 19; Layout.fillWidth: true
                     text: gate.watch ? d.t("Mac 请求观看","Mac 要求檢視","Mac wants to view")
+                                     : gate.offer.hd ? d.t("Mac 请求高清融合","Mac 要求高畫質融合","Mac requests HD fusion")
                                      : d.t("来自 Mac 的连接请求","來自 Mac 的連線要求","Connection request from Mac")
                 }
                 ZText {
@@ -160,7 +161,7 @@ Popup {
                     current: gate.scope === (3 & gate.maximum) ? 0 : gate.scope === gate.office ? 1 : gate.scope === gate.full ? 2 : -1
                     options: {
                         const a = [[0, d.t("仅观看","僅檢視","View only")], [1, d.t("日常办公","日常辦公","Office")]]
-                        if (gate.full !== gate.office) a.push([2, d.t("完整控制","完整控制","Full control")])
+                        if (gate.full !== gate.office) a.push([2, d.t("办公与高清融合","辦公與高畫質融合","Office + HD")])
                         return a
                     }
                     onPicked: value => {
@@ -169,10 +170,15 @@ Popup {
                     }
                 }
                 ZText {
+                    objectName: "consentScopeHint"
                     Layout.fillWidth: true; wrap: true; d: gate.d; muted: true
                     text: !(gate.scope & ~3) ? d.t("只共享画面，无法操作键鼠、打开应用或访问数据。","只分享畫面，無法操作鍵鼠、開啟應用程式或存取資料。","Screen only. No input, launch or data access.")
+                        : gate.offer.hd && gate.scope === gate.office
+                            ? d.t("日常办公使用标准融合。选择「办公与高清融合」可允许本次将窗口移到虚拟显示器。",
+                                  "日常辦公使用標準融合。選擇「辦公與高畫質融合」可允許本次將視窗移到虛擬顯示器。",
+                                  "Office uses standard fusion. Choose Office + HD to allow moving windows to a virtual display for this session.")
                         : gate.scope === gate.office ? d.t("共享画面，允许键鼠操作及已授权的应用启动。","分享畫面，允許鍵鼠操作與已授權的程式啟動。","Share the screen and allow input and permitted app launches.")
-                        : gate.scope === gate.full ? d.t("含办公权限及高清融合窗口移动。数据和 Agent 权限另选。","含辦公權限及高畫質融合視窗移動。資料及 Agent 權限另選。","Office controls plus moving windows for HD fusion. Data and agent access are separate.")
+                        : gate.scope === gate.full ? d.t("仅本次允许将窗口移至虚拟显示器。文件和 Agent 权限另选。","僅本次允許將視窗移至虛擬顯示器。檔案與 Agent 權限另選。","Move windows to a virtual display this session only. File and agent access are separate.")
                         : d.t("使用下方自定义权限。","使用下方自訂權限。","Using custom permissions below.")
                 }
                 ZButton {

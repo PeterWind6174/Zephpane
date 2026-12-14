@@ -14,7 +14,7 @@ public:
     uint64_t id{}, deadline{}, showAfter{};
     std::wstring codes, folder;
     uint32_t maximum{};
-    bool offerTrust{}, confirmed{}, watch{}, returning{};
+    bool offerTrust{}, confirmed{}, watch{}, returning{}, hd{};
   };
   struct Decision {
     uint32_t scope{};
@@ -51,7 +51,7 @@ public:
     return request;
   }
   void confirm(uint64_t id, bool persistent, bool watch, uint64_t now,
-               bool returning = false) {
+               bool returning = false, bool hd = false) {
     std::lock_guard guard(lock);
     if (id && request.id == id && !answer && !request.confirmed) {
       request.confirmed = true;
@@ -59,6 +59,8 @@ public:
       request.watch = watch;
       request.returning = returning && request.offerTrust;
       request.maximum = zeph::sessionScope(request.maximum, watch);
+      // Display only. Requesting HD never grants Layout or changes defaults.
+      request.hd = hd && !watch && zeph::granted(request.maximum, zeph::Layout);
       request.showAfter = now;
     }
   }

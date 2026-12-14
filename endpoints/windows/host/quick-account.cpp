@@ -249,6 +249,8 @@ void QuickAccount::tick() {
         clear("pin");
       else if (reason == "network")
         clear("network");
+      else if (reason == "limited" || reason == "route")
+        clear("relay");
       else if (reason == "clock")
         clear("clock");
       else if (reason == "denied" || reason == "unauthorized")

@@ -119,8 +119,9 @@ ColumnLayout {
             }
             ZText {
                 d: account.d; wrap: true; muted: true; px: 12; Layout.fillWidth: true
-                visible: row.expanded && row.preferred === "hd"
-                text: !account.dataView.extended
+                visible: row.expanded && row.actionable &&
+                         (row.preferred === "hd" || (row.preferred === "standard" && row.modelData.view === "hd"))
+                text: row.preferred !== "hd" ? d.previousHd : !account.dataView.extended
                     ? d.t("当前登录仅允许办公权限，将使用标准融合。需要高清融合时，请重新登录并允许申请扩展权限。",
                           "目前登入僅允許辦公權限，將使用標準融合。需要高畫質融合時，請重新登入並允許申請擴充權限。",
                           "This sign-in allows office access only. Sign in with extended access to request HD fusion.")

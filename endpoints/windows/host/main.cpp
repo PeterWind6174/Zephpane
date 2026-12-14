@@ -3076,7 +3076,7 @@ public:
           if (!quickRequested) {
             if (!keep)
               linkedGrant = {};
-            approval.confirm(rememberMac, watch, keep);
+            approval.confirm(rememberMac, watch, keep, initialView == L"hd");
           }
           std::cout << "peer=verified\n";
           continue;
