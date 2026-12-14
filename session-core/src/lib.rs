@@ -110,6 +110,8 @@ const LIMIT: usize = 256 * 1024;
 pub struct Signal {
     stop: Arc<AtomicBool>,
     listener: Option<(thread::Thread, mpsc::Receiver<()>)>,
+    #[cfg(test)]
+    bound: mpsc::Receiver<SocketAddr>,
     tx: mpsc::SyncSender<Vec<u8>>,
     rx: mpsc::Receiver<Result<Vec<u8>, String>>,
 }
@@ -167,12 +169,17 @@ fn exchange(
     stop: &AtomicBool,
     rx: mpsc::Receiver<Vec<u8>>,
     tx: &mpsc::SyncSender<Result<Vec<u8>, String>>,
+    #[cfg(test)] bound: mpsc::Sender<SocketAddr>,
 ) -> Result<(), String> {
     // The guard drops after the listener, even on bind failure or cancellation.
     // Never make the caller wait for a peer's SDP, socket I/O or a dial timeout.
     let mut stream = if let Some(_guard) = listening {
         let listener = TcpListener::bind(addr).map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        if let Ok(local) = listener.local_addr() {
+            let _ = bound.send(local);
+        }
         loop {
             if stop.load(Ordering::Acquire) {
                 return Ok(());
@@ -235,6 +242,8 @@ pub unsafe extern "C" fn zp_signal_new(host: bool, addr: *const c_char) -> *mut 
     let stop = Arc::new(AtomicBool::new(false));
     let worker = stop.clone();
     let (guard, released) = mpsc::channel();
+    #[cfg(test)]
+    let (notify, bound) = mpsc::channel();
     let handle = thread::spawn(move || {
         if let Err(e) = exchange(
             host,
@@ -243,6 +252,8 @@ pub unsafe extern "C" fn zp_signal_new(host: bool, addr: *const c_char) -> *mut 
             &worker,
             read,
             &write,
+            #[cfg(test)]
+            notify,
         ) {
             let _ = write.try_send(Err(e));
         }
@@ -251,6 +262,8 @@ pub unsafe extern "C" fn zp_signal_new(host: bool, addr: *const c_char) -> *mut 
     Box::into_raw(Box::new(Signal {
         stop,
         listener,
+        #[cfg(test)]
+        bound,
         tx,
         rx,
     }))
@@ -360,14 +373,11 @@ mod tests {
             .local_addr()
             .unwrap();
         let s = listen(addr);
-        let start = Instant::now();
-        let _silent = loop {
-            if let Ok(socket) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) {
-                break socket;
-            }
-            assert!(start.elapsed() < Duration::from_secs(3));
-            thread::sleep(Duration::from_millis(10));
-        };
+        // Wait for this exact listener, not just any socket accepting a
+        // connect while several Windows tests bind and release local ports.
+        assert_eq!(s.bound.recv_timeout(Duration::from_secs(2)), Ok(addr));
+        let silent = TcpStream::connect_timeout(&addr, Duration::from_secs(1)).unwrap();
+        assert_ne!(silent.local_addr().unwrap(), addr);
         assert_eq!(
             s.listener
                 .as_ref()
