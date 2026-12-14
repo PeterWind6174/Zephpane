@@ -1360,8 +1360,13 @@ void Viewer::receive(QJsonObject j) {
   } else if (t == "remove") {
     catalogDirty = true;
     QString key = j["key"].toString();
-    if (key.startsWith('a'))
-      apps.remove(key.mid(1));
+    if (key.startsWith('a')) {
+      const auto app = key.mid(1);
+      apps.remove(app);
+      keywords.remove(app);
+      if (icons.remove(app))
+        emit appIconChanged(app);
+    }
     if (key.startsWith('d')) {
       displays.removeAll(key.mid(1));
       displayInfo.remove(key.mid(1));

@@ -160,6 +160,9 @@ public:
   QVariantList monitors() const;
   QVariantList screens() const;
   QVariantList entries() const;
+  Q_INVOKABLE QString appIcon(const QString &key) const {
+    return icons.value(key);
+  }
   QVariantList clients() const { return broker.clients(); }
   QString currentAction() const { return pending.action; }
   QStringList activity() const { return audit; }
@@ -194,6 +197,7 @@ signals:
   void accountChanged();
   void videoChanged();
   void catalogChanged();
+  void appIconChanged(const QString &key);
   void devicesChanged();
   void clientsChanged();
   void shortcutsChanged();

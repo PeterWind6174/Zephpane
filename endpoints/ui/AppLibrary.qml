@@ -25,6 +25,18 @@ Item {
     readonly property var current: items.find(x => x.uid === selectionKey)
     readonly property var editing: s.entries.find(x => x.uid === editingKey)
     readonly property var hd: s.monitors.filter(x => x.virtualScreen)
+    component LiveIcon: EntryIcon {
+        id: image
+        required property string appKey
+        d: apps.d
+        function refresh() { sourceUrl = appKey ? apps.s.appIcon(appKey) : "" }
+        Component.onCompleted: refresh()
+        onAppKeyChanged: refresh()
+        Connections {
+            target: apps.s
+            function onAppIconChanged(key) { if (key === image.appKey) image.refresh() }
+        }
+    }
     function focusQuery() { query.forceActiveFocus(); query.selectAll() }
     function step(by: int) {
         if (!items.length) return
@@ -172,7 +184,7 @@ Item {
                         ToolTip.delay: 480
                         contentItem: RowLayout {
                             spacing: 13
-                            EntryIcon { d: apps.d; sourceUrl: row.modelData.icon; size: 33 }
+                            LiveIcon { objectName: "launcherArtwork" + row.index; appKey: row.modelData.app; size: 33 }
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 4
                                 ZText {
@@ -192,6 +204,7 @@ Item {
                         }
                     }
                     ZButton {
+                        objectName: "launcherPin" + row.index
                         d: apps.d; selected: row.modelData.pinned; quiet: true; glyph: "star"; small: true
                         hint: selected ? d.t("取消固定","取消釘選","Unpin") : d.t("固定到启动器","釘選到啟動器","Pin to launcher")
                         onClicked: { apps.selectionKey = row.modelData.uid; apps.s.pinApp(row.modelData.app) }
@@ -226,7 +239,7 @@ Item {
             id: form
             d: apps.d; inset: 0
             RowLayout {
-                EntryIcon { d: apps.d; sourceUrl: preferences.row?.icon || "" }
+                LiveIcon { appKey: preferences.row?.app || "" }
                 ZText { d: apps.d; text: preferences.row?.name || ""; strong: true; px: 16; Layout.fillWidth: true }
                 ZButton { d: apps.d; glyph: "close"; hint: d.t("关闭","關閉","Close"); quiet: true; onClicked: preferences.close() }
             }

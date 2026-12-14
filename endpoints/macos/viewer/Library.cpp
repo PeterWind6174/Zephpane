@@ -357,18 +357,25 @@ void Viewer::catalogItem(QJsonObject item) {
   auto app = item["app"].toString();
   if (app.isEmpty())
     return;
-  const bool changedIcon =
-      !apps.contains(app) || apps.value(app)["icon"] != item["icon"];
+  const auto old = apps.value(app);
+  const bool added = old.isEmpty();
+  const bool changedIcon = added || old["icon"] != item.value("icon");
+  const bool renamed = added || old["title"] != item.value("title");
+  // Keep ListView delegates and any press or current scroll position alive
+  // while late artwork arrives. Permissions still take effect immediately.
+  catalogDirty |= renamed || old["launchable"] != item.value("launchable") ||
+                  old["documents"] != item.value("documents");
   if (changedIcon)
     icons[app] = iconData(item["icon"].toString());
-  if (!apps.contains(app) || apps.value(app)["title"] != item["title"])
+  if (renamed)
     keywords[app] = searchWords(item["title"].toString());
   apps[app] = std::move(item);
   if (changedIcon) {
     if (auto it = agents.find(app); it != agents.end())
       sendIcon(*it->second);
+    if (!added)
+      emit appIconChanged(app);
   }
-  catalogDirty = true;
 }
 QVariantList Viewer::entries() const {
   QVariantList list;

@@ -49,6 +49,16 @@ void ViewerTests::workspace() {
   capture("trusted-list");
   page->setProperty("detailsKey", labKey);
   capture("trusted-details");
+  card["view"] = "hd";
+  v.settings.setValue(record, card);
+  emit v.devicesChanged();
+  capture("last-hd");
+  page->setProperty("chosenView", "desktop");
+  capture("last-hd-override");
+  page->setProperty("chosenView", "");
+  card["view"] = "desktop";
+  v.settings.setValue(record, card);
+  emit v.devicesChanged();
   auto *picker = w->findChild<QObject *>("viewerCommands");
   auto *field = w->findChild<QQuickItem *>("paletteQuery");
   QVERIFY(picker && field);
@@ -362,6 +372,43 @@ void ViewerTests::workspace() {
   auto *guide = w->findChild<QQuickItem *>("fusionGuide");
   auto *emptyApps = w->findChild<QQuickItem *>("emptyApps");
   QVERIFY(library && guide && emptyApps);
+  // A background icon may arrive between mouse down and mouse up.
+  // Replacing the delegate at that point drops the user's one click.
+  {
+    auto findItem = [&](auto &&self, QQuickItem *parent, QString name) -> QQuickItem * {
+      if (parent->objectName() == name)
+        return parent;
+      for (auto *item : parent->childItems())
+        if (auto *found = self(self, item, name))
+          return found;
+      return nullptr;
+    };
+    auto find = [&](const QString &name) { return findItem(findItem, list, name); };
+    QTRY_VERIFY(find("launcherPin0") && find("launcherArtwork0"));
+    QPointer<QQuickItem> pin = find("launcherPin0");
+    QPointer<QQuickItem> icon = find("launcherArtwork0");
+    QVERIFY(pin->property("selected").toBool());
+    const auto point = pin->mapToScene(pin->boundingRect().center()).toPoint();
+    QTest::mousePress(w, Qt::LeftButton, {}, point);
+    QVERIFY(pin && pin->property("pressed").toBool());
+    auto app = v.apps.value(first["app"].toString());
+    app["icon"] = QString::fromLatin1(QByteArray(4096, char(127)).toBase64());
+    v.catalogDirty = false;
+    v.catalogItem(app);
+    if (v.catalogDirty)
+      emit v.catalogChanged();
+    QTest::qWait(30);
+    const bool held = pin && icon && pin->property("pressed").toBool() &&
+                      icon->property("sourceUrl").toString().startsWith("data:image/png;base64,");
+    QTest::mouseRelease(w, Qt::LeftButton, {}, point);
+    QVERIFY(held);
+    const auto pinKey = v.appKey(first["app"].toString()) + "/pin";
+    QVERIFY2(!v.settings.value(pinKey).toBool(), "late icon cancelled the click");
+    v.pinApp(first["app"].toString());
+    QTRY_VERIFY(find("launcherArtwork0"));
+    QVERIFY(find("launcherArtwork0")->property("sourceUrl").toString().startsWith("data:image/png;base64,"));
+    query->forceActiveFocus();
+  }
   const auto originalRights = v.rights;
   const auto originalLang = v.preferences()["language"];
   const auto firstLaunch = v.preferences()["firstLaunch"];

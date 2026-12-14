@@ -566,12 +566,27 @@ private slots:
     const auto image = QString::fromLatin1(QByteArray(4096, 'A').toBase64());
     v.catalogItem({{"app", "other"}, {"title", "Other"}, {"icon", image}});
     app["icon"] = image;
+    v.catalogDirty = false;
+    QSignalSpy artwork(&v, &Viewer::appIconChanged);
     v.catalogItem(app);
+    QVERIFY(!v.catalogDirty);
+    QCOMPARE(artwork.count(), 1);
+    QCOMPARE(artwork.first().first().toString(), key);
     QVERIFY(v.icons.value(key).startsWith("data:image/png;base64,"));
     auto keywords = v.keywords.value(key);
     v.catalogItem(app);
+    QVERIFY(!v.catalogDirty);
+    QCOMPARE(artwork.count(), 1);
     app["title"] = "Updated";
     v.catalogItem(app);
+    QVERIFY(v.catalogDirty);
+    for (const auto field : {"launchable", "documents"}) {
+      v.catalogDirty = false;
+      app[field] = true;
+      v.catalogItem(app);
+      QVERIFY(v.catalogDirty);
+    }
+    QCOMPARE(artwork.count(), 1);
     QVERIFY(v.keywords.value(key) != keywords);
     QCOMPARE(a.process.processId(), pid);
     a.process.closeWriteChannel();
