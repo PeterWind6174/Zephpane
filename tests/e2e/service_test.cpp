@@ -21,7 +21,7 @@ int main(int argc, char **argv) try {
   std::string input;
   if (!std::getline(std::cin, input))
     return 1;
-  ServiceClient service(host, std::make_unique<DeviceKey>(), input, true);
+  ServiceClient service(host, std::make_unique<DeviceKey>(), input, true, true);
   std::fill(input.begin(), input.end(), 0);
   std::unique_ptr<Peer> peer;
   std::vector<uint8_t> pixels(160 * 90 * 4);
@@ -31,6 +31,21 @@ int main(int argc, char **argv) try {
   while (std::getline(std::cin, input)) {
     if (input == "quit")
       return 0;
+    if (input == "next-session" && peer) {
+      const bool guest = service.temporary();
+      peer.reset();
+      publish = ack = verified = late = false;
+      std::fill(pixels.begin(), pixels.end(), 0);
+      for (size_t i = 1; i < pixels.size(); i += 4)
+        pixels[i] = 224;
+      const bool resumed = service.returnToLobby();
+      if (guest == resumed || service.ready() ||
+          (resumed && (service.ceiling() || !service.peerIdentity().empty() ||
+                       !service.binding().empty() || service.returnToLobby())))
+        return 11;
+      std::cout << (resumed ? "returning" : "one-time") << "\n.\n" << std::flush;
+      continue;
+    }
     if (input == "verify-route" && host && publish) {
       std::fill(pixels.begin(), pixels.end(), 0);
       for (size_t i = 0; i < pixels.size(); i += 4)
@@ -56,7 +71,11 @@ int main(int argc, char **argv) try {
         return 0;
       }
       if (service.ready()) {
+        if (service.binding().empty() != service.temporary())
+          return 12;
         peer = service.attach();
+        if (!service.temporary())
+          std::cout << "binding " << service.binding() << "\n";
         std::cout << "grant " << service.ceiling() << " " << service.temporary()
                   << "\n";
       }
@@ -80,6 +99,9 @@ int main(int argc, char **argv) try {
             std::cout << "offline\n";
           break;
         case Event::Pair:
+          if (peer->remoteKey().empty() ||
+              service.peerIdentity() != peer->remoteKey())
+            return 13;
           std::cout << "pair " << ev.text << "\n";
           break;
         case Event::Open:

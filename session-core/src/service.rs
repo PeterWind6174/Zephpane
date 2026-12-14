@@ -95,6 +95,34 @@ fn rights(value: &J) -> R<u32> {
     guard(result != 0)?;
     Ok(result)
 }
+// This local receipt is independent of the LAN device key and server hints.
+// Both ends derive the same value from verified device grants. A re-enrollment,
+// account change, different issuer, swapped role or key rotation changes it.
+fn binding(info: &J, user: &J, host: &J, viewer: &J) -> R<String> {
+    let mut hash = Sha256::new();
+    hash.update(b"ZP-SERVICE-PAIR-V1\0");
+    hash.update(exact::<32>(&info["instance"])?);
+    hash.update(exact::<18>(user)?);
+    for device in [host, viewer] {
+        hash.update(exact::<18>(&device["device"])?);
+        hash.update(exact::<32>(&device["public_key"])?);
+    }
+    Ok(format!("{:X}", hash.finalize()))
+}
+
+// A display choice or local, saved ceiling can only narrow what the signed
+// session will allow. The caller never supplies a replacement grant.
+fn limited(mask: u32, cmd: &J) -> R<u32> {
+    let Some(request) = cmd.get("limit") else {
+        return Ok(mask);
+    };
+    let value = u32::try_from(integer(request)?).map_err(|_| "scope")?;
+    if value >= (1 << SCOPES.len()) || value & mask & 3 == 0 {
+        return Err("scope");
+    }
+    Ok(value & mask)
+}
+
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -289,7 +317,12 @@ impl Signals {
 // An approval belongs to the online state the user actually saw. Keep the
 // generation inside the two local queues, never in a wire or GUI payload.
 type Message = (u64, Vec<u8>);
+struct Continuation {
+    io: Channels,
+    fingerprint: [u8; 32],
+}
 struct Channels {
+    resume: mpsc::Receiver<Continuation>,
     generation: u64,
     out: mpsc::SyncSender<Message>,
     input: mpsc::Receiver<Message>,
@@ -459,7 +492,20 @@ impl ClientState {
         } else {
             self.allowed & !AGENTS
         };
+        let mask = limited(mask, cmd)?;
         exact::<18>(&cmd["host"])?;
+        if let Some(key) = cmd.get("key") {
+            exact::<32>(key)?;
+            guard(
+                code.is_empty()
+                    && array(&self.previous["devices"])?.iter().any(|d| {
+                        d["device"] == cmd["host"]
+                            && d["public_key"] == *key
+                            && d["state"] == "active"
+                    }),
+            )?;
+            x.peer = key.clone();
+        }
         let mut request = json!({"op":"connect","host":cmd["host"],"key_exchange":x.public,
         "fingerprint":self.fingerprint,"scopes":scopes(mask)});
         if !code.is_empty() {
@@ -484,7 +530,7 @@ impl ClientState {
         x.id = self.incoming["id"].clone();
         x.request = self.incoming["request"].clone();
         x.peer = self.incoming["public_key"].clone();
-        x.rights = rights(&self.incoming["scopes"])? & self.allowed;
+        x.rights = limited(rights(&self.incoming["scopes"])? & self.allowed, cmd)?;
         guard(x.rights & 3 != 0)?;
         self.call(json!({"op":"accept","session":x.id,"key_exchange":x.public,"fingerprint":self.fingerprint,"scopes":scopes(x.rights)})).await?;
         self.session = Some(x);
@@ -562,6 +608,11 @@ impl ClientState {
                 && s["host"] != s["viewer"]
                 && (temporary || host["user"] == viewer["user"]),
         )?;
+        let pair = if temporary {
+            String::new()
+        } else {
+            binding(&self.info, &self.device["user"], host, viewer)?
+        };
         let request = peer_command(&s["request"], viewer, &self.info)?;
         let mask = rights(&s["scopes"])?;
         guard(
@@ -577,7 +628,7 @@ impl ClientState {
             guard(s["authorization"].is_null() && array(&s["signals"])?.is_empty())?;
             if self.host {
                 self.incoming = json!({"id":sid,"temporary":temporary,"device":other["device"],
-          "public_key":other["public_key"],"scopes":s["scopes"],"request":request});
+          "public_key":other["public_key"],"binding":pair,"scopes":s["scopes"],"request":request});
             } else {
                 let x = self.session.as_ref().ok_or(INVALID)?;
                 guard(x.id == *sid && x.request == request && x.signals.is_none())?;
@@ -650,7 +701,7 @@ impl ClientState {
                 }
             }
             record.extend_from_slice(
-                format!("\n{mask}\n{}\n{}\n", u8::from(temporary), self.mode).as_bytes(),
+                format!("\n{mask}\n{}\n{pair}\n{}\n", u8::from(temporary), self.mode).as_bytes(),
             );
             if !self.node.is_empty() {
                 let resp = self
@@ -753,11 +804,17 @@ impl ClientState {
         } else {
             self.incoming = J::Null;
         }
-        let devices = array(&state["devices"])?;
+        let mut devices = array(&state["devices"])?.to_vec();
         guard(devices.len() <= 128)?;
-        for device in devices {
-            exact::<18>(&device["device"])?;
-            exact::<32>(&device["public_key"])?;
+        // A list entry is only for display. Never honor a remote binding or a
+        // server-side "trusted" hint. Recompute it from proofs on attachment.
+        for device in &mut devices {
+            let (host, viewer) = if self.host {
+                (&self.device, &*device)
+            } else {
+                (&*device, &self.device)
+            };
+            device["binding"] = J::String(binding(&self.info, &self.device["user"], host, viewer)?);
         }
         // The server consumes outstanding codes on admission to the queue,
         // even if the host subsequently rejects the request. Older instances
@@ -789,8 +846,7 @@ impl ClientState {
         }
         Ok(())
     }
-    async fn run(&mut self, args: J) -> R<()> {
-        self.login(args).await?;
+    async fn online(&mut self) -> R<()> {
         let mut next = Instant::now();
         let mut interrupted = false;
         while !self.io.stop.load(Ordering::Acquire) {
@@ -852,16 +908,47 @@ impl ClientState {
 }
 
 pub struct Service {
+    resume: mpsc::SyncSender<Continuation>,
     valid: Arc<Lease>,
     stop: Arc<AtomicBool>,
+    admitted: AtomicBool,
     displayed: AtomicU64,
     input: mpsc::SyncSender<Message>,
     output: mpsc::Receiver<Message>,
 }
+impl Service {
+    fn channels(valid: Arc<Lease>) -> (Self, Channels) {
+        let (out, output) = mpsc::sync_channel(24);
+        let (tx, input) = mpsc::sync_channel(16);
+        let (resume, next) = mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let io = Channels {
+            resume: next,
+            generation: 0,
+            out,
+            input,
+            stop: stop.clone(),
+            valid: valid.clone(),
+        };
+        (
+            Self {
+                resume,
+                valid,
+                stop,
+                admitted: AtomicBool::new(false),
+                displayed: AtomicU64::new(0),
+                input: tx,
+                output,
+            },
+            io,
+        )
+    }
+}
 impl Drop for Service {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        self.valid.close();
+        if !self.stop.swap(true, Ordering::AcqRel) {
+            self.valid.close();
+        }
     }
 }
 fn valid_node(node: &str) -> bool {
@@ -906,10 +993,51 @@ fn start(io: Channels, host: bool, secret: SigningKey, fp: [u8; 32], args: J) ->
             public_status: J::Null,
             previous: J::Null,
         };
-        let result = actor.run(args).await;
-        actor.io.valid.close();
-        if let Err(e) = result {
-            let _ = actor.io.event(b'E', e.as_bytes());
+        let preferred = actor.node.clone();
+        let mut login = actor.login(args).await;
+        loop {
+            let result = match login {
+                Ok(()) => actor.online().await,
+                Err(e) => Err(e),
+            };
+            // Revocations, credential errors, offline expiry and temporary
+            // assistance never resume. There is no fallback to a LAN peer.
+            let can_return = actor
+                .session
+                .as_ref()
+                .is_some_and(|x| x.signals.is_some() && x.request["code"].is_null())
+                && (result.is_ok() || (result == Err("ended") && actor.io.valid.active()));
+            actor.io.valid.close();
+            if let Err(e) = result {
+                let _ = actor.io.event(b'E', e.as_bytes());
+            }
+            if !can_return {
+                break;
+            }
+            // The *local* owner must tear down its peer and explicitly request
+            // another session. A remote packet cannot produce a continuation.
+            let Ok(next) = actor.io.resume.recv_timeout(Duration::from_secs(12)) else {
+                break;
+            };
+            let old = actor.session.take().unwrap();
+            actor.io = next.io;
+            actor.incoming = J::Null;
+            actor.previous = J::Null;
+            actor.public_status = J::Null;
+            actor.node.clone_from(&preferred);
+            login = async {
+                let fp = b64(next.fingerprint);
+                guard(fp != actor.fingerprint)?;
+                actor.fingerprint = fp;
+                guard(integer(&actor.device["expires"])? > actor.clock()?)?;
+                // Only the old session is ended. A new invitation, if one
+                // arrived meanwhile, will be independently checked on poll.
+                match actor.call(json!({"op":"end","session":old.id})).await {
+                    Ok(_) | Err("gone") => Ok(()),
+                    Err(e) => Err(e),
+                }
+            }
+            .await;
         }
         if !actor.device.is_null() {
             let _ = actor.call(json!({"op":"logoff"})).await;
@@ -937,17 +1065,8 @@ pub unsafe extern "C" fn zp_service_new(
     };
     let fp = *fp;
     let key = SigningKey::from_bytes(seed);
-    let (out, output) = mpsc::sync_channel(24);
-    let (tx, input) = mpsc::sync_channel(16);
-    let stop = Arc::new(AtomicBool::new(false));
-    let valid = Arc::new(Lease::new());
-    let io = Channels {
-        generation: 0,
-        out: out.clone(),
-        input,
-        stop: stop.clone(),
-        valid: valid.clone(),
-    };
+    let (service, io) = Service::channels(Arc::new(Lease::new()));
+    let out = io.out.clone();
     if thread::Builder::new()
         .name("account".into())
         .spawn(move || {
@@ -959,13 +1078,36 @@ pub unsafe extern "C" fn zp_service_new(
     {
         return std::ptr::null_mut();
     }
-    Box::into_raw(Box::new(Service {
-        valid,
-        stop,
-        displayed: AtomicU64::new(0),
-        input: tx,
-        output,
-    }))
+    Box::into_raw(Box::new(service))
+}
+
+/// Transfer one still-signed login to fresh queues after the caller has
+/// disposed of its old peer. The caller must free both handles independently.
+/// No SDP, session permissions, media certificate or pending command carries over.
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_service_next(broker: &Service, fp: &[u8; 32]) -> *mut Service {
+    if fp == &[0; 32]
+        || !broker.admitted.load(Ordering::Acquire)
+        || broker.stop.load(Ordering::Acquire)
+    {
+        return std::ptr::null_mut();
+    }
+    let Ok(clock) = broker.valid.next_session() else {
+        return std::ptr::null_mut();
+    };
+    let (service, io) = Service::channels(Arc::new(clock));
+    if broker
+        .resume
+        .try_send(Continuation {
+            io,
+            fingerprint: *fp,
+        })
+        .is_err()
+    {
+        return std::ptr::null_mut();
+    }
+    broker.stop.store(true, Ordering::Release);
+    Box::into_raw(Box::new(service))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn zp_service_free(_broker: Box<Service>) {}
@@ -1013,7 +1155,9 @@ pub unsafe extern "C" fn zp_service_poll(broker: &Service, ptr: *mut u8, capacit
                 std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
             }
             let len = data.len() as i32;
-            if data[0] == b'J' {
+            if data[0] == b'R' {
+                broker.admitted.store(true, Ordering::Release);
+            } else if data[0] == b'J' {
                 broker.displayed.store(generation, Ordering::Release);
             }
             data.zeroize();
@@ -1030,8 +1174,10 @@ mod tests {
         let (out, output) = mpsc::sync_channel(3);
         let (input, received) = mpsc::sync_channel(3);
         let broker = Service {
+            resume: mpsc::sync_channel(1).0,
             valid: Arc::new(Lease::new()),
             stop: Arc::new(AtomicBool::new(false)),
+            admitted: AtomicBool::new(false),
             displayed: AtomicU64::new(0),
             input,
             output,
@@ -1052,6 +1198,53 @@ mod tests {
         assert!(unsafe { zp_service_poll(&broker, bytes.as_mut_ptr(), bytes.len()) } > 0);
         assert_eq!(send(), 1);
         assert!(!zp_service_valid(&broker));
+    }
+    #[test]
+    fn receipts_are_scoped_to_the_account_and_both_device_identities() {
+        let info = json!({"instance":b64([7;32])});
+        let user = json!(b64([9; 18]));
+        let host = json!({"device":b64([1;18]),"public_key":b64([2;32])});
+        let mut viewer = json!({"device":b64([3;18]),"public_key":b64([4;32])});
+        let expected = binding(&info, &user, &host, &viewer).unwrap();
+        assert_eq!(expected.len(), 64);
+        assert_ne!(expected, binding(&info, &user, &viewer, &host).unwrap());
+        assert_ne!(
+            expected,
+            binding(&json!({"instance":b64([8;32])}), &user, &host, &viewer).unwrap()
+        );
+        assert_ne!(
+            expected,
+            binding(&info, &json!(b64([8; 18])), &host, &viewer).unwrap()
+        );
+        viewer["grant"] = json!(b64([2; 18]));
+        viewer["binding"] = json!("untrusted");
+        assert_eq!(expected, binding(&info, &user, &host, &viewer).unwrap());
+        viewer["device"] = json!(b64([5; 18]));
+        assert_ne!(expected, binding(&info, &user, &host, &viewer).unwrap());
+        viewer["device"] = json!(b64([3; 18]));
+        viewer["public_key"] = json!(b64([6; 32]));
+        assert_ne!(expected, binding(&info, &user, &host, &viewer).unwrap());
+        viewer["public_key"] = json!(b64([6; 31]));
+        assert!(binding(&info, &user, &host, &viewer).is_err());
+    }
+    #[test]
+    fn requested_ceiling_can_only_reduce_a_visual_session() {
+        assert_eq!(limited(31, &json!({})).unwrap(), 31);
+        assert_eq!(limited(31, &json!({"limit":3})).unwrap(), 3);
+        assert_eq!(limited(3, &json!({"limit":31})).unwrap(), 3);
+        for limit in [
+            json!(-1),
+            json!(0),
+            json!(2),
+            json!(12),
+            json!(131073),
+            json!("3"),
+            J::Null,
+        ] {
+            assert!(limited(13, &json!({"limit":limit})).is_err());
+        }
+        let (client, _io) = Service::channels(Arc::new(Lease::new()));
+        assert!(zp_service_next(&client, &[1; 32]).is_null());
     }
     #[test]
     fn origin_and_key_separation() {

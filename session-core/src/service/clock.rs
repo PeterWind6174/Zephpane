@@ -3,6 +3,7 @@
 use super::*;
 use std::sync::OnceLock;
 
+#[derive(Clone)]
 struct Anchor {
     at: i64,
     start: Duration,
@@ -27,6 +28,20 @@ impl Lease {
             latest: AtomicI64::new(0),
             deadline: AtomicI64::new(0),
         }
+    }
+
+    // New media session, same login. Carry forward the original signed
+    // clock and its high-water mark, never the previous media deadline.
+    pub(super) fn next_session(&self) -> R<Self> {
+        let time = self.clock()?;
+        Ok(Self {
+            start: self.start,
+            wall: self.wall,
+            anchor: self.anchor.clone(),
+            fault: AtomicBool::new(false),
+            latest: AtomicI64::new(time),
+            deadline: AtomicI64::new(0),
+        })
     }
 
     pub(super) async fn synchronize(&self, http: &Http, info: &J) -> R<()> {
@@ -156,6 +171,31 @@ mod tests {
             json!({"payload":b64(bytes),"signature":b64(sig.to_bytes())}),
             nonce,
         )
+    }
+    #[test]
+    fn returning_to_idle_carries_the_clock_but_no_media_rights() {
+        let first = Lease::new();
+        assert!(first.next_session().is_err());
+        assert!(
+            first
+                .anchor
+                .set(Anchor {
+                    at: 1000,
+                    start: Duration::ZERO
+                })
+                .is_ok()
+        );
+        first.authorize(1100).unwrap();
+        first.latest.store(1009, Ordering::Release);
+        let second = first.next_session().unwrap();
+        first.close();
+        assert!(!first.active() && !second.active());
+        assert!(second.clock().unwrap() >= 1009);
+        assert!(second.authorize(1008).is_err());
+        second.authorize(1100).unwrap();
+        assert!(second.active());
+        second.fault.store(true, Ordering::Release);
+        assert!(second.next_session().is_err());
     }
     #[test]
     fn clock_is_authenticated_once_and_bound_to_the_request() {

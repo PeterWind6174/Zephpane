@@ -38,7 +38,7 @@ class Desk:
     def pump(self, action=None):
         if self.has("stop") or self.has("error"):
             return
-        self.write(action if action in ("verify-route", "verify-late") else json.dumps(action) if action else "")
+        self.write(action if action in ("verify-route", "verify-late", "next-session") else json.dumps(action) if action else "")
         while True:
             if not select.select([self.process.stdout], [], [], 12)[0]:
                 raise RuntimeError("fixture stall")
@@ -91,8 +91,48 @@ class Desk:
         self.process.stdout.close()
 
 
+def another_session(host, viewer, previous, seq, route):
+    """Keep the signed login only. Each side generates a new media identity."""
+    pair = host.event("pair")
+    binding = "binding " + previous["binding"]
+    require(binding == host.event("binding") == viewer.event("binding"), "unstable identity")
+    identities = [(p.state["device"], p.state["key"]) for p in (host, viewer)]
+    # Alternate the side that closes first. The other side may already have
+    # noticed the remote disconnect when its local owner goes back to idle.
+    for side in ((viewer, host) if seq % 2 else (host, viewer)):
+        side.state, side.events = {}, []
+        side.pump("next-session")
+        require(side.events == ["returning"], "could not dispose of old session")
+    host.wait(lambda: all(p.state.get("state") == "online" for p in (host, viewer)), viewer)
+    require([(p.state["device"], p.state["key"]) for p in (host, viewer)] == identities,
+            "unexpected re-enrollment")
+    for side in (host, viewer):
+        require(not side.state.get("incoming") and not side.has("grant") and
+                not side.has("pair"), "previous invitation leaked")
+    requested, saved = [(3, 15), (31, 3), (31, 15), (31, 31)][(seq-1) % 4]
+    viewer.pump({"op": "connect", "host": host.state["device"],
+                 "key": host.state["key"], "limit": requested})
+    host.wait(lambda: bool(host.state.get("incoming")), viewer)
+    incoming = host.state["incoming"]
+    require(not incoming["temporary"] and incoming["id"] != previous["id"] and
+            incoming["binding"] == previous["binding"] and
+            incoming["public_key"] == viewer.state["key"], "wrong new request")
+    require(not host.has("grant") and not viewer.has("grant"), "premature access")
+    host.pump({"op": "accept", "session": incoming["id"], "limit": saved})
+    viewer.wait(lambda: viewer.has("ack"), host)
+    want = f"grant {requested & saved} 0"
+    require(want == host.event("grant") == viewer.event("grant"), "wrong intersection")
+    require(binding == host.event("binding") == viewer.event("binding"), "issuer changed")
+    require(host.event("pair") == viewer.event("pair") != pair, "session challenge reused")
+    host.wait(lambda: all(route in p.events for p in (host, viewer)), viewer)
+    host.pump("verify-route")
+    viewer.wait(lambda: viewer.has("verified"), host)
+    print(f"next={seq} {want} new-proof=yes video=changed ack=ok", flush=True)
+    return incoming
+
+
 def run(server, peer, port, secret, temporary, via, hold=0, windows=None, outage=False,
-        controller_host=None):
+        controller_host=None, repeat=0):
     transport = "tcp" if windows else "udp"
     with tempfile.TemporaryDirectory(prefix="zp-selfhost-") as tmp:
         directory = Path(tmp) / "instance"
@@ -233,6 +273,16 @@ def run(server, peer, port, secret, temporary, via, hold=0, windows=None, outage
                                 "expected a lease timeout")
                         print(f"offline lease stopped both at {elapsed:.2f}s", flush=True)
                         return
+                    if repeat and temporary:
+                        require(not incoming.get("binding"), "guest identity remembered")
+                        for side in (host, viewer):
+                            side.pump("next-session")
+                            require(side.has("one-time"), "temporary reuse")
+                        print("temporary cannot return to lobby", flush=True)
+                        return
+                    for seq in range(1, repeat+1):
+                        incoming = another_session(host, viewer, incoming, seq, route)
+                        want = host.event("grant")
                     if temporary:
                         admin_op("end", session=incoming["id"])
                     else:
@@ -251,6 +301,8 @@ def main():
         parser.add_argument(name, type=Path)
     duration = parser.add_mutually_exclusive_group()
     duration.add_argument("--renew", action="store_true")
+    duration.add_argument("--repeat", type=int, default=0, choices=range(1, 11),
+                          help="end media and request a new signed session without login")
     duration.add_argument("--outage", action="store_true",
                           help="stop just the test controller and wait for signed expiry")
     parser.add_argument("--windows-host", metavar="RELATIVE_PATH",
@@ -277,7 +329,7 @@ def main():
         for mode in ["direct"] if args.outage else modes:
             run(server, app, port, secret, mode == "relay", mode,
                 625 if args.renew and mode == "direct" else 0, windows=args.windows_host,
-                outage=args.outage, controller_host=args.linux_controller)
+                outage=args.outage, controller_host=args.linux_controller, repeat=args.repeat)
 
 
 if __name__ == "__main__":

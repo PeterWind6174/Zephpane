@@ -8,6 +8,7 @@ extern "C" {
 struct Service;
 Service *zp_service_new(bool, const uint8_t *, const uint8_t *, const uint8_t *,
                         size_t);
+Service *zp_service_next(const Service *, const uint8_t *);
 void zp_service_free(Service *);
 bool zp_service_command(const Service *, bool, const uint8_t *, size_t);
 bool zp_service_valid(const Service *);
@@ -15,7 +16,7 @@ int zp_service_poll(const Service *, uint8_t *, size_t);
 }
 
 namespace zeph {
-// One attempt, one trust realm and one ephemeral WebRTC certificate. Until
+// Each attempt has fresh queues, a trust realm and a WebRTC certificate. Until
 // attach() the caller consumes public status and presents decisions. Afterwards
 // poll() enforces expiry, handles signaling, and forwards ordinary peer events.
 class ServiceClient {
@@ -23,7 +24,8 @@ class ServiceClient {
                                                               zp_service_free};
   std::unique_ptr<DeviceKey> key;
   ServiceRoute route;
-  bool host{}, allowed{}, attached{}, temp{};
+  bool host{}, allowed{}, attached{}, temp{}, canReturn{};
+  std::string pairBinding;
   uint32_t rights{};
   std::vector<uint8_t> bytes = std::vector<uint8_t>(128 * 1024);
   std::string reason;
@@ -52,6 +54,12 @@ class ServiceClient {
       return false;
     temp = row == "1";
     if (temp && (rights & agentRights))
+      return false;
+    pairBinding = std::string(line());
+    Bytes32 digest{};
+    if (temp ? !pairBinding.empty()
+             : (!unhex(pairBinding, digest.data(), digest.size()) ||
+                digest == Bytes32{} || hex(digest.data(), digest.size()) != pairBinding))
       return false;
     row = line();
     if (row == "relay")
@@ -89,8 +97,9 @@ class ServiceClient {
 
 public:
   ServiceClient(bool isHost, std::unique_ptr<DeviceKey> device,
-                const std::string &json, bool loopbackTest = false)
-      : key(std::move(device)), host(isHost) {
+                const std::string &json, bool loopbackTest = false,
+                bool reusable = false)
+      : key(std::move(device)), host(isHost), canReturn(reusable) {
     route.allowLoopback = loopbackTest;
     if (key)
       handle.reset(zp_service_new(
@@ -133,6 +142,11 @@ public:
   }
   uint32_t ceiling() const { return rights; }
   bool temporary() const { return temp; }
+  const std::string &binding() const { return pairBinding; }
+  std::string peerIdentity() const {
+    return allowed ? hex(route.remoteDevice.data(), route.remoteDevice.size())
+                   : std::string{};
+  }
   std::string error() const { return reason; }
   std::unique_ptr<Peer> attach() {
     if (!ready())
@@ -141,8 +155,30 @@ public:
     attached = true;
     std::fill(route.password.begin(), route.password.end(), '\0');
     route.username.clear();
-    key.reset();
+    if (!canReturn || temp)
+      key.reset();
     return p;
+  }
+  // Called only by the local owner after all media, input and files from
+  // the previous peer have been closed. The actor retains the original
+  // device lease. It never retains a password or reuses an ICE credential.
+  bool returnToLobby() {
+    if (!attached || temp || !canReturn || !key || pairBinding.empty())
+      return false;
+    ServiceRoute nextRoute;
+    nextRoute.allowLoopback = route.allowLoopback;
+    auto *nextHandle =
+        zp_service_next(handle.get(), nextRoute.local.fingerprint().data());
+    if (!nextHandle)
+      return false;
+    handle.reset(nextHandle);
+    route = std::move(nextRoute);
+    std::fill(bytes.begin(), bytes.end(), 0);
+    reason.clear();
+    pairBinding.clear();
+    rights = 0;
+    attached = allowed = false;
+    return true;
   }
   std::vector<Event> pump(Peer &peer) {
     auto fail = [this]() {
