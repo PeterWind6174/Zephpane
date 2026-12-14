@@ -26,6 +26,9 @@
 #include "p2p/base/port.h"
 #include "pc/video_track_source.h"
 #include "peer.h"
+#ifdef __APPLE__
+#include "rtc-sockets.h"
+#endif
 #include "rtc_base/network_constants.h"
 #include "rtc_base/rtc_certificate_generator.h"
 #include "rtc_base/ssl_adapter.h"
@@ -419,8 +422,13 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   std::optional<Avc::Runtime> avcRuntime;
 #endif
   std::shared_ptr<Inbox> q = std::make_shared<Inbox>();
-  std::unique_ptr<w::Thread> network = w::Thread::CreateWithSocketServer(),
-                             worker = w::Thread::Create(),
+#ifdef __APPLE__
+  std::unique_ptr<w::Thread> network =
+      std::make_unique<w::Thread>(std::make_unique<RtcSockets>());
+#else
+  std::unique_ptr<w::Thread> network = w::Thread::CreateWithSocketServer();
+#endif
+  std::unique_ptr<w::Thread> worker = w::Thread::Create(),
                              signaling = w::Thread::Create();
   w::scoped_refptr<w::PeerConnectionFactoryInterface> factory;
   w::scoped_refptr<PC> pc;
