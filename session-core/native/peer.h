@@ -94,6 +94,8 @@ public:
   bool localNetwork() const;
   bool streamRelay() const;
   bool udpRelay() const;
+  // Direct or TURN UDP outside the private-host policy. Retain WAN rates.
+  bool nonLocalUdp() const;
   uint64_t controlBuffered() const;
   void repeat(uint64_t track, bool preview = false);
   void idle(uint64_t track);

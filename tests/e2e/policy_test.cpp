@@ -108,6 +108,25 @@ int main() {
       return 1;
   }
   using enum CodecChoice;
+  for (const auto a : {"host", "srflx", "prflx"}) {
+    for (const auto b : {"host", "srflx", "prflx"}) {
+      if (!ice::directUdp(a, b, "udp", "udp") ||
+          ice::directUdp(a, b, "udp", "tcp") ||
+          ice::directUdp(a, b, "", "udp") ||
+          ice::directUdp(a, b, "tls", "udp"))
+        return 1;
+    }
+    for (const auto other : {"", "relay", "unknown", "host+relay"}) {
+      if (ice::directUdp(a, other, "udp", "udp") ||
+          ice::directUdp(other, a, "udp", "udp"))
+        return 1;
+    }
+  }
+  static_assert(preferAvc(Automatic, 2560, 1440, false, false, 0,
+                          ice::directUdp("host", "prflx", "udp", "udp")));
+  static_assert(!preferAvc(Automatic, 2560, 1440, false, false, 0,
+                           ice::directUdp("srflx", "relay", "udp", "udp")));
+  static_assert(chooseVideo(0, false, false, 30, 0, true).kbps == 4200);
   static_assert(preferAvc(Automatic, 1920, 1080, true, false, 0));
   static_assert(!preferAvc(Automatic, 1920, 1080, false, false, 0));
   static_assert(preferAvc(Automatic, 1920, 1080, false, false, 0, true));

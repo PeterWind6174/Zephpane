@@ -1,6 +1,7 @@
 #include "ice-gathering.h"
 #include "peer.h"
 #include "route-selection.h"
+#include "video-policy.h"
 #include <chrono>
 #include <iostream>
 #include <sstream>
@@ -131,10 +132,10 @@ static Bytes32 publicBytes(const DeviceKey &device) {
   require(unhex(device.publicId(), key.data(), key.size()), "device");
   return key;
 }
-// This in-process fixture withholds UDP for initial pairing without touching
-// interface configuration or the firewall. Preserve the signed session's
-// fingerprint and the original TCP candidate attributes.
-static std::string tcpLoopback(const std::string &sdp) {
+// Exercise one transport at a time in-process. The mapped case models a
+// server-reflexive UDP address using an unchanged loopback endpoint. Only
+// the candidate type changes. The fingerprint and actual media stay real.
+static std::string loopback(const std::string &sdp, bool mapped) {
   std::istringstream input(sdp);
   std::string line, result;
   bool found = false;
@@ -143,23 +144,30 @@ static std::string tcpLoopback(const std::string &sdp) {
       std::istringstream candidate(line);
       std::string foundation, component, protocol, priority, address;
       candidate >> foundation >> component >> protocol >> priority >> address;
-      if ((protocol != "TCP" && protocol != "tcp") ||
-          (address != "127.0.0.1" && address != "::1"))
+      if (address != "127.0.0.1" && address != "::1")
+        continue;
+      if (mapped) {
+        const auto pos = line.find(" typ host");
+        if ((protocol != "UDP" && protocol != "udp") || pos == line.npos)
+          continue;
+        line.replace(pos, 9, " typ srflx");
+      } else if (protocol != "TCP" && protocol != "tcp")
         continue;
       found = true;
     }
     result += line + '\n';
   }
-  require(found, "loopback TCP candidates unavailable");
+  require(found, "requested loopback candidates unavailable");
   return result;
 }
+struct TransferCase {
+  bool badKey{}, fallback{}, batch{}, tcpStart{}, loss{}, permanent{}, mapped{};
+};
 // No signaling socket is used. A production service adapter only forwards the
 // two SDP blobs after verifying the signed grant and encrypted signaling.
 static void transfer(const std::string &url, const std::string &user,
-                     const std::string &password, bool badKey = false,
-                     bool fallback = false, bool batch = false,
-                     bool tcpStart = false, bool loss = false,
-                     bool permanent = false) {
+                     const std::string &password, TransferCase test = {}) {
+  const auto [badKey, fallback, batch, tcpStart, loss, permanent, mapped] = test;
   DeviceKey first, second;
   ServiceRoute a, b;
   a.remoteDevice = publicBytes(second);
@@ -203,12 +211,12 @@ static void transfer(const std::string &url, const std::string &user,
       auto &dest = sending ? viewer : host;
       for (const auto &e : p->poll()) {
         if (armed && e.kind == Event::Interrupted) {
-          held |= 1u << sending;
+          held |= 1u << unsigned(sending);
           std::cout << "interrupted=" << sending << std::endl;
         }
         if (armed && e.kind == Event::Rejoined) {
-          require(!permanent && (held & (1u << sending)), "unexpected rejoin");
-          resumed |= 1u << sending;
+          require(!permanent && (held & (1u << unsigned(sending))), "unexpected rejoin");
+          resumed |= 1u << unsigned(sending);
           std::cout << "rejoined=" << sending << std::endl;
         }
         if (e.kind == Event::Fault) {
@@ -223,7 +231,7 @@ static void transfer(const std::string &url, const std::string &user,
         }
         if (e.kind == Event::Signal) {
           ++receipt;
-          auto signal = tcpStart ? tcpLoopback(e.text) : e.text;
+          auto signal = tcpStart || mapped ? loopback(e.text, mapped) : e.text;
           require(dest.acceptSignal(signal), "signal denied");
           require(!dest.acceptSignal(signal), "duplicate signal accepted");
         }
@@ -252,6 +260,24 @@ static void transfer(const std::string &url, const std::string &user,
     if (!published && !codes[0].empty() && !codes[1].empty()) {
       require(!badKey && codes[0] == codes[1] && receipt == 2,
               "identity validation");
+      // Check the mapped route at the point where the codec is chosen.
+      // Publishing exchanges the real host candidates over SCTP and may
+      // then upgrade one or both ends to a private host pair.
+      if (mapped) {
+        std::cerr << "mapped route=" << path[1] << "," << path[0]
+                  << " private=" << host.localNetwork() << viewer.localNetwork()
+                  << " datagram=" << host.nonLocalUdp() << viewer.nonLocalUdp()
+                  << '\n';
+        for (const auto &route : path)
+          require(route == "host+srflx/udp" || route == "host+prflx/udp",
+                  "expected a mapped route before publication");
+        for (const auto *peer : {&host, &viewer})
+          require(!peer->localNetwork() && !peer->udpRelay() &&
+                      peer->nonLocalUdp() && !peer->streamRelay() &&
+                      preferAvc(CodecChoice::Automatic, 2560, 1440,
+                                false, false, 0, peer->nonLocalUdp()),
+                  "mapped UDP did not qualify for interactive HD");
+      }
       // Publishing renegotiates SDP over SCTP and makes UDP available
       // again. First prove encrypted traffic works over TCP alone.
       if (tcpStart) {
@@ -291,8 +317,26 @@ static void transfer(const std::string &url, const std::string &user,
       delivered = true;
     }
     if (delivered && ack) {
+      const auto verifyPolicy = [](const Peer &peer, std::string_view route) {
+        if (route.starts_with("relay/")) {
+          require(!peer.localNetwork() &&
+                      peer.nonLocalUdp() == route.ends_with("/udp") &&
+                      peer.udpRelay() == peer.nonLocalUdp(),
+                  "TURN video policy");
+        } else if (directTestPath(route) || route == "host+srflx/udp") {
+          require(!peer.udpRelay() && !peer.streamRelay() &&
+                      peer.nonLocalUdp() == (!peer.localNetwork() &&
+                                             route.ends_with("/udp")),
+                  "direct video policy");
+        }
+      };
+      verifyPolicy(host, path[1]);
+      verifyPolicy(viewer, path[0]);
       for (auto &route : path) {
-        if (tcpStart)
+        if (mapped)
+          require(route == "host+srflx/udp" || route == "host+prflx/udp" ||
+                      route == "host/udp", "unexpected path after renegotiation");
+        else if (tcpStart)
           require(directTestPath(route), "wrong direct media path");
         else {
           const bool expected = url.empty() ? directTestPath(route)
@@ -337,8 +381,12 @@ static void transfer(const std::string &url, const std::string &user,
 int main(int argc, char **argv) try {
   gathering();
   selection();
+  if (argc == 2 && std::string(argv[1]) == "--mapped-udp") {
+    transfer("", "", "", {.mapped = true});
+    return 0;
+  }
   if (argc == 2 && std::string(argv[1]) == "--tcp-start") {
-    transfer("", "", "", false, false, false, true);
+    transfer("", "", "", {.tcpStart = true});
     return 0;
   }
   const bool batch = argc == 2 && std::string(argv[1]) == "--turn-batched";
@@ -354,11 +402,11 @@ int main(int argc, char **argv) try {
                 !password.empty(),
             "missing test relay");
     if (recover || timeout) {
-      transfer(url, user, password, false, false, false, false, true, timeout);
+      transfer(url, user, password, {.loss = true, .permanent = timeout});
       return 0;
     }
-    transfer(url, user, password, false, false, batch);
-    transfer(url, user, password, false, true, batch);
+    transfer(url, user, password, {.batch = batch});
+    transfer(url, user, password, {.fallback = true, .batch = batch});
     transfer("", "", "");
   } else {
     DeviceKey first, second;
@@ -389,7 +437,7 @@ int main(int argc, char **argv) try {
       require(events.size() == 1 && events.front().kind == Event::Fault,
               "no rejection");
     }
-    transfer("", "", "", true);
+    transfer("", "", "", {.badKey = true});
     transfer("", "", "");
   }
   return 0;

@@ -60,9 +60,9 @@ public:
     if (count == 3)
       until = now + 260ms;
   }
-  bool reduce(FrameClock::time_point now, int width, int height, bool relay,
-              bool avc, bool sharp) const {
-    return count == 3 && now >= previous && now < until && relay && !avc &&
+  bool reduce(FrameClock::time_point now, int width, int height,
+              bool nonLocalUdp, bool avc, bool sharp) const {
+    return count == 3 && now >= previous && now < until && nonLocalUdp && !avc &&
            !sharp && width >= 1280 && height >= 720 &&
            uint64_t(width) * height >= 1920u * 1080u;
   }

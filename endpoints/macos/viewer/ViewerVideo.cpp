@@ -204,7 +204,7 @@ void Viewer::receivedVideo(qint64 track, unsigned backlogMs) {
     auto &sample = delays[track];
     sample.peak = std::max(sample.peak, int(backlogMs));
     alert = peer && (peer->localNetwork() || peer->streamRelay() ||
-                     peer->udpRelay()) && !linkPaused() &&
+                     peer->nonLocalUdp()) && !linkPaused() &&
             sample.report.due(backlogMs, zeph::FrameClock::now());
   }
   if (seen && !alert)

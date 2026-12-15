@@ -67,6 +67,18 @@ constexpr Path path(bool relay, bool privateHosts, bool ipv6,
     return Path::Lan;
   return ipv6 ? Path::IPv6 : Path::IPv4;
 }
+// Check both ends of the selected ICE pair, before replacing either protocol
+// with a TURN transport. A relay can advertise UDP candidates even when its
+// actual connection to the client is TCP or TLS.
+constexpr bool directUdp(std::string_view a, std::string_view b,
+                         std::string_view localProtocol,
+                         std::string_view remoteProtocol) {
+  const auto direct = [](std::string_view type) {
+    return type == "host" || type == "srflx" || type == "prflx";
+  };
+  return direct(a) && direct(b) && localProtocol == "udp" &&
+         remoteProtocol == "udp";
+}
 constexpr bool relayed(Path kind) { return kind >= Path::TurnUdp; }
 constexpr bool streamRelay(Path kind) {
   return kind == Path::TurnTcp || kind == Path::TurnTls;

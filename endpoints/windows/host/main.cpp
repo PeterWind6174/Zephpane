@@ -1892,7 +1892,7 @@ class Host {
     const auto &r = l.source.rect;
     return zeph::preferAvc(codecChoice, r.right - r.left, r.bottom - r.top,
                            peer.localNetwork(), l.softwareFallback,
-                           unsigned(used), peer.udpRelay());
+                           unsigned(used), peer.nonLocalUdp());
   }
   void selectCodec(const J &msg) {
     auto value = number(msg, L"codec");
@@ -2007,7 +2007,7 @@ class Host {
       auto it = live.find(number(j, L"id"));
       auto lag = number(j, L"extraMs");
       if (!videoClient || it == live.end() ||
-          !(peer.localNetwork() || peer.streamRelay() || peer.udpRelay()) ||
+          !(peer.localNetwork() || peer.streamRelay() || peer.nonLocalUdp()) ||
           gate.waitingForLink() ||
           gate.version() != number(j, L"inputVersion") || lag < 95 ||
           lag > 5000)
@@ -2277,7 +2277,7 @@ class Host {
         // A 60 Hz monitor can fill both WGC buffers between balanced
         // frames. Keep the newest one without an extra copy or encode.
         if (!l.source.window && l.interest >= 2 && now < l.responsiveUntil &&
-            policy.hz >= 30 && (peer.localNetwork() || peer.udpRelay()) &&
+            policy.hz >= 30 && (peer.localNetwork() || peer.nonLocalUdp()) &&
             l.pacing.limit(policy.hz, now) <= 30) {
           try {
             l.capture->latest();
@@ -2311,7 +2311,7 @@ class Host {
       try {
         const bool reduce = front && l.interest >= 2 &&
                             l.scrolling.reduce(now, width, height,
-                                               peer.udpRelay(), l.avc,
+                                               peer.nonLocalUdp(), l.avc,
                                                policy.sharp);
         bool updated = false, resumed = false;
         l.capture->frame(width, height, [&](auto pixels, int stride) {
