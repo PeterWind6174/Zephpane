@@ -49,6 +49,9 @@ HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
   // The device list can stay open after standby is paused. Check the wall
   // clock independently of the media worker, without reopening the trust
   // store on each tick or invalidating a review of an unchanged grant.
+  agentTimer.setInterval(750);
+  connect(&agentTimer, &QTimer::timeout, this, &HostWorkspaceModel::refreshAgentStatus);
+  agentTimer.start();
   expiryTimer.setInterval(1000);
   connect(&expiryTimer, &QTimer::timeout, this, [this] {
     if (zeph::utcSeconds() >= earliestExpiry)
@@ -460,6 +463,8 @@ bool HostWorkspaceModel::revokeTrust(const QString &ticket) {
         it->second.since == choice.since && it->second.days == choice.days) {
       current.revoke(choice.key);
       saved = saveTrust(home.state, current, domain);
+      if (saved)
+        home.agentInvite = {};
       if (saved && choice.account == bool(home.account) &&
           home.grantPeer == choice.key)
         home.grantRevoked = true;
@@ -661,7 +666,39 @@ bool HostWorkspaceModel::start() {
   Q_EMIT activityChanged();
   return true;
 }
+void HostWorkspaceModel::refreshAgentStatus() {
+  int state = 0;
+  {
+    std::lock_guard guard(home.trustMutex);
+    if (home.agentSharing)
+      state = 2;
+    else if (home.agentInvite.live(GetTickCount64(), zeph::utcSeconds()))
+      state = 1;
+    else
+      home.agentInvite = {};
+  }
+  if (state != agentState) {
+    agentState = state;
+    Q_EMIT activityChanged();
+  }
+}
+
+void HostWorkspaceModel::cancelAgentInvitation() {
+  {
+    std::lock_guard guard(home.trustMutex);
+    // An invitation may have just been consumed between paint and click.
+    if (home.agentSharing)
+      home.cancel = true;
+    home.agentInvite = {};
+  }
+  refreshAgentStatus();
+}
+
 void HostWorkspaceModel::stop() {
+  {
+    std::lock_guard guard(home.trustMutex);
+    home.agentInvite = {};
+  }
   home.layoutRecovery.requestNow();
   const bool pending = retrying();
   retry.stop();

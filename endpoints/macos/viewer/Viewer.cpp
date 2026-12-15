@@ -109,12 +109,15 @@ Viewer::Viewer() {
   loadServiceProfile();
 }
 void Viewer::finishConnection() {
-  if (peer && connected() && confirmedPair)
-    peer->finish(wire({{"action", "goodbye"},
-                       {"op", qint64(++sequence)},
-                       {"epoch", qint64(epoch)},
-                       {"inputVersion", qint64(inputVersion)}})
-                     .toStdString());
+  if (peer && connected() && confirmedPair) {
+    QJsonObject end{{"action", "goodbye"}, {"op", qint64(++sequence)},
+                    {"epoch", qint64(epoch)}, {"inputVersion", qint64(inputVersion)}};
+    if (offeringMask) {
+      end["agentMask"] = int(offeringMask);
+      end["agentNonce"] = offeringNonce;
+    }
+    offered = peer->finish(wire(end).toStdString()) && offeringMask;
+  }
 }
 Viewer::~Viewer() {
 #ifdef ZP_VIEWER_BINARY
@@ -184,6 +187,7 @@ void Viewer::closeSession(bool staySignedIn) {
   dataControls.close();
   fileCenter.close();
   finishConnection();
+  agentLink.reset();
   broker.revoke();
   cancelAutomation("disconnected", false);
   automationPaused = false;
@@ -479,7 +483,8 @@ void Viewer::applyAccess(const QJsonObject &j) {
   const auto priorVersion = inputVersion;
   const auto priorRights = rights;
   const auto ceiling = (service ? service->ceiling() : zeph::knownRights) &
-                       (quickPair ? trustScope : zeph::knownRights);
+                       (agentLink ? agentLink->mask :
+                        quickPair ? trustScope : zeph::knownRights);
   rights = zeph::sessionScope(
       uint32_t(j["rights"].toInt(int(zeph::standard))) & ceiling, watchOnly);
   if ((rights ^ priorRights) & zeph::Launch)
@@ -1355,7 +1360,7 @@ void Viewer::receive(QJsonObject j) {
     supportsMedia = j["mediaVersion"].toInt() == 2;
     supportsDelay = supportsMedia && j["delayVersion"].toInt() == 1;
     configureVideo();
-    if (first && prefs.value("rememberDevices").toBool())
+    if (first && !agentLink && prefs.value("rememberDevices").toBool())
       saveDevice({}, {});
     if (first && requestedView == "hd" && isFusion &&
         zeph::granted(rights, zeph::Layout) &&
@@ -1364,7 +1369,7 @@ void Viewer::receive(QJsonObject j) {
         if (connected() && link == keyRequest && isFusion)
           planFusion(false);
       });
-    if (!first || isFusion || requestedView == "desktop")
+    if (!agentLink && (!first || isFusion || requestedView == "desktop"))
       saveView();
     const bool preferFusion = requestedView.isEmpty()
         ? settings.value("startFusion", false).toBool() : requestedView != "desktop";

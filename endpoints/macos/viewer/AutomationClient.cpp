@@ -1,4 +1,5 @@
 #include "Viewer.h"
+#include "agent-invitation.h"
 #include "policy.h"
 #include <QDateTime>
 #include <QJsonArray>
@@ -32,11 +33,18 @@ void Viewer::setupAutomation() {
   broker.cancel = [this](QString key) {
     if (pending.key == key)
       cancelAutomation("revoked");
+    if (agentLink && agentLink->client == key) {
+      agentLink->closing = true;
+      QTimer::singleShot(0, this, [this, key] {
+        if (agentLink && agentLink->client == key)
+          endAgentLink();
+      });
+    }
   };
 }
 QString Viewer::enableAgent(QString name, bool input, bool capture,
                             QVariantList ids) {
-  if (!connected() || automationPaused || !(rights & zeph::Inspect) ||
+  if (!connected() || agentLink || automationPaused || !(rights & zeph::Inspect) ||
       (input && !(rights & zeph::Automate)) ||
       (capture && !(rights & zeph::CaptureWindow)))
     return {};
@@ -49,7 +57,12 @@ QString Viewer::enableAgent(QString name, bool input, bool capture,
   }
   return broker.issue(name, input, capture, windows);
 }
-void Viewer::disableAgent(QString key) { broker.revoke(key); }
+void Viewer::disableAgent(QString key) {
+  if (agentLink && (key.isEmpty() || key == agentLink->client))
+    endAgentLink();
+  else
+    broker.revoke(key);
+}
 void Viewer::pauseAgents(bool value) {
   if (automationPaused == value)
     return;
@@ -88,6 +101,14 @@ void Viewer::finishAutomation(J result) {
     current.done(result);
 }
 void Viewer::automationTick() {
+  if (agentLink && !agentLink->closing &&
+      (!validAgentLink() || (agentLink->requested && !connected() &&
+                             (!opening() || agentLink->opening.hasExpired())))) {
+    endAgentLink();
+    note = "单次 Agent 连接已结束";
+    emit changed();
+    return;
+  }
   if (pending.op && pending.expiry.hasExpired())
     cancelAutomation("timeout");
 }
@@ -95,6 +116,12 @@ void Viewer::automationCall(QString client, J args, AgentBridge::Done done) {
   static const QSet<QString> reads{"windows", "tree",  "find",
                                    "state",   "caret", "screenshot"};
   auto action = args.value("action").toString();
+  if (action == "devices" || action == "connect" || action == "disconnect")
+    return agentConnection(client, action, std::move(done));
+  if (agentLink && (client != agentLink->client || !agentLink->requested ||
+                    agentLink->closing || !validAgentLink() ||
+                    rights != agentLink->mask || !hiddenView || manualPause))
+    return done(denied("denied-or-paused"));
   bool change = writes(action);
   if (!connected() || !peer || automationPaused || !(rights & zeph::Inspect) ||
       (!change && !reads.contains(action)) ||
@@ -215,4 +242,143 @@ void Viewer::readAX(Agent &a, J packet) {
                                            {"result", value}})
                                .toJson(QJsonDocument::Compact));
       });
+}
+
+bool Viewer::canHandOff() const {
+  return trusted() && peer && persistentKey && !agentLink && !quickPair &&
+         !legacyScope && !watchOnly && !hiddenView && !automationPaused &&
+         !suspended && !pending.op && prefs.value("rememberDevices").toBool() &&
+         zeph::granted(rights, zeph::agentMinimum) && (trustScope & zeph::Fusion) &&
+         (selfHosted() ? accountExtended && service && !service->temporary()
+                       : prefs.value("lanKey").toBool());
+}
+
+QString Viewer::handOffAgent(QString name, bool input, bool capture) {
+  name = name.trimmed();
+  const auto mask = zeph::agentSession(input, capture);
+  if (name.isEmpty() || name.size() > 60 || !canHandOff() ||
+      !zeph::granted(rights, mask) || !zeph::granted(trustScope, mask & ~zeph::agentRights))
+    return {};
+  AgentLink link;
+  link.grant = {trustRecord(), peerKey, keyHint, pairAlias, accountDomain,
+                expectedBinding, "standard", trustScope, rights, trustSince, trustDays};
+  constexpr int seconds = zeph::AgentInvitation::seconds;
+  link.grant.deadline = QDeadlineTimer(seconds * 1000);
+  if (!sameGrant(link.grant, true))
+    return {};
+  link.mask = mask;
+  link.label = deviceName();
+  link.until = zeph::utcSeconds() + seconds;
+  try {
+    // Random public material, sent only inside the already authenticated
+    // channel. The MCP client never receives this or the original receipt.
+    link.nonce = QString::fromStdString(zeph::DeviceKey{}.publicId());
+  } catch (...) {
+    return {};
+  }
+  offeringNonce = link.nonce;
+  offeringMask = mask;
+  offered = false;
+  endSession(); // also revokes every ordinary session client
+  offeringNonce.clear();
+  offeringMask = 0;
+  if (!offered || !sameGrant(link.grant, true))
+    return {};
+  link.client = broker.issue(name, input, capture, {}, true);
+  if (link.client.isEmpty())
+    return {};
+  agentLink = link;
+  note = "已交接，等待指定 Agent 连接";
+  emit changed();
+  return link.client;
+}
+
+void Viewer::endAgentLink() {
+  if (!agentLink)
+    return;
+  const auto id = agentLink->client;
+  const auto active = agentLink->requested;
+  agentLink.reset();
+  broker.revoke(id);
+  if (active)
+    endSession();
+  else
+    emit changed();
+}
+
+bool Viewer::validAgentLink() const {
+  if (!agentLink || agentLink->closing)
+    return false;
+  const auto now = zeph::utcSeconds();
+  return now < agentLink->until && agentLink->until - now <= zeph::AgentInvitation::seconds &&
+         sameGrant(agentLink->grant, true);
+}
+
+QVariantMap Viewer::agentRequest() const {
+  if (!validAgentLink() || !idleLobby() || !accountExtended)
+    return {};
+  const auto &grant = agentLink->grant;
+  for (const auto &value : accountInfo.value("devices").toList()) {
+    const auto row = value.toMap();
+    if (row.value("binding") != grant.binding ||
+        accountKey(row.value("public_key").toString()) != grant.key)
+      continue;
+    QVariantMap args{{"op", "connect"}, {"host", row.value("device")},
+                     {"key", row.value("public_key")}, {"view", "standard"}};
+    if (currentAccountTarget(args))
+      return args;
+  }
+  return {};
+}
+
+void Viewer::agentConnection(QString client, QString action, AgentBridge::Done done) {
+  if (!validAgentLink() || client.isEmpty() || client != agentLink->client)
+    return done(denied("no-invitation"));
+  auto &link = *agentLink;
+  if (action == "disconnect") {
+    link.closing = true;
+    cancelAutomation("disconnected");
+    done({{"ok", true}, {"state", "closing"}});
+    // Flush the RPC result before the local ticket socket is destroyed.
+    QTimer::singleShot(100, this, [this, client] {
+      if (agentLink && client == agentLink->client)
+        endAgentLink();
+    });
+    return;
+  }
+  const auto key = link.grant.record.section('/', 1);
+  const auto request = agentRequest();
+  const bool server = !link.grant.domain.isEmpty();
+  const bool available = !automationPaused && !link.requested &&
+                         (server ? !request.isEmpty() : !busy());
+  if (action == "devices") {
+    const bool online = connected() || (server ? !request.isEmpty()
+                                               : !liveEndpoint(key).isEmpty());
+    J device{{"device", link.client}, {"name", link.label},
+             {"state", automationPaused || manualPause ? "paused" :
+                       connected() ? "connected" :
+                       link.requested ? "connecting" : "waiting"},
+             {"online", online ? QJsonValue(true) : QJsonValue(QJsonValue::Null)},
+             {"available", available}, {"background", true},
+             {"query", true}, {"input", bool(link.mask & zeph::Automate)},
+             {"capture", bool(link.mask & zeph::CaptureWindow)},
+             {"expires", link.until}};
+    return done({{"ok", true}, {"devices", QJsonArray{device}}});
+  }
+  if (action != "connect" || !available)
+    return done(denied("not-available"));
+  link.opening = QDeadlineTimer(35000);
+  link.requested = true;
+  if (server)
+    accountCommand(request);
+  else
+    connectDevice(key, false, "standard", false);
+  if (!agentLink || !opening() || expectedKey != agentLink->grant.key ||
+      expectedBinding != agentLink->grant.binding || watchOnly || newApproval) {
+    done(denied("connection-failed"));
+    if (agentLink)
+      endAgentLink();
+    return;
+  }
+  done({{"ok", true}, {"state", "connecting"}});
 }

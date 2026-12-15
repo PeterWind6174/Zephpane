@@ -36,7 +36,11 @@ void ViewerTests::accountSessions() {
     return {};
   };
   qint64 since{};
-  QString last, record;
+  QString last, record, invitation;
+  McpTestClient agent;
+  auto status = [&] {
+    return agent.call("devices")["devices"].toArray().at(0).toObject();
+  };
   for (int n = 1; n <= count; ++n) {
     if (n > 1) {
       QVERIFY(std::getline(std::cin, input));
@@ -63,7 +67,7 @@ void ViewerTests::accountSessions() {
                         {"key", row()["public_key"]}, {"watch", watch},
                         {"fresh", !viewOnly && n == 4},
                         {"requestControl", viewOnly && n == 3}};
-    if (!viewOnly && (n == 2 || n == 4 || n == 5))
+    if (!viewOnly && (n == 2 || n == 4 || n == 6))
       request["view"] = view;
     if (viewOnly && n == 1) {
       v.accountCommand(request);
@@ -88,6 +92,20 @@ void ViewerTests::accountSessions() {
       QVERIFY(v.idleLobby() && !v.opening());
       v.connectHome(binding, {}, "service", watch, view, false);
       QVERIFY(v.opening());
+    } else if (!viewOnly && n == 5) {
+      QVERIFY(v.singleAgent() && !invitation.isEmpty());
+      QVERIFY(agent.start(v.clients().first().toMap()));
+      const auto entry = status();
+      QVERIFY(entry["device"].toString() == invitation && entry["available"].toBool() &&
+              entry["capture"].toBool() && !entry["input"].toBool());
+      QVERIFY(!QJsonDocument(entry).toJson().contains(v.agentLink->nonce.toUtf8()));
+      QCOMPARE(agent.call("connect", {{"device", "unknown"}})["error"].toString(),
+               "unknown-device");
+      v.pauseAgents(true);
+      QVERIFY(!status()["available"].toBool());
+      QVERIFY(!agent.call("connect", {{"device", invitation}})["ok"].toBool());
+      v.pauseAgents(false);
+      QVERIFY(agent.call("connect", {{"device", invitation}})["ok"].toBool());
     } else if (n == count) {
       // The viewer has to request this session without an explicit command.
       QVERIFY(v.recovery && !v.peer);
@@ -126,6 +144,14 @@ void ViewerTests::accountSessions() {
       reset["rights"] = int(grant | zeph::Audio);
       QVERIFY(!v.bindDevice(reset));
     }
+    if (!viewOnly && n == 5) {
+      QVERIFY(v.inBackground() && v.singleAgent() && v.agents.empty());
+      QCOMPARE(status()["state"].toString(), "connected");
+      QVERIFY(!agent.call("connect", {{"device", invitation}})["ok"].toBool());
+      QVERIFY(v.enableAgent("extra-client", false, false, {}).isEmpty());
+      QVERIFY(!v.canHandOff());
+      std::cout << "fixture-agent scoped-once" << std::endl;
+    }
     if (n == 1) {
       since = v.trustSince;
       record = v.trustRecord();
@@ -142,7 +168,17 @@ void ViewerTests::accountSessions() {
     }
     std::cout << "fixture-session " << n << ' ' << v.rights << ' ' << quick << std::endl;
     if (n < count) {
-      if (n == count - 1) {
+      if (!viewOnly && n == 4) {
+        QVERIFY(v.canHandOff());
+        QVERIFY(v.handOffAgent("test", true, false).isEmpty());
+        invitation = v.handOffAgent("one-time", false, true);
+        QVERIFY(!invitation.isEmpty() && v.clients().size() == 1 && !v.connected());
+      } else if (!viewOnly && n == 5) {
+        QVERIFY(agent.call("disconnect")["ok"].toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!v.singleAgent() && !v.connected(), 4000);
+        QVERIFY(!QFileInfo::exists(agent.path) && v.clients().isEmpty());
+        agent.close();
+      } else if (n == count - 1) {
         v.setPreference("recoverLink", false);
         QVERIFY(!v.beginReconnect("ICE disconnected"));
         v.setPreference("recoverLink", true);

@@ -41,6 +41,7 @@ Popup {
         if (!(bits & 2) || !(bits & 4)) bits &= ~(8 | 65536)
         if (!(bits & 4)) bits &= ~64
         if (!(bits & 16)) bits &= ~(32 | 64 | 128)
+        if ((bits & 146) !== 146 || !(remember || offer.returning)) bits &= ~256
         if ((bits & 12288) !== 12288) bits &= ~2048
         return bits
     }
@@ -239,6 +240,12 @@ Popup {
                     Permission { bit: 32; text: d.t("窗口截图","視窗截圖","Window screenshots") }
                     Permission { bit: 64; text: d.t("Agent 操作","Agent 操作","Agent actions") }
                     Permission { bit: 128; text: d.t("后台 Agent","背景 Agent","Background agent") }
+                    Permission {
+                        bit: 256
+                        visible: !!(gate.maximum & bit) && gate.canRemember && !gate.offer.folder
+                        text: d.t("Agent 单次接入","Agent 單次接入","One agent connection")
+                        caption: d.t("已信任的 Mac 可在交接后 15 分钟内后台接入一次。需融合、查询与后台授权。","已信任的 Mac 可在交接後 15 分鐘內背景接入一次。需融合、查詢與背景授權。","One background connection for 15 minutes after handoff. Requires trust, Fusion, queries and background access.")
+                    }
                     Permission { bit: 16384; text: d.t("指定端口转发","指定連接埠轉送","Specific TCP ports") }
                     ZInput {
                         id: ports
@@ -273,7 +280,7 @@ Popup {
                         ? d.t("本次选择只对当前连接生效，原权限和到期日不变。","本次選擇僅限目前連線，原權限與到期日不變。","These changes apply once. Saved access and expiry stay the same.")
                         : d.t("关闭时仅允许本次连接。","關閉時僅允許本次連線。","Leave off for a one-time session.")
                     on: gate.remember
-                    onUpdateValue: value => { gate.remember = value; gate.extra = 0 }
+                    onUpdateValue: value => { gate.remember = value; gate.extra = 0; gate.select(gate.scope) }
                 }
                 ZChoice {
                     objectName: "consentDuration"

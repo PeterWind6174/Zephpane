@@ -91,7 +91,7 @@ J tool(QString name, QString description, const J &params, const A &required,
                             {"destructiveHint", !read},
                             {"openWorldHint", true}}}};
 }
-A tools(bool input, bool capture) {
+A tools(bool input, bool capture, bool oneShot) {
   J text = field("string"), number{{"type", "integer"}, {"minimum", 1}};
   J target{{"epoch", number}, {"id", number}, {"geometry", number}};
   A ids{"epoch", "id", "geometry"};
@@ -164,6 +164,18 @@ A tools(bool input, bool capture) {
              "May be denied when protection is uncertain.",
              shot, ids, true));
   }
+  if (oneShot) {
+    list.append(tool("zephpane_devices",
+                     "List only PCs approved for this one-time background connection. "
+                     "Check state and availability before use.", {}, {}, true));
+    list.append(tool("zephpane_connect",
+                     "Start the approved connection once. Poll zephpane_devices "
+                     "until connected, then request a fresh window list.",
+                     {{"device", text}}, {"device"}, false));
+    list.append(tool("zephpane_disconnect",
+                     "End this connection and revoke this client's invitation.",
+                     {}, {}, false));
+  }
   return list;
 }
 bool validTarget(J j) {
@@ -195,10 +207,10 @@ AgentBridge::~AgentBridge() {
   revoke();
 }
 QString AgentBridge::issue(QString label, bool input, bool capture,
-                           QSet<int> windows) {
+                           QSet<int> windows, bool oneShot) {
   label = label.trimmed();
   if (label.isEmpty() || label.size() > 60 || tickets.size() >= 8 ||
-      !root.isValid())
+      !root.isValid() || (oneShot && !windows.isEmpty()))
     return {};
   if (!server.isListening() && !server.listen(root.filePath("session.sock")))
     return {};
@@ -213,7 +225,7 @@ QString AgentBridge::issue(QString label, bool input, bool capture,
   if (ticket.write(data) != data.size() || !ticket.commit())
     return {};
   tickets.insert(id,
-                 {id, label, path, token, input, capture, std::move(windows)});
+                 {id, label, path, token, input, capture, oneShot, std::move(windows)});
   if (changed)
     changed();
   return id;
@@ -244,6 +256,7 @@ QVariantList AgentBridge::clients() const {
                         {"key", t.id},
                         {"input", t.input},
                         {"capture", t.capture},
+                        {"oneShot", t.oneShot},
                         {"scope", t.windows.size()},
                         {"configuration", QString::fromUtf8(json(config))}};
   }
@@ -259,7 +272,11 @@ void AgentBridge::accept() {
     s->setReadBufferSize(requestCap + 2);
     connect(s, &QLocalSocket::disconnected, this, [this, s] {
       const auto key = s->property("ticket").toString();
-      if (cancel && tickets.contains(key) && s->property("pending").toBool())
+      // Discovery clients may only list tools and exit. Once an MCP
+      // process has actually claimed a handoff, its exit ends the lease
+      // even when it leaves no outstanding RPC.
+      if (cancel && tickets.contains(key) &&
+          (s->property("pending").toBool() || s->property("claimed").toBool()))
         cancel(key);
       s->deleteLater();
     });
@@ -337,7 +354,7 @@ void AgentBridge::handle(QLocalSocket *s, J envelope) {
     respond(s, error(id, -32002, "Initialize first"));
     return;
   }
-  auto list = tools(it->input, it->capture);
+  auto list = tools(it->input, it->capture, it->oneShot);
   if (method == "tools/list") {
     respond(s, reply(id, {{"tools", list}}));
     return;
@@ -384,10 +401,13 @@ void AgentBridge::handle(QLocalSocket *s, J envelope) {
   }
   s->setProperty("pending", true);
   dispatch(*it, name, args,
-           [this, k, id, guard = QPointer<QLocalSocket>(s)](J value) {
+           [this, k, id, claim = it->oneShot && name == "zephpane_connect",
+            guard = QPointer<QLocalSocket>(s)](J value) {
              if (!guard || !tickets.contains(k) ||
                  guard->state() != QLocalSocket::ConnectedState)
                return;
+             if (claim && value["ok"].toBool())
+               guard->setProperty("claimed", true);
              guard->setProperty("pending", false);
              respond(guard, result(id, value));
            });
@@ -396,6 +416,14 @@ void AgentBridge::handle(QLocalSocket *s, J envelope) {
 void AgentBridge::dispatch(const Ticket &t, QString name, J args, Done done) {
   if (!request) {
     done(err("no-session"));
+    return;
+  }
+  if (t.oneShot && (name == "zephpane_devices" || name == "zephpane_connect" ||
+                    name == "zephpane_disconnect")) {
+    const bool launch = name == "zephpane_connect";
+    if (launch && (!args["device"].isString() || args["device"].toString() != t.id))
+      return done(err("unknown-device"));
+    request(t.id, {{"action", name.mid(9)}}, std::move(done));
     return;
   }
   if (name == "zephpane_windows") {

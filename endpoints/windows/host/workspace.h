@@ -1,4 +1,5 @@
 #pragma once
+#include "agent-invitation.h"
 #include "catalog.h"
 #include "consent.h"
 #include "layout-recovery.h"
@@ -100,7 +101,8 @@ struct Workspace {
   // single read/modify/write must never copy a revoked sibling back.
   std::mutex trustMutex;
   std::string grantPeer; // guarded by trustMutex
-  std::atomic<bool> grantRevoked{};
+  zeph::AgentInvitation agentInvite; // guarded by trustMutex, never persisted
+  std::atomic<bool> grantRevoked{}, agentSharing{};
   // A local user may admit one new device without dropping the trusted
   // listener. This only opens the *prompt*, never any session capability.
   std::atomic<uint64_t> pairingUntil{};

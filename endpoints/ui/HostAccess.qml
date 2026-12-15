@@ -19,6 +19,8 @@ PageFlow {
     property string macDraft: s.local.mac
     property string pcDraft: s.local.address
     readonly property string guidance: {
+        if (s.agentStatus === 2)
+            return ui.t("Agent 正在后台访问你允许的窗口。可在此暂停或结束本次连接。","Agent 正在背景存取你允許的視窗。可在此暫停或結束本次連線。","An agent is accessing approved windows in the background. Pause or end it here.")
         if (sharing && s.viewOnly)
             return ui.t("Mac 只能观看画面，不能控制键鼠或访问数据。","Mac 只能檢視畫面，不能控制鍵鼠或存取資料。","The Mac can only view the screen. Input and data access are off.")
         if (sharing && s.customAccess)
@@ -101,6 +103,20 @@ PageFlow {
             onClicked: {
                 if (access.s.adding) { access.s.cancelPairing(); return }
                 access.addMac()
+            }
+        }
+    }
+    Box {
+        d: access.ui; visible: access.s.agentStatus === 1
+        RowLayout {
+            ZText {
+                d: access.ui; wrap: true; Layout.fillWidth: true
+                text: d.t("已允许这台 Mac 的 Agent 在 15 分钟内后台接入一次。","已允許這部 Mac 的 Agent 在 15 分鐘內背景接入一次。","One background agent invitation is open for up to 15 minutes.")
+            }
+            ZButton {
+                d: access.ui; danger: true; small: true
+                text: d.t("撤销接入","撤銷接入","Revoke invitation")
+                onClicked: access.s.cancelAgentInvitation()
             }
         }
     }

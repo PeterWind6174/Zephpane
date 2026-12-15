@@ -1,6 +1,6 @@
 #pragma once
 #include "tcp.h"
-#include "trust.h"
+#include "agent-invitation.h"
 #include <mutex>
 #include <optional>
 #include <string>
@@ -76,6 +76,9 @@ public:
     }
     if (!request.confirmed || now < request.showAfter ||
         !(bits & viewingRights) || sanitize(bits & request.maximum) != bits ||
+        ((bits & AgentConnect) &&
+         (!granted(bits, agentMinimum) || !(choice.remember || request.returning) ||
+          !request.offerTrust || !request.folder.empty())) ||
         (choice.remember &&
          (!request.offerTrust || !LocalGrant::period(choice.days))) ||
         (choice.persist && (!choice.remember ||

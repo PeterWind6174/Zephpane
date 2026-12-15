@@ -126,6 +126,10 @@ void QuickAccount::forgetServer() {
 void QuickAccount::signOut() {
   if (!editing)
     return;
+  {
+    std::lock_guard guard(home.trustMutex);
+    home.agentInvite = {};
+  }
   if (client)
     client->forgetLogin();
   const bool cleared = !hasLogin() || removeLogin(false);
@@ -319,6 +323,15 @@ uint32_t QuickAccount::trustedLimit(const QJsonObject &incoming) const {
     return 0;
   std::lock_guard guard(home.trustMutex);
   const auto trust = loadTrust(home.state, TrustDomain::Account);
+  // This only opens the signed signaling path. The media peer must still
+  // produce the one-use nonce over its new authenticated control channel.
+  if (requested & zeph::AgentConnect) {
+    const auto it = trust.entries.find(binding);
+    return it != trust.entries.end() && requested == mask &&
+                   home.agentInvite.matches(true, binding, it->second, mask,
+                                            GetTickCount64(), zeph::utcSeconds())
+               ? mask : 0u;
+  }
   const auto saved = trust.allows(binding, zeph::utcSeconds());
   // Every requested bit must have been saved explicitly. This also covers
   // newly added permissions and server-side narrowing of a larger request.

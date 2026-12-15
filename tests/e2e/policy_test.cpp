@@ -1,3 +1,4 @@
+#include "agent-invitation.h"
 #include "input-pulse.h"
 #include "policy.h"
 #include "route-selection.h"
@@ -49,6 +50,35 @@ static bool workerLimits() {
 
 int main() {
   using namespace zeph;
+  {
+    const std::string id(64, 'A'), nonce(64, 'B'), other(64, 'C');
+    LocalGrant grant{standard, 100, 7};
+    for (bool account : {false, true})
+      for (bool input : {false, true})
+        for (bool capture : {false, true}) {
+          AgentInvitation ticket;
+          auto mask = agentSession(input, capture);
+          if (ticket.offer(account, id, nonce, grant, standard, mask, 500, 101) ||
+              ticket.offer(account, id, nonce, grant, mask, mask | Desktop, 500, 101) ||
+              ticket.offer(account, id, id, grant, mask, mask, 500, 101) ||
+              (input && ticket.offer(account, id, nonce, {viewingRights, 100, 7},
+                                     mask, mask, 500, 101)) ||
+              !ticket.offer(account, id, nonce, grant, mask, mask, 500, 101) ||
+              (savedScope(mask, optionalSavedRights) & agentRights))
+            return 122;
+          if (ticket.matches(!account, id, grant, mask, 500, 101) ||
+              ticket.matches(account, other, grant, mask, 500, 101) ||
+              ticket.matches(account, id, {standard, 101, 7}, mask, 500, 101) ||
+              ticket.matches(account, id, grant, mask ^ CaptureWindow, 500, 101) ||
+              ticket.matches(account, id, grant, mask, 900500, 101) ||
+              ticket.matches(account, id, grant, mask, 501, 1001) ||
+              ticket.matches(account, id, grant, mask, 499, 101) ||
+              ticket.consume(account, id, other, grant, mask, 501, 101) ||
+              !ticket.consume(account, id, nonce, grant, mask, 501, 101) ||
+              ticket.consume(account, id, nonce, grant, mask, 501, 101))
+            return 123;
+        }
+  }
   {
     using namespace std::chrono_literals;
     using Loss = ice::Interruption;

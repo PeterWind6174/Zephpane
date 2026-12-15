@@ -33,6 +33,7 @@ class ViewerTests : public QObject {
                       zeph::Exchange &host, zeph::Peer &control);
 private slots:
   void livePreparation();
+  void liveAgentHandoff();
   void liveTrusted();
   void liveDevicePage();
   void accountSessions();
@@ -626,6 +627,26 @@ private slots:
     QVERIFY(!QFileInfo::exists(client.path));
     QVERIFY(broker.clients().isEmpty());
     client.close();
+
+    // A discovery process can exit without consuming its ticket. If a
+    // process leaves during an active one-shot session, notify the owner.
+    QString released;
+    broker.cancel = [&](const QString &key) { released = key; };
+    auto link = broker.issue("One handoff", true, true, {}, true);
+    QVERIFY(!link.isEmpty());
+    auto config = broker.clients().first().toMap();
+    McpTestClient discovery;
+    QVERIFY(discovery.start(config));
+    QVERIFY(!discovery.call("connect", {{"device", "wrong"}})["ok"].toBool());
+    discovery.close();
+    McpTestClient active;
+    QVERIFY(active.start(config));
+    QVERIFY(released.isEmpty());
+    QVERIFY(active.call("connect", {{"device", link}})["ok"].toBool());
+    active.close();
+    QTRY_COMPARE_WITH_TIMEOUT(released, link, 2500);
+    broker.cancel = {};
+    broker.revoke();
   }
   void repeatedWaitAndRealCollision() {
     QTcpServer occupied;
@@ -2890,6 +2911,7 @@ void ViewerTests::livePreparation() {
 #include "LiveDevicePage.h"
 #include "AccountViewerFixture.h"
 #include "LiveAccountFixture.h"
+#include "LiveAgentHandoff.h"
 #include "TransferTests.h"
 #include "WorkspaceTests.h"
 QTEST_MAIN(ViewerTests)

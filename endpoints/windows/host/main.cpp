@@ -525,6 +525,8 @@ class Host {
   unsigned restoreDelay = 30;
   bool localRestore = false;
   bool closing = false, background = false, transferView = false;
+  bool agentSession = false;
+  zeph::AgentInvitation agentLease;
   uint32_t rights{}, lastVersion{};
   uint64_t inputSource{};
   HWND focus{};
@@ -905,6 +907,8 @@ class Host {
       j.Insert(L"retained", JsonValue::CreateBooleanValue(retained));
       j.Insert(L"quickEntry", JsonValue::CreateBooleanValue(fastEntry));
       j.Insert(L"viewOnly", JsonValue::CreateBooleanValue(watch));
+      if (agentSession)
+        j.Insert(L"agentSession", JsonValue::CreateBooleanValue(true));
       if (linked) {
         num(j, L"trustDays", linkedGrant.days);
         num(j, L"trustScope", linkedGrant.rights);
@@ -1802,7 +1806,8 @@ class Host {
   }
   void agentRequest(const J &j, uint64_t op) {
     auto deny = [&](const wchar_t *why) { send(Automation::failure(op, why)); };
-    if (transferView || !zeph::granted(rights, zeph::Inspect))
+    if (transferView || gate.explicitPause() ||
+        !zeph::granted(rights, zeph::Inspect))
       return deny(L"denied");
     try {
       updateAutomationPolicy();
@@ -2633,9 +2638,28 @@ class Host {
           updateAccess();
         return;
       }
-      if (mediaCommand(action, j, op))
+      // A handed-off session exposes only the scoped agent API. Never
+      // enable its raw input, desktop video or file/clipboard controls.
+      if (agentSession && action != L"agent" && action != L"agentCancel" &&
+          action != L"goodbye")
+        return;
+      if (!agentSession && mediaCommand(action, j, op))
         return;
       if (action == L"goodbye") {
+        if (!agentSession && workspace && workspace->unified && linked &&
+            !workspace->folder && !watch && !gate.paused() && !fastEntry &&
+            zeph::granted(rights, zeph::agentMinimum)) {
+          const auto mask = number(j, L"agentMask");
+          if (mask && mask <= zeph::knownRights) {
+            std::lock_guard guard(workspace->trustMutex);
+            if (!workspace->cancel && !workspace->grantRevoked &&
+                workspace->pauseRequest != 1)
+              workspace->agentInvite.offer(
+                  bool(account), account ? account->binding() : peer.remoteKey(),
+                  to_string(j.GetNamedString(L"agentNonce", L"")), linkedGrant,
+                  rights, uint32_t(mask), GetTickCount64(), zeph::utcSeconds());
+          }
+        }
         closing = true;
         release("viewer-quit");
         automation.cancel();
@@ -2902,6 +2926,8 @@ public:
     device = to_hstring(id);
   }
   ~Host() {
+    if (workspace && agentSession)
+      workspace->agentSharing = false;
     endData();
     release("session-ended");
     automation.cancel();
@@ -3021,6 +3047,13 @@ public:
       }
       if ((approved || approval.pending()) && !interactiveDesktop())
         return desktopUnavailable();
+      if (approved && agentSession &&
+          !agentLease.live(GetTickCount64(), zeph::utcSeconds())) {
+        automation.cancel();
+        peer.finish(R"({"type":"agentExpired"})");
+        returnToAccount();
+        return 0;
+      }
       if (approved && linked && Clock::now() >= checkTrust) {
         checkTrust = Clock::now() + 1s;
         if (permission() != linkedGrant)
@@ -3125,9 +3158,10 @@ public:
           watch = confirm.GetNamedBoolean(L"viewOnly", false);
           const auto initialView = confirm.GetNamedString(L"view", L"desktop");
           preferFusion = initialView == L"standard" || initialView == L"hd";
-          // A view-only request must fail closed against older peers.
+          const auto agentMask = number(confirm, L"agentMask");
+          // Distinct versions prevent downgrades to an ordinary quick entry.
           if (confirm.GetNamedString(L"action", L"") != L"confirm" ||
-              number(confirm, L"version") != (watch ? 3u : 2u))
+              number(confirm, L"version") != (agentMask ? 4u : watch ? 3u : 2u))
             return 1;
           confirmed = true;
           fileVersion = number(confirm, L"fileVersion");
@@ -3141,6 +3175,25 @@ public:
           const bool fresh = rememberMac && confirm.GetNamedBoolean(L"fresh", false);
           if (quickRequested || fresh)
             linkedGrant = permission();
+          if (agentMask) {
+            if (!quickRequested || fresh || watch || !supportsPulse ||
+                !workspace || !workspace->unified || initialView != L"standard" ||
+                agentMask > zeph::knownRights ||
+                (account && account->ceiling() != agentMask))
+              return 1;
+            std::lock_guard lock(workspace->trustMutex);
+            auto &invite = workspace->agentInvite;
+            if (!invite.consume(bool(account), trustId(),
+                                to_string(confirm.GetNamedString(L"agentNonce", L"")),
+                                linkedGrant, uint32_t(agentMask), GetTickCount64(),
+                                zeph::utcSeconds()))
+              return 1;
+            agentLease = invite;
+            invite = {};
+            agentSession = background = true;
+            workspace->agentSharing = true;
+            rights = uint32_t(agentMask);
+          }
           const bool keep = fresh && linkedGrant.rights &&
                             confirm.GetNamedBoolean(L"retain", false);
           if ((quickRequested && !linkedGrant.rights) ||
@@ -3191,8 +3244,10 @@ public:
             return desktopUnavailable();
           fastEntry = quickRequested;
           const auto ceiling = account ? account->ceiling() : zeph::knownRights;
-          rights = zeph::sessionScope(
-              (fastEntry ? linkedGrant.rights : approval.rights()) & ceiling, watch);
+          if (!agentSession)
+            rights = zeph::sessionScope(
+                (fastEntry ? linkedGrant.rights : approval.rights()) & ceiling,
+                watch);
           if (!(rights & (zeph::Desktop | zeph::Fusion)))
             return 1;
           if (fastEntry) {
@@ -3231,6 +3286,7 @@ public:
             // The UI blocks grant changes during verification. Publish the
             // exact key before changing stage to Sharing.
             std::lock_guard guard(workspace->trustMutex);
+            workspace->agentInvite = {};
             workspace->grantPeer = trustId();
           }
           fusion = !(rights & zeph::Desktop) ||
@@ -3248,7 +3304,8 @@ public:
           approval.close();
           // An idle listener is not a new share. Only an authorized session
           // may shorten a pending recovery, before its first capture.
-          layout.prepareShare();
+          if (!agentSession)
+            layout.prepareShare();
           panel.show(options.theme, shareAccess(rights));
           beginData(std::move(targets));
           approved = true;

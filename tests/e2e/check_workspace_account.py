@@ -199,7 +199,7 @@ def reconnect(win, viewer, config):
                 expect(mac, "Mac", rb"fixture-refused signed-in no-grant")
                 print("workspace refusal=signed-in no-grant", flush=True)
             seen = set()
-            grants = [3, 3, 15, 3, 3] if config["viewOnly"] else [15, 3, 15, 31, 65551, 15, 15]
+            grants = [3, 3, 15, 3, 3] if config["viewOnly"] else [15, 3, 15, 447, 434, 65551, 15, 15]
             for number, rights in enumerate(grants, start=1):
                 if number > 1:
                     mac.stdin.write(b"ready\n")
@@ -208,9 +208,12 @@ def reconnect(win, viewer, config):
                 require(proof not in seen and proof == expect(mac, "Mac", pattern).group(1),
                         "codes mismatched or repeated")
                 seen.add(proof)
-                quick = number not in ((1, 3) if config["viewOnly"] else (1, 4, 5))
+                quick = number not in ((1, 3) if config["viewOnly"] else (1, 4, 6))
                 if not quick:
                     mac.stdin.write(b"match\n")
+                if not config["viewOnly"] and number == 5:
+                    expect(mac, "Mac", rb"fixture-agent scoped-once")
+                    print("workspace MCP independent scoped handoff=ok", flush=True)
                 if number == len(grants):
                     expect(mac, "Mac", rb"fixture-reconnect renewed-proof")
                     print("workspace automatic reconnect=ok", flush=True)

@@ -16,7 +16,8 @@ public:
   std::function<void()> changed;
   explicit AgentBridge(QObject *parent = nullptr);
   ~AgentBridge() override;
-  QString issue(QString name, bool input, bool capture, QSet<int> windows = {});
+  QString issue(QString name, bool input, bool capture, QSet<int> windows = {},
+                bool oneShot = false);
   void revoke(QString id = {});
   QVariantList clients() const;
   static int stdio(const QString &ticket);
@@ -24,7 +25,7 @@ public:
 private:
   struct Ticket {
     QString id, label, path, token;
-    bool input{}, capture{};
+    bool input{}, capture{}, oneShot{};
     QSet<int> windows;
   };
   QTemporaryDir root{"/tmp/zephpane-mcp-XXXXXX"};

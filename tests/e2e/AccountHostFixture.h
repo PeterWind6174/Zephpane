@@ -13,6 +13,8 @@ struct AccountHostFixture {
     auto &service = home.account;
     const auto [expected, rights, quick, watch, view] = AccountRound::get(viewOnly, n);
     const bool extra = n > 1 && !quick;
+    const bool handoff = !viewOnly && n == 4;
+    const bool agent = !viewOnly && n == 5;
     const auto saved = viewOnly ? viewingRights : standard;
     if (!service || !service->ready() || service->temporary() ||
         !deviceId(service->binding()) || service->ceiling() != expected ||
@@ -43,6 +45,16 @@ struct AccountHostFixture {
         auto packet = QJsonDocument::fromJson(QByteArray::fromStdString(ev.text)).object();
         if (admitted) {
           if (packet["action"] == "goodbye") {
+            if (handoff) {
+              std::lock_guard lock(home.trustMutex);
+              auto grants = loadTrust(home.state, TrustDomain::Account);
+              if (!home.agentInvite.offer(true, binding,
+                      packet["agentNonce"].toString().toStdString(),
+                      grants.entries.at(binding), rights,
+                      uint32_t(packet["agentMask"].toInt()), GetTickCount64(),
+                      utcSeconds()))
+                return 12;
+            }
             home.returnAccount = true;
             return 0;
           }
@@ -58,7 +70,7 @@ struct AccountHostFixture {
           continue;
         }
         if (codes.empty() || packet["action"] != "confirm" ||
-            packet["version"].toInt() != (watch ? 3 : 2) ||
+            packet["version"].toInt() != (agent ? 4 : watch ? 3 : 2) ||
             packet["view"] != view || packet["viewOnly"].toBool() != watch ||
             packet["quick"].toBool() != quick || !packet["remember"].toBool() ||
             packet["fresh"].toBool() != extra || packet["retain"].toBool() != extra)
@@ -75,6 +87,11 @@ struct AccountHostFixture {
               return 7;
           } else if (grants.allows(binding, utcSeconds()) != saved)
             return 8;
+          if (agent && !home.agentInvite.consume(true, binding,
+                  packet["agentNonce"].toString().toStdString(),
+                  grants.entries.at(binding), uint32_t(packet["agentMask"].toInt()),
+                  GetTickCount64(), utcSeconds()))
+            return 13;
           home.grantPeer = binding;
         }
         const bool desktop = packet["view"] == "desktop";
@@ -84,6 +101,7 @@ struct AccountHostFixture {
           return 11;
         const QJsonObject reset{
             {"routeProof", QString::fromStdString(proof)},
+            {"agentSession", agent}, {"background", agent},
             {"type", "reset"}, {"epoch", 1}, {"revision", 1},
             {"device", "{01020304-0000-0000-0000-000000000001}"},
             {"mode", desktop ? "desktop" : "fusion"}, {"rights", qint64(rights)},

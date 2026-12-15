@@ -158,6 +158,15 @@ bool Viewer::acceptKey(QString code) {
     emit changed();
     return false;
   }
+  if (agentLink && (!agentLink->requested || !validAgentLink() || !known ||
+                    newApproval || agentLink->grant.key != peerKey ||
+                    agentLink->grant.hint != keyHint ||
+                    agentLink->grant.record != trustRecord())) {
+    disconnectHost();
+    note = "无法核验 Agent 的原始授权";
+    emit changed();
+    return false;
+  }
   quickPair = known && !newApproval;
   retainable = known && newApproval;
   legacyScope = known && !stored.contains("trustScope");
@@ -180,12 +189,19 @@ bool Viewer::acceptKey(QString code) {
 void Viewer::confirmPeer() {
   if (!checkCodes() || pairTimeout.hasExpired())
     return;
-  const QJsonObject confirm{
+  QJsonObject confirm{
       {"action", "confirm"}, {"version", watchOnly ? 3 : 2}, {"fileVersion", 6},
       {"viewOnly", watchOnly}, {"fresh", newApproval}, {"retain", retainable},
       {"view", requestedView.isEmpty() ? "desktop" : requestedView},
       {"codec", codecChoice()},    {"pointerVersion", 1}, {"inputHeartbeat", 1},
       {"remember", persistentKey}, {"quick", quickPair},  {"consentResult", 1}};
+  if (agentLink) {
+    if (!quickPair || watchOnly || !validAgentLink())
+      return endAgentLink();
+    confirm["version"] = 4;
+    confirm["agentMask"] = int(agentLink->mask);
+    confirm["agentNonce"] = agentLink->nonce;
+  }
   if (!peer->send(QJsonDocument(confirm)
                       .toJson(QJsonDocument::Compact)
                       .toStdString())) {
@@ -215,6 +231,13 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
   const bool saved = persistentKey && reset["remembered"].toBool();
   const bool retained = reset["retained"].toBool();
   const uint32_t granted = uint32_t(reset["rights"].toInt());
+  if (reset.value("agentSession").toBool() != bool(agentLink))
+    return false;
+  if (agentLink && (!validAgentLink() || !agentLink->requested || !quick ||
+                    !saved || agentLink->grant.alias != alias ||
+                    agentLink->mask != granted || !reset["background"].toBool() ||
+                    reset["mode"] != "fusion"))
+    return false;
   if (recovery && (!quick || !saved || recovery->alias != alias ||
                    recovery->rights != granted || !sameGrant(*recovery)))
     return false;
@@ -248,7 +271,7 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
     zeph::LocalGrant receipt{scope, reuse ? trustSince : now, days};
     if (!receipt.valid(now) || (!reuse && (scope & ~granted)) ||
         (reuse && (days != trustDays || (!narrowed && scope != trustScope))) ||
-        (quick && (granted & ~scope)))
+        (quick && !agentLink && (granted & ~scope)))
       return false;
     trustDays = days;
     trustScope = scope;
@@ -263,7 +286,7 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
     trustDays = trustScope = 0;
   if (selfHosted()) {
     device = "service:" + accountDomain + ":" + peerKey;
-    if (remembered && prefs.value("rememberDevices").toBool()) {
+    if (!agentLink && remembered && prefs.value("rememberDevices").toBool()) {
       QVariantMap receipt{{"trusted", true}, {"trustScope", trustScope},
                                 {"trustSince", trustSince}, {"trustDays", trustDays},
                                 {"profile", accountDomain}, {"publicKey", peerKey},
@@ -958,6 +981,13 @@ void Viewer::accountCommand(QVariantMap args) {
         args["limit"] = scope;
       }
     }
+    if (agentLink) {
+      if (!agentLink->requested || !validAgentLink() || watchOnly || newApproval ||
+          expectedKey != agentLink->grant.key ||
+          expectedBinding != agentLink->grant.binding)
+        return endAgentLink();
+      args["limit"] = agentLink->mask;
+    }
     if (watchOnly)
       args["limit"] = args.value("limit", zeph::viewingRights).toUInt() &
                       zeph::viewingRights;
@@ -1097,8 +1127,8 @@ void Viewer::accountTick() {
   }
 }
 
-bool Viewer::sameGrant(const Reconnect &attempt) const {
-  if (attempt.deadline.hasExpired() || !prefs.value("recoverLink").toBool() ||
+bool Viewer::sameGrant(const Reconnect &attempt, bool forAgent) const {
+  if (attempt.deadline.hasExpired() || (!forAgent && !prefs.value("recoverLink").toBool()) ||
       !prefs.value("rememberDevices").toBool() || attempt.key.isEmpty() ||
       attempt.hint.isEmpty() || attempt.domain != accountDomain ||
       (attempt.domain.isEmpty() && !prefs.value("lanKey").toBool()))
@@ -1116,7 +1146,7 @@ bool Viewer::sameGrant(const Reconnect &attempt) const {
 bool Viewer::beginReconnect(const QString &failure) {
   // A stopped or expired share, account failure, lost consent, secure
   // desktop or closed data channel is not an invitation to control again.
-  if (failure != "ICE disconnected" || !peer || !trusted() || !confirmedPair ||
+  if (failure != "ICE disconnected" || agentLink || !peer || !trusted() || !confirmedPair ||
       !quickPair || newApproval || legacyScope || !persistentKey ||
       (hostPaused && !linkPause) || manualPause || hiddenView ||
       !movedDisplay.isEmpty() || requestedView == "hd" || recovery ||

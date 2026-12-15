@@ -581,7 +581,7 @@ QVariantList Viewer::entries() const {
   return list;
 }
 void Viewer::setBackground(bool enabled) {
-  if (!connected() || enabled == hiddenView)
+  if (agentLink || !connected() || enabled == hiddenView)
     return;
   if (fileView && !enabled)
     send({{"action", "transferView"}, {"hide", false}});

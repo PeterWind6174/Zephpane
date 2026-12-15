@@ -2,7 +2,7 @@
 
 // Only included by the two offscreen test binaries. Exchange a digest with
 // the local driver so mismatched confirmations cannot open even a mock peer.
-#include "trust.h"
+#include "agent-invitation.h"
 #include <QCryptographicHash>
 #include <QString>
 #include <iostream>
@@ -16,7 +16,7 @@ struct AccountRound {
   bool quick;
   bool watch;
   const char *view;
-  static constexpr int count(bool viewOnly) { return viewOnly ? 5 : 7; }
+  static constexpr int count(bool viewOnly) { return viewOnly ? 5 : 8; }
   static AccountRound get(bool viewOnly, int n) {
     using namespace zeph;
     if (viewOnly) {
@@ -32,8 +32,12 @@ struct AccountRound {
     case 3:
       return {standard, standard, true, false, "desktop"};
     case 4:
-      return {knownRights, standard | Inspect, false, false, "standard"};
+      return {knownRights, standard | agentSession(false, true), false, false,
+              "standard"};
     case 5:
+      return {agentSession(false, true), agentSession(false, true), true, false,
+              "standard"};
+    case 6:
       return {standard | Layout, standard | Layout, false, false, "hd"};
     default:
       return {standard, standard, true, false, "standard"};

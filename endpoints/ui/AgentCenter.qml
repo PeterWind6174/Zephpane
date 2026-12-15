@@ -42,10 +42,11 @@ PageFlow {
         RowLayout {
             PanelTitle {
                 d: center.ui; glyph: "shield"
-                text: center.permitted ? center.s.deviceName : d.t("Windows 未授权 Agent","Windows 尚未授權 Agent","Agent access is off")
+                text: center.s.singleAgent ? d.t("单次 Agent 连接","單次 Agent 連線","One-time agent connection")
+                    : center.permitted ? center.s.deviceName : d.t("Windows 未授权 Agent","Windows 尚未授權 Agent","Agent access is off")
             }
             ZButton {
-                d: center.ui; visible: center.permitted
+                d: center.ui; visible: center.permitted || center.s.singleAgent
                 text: center.s.agentsPaused ? d.t("恢复 Agent","恢復 Agent","Resume agents") : d.t("暂停全部","全部暫停","Pause all")
                 glyph: center.s.agentsPaused ? "play" : "pause"
                 onClicked: center.s.pauseAgents(!center.s.agentsPaused)
@@ -53,7 +54,10 @@ PageFlow {
         }
         ZText {
             d: center.ui; Layout.fillWidth: true; wrap: true; muted: true
-            text: center.permitted
+            text: center.s.singleAgent
+                ? (center.s.connected ? d.t("后台连接中。只允许已授权的窗口操作。结束连接会撤销此配置。","背景連線中。只允許已授權的視窗操作。結束連線會撤銷此設定。","Connected in the background. Only approved windows are available. Ending the session revokes the ticket.")
+                                     : d.t("本次配置仅限这台设备。15 分钟内可连接一次，到期自动结束。","本次設定僅限這部裝置。15 分鐘內可連線一次，到期自動結束。","This PC only. One use within 15 minutes. The session ends at expiry."))
+                : center.permitted
                 ? d.t("Agent 可查询 Windows 放行的窗口。截图和操作需单独授权。本机操作始终优先。","Agent 可查詢 Windows 允許的視窗。螢幕截圖與操作須另行授權。本機操作優先。","Agents can inspect windows allowed by Windows. Control and capture require separate grants. Local input takes priority.")
                 : d.t("连接时在 Windows 允许查询，并为指定应用开通权限。随后可使用 Mac 辅助功能或为 MCP 客户端创建配置。","連線時在 Windows 允許查詢並指定應用程式。之後可使用 Mac 輔助使用或建立 MCP 用戶端設定。","When pairing, allow inspection on Windows and choose the permitted apps. Then use Mac Accessibility or issue a local MCP configuration.")
         }
@@ -62,7 +66,7 @@ PageFlow {
             ZText { d: center.ui; Layout.fillWidth: true; strong: true; color: center.s.agentsPaused ? d.warning : d.success
                 text: center.s.agentsPaused ? d.t("已暂停","已暫停","Paused") : (center.s.currentAction || d.t("空闲","閒置","Idle")) }
             ZButton {
-                d: center.ui; visible: d.allowed(128); small: true
+                d: center.ui; visible: d.allowed(128) && !center.s.singleAgent; small: true
                 text: center.s.inBackground ? d.t("显示画面并接管","顯示畫面並接管","Show & take over") : d.t("仅后台运行","只在背景執行","Run in background")
                 glyph: center.s.inBackground ? "play" : "pc"
                 onClicked: { if (center.s.inBackground) center.s.pauseAgents(true); center.s.setBackground(!center.s.inBackground) }
@@ -114,7 +118,7 @@ PageFlow {
         }
     }
     Box {
-        d: center.ui; visible: center.permitted
+        d: center.ui; visible: center.permitted && !center.s.singleAgent
         PanelTitle { d: center.ui; glyph: "plus"; text: d.t("添加 MCP 客户端","新增 MCP 用戶端","Add MCP client") }
         ZText {
             d: center.ui; muted: true; px: 12; wrap: true; Layout.fillWidth: true
@@ -146,6 +150,24 @@ PageFlow {
             d: center.ui; primary: true; glyph: "shield"; text: d.t("授权本次会话","授權本次連線","Authorize for this session")
             enabled: center.permitted && !center.s.agentsPaused && !!client.text.trim() && (!center.limited || !!center.picked.length) && center.s.clients.length < 8
             onClicked: center.issue()
+        }
+        ZText {
+            d: center.ui; visible: center.s.canHandOff; wrap: true; muted: true; Layout.fillWidth: true
+            text: d.t("单次交接会结束当前控制并撤销原客户端。选择「所有已放行窗口」后，可为这台设备创建一份 15 分钟的后台连接配置。","單次交接會結束目前控制並撤銷原用戶端。選擇「所有已允許視窗」後，可為這部裝置建立 15 分鐘的背景連線設定。","Handoff ends this session and revokes current clients. Select All approved windows for one background connection to this PC, lasting up to 15 minutes.")
+        }
+        ZButton {
+            objectName: "handOffAgent"; d: center.ui; visible: center.s.canHandOff
+            text: d.t("结束控制并创建单次连接","結束控制並建立單次連線","End control and issue one connection")
+            enabled: !center.limited && !!client.text.trim()
+            onClicked: {
+                const token = center.s.handOffAgent(client.text, center.allowInput, center.allowCapture)
+                if (!token) {
+                    center.toast(d.t("未能创建，请核对本机和 Windows 授权","未能建立，請核對本機和 Windows 授權","Check this Mac and Windows permissions."))
+                    return
+                }
+                center.configKey = token
+                center.resetTicket()
+            }
         }
     }
     Box {

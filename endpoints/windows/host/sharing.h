@@ -181,7 +181,8 @@ public:
             uint32_t ceiling = zeph::knownRights,
             const std::filesystem::path &folder = {},
             ConsentChannel *workspace = nullptr, bool known = false) {
-    maximum = zeph::sanitize(ceiling & supported);
+    maximum = zeph::sanitize(ceiling & (supported | (workspace && offerTrust &&
+        folder.empty() ? uint32_t(zeph::AgentConnect) : 0u)));
     lang = tr;
     if (pending() || result)
       throw std::runtime_error("unexpected second pairing");

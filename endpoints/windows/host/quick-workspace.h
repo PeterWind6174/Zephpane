@@ -21,6 +21,7 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(QVariantList devices READ devices NOTIFY settingsChanged)
   Q_PROPERTY(QVariantMap request READ request NOTIFY requestChanged)
   Q_PROPERTY(bool viewOnly READ viewOnly NOTIFY activityChanged)
+  Q_PROPERTY(int agentStatus READ agentStatus NOTIFY activityChanged)
   Q_PROPERTY(bool customAccess READ customAccess NOTIFY activityChanged)
   Q_PROPERTY(bool standby READ standby NOTIFY activityChanged)
   Q_PROPERTY(bool canReview READ canReview NOTIFY activityChanged)
@@ -50,6 +51,8 @@ public:
   QVariantList devices() const { return rows; }
   QVariantMap request() const { return incoming; }
   bool viewOnly() const { return access == ShareAccess::View; }
+  int agentStatus() const { return agentState; }
+  Q_INVOKABLE void cancelAgentInvitation();
   bool customAccess() const { return access == ShareAccess::Custom; }
   bool standby() const { return retrying() || (task.valid() && home.trustedOnly); }
   bool idleStandby() const {
@@ -127,7 +130,9 @@ private:
   std::future<int> task;
   Workspace::Stage stage{Workspace::Stage::Idle};
   ShareAccess access{ShareAccess::Idle};
-  QTimer poll, announceTimer, retry, expiryTimer, recoveryCheck;
+  QTimer poll, announceTimer, retry, expiryTimer, recoveryCheck, agentTimer;
+  int agentState{};
+  void refreshAgentStatus();
   int64_t earliestExpiry{};
   QPointer<QWindow> window;
   std::unique_ptr<HostTray> tray;

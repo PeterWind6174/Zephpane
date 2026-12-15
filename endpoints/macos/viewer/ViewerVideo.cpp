@@ -32,6 +32,8 @@ qint64 resident() {
 }
 } // namespace
 void Viewer::startConnection() {
+  if (agentLink && !agentLink->requested)
+    endAgentLink();
   if (recovery && !recovery->issuing)
     recovery.reset();
   connectionClock.start();

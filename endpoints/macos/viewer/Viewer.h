@@ -77,6 +77,8 @@ class Viewer : public QObject {
   Q_PROPERTY(QVariantList clients READ clients NOTIFY clientsChanged)
   Q_PROPERTY(QString currentAction READ currentAction NOTIFY changed)
   Q_PROPERTY(bool agentsPaused READ agentsPaused NOTIFY changed)
+  Q_PROPERTY(bool singleAgent READ singleAgent NOTIFY changed)
+  Q_PROPERTY(bool canHandOff READ canHandOff NOTIFY changed)
   Q_PROPERTY(QString layoutDisplay READ layoutDisplay NOTIFY changed)
   Q_PROPERTY(bool panelExcluded READ panelExcluded NOTIFY changed)
   Q_PROPERTY(QString fusionTarget READ fusionTarget NOTIFY changed)
@@ -207,6 +209,9 @@ public:
   QString currentAction() const { return pending.action; }
   QStringList activity() const { return audit; }
   bool agentsPaused() const { return automationPaused; }
+  bool singleAgent() const { return agentLink.has_value(); }
+  bool canHandOff() const;
+  Q_INVOKABLE QString handOffAgent(QString name, bool input, bool capture);
   QString layoutDisplay() const { return movedDisplay; }
   bool panelExcluded() const { return privateOverlay; }
   Q_INVOKABLE quint64 moveToDisplay(int id, QString screen);
@@ -508,7 +513,23 @@ private:
   };
   std::optional<Reconnect> recovery;
   QDeadlineTimer retryCooldown{0};
-  bool sameGrant(const Reconnect &pending) const;
+  bool sameGrant(const Reconnect &pending, bool forAgent = false) const;
+  struct AgentLink {
+    Reconnect grant;
+    QString client, nonce, label;
+    quint32 mask{};
+    qint64 until{};
+    bool requested{}, closing{};
+    QDeadlineTimer opening{QDeadlineTimer::Forever};
+  };
+  std::optional<AgentLink> agentLink;
+  QString offeringNonce;
+  quint32 offeringMask{};
+  bool offered{};
+  void endAgentLink();
+  bool validAgentLink() const;
+  void agentConnection(QString client, QString action, AgentBridge::Done done);
+  QVariantMap agentRequest() const;
   bool beginReconnect(const QString &failure);
   void reconnectTick();
   void clear();
