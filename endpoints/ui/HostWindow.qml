@@ -221,7 +221,8 @@ ApplicationWindow {
                 HostOptionsPage { d: design; page: 3 }
                 HostOptionsPage { d: design; page: 4 }
                 HostAccess {
-                    id: access; d: design; sharing: root.sharing; stateText: root.stateText
+                    id: access; objectName: "hostAccessPage"
+                    d: design; sharing: root.sharing; stateText: root.stateText
                     onPage: value => root.navigate(value)
                     onServerRequested: if (root.session.server.active || root.session.openServer()) serverPanel.open()
                     onExitRequested: root.occupied ? confirmQuit.open() : root.session.quit()
@@ -235,6 +236,7 @@ ApplicationWindow {
     HostAppScope { id: appScope; objectName: "appScopeDialog"; d: design }
     HostAccount {
         id: serverPanel; objectName: "accountDialog"; d: design
+        guidance: access.guidance
         onBackToDevices: root.navigate(0)
         onAboutToShow: { commands.close(); trusted.close(); confirmQuit.close() }
     }

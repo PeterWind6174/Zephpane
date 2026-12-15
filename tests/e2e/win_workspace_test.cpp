@@ -107,6 +107,94 @@ private Q_SLOTS:
     QCOMPARE(model.recoveryStatus(), QString("off"));
     QCOMPARE(changed.count(), 2);
   }
+  void standbyPermissions() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    const auto now = zeph::utcSeconds();
+    zeph::LocalTrust account, lan;
+    QVERIFY(account.remember(std::string(64, 'C'), zeph::standard, now, 30));
+    QVERIFY(account.remember(std::string(64, 'D'), zeph::Desktop, now, -1));
+    QVERIFY(account.remember(std::string(64, 'E'), zeph::standard, now, 7));
+    account.entries.at(std::string(64, 'E')).since -= 86400 * 8;
+    QVERIFY(lan.remember(std::string(64, 'F'), zeph::standard, now, 7));
+    QVERIFY(saveTrust(home.state, account, TrustDomain::Account));
+    QVERIFY(saveTrust(home.state, lan));
+    HostWorkspaceModel session(home, {});
+    QQmlApplicationEngine engine;
+    QVERIFY(session.load(engine));
+    auto *page = engine.rootObjects().front()->findChild<QObject *>("hostAccessPage");
+    QVERIFY(page);
+    auto *server = session.server();
+    QVERIFY(server->begin());
+    auto totals = [&](int control, int watch) {
+      const auto counts = session.standbyGrants();
+      return counts["control"].toInt() == control && counts["watch"].toInt() == watch;
+    };
+    QJsonObject state{{"state", "pending"}, {"device", QString(24, 'D')},
+                      {"key", QString(43, 'A')}};
+    server->update(state);
+    QVERIFY(totals(0, 0));
+    auto label = [&] { return page->property("guidance").toString(); };
+    const auto pending = label();
+    state["state"] = "online";
+    server->update(state);
+    QTRY_VERIFY(!label().isEmpty() && label() != pending);
+    const auto missing = label();
+    auto row = [](char key, char suffix) {
+      return QJsonObject{{"state", "active"}, {"device", QString(24, key)},
+                         {"public_key", QString(43, suffix)}, {"binding", QString(64, key)},
+                         {"online", false}};
+    };
+    auto control = row('C', 'E'), watch = row('D', 'I');
+    watch["device"] = QString(24, 'W');
+    auto expired = row('E', 'M'), unrelated = row('F', 'Q');
+    auto refresh = [&] {
+      state["devices"] = QJsonArray{control, watch, expired, unrelated};
+      server->update(state);
+    };
+    const auto revision = server->ticket();
+    refresh();
+    QVERIFY(totals(1, 1));
+    QTRY_VERIFY(label() != missing);
+    const auto both = label();
+    control["paused"] = true;
+    refresh();
+    QVERIFY(totals(0, 1));
+    QTRY_VERIFY(label() != both && label() != missing);
+    const auto onlyWatch = label();
+    control["state"] = "revoked";
+    control["paused"] = false;
+    refresh();
+    QCOMPARE(label(), onlyWatch);
+    QCOMPARE(server->ticket(), revision);
+    watch["binding"] = QString(64, '9');
+    refresh();
+    QVERIFY(totals(0, 0));
+    QTRY_COMPARE(label(), missing);
+    watch["binding"] = QString(64, 'D');
+    control["state"] = "pending";
+    refresh();
+    QVERIFY(totals(0, 1));
+    QVERIFY(!server->status()["pendingKey"].toString().isEmpty());
+    control["state"] = "active";
+    refresh();
+    QVERIFY(totals(1, 1));
+    QString ticket;
+    for (const auto &item : session.devices()) {
+      const auto value = item.toMap();
+      if (value["account"].toBool() && value["grants"].toUInt() == zeph::standard)
+        ticket = value["ticket"].toString();
+    }
+    QVERIFY(!ticket.isEmpty() && session.revokeTrust(ticket));
+    QTRY_VERIFY(totals(0, 1));
+    QTRY_COMPARE(label(), onlyWatch);
+    server->update({{"state", "offline"}});
+    QVERIFY(totals(0, 0));
+    QVERIFY(server->status()["state"] == "offline");
+    QVERIFY(!server->client && !home.account && !session.busy());
+    server->cancel();
+  }
   void quitOnlineLobby() {
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
@@ -671,6 +759,8 @@ private Q_SLOTS:
           QCOMPARE(starts.load(), n);
           QVERIFY(!session.resumable() && !home.account && !home.trustedOnly);
           QVERIFY(session.idleAccess() && session.canReview());
+          QCOMPARE(session.standbyGrants()["control"].toInt(), viewOnly ? 0 : 1);
+          QCOMPARE(session.standbyGrants()["watch"].toInt(), viewOnly ? 1 : 0);
           QVERIFY(!w->findChild<QObject *>("accountDialog")->property("visible").toBool());
           QVERIFY(!form.item("pairMac")->isVisible() && !form.item("readyRemote")->isVisible());
           std::cout << "fixture-returned " << n << std::endl;
@@ -1626,6 +1716,8 @@ private Q_SLOTS:
     session.initializeDesktop(true);
     QTRY_VERIFY(session.idleStandby());
     QCOMPARE(starts.load(), 1);
+    QCOMPARE(session.standbyGrants()["control"].toInt(), 1);
+    QCOMPARE(session.standbyGrants()["watch"].toInt(), 0);
     QVERIFY(!session.adding() && !session.announcing());
     QVERIFY(session.setPreference("hideOnShare", false));
     QVERIFY(!HostOptions::load(home.state).hideOnShare);

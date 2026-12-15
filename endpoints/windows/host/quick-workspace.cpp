@@ -28,6 +28,8 @@ HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
           &HostWorkspaceModel::updateRecovery);
   connect(this, &HostWorkspaceModel::activityChanged, this,
           &HostWorkspaceModel::updateRecovery);
+  connect(&account, &QuickAccount::rosterChanged, this,
+          &HostWorkspaceModel::activityChanged);
   connect(&account, &QuickAccount::changed, this, [this] {
     Q_EMIT activityChanged();
     if (account.active() && !account.waiting() &&
@@ -195,6 +197,28 @@ void HostWorkspaceModel::updateTray() {
                         : label(L"停止接入", L"停止接入", L"Stop accepting"),
                 label(L"退出", L"結束", L"Quit")},
                busy() || account.active(), sharing && access == ShareAccess::Control);
+}
+QVariantMap HostWorkspaceModel::standbyGrants() const {
+  // Count local, unexpired grants for this listener only. A receipt from
+  // another service account or a suspended LAN listener is not usable here.
+  const bool hosted = account.active();
+  const auto now = zeph::utcSeconds();
+  int control = 0, watch = 0;
+  if (!config.value("folderSelected").toBool() &&
+      !config.value("trustFailed").toBool() &&
+      (hosted ? !busy() : idleStandby())) {
+    for (const auto &row : deviceChoices) {
+      const zeph::LocalGrant grant{row.rights, row.since, row.days};
+      if (row.account != hosted || !grant.valid(now) ||
+          (hosted && !account.listedForDisplay(row.key)))
+        continue;
+      if (row.rights & zeph::Input)
+        ++control;
+      else
+        ++watch;
+    }
+  }
+  return {{"control", control}, {"watch", watch}};
 }
 bool HostWorkspaceModel::resumable() const {
   const auto now = zeph::utcSeconds();

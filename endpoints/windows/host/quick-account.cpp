@@ -61,6 +61,7 @@ void QuickAccount::clear(const QString &problem) {
   client.reset();
   checking = false;
   shown.clear();
+  roster.clear();
   pendingDevice.clear();
   request.clear();
   submitted.clear();
@@ -354,6 +355,7 @@ void QuickAccount::update(const QJsonObject &event) {
     return;
   }
   QVariantMap view{{"state", state}};
+  std::set<std::string> members;
   QString nextRequest, pending;
   if (state != "offline") {
     const auto key = event["key"].toString();
@@ -380,11 +382,17 @@ void QuickAccount::update(const QJsonObject &event) {
         auto item = row.toObject();
         const auto id = item["device"].toString();
         const auto identity = item["public_key"].toString();
-        if (item["state"] == "pending" && id != device && identity != key &&
-            token(id, 18) && token(identity, 32)) {
+        if (id == device || identity == key || !token(id, 18) || !token(identity, 32))
+          continue;
+        if (item["state"] == "pending" && pending.isEmpty()) {
           pending = id;
           view["pendingKey"] = identity;
-          break;
+        } else if (item["state"] == "active" && !item["paused"].toBool()) {
+          // The broker derives this value for the current account and both
+          // identities. The remote Mac does not have to be online yet.
+          const auto binding = item["binding"].toString().toStdString();
+          if (zeph::deviceId(binding))
+            members.insert(binding);
         }
       }
     } else if (state == "request") {
@@ -398,6 +406,11 @@ void QuickAccount::update(const QJsonObject &event) {
         view["temporary"] = incoming["temporary"].toBool();
       }
     }
+  }
+  if (roster != members) {
+    roster = std::move(members);
+    // Do not discard a review or rotate its ticket for a display-only change.
+    Q_EMIT rosterChanged();
   }
   // An unrelated node becoming available must not re-enable an approval
   // or change the identity on a pressed confirmation button.

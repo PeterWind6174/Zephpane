@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QTimer>
 #include <QVariantMap>
+#include <set>
 
 // The workspace owns one login attempt. Only a verified service ticket can
 // pass its client to the host worker. Local approval remains independent.
@@ -41,6 +42,11 @@ public:
   Q_INVOKABLE QVariantMap importServer(QString text) const {
     return zeph::fields::serverLink(text);
   }
+  // Display only. A grant still requires the live, signed request and the
+  // independent local permission check in trustedLimit() and the media host.
+  bool listedForDisplay(const std::string &binding) const {
+    return editing && shown.value("state") == "online" && roster.contains(binding);
+  }
   Q_INVOKABLE void signOut();
   Q_INVOKABLE void forgetServer();
   Q_INVOKABLE bool resumeLogin();
@@ -60,6 +66,7 @@ public:
 
 Q_SIGNALS:
   void changed();
+  void rosterChanged();
   void verified();
 
 private:
@@ -77,6 +84,7 @@ private:
   bool removeLogin(bool eraseProfile);
   bool authenticate(QString &password);
   bool confirmed(const QJsonObject &status);
+  std::set<std::string> roster;
   QVariantMap shown;
   QString error, revision, submitted, pendingDevice, request;
   bool editing{}, checking{};

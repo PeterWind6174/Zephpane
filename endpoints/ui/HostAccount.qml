@@ -6,6 +6,7 @@ import QtQuick.Layouts
 Popup {
     id: panel
     required property Design d
+    required property string guidance
     readonly property var server: d.session.server
     readonly property var info: server.status
     readonly property string phase: info.state || "form"
@@ -125,7 +126,7 @@ Popup {
                                        "請逐字核對另一部裝置顯示的完整公鑰。核准僅允許裝置加入本帳號。",
                                        "Compare the full key with the other device. Approval only adds it to your account.")
                         switch (panel.phase) {
-                        case "online": return d.t("已授权的 Mac 可直接连接。退出账号后停止接入。","已授權的 Mac 可直接連線。登出後停止接入。","Previously authorized Macs can connect directly. Sign out to stop accepting requests.")
+                        case "online": return panel.guidance
                         case "pending": return d.t("请在受信任的设备上核对这台电脑的完整公钥并批准。","請在受信任的裝置上核對這部電腦的完整公鑰並核准。","Verify the full key of this PC on a trusted device and approve it.")
                         case "offline": return d.t("服务暂时不可用，正在重新连接。","服務暫時無法使用，正在重新連線。","Service unavailable. Reconnecting…")
                         case "signing": return d.t("正在验证服务…","正在驗證服務…","Verifying server…")

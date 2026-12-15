@@ -19,6 +19,7 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(QVariantMap preferences READ preferences NOTIFY settingsChanged)
   Q_PROPERTY(QVariantMap local READ local NOTIFY settingsChanged)
   Q_PROPERTY(QVariantList devices READ devices NOTIFY settingsChanged)
+  Q_PROPERTY(QVariantMap standbyGrants READ standbyGrants NOTIFY activityChanged)
   Q_PROPERTY(QVariantMap request READ request NOTIFY requestChanged)
   Q_PROPERTY(bool viewOnly READ viewOnly NOTIFY activityChanged)
   Q_PROPERTY(int agentStatus READ agentStatus NOTIFY activityChanged)
@@ -50,6 +51,7 @@ public:
   QVariantMap preferences() const { return appearance; }
   QVariantMap local() const { return config; }
   QVariantList devices() const { return rows; }
+  QVariantMap standbyGrants() const;
   QVariantMap request() const { return incoming; }
   bool viewOnly() const { return access == ShareAccess::View; }
   int agentStatus() const { return agentState; }

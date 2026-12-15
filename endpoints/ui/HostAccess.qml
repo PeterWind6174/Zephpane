@@ -18,6 +18,35 @@ PageFlow {
     property bool advanced: false
     property string macDraft: s.local.mac
     property string pcDraft: s.local.address
+    readonly property string permissionHint: {
+        if (s.local.trustFailed)
+            return ui.t("读取授权记录失败，请在设备页刷新。","讀取授權記錄失敗，請在裝置頁重新整理。","Could not read permissions. Refresh the list in Devices.")
+        if (s.local.folderSelected)
+            return ui.t("本次使用了个人目录。恢复默认交换目录后才能无人值守。",
+                        "本次使用了個人目錄。還原預設交換目錄後才能無人值守。",
+                        "Restore the default Exchange folder to enable unattended access.")
+        const control = s.standbyGrants.control
+        const watch = s.standbyGrants.watch
+        if (control > 0 && watch > 0)
+            return ui.t("本机允许 %1 台 Mac 直接控制，另有 %2 台仅可观看。",
+                        "本機允許 %1 部 Mac 直接控制，另有 %2 部僅可觀看。",
+                        "Unattended access · Remote control %1 · View only %2").arg(control).arg(watch)
+        if (control > 0)
+            return ui.t("本机允许 %1 台 Mac 无人值守控制。可在设备页查看或撤销授权。",
+                        "本機允許 %1 部 Mac 無人值守控制。可在裝置頁檢視或撤銷授權。",
+                        "Unattended control · %1 authorized. Manage access in Devices.").arg(control)
+        if (watch > 0)
+            return ui.t("本机允许 %1 台 Mac 无人值守观看。远程控制仍需在这里确认。",
+                        "本機允許 %1 部 Mac 無人值守觀看。遠端控制仍須在此確認。",
+                        "View only · %1 authorized. Remote control still needs approval here.").arg(watch)
+        return hosted
+            ? ui.t("此账号还没有无人值守授权。先在 Mac 发起连接，核对代码后在这里允许。",
+                   "此帳號還沒有無人值守授權。先在 Mac 發起連線，核對代碼後在此允許。",
+                   "No unattended access on this account. Connect from the Mac, compare codes and approve here.")
+            : ui.t("没有有效的局域网授权。请添加 Mac 并核对两端代码。",
+                   "沒有有效的區域網路授權。請新增 Mac 並核對兩端代碼。",
+                   "No current LAN access. Add a Mac and compare the codes on both devices.")
+    }
     readonly property string guidance: {
         if (s.agentStatus === 2)
             return ui.t("Agent 正在后台访问你允许的窗口。可在此暂停或结束本次连接。","Agent 正在背景存取你允許的視窗。可在此暫停或結束本次連線。","An agent is accessing approved windows in the background. Pause or end it here.")
@@ -30,14 +59,23 @@ PageFlow {
                 return ui.t("暂时无法接入。正在重连自建服务，局域网接入保持关闭。","暫時無法接入。正在重新連線至自建服務，區域網路接入維持關閉。","Reconnecting to your server. Direct LAN pairing stays off.")
             if (s.server.status.pendingKey)
                 return ui.t("有新设备申请加入账号。请核对公钥，批准后仍需单独授权远程控制。","有新裝置申請加入帳號。請核對公鑰，核准後仍須另外允許遠端控制。","A device wants to join your account. Check its key first. Remote access requires separate approval.")
-            return ui.t("已授权的 Mac 可通过自建账号直接连接。在设备页可查看和撤销权限。","已授權的 Mac 可透過自建帳號直接連線。在裝置頁可檢視和撤銷權限。","Authorized Macs can connect through your account. Review or revoke access in Devices.")
+            if (s.server.status.state === "online") return permissionHint
+            if (s.server.status.state === "pending")
+                return ui.t("请在已登录的设备上核对公钥并批准这台电脑。",
+                            "請在已登入的裝置上核對公鑰並核准這部電腦。",
+                            "Verify and approve this PC’s key on an already signed-in device.")
+            if (s.server.status.state === "request")
+                return ui.t("正在核对连接请求。请在「账号与协助」查看进度。",
+                            "正在核對連線要求。請在「帳號與協助」檢視進度。",
+                            "Checking a connection request. See Account & assistance for details.")
+            return ui.t("正在连接自建服务，暂时不能接入。","正在連線至自建服務，暫時無法接入。","Connecting to your server. Access is not available yet.")
         }
         switch (phase) {
         case "retrying": return ui.t("暂时不能接入。局域网恢复可用后会自动重试，你也可以暂停接入。","暫時無法接入。區域網路可用後會自動重試，你也可以暫停接入。","This PC is unavailable. Zephpane will retry automatically. You can suspend access at any time.")
         case "waiting": return s.adding
             ? ui.t("两分钟内可在新 Mac 上查找此电脑。核对两组代码后才允许连接。","兩分鐘內可在新 Mac 上尋找此電腦。核對兩組代碼後才允許連線。","Find this PC on the new Mac within two minutes. Compare both codes before you allow it.")
             : s.standby
-            ? ui.t("已授权的 Mac 可以直接连接。添加其他 Mac 时需在本机核对配对码。","已授權的 Mac 可以直接連線。新增其他 Mac 時需在本機核對配對碼。","Trusted Macs can connect directly. Check both codes on this PC when pairing a new Mac.")
+            ? permissionHint
             : !s.announcing
             ? ui.t("在 Mac 的设备页输入下方地址，再核对两组代码。","在 Mac 的裝置頁輸入下方位址，再核對兩組代碼。","Enter the address below in Devices on your Mac and check both codes.")
             : ui.t("在 Mac 上查找附近设备。下次要直接连接，请先打开「在这台 Mac 上记住配对」。",
