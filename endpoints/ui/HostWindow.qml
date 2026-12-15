@@ -248,13 +248,20 @@ ApplicationWindow {
             spacing: 18
             ZText {
                 d: design; strong: true; wrap: true; Layout.fillWidth: true; px: 16
-                text: root.signedIn ? d.t("退出账号并停止接入？","登出帳號並停止接入？","Sign out and stop accepting connections?") : root.sharing ? d.t("结束共享并退出？","結束共享並離開？","End sharing and quit?") : d.t("停止连接并退出？","停止連線並離開？","Cancel the connection and quit?")
+                text: root.signedIn ? d.t("停止接入并退出 Zephpane？","停止接入並結束 Zephpane？","Stop accepting connections and quit Zephpane?") : root.sharing ? d.t("结束共享并退出？","結束共享並離開？","End sharing and quit?") : d.t("停止连接并退出？","停止連線並離開？","Cancel the connection and quit?")
+            }
+            ZText {
+                d: design; wrap: true; Layout.fillWidth: true
+                visible: root.session.server.hasLogin
+                text: root.session.server.automatic
+                      ? d.t("将保留登录。下次打开应用时会自动待命。","將保留登入。下次開啟應用程式時會自動待命。","You’ll stay signed in. Standby will resume the next time you open the app.")
+                      : d.t("将保留登录。退出账号可以清除本机登录凭据。","將保留登入。登出帳號可清除本機登入憑證。","You’ll stay signed in. Sign out to remove the saved login from this PC.")
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 ZButton { d: design; text: d.t("取消","取消","Cancel"); onClicked: confirmQuit.close() }
                 ZButton {
-                    d: design; danger: true; text: d.t("结束并退出","結束並離開","End and quit")
+                    objectName: "confirmExit"; d: design; danger: true; text: d.t("结束并退出","結束並離開","End and quit")
                     onClicked: {
                         confirmQuit.close()
                         root.quitting = true

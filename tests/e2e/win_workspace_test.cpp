@@ -95,6 +95,20 @@ private Q_SLOTS:
     QCOMPARE(model.recoveryStatus(), QString("off"));
     QCOMPARE(changed.count(), 2);
   }
+  void quitOnlineLobby() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    HostWorkspaceModel session(home, {});
+    auto *server = session.server();
+    QVERIFY(server->begin());
+    server->update({{"state", "online"}, {"device", QString(24, 'D')},
+                    {"key", QString(43, 'A')}});
+    QVERIFY(session.idleAccess() && server->active() && !session.busy());
+    session.quit();
+    QVERIFY(!server->active() && !session.busy() && !home.account);
+    QVERIFY(server->status().isEmpty());
+  }
   void postedTrayEvents() {
     QWindow window;
     HostTray tray(&window, [](HostTray::Command) { QFAIL("unexpected command"); });

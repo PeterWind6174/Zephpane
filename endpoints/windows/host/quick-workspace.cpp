@@ -164,9 +164,12 @@ void HostWorkspaceModel::quit() {
   exiting = true;
   recovery.reset();
   retry.stop();
-  if (busy())
+  // A signed-in lobby has no media worker. Leave it before Qt sends
+  // close events or the QML close handler will still see an occupied
+  // window and veto the quit. Explicit quit keeps the user's login choice.
+  if (busy() || account.active())
     stop();
-  else
+  if (!busy())
     QCoreApplication::quit();
 }
 void HostWorkspaceModel::updateTray() {
