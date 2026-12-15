@@ -39,6 +39,8 @@ QString below(const QString &dir, const QString &file) {
 }
 } // namespace
 DocumentCenter::DocumentCenter(Viewer &owner) : v(owner) {
+  readiness.setInterval(200);
+  connect(&readiness, &QTimer::timeout, this, &DocumentCenter::matchLaunch);
   connect(&v.fileCenter, &TransferCenter::closed, this, &DocumentCenter::reset);
   connect(&v.fileCenter, &TransferCenter::completed, this,
           &DocumentCenter::finish);
@@ -85,7 +87,110 @@ void DocumentCenter::receiveFiles(QList<QUrl> urls) {
       }
     });
 }
+bool DocumentCenter::offerShortcut(QVariantMap shortcut, QList<QUrl> urls) {
+  if (!review.isEmpty() || !v.dropCenter.offer().isEmpty())
+    return false;
+  if (readiness.isActive() || v.singleAgent() || (v.busy() && !v.idleLobby())) {
+    report("busy");
+    return false;
+  }
+  if (urls.isEmpty() || urls.size() > 32) {
+    report("limit");
+    return false;
+  }
+  for (const auto &url : urls) {
+    if (!url.isValid() || !url.isLocalFile() || !url.authority().isEmpty() ||
+        url.hasQuery() || url.hasFragment() ||
+        !safe(QDir::cleanPath(url.toLocalFile())) ||
+        url.toLocalFile().size() > 4096) {
+      report("unsafe");
+      return false;
+    }
+  }
+  // Do not stat the supplied paths, launch the app or start a network
+  // request just because another process posted a Finder open event.
+  proposedLaunch = {shortcut.value("key").toString(),
+                    shortcut.value("device").toString(),
+                    v.settings.value("shortcuts/" + shortcut.value("key").toString())
+                        .toMap().value("app").toString(),
+                    std::move(urls), QDeadlineTimer(120000), false};
+  review = {{"connectToken", opaque()}, {"app", shortcut.value("title")},
+            {"device", shortcut.value("deviceName")},
+            {"count", proposedLaunch.urls.size()}};
+  emit offerChanged();
+  emit v.showWorkspace(4);
+  emit presented();
+  return true;
+}
+
+bool DocumentCenter::connectForReview(QString ticket) {
+  if (ticket.isEmpty() || review.value("connectToken") != ticket ||
+      proposedLaunch.key.isEmpty() || v.connected() || readiness.isActive())
+    return false;
+  auto launch = std::exchange(proposedLaunch, {});
+  const QString result = launch.expiry.hasExpired() ? "expired" :
+                         v.connectShortcut(launch.key, true);
+  if (result != "pair") {
+    report(result == "missing" ? "shortcut" : result);
+    return false;
+  }
+  dismiss();
+  pendingLaunch = std::move(launch);
+  pendingLaunch.expiry = QDeadlineTimer(125000);
+  readiness.start();
+  emit v.showWorkspace(0);
+  return true;
+}
+
+void DocumentCenter::cancelOpening() {
+  readiness.stop();
+  pendingLaunch = {};
+}
+void DocumentCenter::matchLaunch() {
+  auto &launch = pendingLaunch;
+  if (launch.key.isEmpty() || launch.expiry.hasExpired() ||
+      (!v.connected() && !v.opening()) || !review.isEmpty() ||
+      !v.dropCenter.offer().isEmpty()) {
+    cancelOpening();
+    return;
+  }
+  if (!v.connected())
+    return;
+  if (v.deviceKey() != launch.device || v.singleAgent() || v.hiddenView) {
+    cancelOpening();
+    report("device");
+    return;
+  }
+  // Bind resets FileCenter before the first catalog. Give the catalog
+  // time to arrive, but never wait across a later connection or approval.
+  if (!launch.connected) {
+    launch.connected = true;
+    launch.expiry = QDeadlineTimer(8000);
+  }
+  if (!(v.fileCenter.allowed & FileReceive)) {
+    cancelOpening();
+    report("offline");
+    return;
+  }
+  bool found = false;
+  for (auto it = v.apps.cbegin(); it != v.apps.cend(); ++it)
+    if (code(it.key()).left(32) == launch.handler) {
+      found = true;
+      break;
+    }
+  if (launch.expiry.remainingTime() > 1500 && (v.suspended || !found))
+    return;
+  auto ready = std::move(launch);
+  cancelOpening();
+  // Resolve the trusted marker again, then perform the normal fresh
+  // per-file inspection. A second confirmation is required to transmit.
+  if (!v.requestShortcut(v.shortcutFile(ready.key), std::move(ready.urls)) &&
+      review.isEmpty())
+    report("shortcut");
+}
+
 void DocumentCenter::report(QString error) {
+  proposedLaunch = {};
   choices.clear();
   setting.clear();
   review = {{"error", error}};
@@ -208,6 +313,7 @@ bool DocumentCenter::inspect(QList<QUrl> urls, QString app,
   return true;
 }
 void DocumentCenter::dismiss() {
+  proposedLaunch = {};
   if (review.isEmpty())
     return;
   review.clear();

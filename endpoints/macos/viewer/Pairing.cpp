@@ -195,6 +195,8 @@ void Viewer::confirmPeer() {
       {"view", requestedView.isEmpty() ? "desktop" : requestedView},
       {"codec", codecChoice()},    {"pointerVersion", 1}, {"inputHeartbeat", 1},
       {"remember", persistentKey}, {"quick", quickPair},  {"consentResult", 1}};
+  if (newApproval && !watchOnly && documentCenter.requestingFiles())
+    confirm["documentRequest"] = true;
   if (agentLink) {
     if (!quickPair || watchOnly || !validAgentLink())
       return endAgentLink();

@@ -36,7 +36,7 @@ void ViewerTests::accountSessions() {
     return {};
   };
   qint64 since{};
-  QString last, record, invitation;
+  QString last, record, invitation, shortcut;
   McpTestClient agent;
   auto status = [&] {
     return agent.call("devices")["devices"].toArray().at(0).toObject();
@@ -106,6 +106,12 @@ void ViewerTests::accountSessions() {
       QVERIFY(!agent.call("connect", {{"device", invitation}})["ok"].toBool());
       v.pauseAgents(false);
       QVERIFY(agent.call("connect", {{"device", invitation}})["ok"].toBool());
+    } else if (!viewOnly && n == 7) {
+      // An idle service lobby is not a pending connection. A shortcut
+      // must select its paired device, even without any LAN history.
+      QVERIFY(v.idleLobby() && v.devices().isEmpty() && !shortcut.isEmpty());
+      QCOMPARE(v.openShortcut(shortcut), "pair");
+      QVERIFY(v.opening() && !v.newApproval);
     } else if (n == count) {
       // The viewer has to request this session without an explicit command.
       QVERIFY(v.recovery && !v.peer);
@@ -155,6 +161,12 @@ void ViewerTests::accountSessions() {
     if (n == 1) {
       since = v.trustSince;
       record = v.trustRecord();
+      if (!viewOnly) {
+        v.catalogItem({{"app", "test-editor"}, {"title", "Pinned via service"},
+                       {"launchable", true}});
+        shortcut = v.createShortcut("test-editor");
+        QVERIFY(!shortcut.isEmpty());
+      }
       QVERIFY(record.startsWith("serviceReceipts/"));
       QCOMPARE(v.settings.value(record).toMap().value("routeProof").toString().size(), 128);
     }
@@ -200,6 +212,14 @@ void ViewerTests::accountSessions() {
       QTRY_VERIFY_WITH_TIMEOUT(!v.connected(), 10000);
       QVERIFY(!v.settings.value(record).toMap().value("trusted").toBool());
     }
+  }
+  if (!viewOnly) {
+    // A revoke clears the receipt before the service has finished
+    // returning to the lobby. Check the settled state, plus no redial.
+    QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || v.idleLobby(), 6000);
+    QCOMPARE(v.openShortcut(shortcut), "offline");
+    QVERIFY(!v.opening() && !v.peer);
+    QVERIFY(v.removeShortcut(shortcut));
   }
   v.disconnectHost();
   QVERIFY(!v.busy() && !v.selfHosted() && v.accountInfo.isEmpty());

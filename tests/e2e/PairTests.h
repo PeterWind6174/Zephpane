@@ -50,6 +50,20 @@ void ViewerTests::deviceHome() {
   QCOMPARE(proof.size(), 128);
   accountGrant["routeProof"] = proof;
   auto merged = update();
+  v.peerKey = remote;
+  const auto pinnedKey = v.deviceKey();
+  v.peerKey.clear();
+  QCOMPARE(v.shortcutAccount(pinnedKey).value("binding").toString(), pair);
+  QVERIFY(v.shortcutAccount(id).isEmpty()); // even with a matched LAN proof
+  host["paused"] = true;
+  update();
+  QVERIFY(v.shortcutAccount(pinnedKey).isEmpty());
+  host["paused"] = false;
+  host["online"] = false;
+  update();
+  QVERIFY(v.shortcutAccount(pinnedKey).isEmpty());
+  host["online"] = true;
+  update();
   QCOMPARE(merged["local"].toList().size(), 0);
   auto cardRow = merged["remote"].toList().first().toMap();
   QVERIFY(cardRow.value("canInput").toBool());
@@ -66,12 +80,14 @@ void ViewerTests::deviceHome() {
   QVERIFY(!v.settings.contains("serviceCards/../invalid"));
   host["binding"] = QString(64, 'B');
   QVERIFY(separate());
+  QVERIFY(v.shortcutAccount(pinnedKey).isEmpty());
   host["binding"] = pair;
   host["state"] = "pending";
   QVERIFY(separate());
   host["state"] = "active";
   v.keyHint = "Another Mac";
   QVERIFY(separate());
+  QVERIFY(v.shortcutAccount(pinnedKey).isEmpty());
   v.keyHint = "Mac";
   lanGrant["trustSince"] = now - 86400 * 7;
   QVERIFY(separate());
@@ -333,6 +349,7 @@ void ViewerTests::savedAccess() {
   Viewer v;
   v.setPreference("lanKey", true);
   QString id;
+  QString pinned;
   qint64 originalSince = 0;
   const auto scope = standard | ClipText;
   for (int step = 0; step <= 11; ++step) {
@@ -398,6 +415,10 @@ void ViewerTests::savedAccess() {
     QVERIFY(v.hostAddress.isEmpty());
     if (!step) {
       id = v.deviceKey();
+      v.catalogItem({{"app", "fixture-handler"}, {"title", "Test editor"},
+                     {"launchable", true}});
+      pinned = v.createShortcut("fixture-handler");
+      QVERIFY(!pinned.isEmpty());
       originalSince = v.trustSince - 120;
       auto old = v.settings.value("devices/" + id).toMap();
       old["trustSince"] = originalSince;
@@ -442,5 +463,32 @@ void ViewerTests::savedAccess() {
     QVERIFY(!v.watchOnly && !v.quickPair && v.requestedView.isEmpty());
     v.connectDevice(id, false, "standard");
     QVERIFY(!v.busy()); // A history entry cannot initiate a loopback dial.
+    if (!step) {
+      auto &docs = v.documentCenter;
+      const auto marker = v.shortcutFile(pinned);
+      const auto local = QUrl::fromLocalFile(v.bundles.filePath("unknown.txt"));
+      QVERIFY(!v.requestShortcut(marker, {QUrl("https://example.invalid")}));
+      QCOMPARE(docs.offer().value("error").toString(), "unsafe");
+      docs.dismiss();
+      QVERIFY(v.requestShortcut(marker, {local}));
+      const auto ticket = docs.offer().value("connectToken").toString();
+      QVERIFY(!ticket.isEmpty() && !docs.offer().contains("token"));
+      QVERIFY(!v.busy() && !docs.requestingFiles() && docs.items().isEmpty());
+      QVERIFY(!docs.connectForReview("stale"));
+      QVERIFY(!docs.accept(ticket, "copy", {}, false, false));
+      docs.dismiss();
+      QVERIFY(!docs.connectForReview(ticket));
+      QVERIFY(v.requestShortcut(marker, {local}));
+      QVERIFY(!docs.connectForReview(docs.offer().value("connectToken").toString()));
+      QVERIFY(!v.busy() && !docs.requestingFiles() && docs.items().isEmpty());
+      QCOMPARE(docs.offer().value("error").toString(), "offline");
+      docs.dismiss();
+      QVERIFY(v.requestShortcut(marker, {local}));
+      const auto removed = docs.offer().value("connectToken").toString();
+      QVERIFY(v.removeShortcut(pinned));
+      QVERIFY(!docs.connectForReview(removed));
+      QCOMPARE(docs.offer().value("error").toString(), "shortcut");
+      docs.dismiss();
+    }
   }
 }

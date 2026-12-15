@@ -34,6 +34,7 @@ class ViewerTests : public QObject {
 private slots:
   void livePreparation();
   void liveAgentHandoff();
+  void livePinnedFiles();
   void liveTrusted();
   void liveDevicePage();
   void accountSessions();
@@ -2912,6 +2913,7 @@ void ViewerTests::livePreparation() {
 #include "AccountViewerFixture.h"
 #include "LiveAccountFixture.h"
 #include "LiveAgentHandoff.h"
+#include "LivePinnedFiles.h"
 #include "TransferTests.h"
 #include "WorkspaceTests.h"
 QTEST_MAIN(ViewerTests)

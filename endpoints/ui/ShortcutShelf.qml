@@ -45,7 +45,7 @@ Popup {
         function onCodesReady() { if (shelf.visible) shelf.close() }
         function onChanged() {
             if (!shelf.visible || !shelf.connecting) return
-            if (!shelf.s.busy) {
+            if (!shelf.s.busy || (!shelf.s.connected && !shelf.s.opening)) {
                 shelf.connecting = false
                 shelf.message = shelf.d.notice
             } else if (shelf.s.connected) {

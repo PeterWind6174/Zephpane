@@ -240,10 +240,10 @@ public:
     return result;
   }
   void confirm(bool persistent, bool watch, bool returning = false,
-               bool hd = false) {
+               bool hd = false, bool documents = false) {
     if (channel)
       channel->confirm(requestId, persistent, watch, GetTickCount64(), returning,
-                       hd);
+                       hd, documents);
     if (!persistent)
       oneTime();
   }

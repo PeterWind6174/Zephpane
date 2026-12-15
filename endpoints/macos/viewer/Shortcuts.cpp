@@ -150,6 +150,65 @@ QString Viewer::shortcutFile(QString key) const {
     return {};
   return root + "/" + filename(row) + target;
 }
+bool Viewer::validShortcut(QString key) const {
+  const auto path = shortcutFile(key);
+  if (path.isEmpty())
+    return false;
+  const auto row = settings.value("shortcuts/" + key).toMap();
+  const auto root = QFileInfo(shortcutRoot()).canonicalFilePath();
+  const QFileInfo marker(path);
+  if (root.isEmpty() || !ordinary(marker) || !marker.isFile() ||
+      marker.size() > 256 ||
+      marker.canonicalFilePath() != root + "/" + filename(row) + target)
+    return false;
+  QFile f(path);
+  return f.open(QIODevice::ReadOnly) && f.read(257) == content(row);
+}
+
+// A pinned app is scoped to the exact connection identity which created
+// it. Never map by device name, current IP, or even a different valid grant
+// for the same PC. A service shortcut requires a matching live receipt.
+QVariantMap Viewer::shortcutAccount(QString dev) const {
+  if (!selfHosted() || !valid(dev))
+    return {};
+  const auto devices = accountInfo.value("devices").toList();
+  for (const auto &entry : devices) {
+    const auto row = entry.toMap();
+    const auto key = accountKey(row.value("public_key").toString());
+    if (key.isEmpty() || token("service:" + accountDomain + ":" + key) != dev ||
+        accountReceipt(row.value("binding").toString(), key).isEmpty())
+      continue;
+    if (currentAccountTarget({{"op", "connect"}, {"host", row.value("device")},
+                              {"key", row.value("public_key")}}))
+      return row;
+  }
+  return {};
+}
+
+QString Viewer::connectShortcut(QString key, bool documents) {
+  if (!validShortcut(key))
+    return "missing";
+  if (singleAgent() || (busy() && !idleLobby()))
+    return "pending";
+  auto dev = settings.value("shortcuts/" + key).toMap().value("device").toString();
+  const auto remote = shortcutAccount(dev);
+  if (!remote.isEmpty()) {
+    if (!idleLobby())
+      return "pending";
+    if (documents && !accountExtended)
+      return "extended";
+    connectHome(remote.value("binding").toString(), {}, "service", false,
+                "standard", documents);
+  } else if (settings.contains("devices/" + dev)) {
+    connectDevice(dev, false, "standard", documents);
+  } else {
+    return "offline";
+  }
+  // An idle account lobby also counts as busy. Only report a start when
+  // the actual device connection has begun.
+  return opening() && !expectedKey.isEmpty() ? "pair" : "offline";
+}
+
 QVariantList Viewer::shortcuts() const {
   QVariantList out;
   for (auto &entry : settings.allKeys()) {
@@ -166,6 +225,16 @@ QVariantList Viewer::shortcuts() const {
         settings.value("devices/" + dev)
             .toMap()
             .value("name", "Windows · " + dev.left(4).toUpper());
+    const auto remote = shortcutAccount(dev);
+    if (!remote.isEmpty()) {
+      const auto binding = remote.value("binding").toString();
+      auto custom = settings.value("serviceCards/" + binding).toMap();
+      auto name = custom.value("label").toString();
+      if (name.isEmpty())
+        name = remote.value("name").toString();
+      if (!name.isEmpty())
+        row["deviceName"] = label(name);
+    }
     row["exists"] = ordinary(QFileInfo(path));
     row.remove("app");
     out.append(row);
@@ -268,15 +337,11 @@ bool Viewer::requestShortcut(QString file, QList<QUrl> documents) {
     const auto expected = root + "/" + filename(row) + target;
     if (root.isEmpty() || (file != path && file != expected))
       continue;
-    const QFileInfo marker(path);
-    if (!marker.isFile() || marker.size() > 256 ||
-        marker.canonicalFilePath() != expected)
-      return false;
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly) ||
-        f.read(256) != content(settings.value("shortcuts/" + key).toMap()))
+    if (!validShortcut(key))
       return false;
     if (!documents.isEmpty()) {
+      if (!connected())
+        return documentCenter.offerShortcut(row, std::move(documents));
       const auto saved = settings.value("shortcuts/" + key).toMap();
       const QString app = saved["app"].toString();
       return documentCenter.inspect(std::move(documents), app,
@@ -289,22 +354,12 @@ bool Viewer::requestShortcut(QString file, QList<QUrl> documents) {
   return false;
 }
 QString Viewer::openShortcut(QString key) {
-  auto file = shortcutFile(key);
-  if (file.isEmpty() || !ordinary(QFileInfo(file)))
+  if (!connected())
+    return connectShortcut(key, false);
+  if (!validShortcut(key))
     return "missing";
   const auto row = settings.value("shortcuts/" + key).toMap();
   QString dev = row["device"].toString();
-  if (!connected()) {
-    if (busy())
-      return "pending";
-    if (!settings.contains("devices/" + dev))
-      return "offline";
-    // An app shortcut requests a window. Reuse the same verified route
-    // as the Devices page even if the first pairing was made in reverse.
-    // Connecting never launches the application on its own.
-    connectDevice(dev, false, "standard");
-    return busy() ? "pair" : "offline";
-  }
   if (dev != deviceKey())
     return "different";
   if (!(rights & zeph::Fusion) || hiddenView || isPreview || suspended)

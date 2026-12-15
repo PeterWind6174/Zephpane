@@ -3206,7 +3206,9 @@ public:
           if (!quickRequested) {
             if (!keep)
               linkedGrant = {};
-            approval.confirm(rememberMac, watch, keep, initialView == L"hd");
+            approval.confirm(rememberMac, watch, keep, initialView == L"hd",
+                             fresh && initialView == L"standard" &&
+                                 confirm.GetNamedBoolean(L"documentRequest", false));
           }
           std::cout << "peer=verified\n";
           continue;

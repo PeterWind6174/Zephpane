@@ -17,13 +17,18 @@ Popup {
     readonly property string transferOnly: d.t("仅发送，不打开","僅傳送，不開啟","Transfer only")
     readonly property var options: [{label: transferOnly, id: ""}].concat(Array.from(item.apps ?? []))
     readonly property bool offered: !!item.token
+    readonly property bool needsConnection: !!item.connectToken
     objectName: "documentReview"
     parent: Overlay.overlay; anchors.centerIn: Overlay.overlay
     width: 565; padding: 20; modal: true; focus: true
     closePolicy: Popup.CloseOnEscape
     background: Rectangle { radius: 16; color: chooser.d.panel; border.color: chooser.d.line }
     function warning(): string {
+        if (needsConnection) return d.t("将请求 Windows 临时允许接收文件。连接后再核对文件和打开方式，确认前不会发送。","將要求 Windows 暫時允許接收檔案。連線後再核對檔案和開啟方式，確認前不會傳送。","Ask Windows to allow files for this session. Review the files and app after connecting. Nothing is sent until you confirm.")
         switch (item.error) {
+        case "expired": return d.t("请求已过期，请在 Finder 中重新打开。","要求已過期，請在 Finder 中重新開啟。","The request expired. Open the item again in Finder.")
+        case "pending": return d.t("请先结束当前连接或交接。","請先結束目前連線或交接。","Finish the current connection or handoff first.")
+        case "extended": return d.t("请用包含文件权限的配置登录自建服务，再从 Finder 打开。","請用包含檔案權限的設定登入自建服務，再從 Finder 開啟。","Sign in with a profile that allows files, then open the item again in Finder.")
         case "offline": return d.t("请先连接设备并允许 Windows 接收文件，再重新选择。","請先連線並允許 Windows 接收檔案，再重新選取。","Connect and allow Windows to receive files, then select again.")
         case "shortcut": return d.t("固定入口无效，请在应用列表中重新创建。","固定入口無效，請在應用程式列表中重新建立。","This shortcut is invalid. Recreate it in the app list.")
         case "device": return d.t("当前设备与固定的应用不匹配。","目前的裝置與固定的應用程式不相符。","Connect to the device used by this shortcut.")
@@ -48,15 +53,17 @@ Popup {
             chooser.open()
         }
         function onOfferChanged() {
-            if (!chooser.offered && !chooser.item.error && chooser.visible) chooser.close()
+            if (!chooser.offered && !chooser.needsConnection && !chooser.item.error && chooser.visible) chooser.close()
         }
     }
     onClosed: api.dismiss()
     contentItem: ColumnLayout {
         spacing: 11
         PanelTitle { d: chooser.d; glyph: "transfer"
-            text: chooser.offered ? d.t("发送到 ","傳送至 ","Send to ") + chooser.item.device : d.t("无法发送","無法傳送","Cannot send")
-            hint: chooser.offered ? chooser.rows.length + d.t(" 个项目"," 個項目",chooser.rows.length === 1 ? " item" : " items") : "" }
+            text: chooser.needsConnection ? d.t("连接至 ","連線至 ","Connect to ") + chooser.item.device
+                  : chooser.offered ? d.t("发送到 ","傳送至 ","Send to ") + chooser.item.device : d.t("无法发送","無法傳送","Cannot send")
+            hint: chooser.needsConnection ? chooser.item.app + "  ·  " + chooser.item.count + d.t(" 个项目"," 個項目",chooser.item.count === 1 ? " item" : " items")
+                  : chooser.offered ? chooser.rows.length + d.t(" 个项目"," 個項目",chooser.rows.length === 1 ? " item" : " items") : "" }
         ZText { d: chooser.d; Layout.fillWidth: true; wrap: true; visible: !chooser.offered; text: chooser.warning() }
         ZText { d: chooser.d; Layout.fillWidth: true; muted: true; visible: chooser.offered; elide: Text.ElideMiddle
             text: "Windows   /   " + d.windowsFolder + (chooser.item.remote ? " / " + chooser.item.remote : "") + (chooser.mode === "temporary" ? " / Temporary" : chooser.item.recursive ? " / Projects" : "") }
@@ -117,6 +124,12 @@ Popup {
             Layout.alignment: Qt.AlignRight
             ZButton { d: chooser.d; text: chooser.offered ? d.t("取消","取消","Cancel") : d.t("关闭","關閉","Close")
                 onClicked: chooser.close() }
+            ZButton {
+                d: chooser.d; primary: true; visible: chooser.needsConnection
+                objectName: "requestFileSession"
+                text: d.t("连接并核对文件","連線並核對檔案","Connect and review")
+                onClicked: chooser.api.connectForReview(chooser.item.connectToken)
+            }
             ZButton { d: chooser.d; primary: true; visible: chooser.offered; objectName: "commitSend"
                 enabled: !chooser.item.recursive || chooser.recursive
                 text: chooser.selected ? d.t("发送并打开","傳送並開啟","Send and open") : d.t("发送","傳送","Send")

@@ -1071,7 +1071,8 @@ private Q_SLOTS:
     QVERIFY(channel.visible(1300));
     ConsentChannel::Decision office{standard, true};
     QVERIFY(!channel.submit(a, 1300, office)); // no peer confirmation
-    channel.confirm(a, true, true, 1301, true, true);
+    channel.confirm(a, true, true, 1301, true, true, true);
+    QVERIFY(!channel.visible(1301)->documentRequest);
     QVERIFY(!channel.visible(1301)->hd);
     QVERIFY(channel.visible(1301)->returning);
     QVERIFY(!channel.submit(a, 1301, office)); // watch may not elevate
@@ -1089,6 +1090,17 @@ private Q_SLOTS:
     QVERIFY(!channel.submit(b, 1412, {standard, false, true}));
     QVERIFY(!channel.submit(b, 91400, {standard}));
     QVERIFY(!channel.visible(91400));
+    channel.close(b);
+    b = channel.begin(L"CC / DD", knownRights, true, L"", 42, false);
+    channel.confirm(b, true, false, 100, false, false, true);
+    QVERIFY(channel.visible(100)->documentRequest);
+    QVERIFY(!channel.decision(b));
+    ConsentChannel::Decision sendDocs{standard};
+    sendDocs.documents = true;
+    QVERIFY(!channel.submit(b, 101, sendDocs));
+    sendDocs.scope |= FileReceive;
+    QVERIFY(channel.submit(b, 102, sendDocs));
+    QVERIFY(!channel.decision(b)->persist && !channel.decision(b)->writeback);
     channel.close(b);
     b = channel.begin(L"CC / DD", knownRights, true, L"personal", 42, false);
     channel.confirm(b, true, false, 100);

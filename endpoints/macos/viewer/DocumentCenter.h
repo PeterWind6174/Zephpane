@@ -1,8 +1,10 @@
 #pragma once
 #include "exchange.h"
+#include <QDeadlineTimer>
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
 class Viewer;
@@ -17,6 +19,10 @@ public:
   Q_INVOKABLE bool preview(QList<QUrl> urls);
   bool inspect(QList<QUrl> urls, QString app = {}, QString pinnedDevice = {});
   void receiveFiles(QList<QUrl> urls);
+  bool offerShortcut(QVariantMap shortcut, QList<QUrl> urls);
+  Q_INVOKABLE bool connectForReview(QString ticket);
+  void cancelOpening();
+  bool requestingFiles() const { return readiness.isActive(); }
   Q_INVOKABLE bool accept(QString token, QString mode, QString app,
                           bool remember, bool recursive);
   Q_INVOKABLE void dismiss();
@@ -53,6 +59,17 @@ private:
   QList<Document> docs;
   QList<Pick> choices;
   QList<QUrl> opening;
+  // Finder launch requests never authorize data access. This short-lived
+  // batch holds only URLs until both a connection and a review are requested.
+  struct FinderRequest {
+    QString key, device, handler;
+    QList<QUrl> urls;
+    QDeadlineTimer expiry;
+    bool connected{};
+  };
+  FinderRequest proposedLaunch, pendingLaunch;
+  QTimer readiness;
+  void matchLaunch();
   QVariantMap review;
   QString setting;
   bool canOpen(QString app) const;

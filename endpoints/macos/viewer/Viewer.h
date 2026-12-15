@@ -381,6 +381,9 @@ private:
   QString deviceKey() const;
   QString shortcutRoot() const;
   QString shortcutFile(QString key) const;
+  bool validShortcut(QString key) const;
+  QVariantMap shortcutAccount(QString device) const;
+  QString connectShortcut(QString key, bool documents);
   QString appKey(QString app) const;
   void remember(QString app);
   void catalogItem(QJsonObject app);

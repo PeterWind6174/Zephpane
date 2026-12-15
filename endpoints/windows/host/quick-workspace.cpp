@@ -497,6 +497,7 @@ void HostWorkspaceModel::updateConsent() {
             {"remember", offer->offerTrust && offer->confirmed},
             {"watch", offer->watch},
             {"hd", offer->hd},
+            {"documentRequest", offer->documentRequest},
             {"returning", offer->returning},
             {"seconds", int((offer->deadline - now + 999) / 1000)},
             {"folder", QString::fromStdWString(offer->folder)}};

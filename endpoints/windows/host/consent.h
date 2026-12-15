@@ -14,7 +14,7 @@ public:
     uint64_t id{}, deadline{}, showAfter{};
     std::wstring codes, folder;
     uint32_t maximum{};
-    bool offerTrust{}, confirmed{}, watch{}, returning{}, hd{};
+    bool offerTrust{}, confirmed{}, watch{}, returning{}, hd{}, documentRequest{};
   };
   struct Decision {
     uint32_t scope{};
@@ -51,7 +51,8 @@ public:
     return request;
   }
   void confirm(uint64_t id, bool persistent, bool watch, uint64_t now,
-               bool returning = false, bool hd = false) {
+               bool returning = false, bool hd = false,
+               bool documents = false) {
     std::lock_guard guard(lock);
     if (id && request.id == id && !answer && !request.confirmed) {
       request.confirmed = true;
@@ -61,6 +62,12 @@ public:
       request.maximum = zeph::sessionScope(request.maximum, watch);
       // Display only. Requesting HD never grants Layout or changes defaults.
       request.hd = hd && !watch && zeph::granted(request.maximum, zeph::Layout);
+      // A remote hint can explain the task, never grant a bit or suggest a
+      // filename. Windows must independently select each requested capability.
+      request.documentRequest =
+          documents && !watch && !hd &&
+          zeph::granted(request.maximum, zeph::Fusion | zeph::Launch |
+                                            zeph::Input | zeph::FileReceive);
       request.showAfter = now;
     }
   }

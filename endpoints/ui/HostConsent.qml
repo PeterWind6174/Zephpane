@@ -128,6 +128,7 @@ Popup {
                 ZText {
                     d: gate.d; strong: true; px: 19; Layout.fillWidth: true
                     text: gate.watch ? d.t("Mac 请求观看","Mac 要求檢視","Mac wants to view")
+                                     : gate.offer.documentRequest ? d.t("Mac 请求发送并打开文档","Mac 要求傳送並開啟文件","Mac requests document access")
                                      : gate.offer.hd ? d.t("Mac 请求高清融合","Mac 要求高畫質融合","Mac requests HD fusion")
                                      : d.t("来自 Mac 的连接请求","來自 Mac 的連線要求","Connection request from Mac")
                 }
@@ -197,6 +198,20 @@ Popup {
                         : gate.scope === gate.full ? d.t("仅本次允许将窗口移至虚拟显示器。文件和 Agent 权限另选。","僅本次允許將視窗移至虛擬顯示器。檔案與 Agent 權限另選。","Move windows to a virtual display this session only. File and agent access are separate.")
                         : gate.details ? d.t("使用下方自定义权限。","使用下方自訂權限。","Using custom permissions below.")
                         : gate.selectionLabel()
+                }
+                ZButton {
+                    d: gate.d; small: true; objectName: "documentPreset"
+                    visible: !!gate.offer.documentRequest && !gate.watch && (gate.maximum & 8206) === 8206
+                    text: gate.canOpen && gate.documents
+                        ? d.t("已选择接收并打开文档","已選取接收並開啟文件","Receive and open selected")
+                        : d.t("选择办公并仅本次接收、打开文档","選取辦公並僅本次接收、開啟文件","Select Office + receive and open this session")
+                    enabled: !gate.canOpen || !gate.documents
+                    onClicked: {
+                        gate.extra = 0
+                        gate.select(gate.office | 8192)
+                        gate.documents = gate.canOpen
+                        gate.details = true
+                    }
                 }
                 ZButton {
                     d: gate.d; small: true; quiet: true; visible: !gate.watch

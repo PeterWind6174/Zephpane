@@ -32,6 +32,7 @@ qint64 resident() {
 }
 } // namespace
 void Viewer::startConnection() {
+  documentCenter.cancelOpening();
   if (agentLink && !agentLink->requested)
     endAgentLink();
   if (recovery && !recovery->issuing)
@@ -43,6 +44,7 @@ void Viewer::startConnection() {
   recordStage("start");
 }
 void Viewer::stopConnection() {
+  documentCenter.cancelOpening();
   recovery.reset();
   if (!connectionClock.isValid())
     return;
