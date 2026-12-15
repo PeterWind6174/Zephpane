@@ -29,11 +29,11 @@ struct Image {
   int width{}, height{};
   Bytes bytes;
 };
-Bytes pack(const Bytes &bytes) {
+Bytes pack(const Bytes &bytes, int level) {
   Bytes out(compressBound(static_cast<uLong>(bytes.size())));
   uLongf size = static_cast<uLongf>(out.size());
   if (compress2(out.data(), &size, bytes.data(),
-                static_cast<uLong>(bytes.size()), Z_BEST_SPEED) != Z_OK ||
+                static_cast<uLong>(bytes.size()), level) != Z_OK ||
       size > maxEncoded)
     return {};
   out.resize(size);
@@ -54,6 +54,8 @@ struct Record {
   int w{}, h{};
   uint64_t revision{};
   Clock::time_point due = Clock::time_point::max();
+  Clock::time_point awaiting{};
+  bool deferred{};
   StillStats stats;
 };
 } // namespace
@@ -68,7 +70,7 @@ struct StillPublisher::Impl {
   std::vector<StillId> invalid;
   std::chrono::milliseconds settle{550};
   unsigned kib = 1536;
-  Clock::time_point schedule{}, expires{};
+  Clock::time_point schedule{};
   explicit Impl(DataPort &port) : port(port) {
     if (!port.begin())
       throw std::runtime_error("still channel unavailable");
@@ -78,6 +80,8 @@ struct StillPublisher::Impl {
     if (r.stats.held)
       invalid.push_back({track, r.revision});
     r.stats.held = false;
+    r.awaiting = {};
+    r.deferred = false;
     r.revision = ++nextRevision;
     r.due = Clock::now() + settle;
     if (active.key.track == track) {
@@ -85,7 +89,7 @@ struct StillPublisher::Impl {
       offset = 0;
     }
   }
-  bool tick(const std::function<void(StillId)> &notify) {
+  bool tick(const std::function<void(StillId)> &notify, uint64_t preferred) {
     for (auto key : invalid)
       notify(key);
     invalid.clear();
@@ -98,17 +102,39 @@ struct StillPublisher::Impl {
       auto data = compressing.get();
       if (active.key.track && !data.empty()) {
         active.bytes = std::move(data);
-        schedule = now;
+        schedule = std::max(schedule, now);
       } else
         active = {};
     }
+    auto front = entries.find(preferred);
+    const bool ready = front != entries.end() && front->second.due <= now;
+    if (ready && active.key.track && active.key.track != preferred) {
+      // The ordered stream accepts one partial image. A new offset-zero
+      // packet supersedes it. Yield at most once per unchanged picture,
+      // and only if more than one second of work remains and at most one
+      // second has been sent. A later attempt starts with a new revision.
+      auto &old = entries.at(active.key.track);
+      const size_t second = 1024ULL * kib;
+      if (!old.deferred && offset <= second &&
+          active.bytes.size() - offset > second) {
+        old.deferred = true;
+        old.due = now;
+        active = {};
+        offset = 0;
+      }
+    }
     if (!active.key.track) {
+      // Captures in a single batch can settle a few milliseconds apart.
+      // Avoid starting a large background image in that last frame.
+      if (!ready && front != entries.end() && front->second.due <= now + 40ms)
+        return true;
       // One encoded image per connection. Reusing a retained raw image here
       // keeps compression off the capture and control threads.
-      auto it = std::min_element(entries.begin(), entries.end(),
-                                 [](const auto &a, const auto &b) {
-                                   return a.second.due < b.second.due;
-                                 });
+      auto earlier = [](const auto &a, const auto &b) {
+        return a.second.due < b.second.due;
+      };
+      auto it = ready ? front
+                      : std::min_element(entries.begin(), entries.end(), earlier);
       if (it == entries.end() || it->second.due > now)
         return true;
       auto &[id, r] = *it;
@@ -116,13 +142,13 @@ struct StillPublisher::Impl {
       r.revision = ++nextRevision;
       active = {{id, r.revision}, r.w, r.h, {}};
       offset = 0;
-      compressing = std::async(std::launch::async,
-                               [pixels = r.pixels] { return pack(*pixels); });
-      return true;
-    }
-    if (offset == active.bytes.size()) {
-      if (now >= expires)
-        active = {};
+      // At capped WAN rates, the bytes saved on a page of text outweigh
+      // the extra compression time. Keep the fast path for LAN and icons.
+      const bool compact = kib <= 560 && r.pixels->size() >= 128 * 1024;
+      const int level = compact ? 4 : Z_BEST_SPEED;
+      compressing = std::async(std::launch::async, [pixels = r.pixels, level] {
+        return pack(*pixels, level);
+      });
       return true;
     }
     // Allow a small burst per tick but never make up seconds of missed
@@ -149,8 +175,13 @@ struct StillPublisher::Impl {
       schedule += std::chrono::microseconds(packet.size() * 1000000ULL /
                                             (1024ULL * kib));
     }
-    if (offset == active.bytes.size())
-      expires = now + 5s;
+    if (offset == active.bytes.size()) {
+      // The independent control channel may be delayed, or the receiving
+      // window may have closed. Only this track waits for verification.
+      entries.at(active.key.track).awaiting = now + 5s;
+      active = {};
+      offset = 0;
+    }
     return true;
   }
 };
@@ -212,17 +243,20 @@ void StillPublisher::forget(uint64_t id) {
   p->retained -= it->second.pixels->size();
   p->entries.erase(it);
 }
-bool StillPublisher::tick(const std::function<void(StillId)> &fn) {
-  return p->tick(fn);
+bool StillPublisher::tick(const std::function<void(StillId)> &fn,
+                          uint64_t preferred) {
+  return p->tick(fn, preferred);
 }
 bool StillPublisher::confirm(StillId key) {
-  if (!key.track || p->active.key != key || p->active.bytes.empty() ||
-      p->offset != p->active.bytes.size())
+  auto it = p->entries.find(key.track);
+  if (it == p->entries.end() || it->second.revision != key.revision ||
+      it->second.awaiting == Clock::time_point{} ||
+      it->second.awaiting <= Clock::now())
     return false;
-  auto &r = p->entries.at(key.track);
+  auto &r = it->second;
+  r.awaiting = {};
   ++r.stats.commits;
   r.stats.held = true;
-  p->active = {};
   return true;
 }
 StillStats StillPublisher::stats(uint64_t id) const {

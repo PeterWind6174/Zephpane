@@ -28,7 +28,10 @@ public:
   bool observe(uint64_t track, int w, int h, const uint8_t *bgra, int stride,
                bool *resumed = nullptr);
   void forget(uint64_t track);
-  bool tick(const std::function<void(StillId)> &invalidate);
+  // Prefer a settled foreground track. This never bypasses the settle time
+  // or the final receiver-side authorization check.
+  bool tick(const std::function<void(StillId)> &invalidate,
+            uint64_t preferred = 0);
   bool confirm(StillId key);
   StillStats stats(uint64_t track) const;
 };

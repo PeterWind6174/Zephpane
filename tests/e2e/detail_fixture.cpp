@@ -154,6 +154,103 @@ void checkInterleaved() {
           "clear during confirmation");
   std::cout << "interleaved=11 windows=2 late_resume=1 retired=1 revoked=1\n";
 }
+// Acknowledgments can be delayed or lost per window. Do not let an
+// unconfirmed background page stall another, or commit it after a change.
+void checkPriority() {
+  StillPipe pipe;
+  StillPublisher host(pipe);
+  StillReceiver viewer(pipe);
+  host.profile(100, 4096);
+  constexpr Image page{109, 63, 42};
+  auto bytes = page.make();
+  const auto permit = [](uint64_t id, int w, int h) {
+    return id >= 1 && id <= 4 && w == page.w && h == page.h;
+  };
+  for (unsigned id = 1; id <= 4; ++id)
+    require(host.observe(id, page.w, page.h, bytes.data(), page.stride()),
+            "pending pages");
+  std::this_thread::sleep_for(120ms);
+  const auto deadline = std::chrono::steady_clock::now() + 3s;
+  std::vector<StillId> pending;
+  while (pending.size() < 4) {
+    require(std::chrono::steady_clock::now() < deadline,
+            "missing confirmation blocked another page");
+    require(host.tick([](auto) {}, 3), "priority publish");
+    require(viewer.tick(permit, [&](auto key) { pending.push_back(key); }),
+            "priority receive");
+    std::this_thread::sleep_for(1ms);
+  }
+  require(pending[0].track == 3 && pending[1].track == 1 &&
+              pending[2].track == 2 && pending[3].track == 4,
+          "incorrect foreground or FIFO order");
+  host.forget(2);
+  bytes[0] ^= 1;
+  require(host.observe(4, page.w, page.h, bytes.data(), page.stride()),
+          "replacement page");
+  require(!host.confirm(pending[2]) && !host.confirm(pending[3]),
+          "retired or revised page accepted");
+  for (auto key : {pending[1], pending[0]}) {
+    require(host.confirm(key) && !host.confirm(key), "out of order verify");
+    require(page.matches(viewer.commit(key, permit)), "page changed");
+  }
+  std::cout << "priority=3 pending=4 obsolete=2 commit=2\n";
+}
+
+void checkYield() {
+  StillPipe pipe;
+  StillPublisher host(pipe);
+  StillReceiver viewer(pipe);
+  host.profile(100, 128);
+  // Incompressible data ensures this is still being sent when 2 settles.
+  constexpr int w = 416, h = 300;
+  Bytes background(w * h * 4);
+  uint32_t state = 321;
+  for (auto &byte : background) {
+    state = state * 1664525u + 1013904223u;
+    byte = uint8_t(state >> 24);
+  }
+  constexpr Image front{166, 98, 7};
+  const auto small = front.make();
+  require(host.observe(1, w, h, background.data(), w * 4), "background");
+  auto allow = [](uint64_t id, int width, int height) {
+    return (id == 1 && width == w && height == h) ||
+           (id == 2 && width == front.w && height == front.h);
+  };
+  const auto deadline = std::chrono::steady_clock::now() + 4s;
+  StillId partial{};
+  unsigned commits = 0;
+  while (commits < 2) {
+    require(std::chrono::steady_clock::now() < deadline, "yield timeout");
+    require(host.tick([](auto) {}, 2), "yield publish");
+    if (!partial.track && !pipe.bad.empty()) {
+      wire::Cursor packet(pipe.bad);
+      packet.tag();
+      partial = {packet.number(), packet.number()};
+      require(partial.track == 1 && !host.confirm(partial),
+              "premature confirmation");
+      require(host.observe(2, front.w, front.h, small.data(), front.stride()),
+              "new foreground");
+    }
+    require(viewer.tick(allow, [&](StillId key) {
+              require(!host.confirm(partial) && host.confirm(key),
+                      "partial image accepted or final rejected");
+              auto frame = viewer.commit(key, allow);
+              if (!commits) {
+                require(key.track == 2 && front.matches(frame),
+                        "foreground had to wait for large page");
+                host.profile(100, 4096);
+              } else {
+                require(key.track == 1 && key.revision > partial.revision &&
+                            frame.bgra == background,
+                        "background did not restart cleanly");
+              }
+              ++commits;
+            }), "yield receive");
+    std::this_thread::sleep_for(1ms);
+  }
+  std::cout << "yield=1 clean_restart=1\n";
+}
+
 void checkLimits() {
   auto speed = chooseVideo(2, true, false, 0, 0, true);
   auto power = chooseVideo(6, true, true, 0, 0, true);
@@ -230,6 +327,8 @@ void checkPendingLimit() {
 } // namespace
 int detailFixture(std::string address, const std::string &role) try {
   checkLimits();
+  checkPriority();
+  checkYield();
   checkInterleaved();
   checkPendingLimit();
   DeviceKey hostIdentity, viewerIdentity;

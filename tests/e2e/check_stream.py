@@ -30,8 +30,15 @@ def one(lines, name):
 
 def check_detail(sides):
     sizes = [(939, 473), (1920, 1080), (3024, 1964), (5120, 2880)]
+    # Older two-machine logs predate the foreground and blocked-ACK checks.
+    # Once either side claims them, both must report the entire experiment.
+    priority = any(records(r, "priority") or records(r, "yield") for r in sides.values())
     for side, rows in sides.items():
         require(not any("channel error=" in row for row in rows), "channel error")
+        if priority:
+            require(one(rows, "priority") == dict(priority="3", pending="4", obsolete="2", commit="2")
+                    and one(rows, "yield") == {"yield": "1", "clean_restart": "1"},
+                    "incomplete foreground or confirmation checks")
         require(one(rows, "pending") == {"pending": "49", "retained": "48"},
                 "missing memory bound")
         require(one(rows, "interleaved") == dict(interleaved="11", windows="2",
@@ -54,7 +61,8 @@ def check_detail(sides):
     require(records(viewer, "exact") ==
             [dict(exact=f"{w}x{h}", bytes=str(w * h * 4)) for w, h in sizes],
             "wrong pixel dimensions or content")
-    return dict(images=len(sizes), sent=total, decoded=sum(w * h * 4 for w, h in sizes))
+    return dict(images=len(sizes), sent=total, decoded=sum(w * h * 4 for w, h in sizes),
+                priority_exercised=priority)
 
 
 def check_motion(sides, avc):

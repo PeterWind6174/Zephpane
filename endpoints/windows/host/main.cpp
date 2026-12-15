@@ -2075,7 +2075,7 @@ class Host {
     }
     return true;
   }
-  void reportMedia() {
+  void reportMedia(uint64_t preferredTrack) {
     if (!videoClient)
       return;
     auto now = Clock::now();
@@ -2084,12 +2084,13 @@ class Host {
         changeVideo();
       powerCheck = now + 20s;
     }
-    if (detail && !detail->tick([this](auto key) {
-          auto j = message(L"resumeVideo");
-          num(j, L"track", key.track);
-          num(j, L"serial", key.revision);
-          send(j);
-        })) {
+    auto resume = [this](auto key) {
+      auto j = message(L"resumeVideo");
+      num(j, L"track", key.track);
+      num(j, L"serial", key.revision);
+      send(j);
+    };
+    if (detail && !detail->tick(resume, preferredTrack)) {
       detail.reset();
       detailEnabled = false;
       send(message(L"detailReset"));
@@ -2392,7 +2393,9 @@ class Host {
     };
     zeph::captureFirst(live.begin(), live.end(), preferred, submit);
     timing.completed("capture");
-    reportMedia();
+    reportMedia(preferred != live.end() && preferred->second.interest >= 2
+                    ? preferred->second.track
+                    : 0);
     timing.completed("stats");
   }
 
