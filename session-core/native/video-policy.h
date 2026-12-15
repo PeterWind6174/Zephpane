@@ -8,7 +8,7 @@ enum class CodecChoice : unsigned {
   PreferHardware = 2
 };
 constexpr bool preferAvc(CodecChoice choice, int width, int height, bool lan,
-                         bool failed, unsigned inUse) {
+                         bool failed, unsigned inUse, bool udpRelay = false) {
   if (choice == CodecChoice::Software || failed || inUse >= 2 || width < 128 ||
       height < 128 || (width | height) & 1 || width > 4096 || height > 4096)
     return false;
@@ -16,7 +16,7 @@ constexpr bool preferAvc(CodecChoice choice, int width, int height, bool lan,
   if (pixels > 4096u * 2304u)
     return false;
   return choice == CodecChoice::PreferHardware ||
-         (lan && pixels >= 1920u * 1080u);
+         ((lan || udpRelay) && pixels >= 1920u * 1080u);
 }
 // A large IDR can keep several following frames in the pacer. Only extend
 // the automatic interval for interactive HD video when an immediate key

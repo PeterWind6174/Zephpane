@@ -91,6 +91,7 @@ public:
   const PeerStartup &startup() const;
   bool localNetwork() const;
   bool streamRelay() const;
+  bool udpRelay() const;
   uint64_t controlBuffered() const;
   void repeat(uint64_t track);
   void idle(uint64_t track);

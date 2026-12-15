@@ -1879,7 +1879,7 @@ class Host {
     const auto &r = l.source.rect;
     return zeph::preferAvc(codecChoice, r.right - r.left, r.bottom - r.top,
                            peer.localNetwork(), l.softwareFallback,
-                           unsigned(used));
+                           unsigned(used), peer.udpRelay());
   }
   void selectCodec(const J &msg) {
     auto value = number(msg, L"codec");
@@ -1994,7 +1994,8 @@ class Host {
       auto it = live.find(number(j, L"id"));
       auto lag = number(j, L"extraMs");
       if (!videoClient || it == live.end() ||
-          !(peer.localNetwork() || peer.streamRelay()) || gate.waitingForLink() ||
+          !(peer.localNetwork() || peer.streamRelay() || peer.udpRelay()) ||
+          gate.waitingForLink() ||
           gate.version() != number(j, L"inputVersion") || lag < 95 ||
           lag > 5000)
         return true;
@@ -2261,7 +2262,8 @@ class Host {
         // A 60 Hz monitor can fill both WGC buffers between balanced
         // frames. Keep the newest one without an extra copy or encode.
         if (!l.source.window && l.interest >= 2 && now < l.responsiveUntil &&
-            policy.hz == 30 && peer.localNetwork()) {
+            policy.hz >= 30 && (peer.localNetwork() || peer.udpRelay()) &&
+            l.pacing.limit(policy.hz, now) <= 30) {
           try {
             l.capture->latest();
           } catch (...) {

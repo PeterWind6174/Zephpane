@@ -1,6 +1,6 @@
 import unittest
 
-from check_trusted_live import continuity, device_page, verify
+from check_trusted_live import compare_block, continuity, cuts, device_page, verify
 
 
 def example(idle):
@@ -87,6 +87,21 @@ def example(idle):
 
 
 class TrustedLiveTest(unittest.TestCase):
+    def test_comparison_checks_actual_route_and_codec(self):
+        mac, _, _ = example(0)
+        block = cuts(mac, "compare-start ")[0]
+        relay = (block.replace("host/udp", "relay/udp")
+                 .replace("H264", "VP8")
+                 .replace("MediaFoundation", "libvpx")
+                 .replace("VideoToolbox", "libvpx"))
+        row = compare_block(relay, "single", 2, 3, "relay/udp", "VP8")
+        self.assertEqual((row["max_gap_ms"], row["gaps_over_100_ms"],
+                          row["wheel_p99"], row["p99"]), (20, 0, 44, 61))
+        for invalid in (block, relay.replace("libvpx", "unknown", 1),
+                        relay.replace("relay/udp", "relay/tcp")):
+            with self.assertRaises(ValueError):
+                compare_block(invalid, "single", 2, 3, "relay/udp", "VP8")
+
     def test_continuity(self):
         mac, pc, probe = [], [], []
         for n in range(2):

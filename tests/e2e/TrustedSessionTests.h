@@ -32,7 +32,6 @@ void ViewerTests::liveTrusted() {
   QVERIFY(codec == "auto" || codec == "avc" || codec == "vp8");
   QVERIFY(rounds >= 0 && rounds <= 100);
   QVERIFY(!compare || QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
-  const auto title = "Zephpane QA " + token;
   Viewer v;
   v.setPreference("lanKey", true);
   v.setPreference("codec", codec);
@@ -65,10 +64,6 @@ void ViewerTests::liveTrusted() {
       request[k] = row[k];
     request["action"] = action;
     return v.send(request);
-  };
-  auto accepted = [&](quint64 op) {
-    return op && QTest::qWaitFor([&] { return acks.contains(op); }, 4000) &&
-           acks[op]["ok"].toBool();
   };
   v.pairDevice(address, false);
   QVERIFY2(v.busy(), qPrintable(v.status()));
@@ -175,6 +170,62 @@ void ViewerTests::liveTrusted() {
   // One ICE connection, a full-size borderless probe on the primary display,
   // and the same color marker in both views. No screenshots leave memory.
   QVERIFY2(join(rounds + 1, false, "standard"), qPrintable(v.status()));
+  compareOffice(v, token, rounds, paints);
+  if (QTest::currentTestFailed())
+    return;
+
+  // Optional operator checkpoints for an isolated profile. This process
+  // deliberately keeps the same temporary key across a Windows app restart.
+  const auto checkpoint = qEnvironmentVariable("ZP_TEST_PAIR_RESTART");
+  if (!checkpoint.isEmpty()) {
+    QVERIFY(!QFile::exists(checkpoint));
+    QVERIFY(standby());
+    qInfo() << "await-host-restart";
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(checkpoint), 180000);
+    QVERIFY2(join(rounds + 2, false, "desktop"), qPrintable(v.status()));
+    qInfo() << "await-host-revocation";
+    QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 150000);
+    QVERIFY(!v.connected() && v.agents.empty() && v.sources.isEmpty());
+    qInfo() << "host-ended" << v.status();
+    QVERIFY(v.status().contains("授权已撤销"));
+    QVERIFY(!v.devices().first().toMap()["saved"].toBool());
+  }
+}
+
+// Reuse the same marker, input path, geometry checks and workload for a
+// locally paired host and for a verified self-hosted account connection.
+void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
+                                QMap<qint64, int> &paints) {
+  QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
+  QVERIFY(v.connected() && v.trusted() && !v.watchOnly && v.isFusion);
+  const auto title = "Zephpane QA " + token;
+  const auto since = v.trustSince;
+  QMap<quint64, QJsonObject> acks;
+  QObject lifetime;
+  connect(&v, &Viewer::operationFinished, &lifetime, [&](const QJsonObject &ack) {
+    acks[ack["op"].toInteger()] = ack;
+  });
+  auto cleanup = qScopeGuard([&] {
+    v.dispatchProbe = {};
+    v.frameMarker = {};
+    v.layerProbe = {};
+  });
+  auto ready = [&](const QJsonObject &row) {
+    auto it = v.agents.find(row["app"].toString());
+    return !row.isEmpty() && it != v.agents.end() &&
+           it->second->displayed.contains(row["track"].toInteger());
+  };
+  auto post = [&](const QJsonObject &row, QString action,
+                  QJsonObject request = {}) {
+    for (auto k : {"id", "track", "geometry"})
+      request[k] = row[k];
+    request["action"] = action;
+    return v.send(request);
+  };
+  auto accepted = [&](quint64 op) {
+    return op && QTest::qWaitFor([&] { return acks.contains(op); }, 4000) &&
+           acks[op]["ok"].toBool();
+  };
   auto find = [&] {
     for (const auto &row : std::as_const(v.sources))
       if (row["title"].toString() == title &&
@@ -223,10 +274,31 @@ void ViewerTests::liveTrusted() {
   QVERIFY(!profiles.isEmpty() && profiles.size() <= 5);
   for (int run = 0; run < profiles.size() * 4; ++run) {
     const auto mode = QStringList{"single", "desktop", "multi", "desktop"}[run % 4];
-    const auto profile = profiles[run / 4];
+    const auto trial = profiles[run / 4].split(':');
+    const auto profile = trial.first();
     if (run % 4 == 0) {
-      const QStringList choices{"balanced", "office", "smooth", "original", "auto"};
+      const QStringList choices{"balanced", "office", "smooth", "original", "auto", "custom"};
       QVERIFY(choices.contains(profile));
+      QVERIFY(trial.size() == 1 || trial.size() == 3);
+      if (trial.size() == 3) {
+        const auto codec = trial[1];
+        const int cap = trial[2].toInt();
+        QVERIFY(codec == "auto" || codec == "avc" || codec == "vp8");
+        // Only Custom has an adjustable frame cap. Other profiles
+        // carry a fixed policy, verified in the host's report below.
+        QVERIFY((profile == "custom" && (cap == 30 || cap == 60)) ||
+                ((profile == "balanced" || profile == "office") && cap == 30) ||
+                ((profile == "original" || profile == "smooth") && cap == 60));
+        // Changing a codec republishes its tracks. Don't target an old
+        // geometry while the request and a pending activation cross in flight.
+        if (v.isFusion && v.prefs["codec"].toString() != codec) {
+          v.switchMode();
+          QTRY_VERIFY_WITH_TIMEOUT(!v.isFusion && ready(probe()), 18000);
+        }
+        v.setPreference("frameLimit", cap);
+        v.setPreference("codec", codec);
+        qInfo() << "compare-settings" << codec << "cap" << cap;
+      }
       v.setPreference("quality", profile);
       qInfo() << "compare-profile" << profile;
     }
@@ -292,7 +364,8 @@ void ViewerTests::liveTrusted() {
     // comparison workload together, not a sequence of transient states.
     const auto settled = QTest::qWaitFor([&] {
       const auto info = stats();
-      return info.value("decoded").toInt() > 0 && paints.value(track, -1) >= 0 &&
+      return (trial.size() == 1 || v.video()["fps"].toInt() == trial[2].toInt()) &&
+             info.value("decoded").toInt() > 0 && paints.value(track, -1) >= 0 &&
              info.value("width").toInt() == width && info.value("height").toInt() == height &&
              !info.value("codec").toString().isEmpty() &&
              !info.value("encoder").toString().isEmpty() &&
@@ -530,7 +603,7 @@ void ViewerTests::liveTrusted() {
     std::sort(delays.begin(), delays.end());
     qInfo() << "compare-summary" << mode << count << "p50"
             << delays[(count - 1) / 2] << "p95" << delays[(count * 95 - 1) / 100]
-            << "max" << delays.last();
+            << "max" << delays.last() << "p99" << delays[(count * 99 - 1) / 100];
     const int wheels = qEnvironmentVariableIntValue("ZP_TEST_PAIR_WHEELS");
     if (wheels) {
       QVERIFY(wheels >= 30 && wheels <= 240);
@@ -602,6 +675,7 @@ void ViewerTests::liveTrusted() {
         for (auto key : {"capturedRate", "pushedRate", "encodedRate", "sentRate",
                          "decodedRate", "shownRate", "encodeMs", "decodeMs",
                          "bufferMs", "width", "height", "delayReports", "limited",
+                         "decodePower", "efficient", "excessPeakMs", "processingMs",
                          "interest", "target", "lost", "rtt", "fixed"})
           trace[key] = current[key];
         for (auto key : {"hostCpu", "macCpu", "mbps", "kbps", "fps"})
@@ -664,7 +738,8 @@ void ViewerTests::liveTrusted() {
               << "unreadable" << rejected << "repeated" << repeats
               << "p50" << motion[(motion.size() - 1) / 2]
               << "p95" << motion[(motion.size() * 95 - 1) / 100]
-              << "max" << motion.last();
+              << "max" << motion.last()
+              << "p99" << motion[(motion.size() * 99 - 1) / 100];
       // Include sender statistics, which are polled asynchronously.
       QTest::qWait(1150);
       v.frameMarker = {};
@@ -673,22 +748,5 @@ void ViewerTests::liveTrusted() {
       QVERIFY(accepted(post(row, "text", {{"text", "V;"}})));
       QTRY_VERIFY_WITH_TIMEOUT(paints.value(track, -1) >= 0, 4000);
     }
-  }
-
-  // Optional operator checkpoints for an isolated profile. This process
-  // deliberately keeps the same temporary key across a Windows app restart.
-  const auto checkpoint = qEnvironmentVariable("ZP_TEST_PAIR_RESTART");
-  if (!checkpoint.isEmpty()) {
-    QVERIFY(!QFile::exists(checkpoint));
-    QVERIFY(standby());
-    qInfo() << "await-host-restart";
-    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(checkpoint), 180000);
-    QVERIFY2(join(rounds + 2, false, "desktop"), qPrintable(v.status()));
-    qInfo() << "await-host-revocation";
-    QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 150000);
-    QVERIFY(!v.connected() && v.agents.empty() && v.sources.isEmpty());
-    qInfo() << "host-ended" << v.status();
-    QVERIFY(v.status().contains("授权已撤销"));
-    QVERIFY(!v.devices().first().toMap()["saved"].toBool());
   }
 }

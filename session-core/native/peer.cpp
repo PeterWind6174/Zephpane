@@ -451,7 +451,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   Clock::time_point connectBy = Clock::time_point::max();
   ice::Gathering gathering;
   PeerStartup startup;
-  bool localPair = false, streamRelay = false;
+  bool localPair = false, streamRelay = false, udpRelay = false;
   bool external = false, receivedSignal = false, forcedRelay = false;
   Bytes32 remoteHash{};
   std::string expectedDevice;
@@ -628,10 +628,14 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       q->put('!', "relay route not selected");
       return;
     }
-    const auto stream = ice::streamRelay(ice::path(
+    const auto path = ice::path(
         relay || remoteRelay, false, false,
-        relay ? pair.local.relay_protocol() : pair.remote.relay_protocol()));
-    q->put('B', local ? "lan" : stream ? "stream-relay" : "network");
+        relay ? pair.local.relay_protocol() : pair.remote.relay_protocol());
+    // The ICE media protocol may say UDP even for a TCP connection to
+    // TURN. Only an explicit relay protocol qualifies for this policy.
+    q->put('B', local ? "lan" : ice::streamRelay(path) ? "stream-relay"
+                               : path == ice::Path::TurnUdp ? "udp-relay"
+                                                            : "network");
     auto transport = relay && !pair.local.relay_protocol().empty()
                          ? pair.local.relay_protocol()
                          : pair.local.protocol();
@@ -759,6 +763,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       if (type == 'B') {
         localPair = s == "lan";
         streamRelay = s == "stream-relay";
+        udpRelay = s == "udp-relay";
       }
       if (type == 'B' && host) {
         // The default camera ramp-up starves the last of several simultaneous
@@ -900,6 +905,7 @@ std::vector<Frame> Peer::frames() {
 }
 bool Peer::localNetwork() const { return p->localPair; }
 bool Peer::streamRelay() const { return p->streamRelay; }
+bool Peer::udpRelay() const { return p->udpRelay; }
 const PeerStartup &Peer::startup() const { return p->startup; }
 uint64_t Peer::controlBuffered() const { return p->channel->buffered_amount(); }
 bool Peer::configureVideo(uint64_t track, unsigned fps, unsigned kbps,
@@ -953,7 +959,7 @@ bool Peer::publish(uint64_t id, VideoCodec codec, bool interactive) {
   auto track = p->factory->CreateVideoTrack(source, std::to_string(id));
   // Screen detail already has an exact, out-of-band refresh. Avoid the
   // screencast cadence queue when real-time control is the priority.
-  if (interactive && p->localPair)
+  if (interactive && (p->localPair || p->udpRelay))
     track->set_content_hint(w::VideoTrackInterface::ContentHint::kFluid);
   w::RtpTransceiverInit init;
   init.direction = w::RtpTransceiverDirection::kSendOnly;

@@ -16,7 +16,39 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def verify(mac, host, probe, relay, rounds=10, udp=False):
+def office_motion(viewer, host, route, settings, before):
+    from check_trusted_live import compare_block, cuts, operations
+
+    groups, samples, wheels = settings
+    require(4 <= groups <= 20 and not groups % 4 and 10 <= samples <= 300
+            and 30 <= wheels <= 240, "invalid office test dimensions")
+    blocks = cuts(viewer, "compare-start ")
+    require(len(blocks) == groups, "missing office workloads")
+    actions = operations(viewer, host)
+    require(all(ok for _, ok in actions) and
+            sum(name == "wheel" for name, _ in actions) == groups * wheels and
+            sum(name == "mode" for name, _ in actions) == groups - 1 and
+            sum(name == "text" for name, _ in actions) == before + groups * (samples + 6),
+            "incomplete office operations")
+    rows, rendered = [], []
+    for i, block in enumerate(blocks):
+        mode = ("single", "desktop", "multi", "desktop")[i % 4]
+        header = block.splitlines()[0]
+        codec = re.search(r'"video/(H264|VP8)"', header)
+        require(codec, "missing codec")
+        row = compare_block(block, mode, samples, wheels, route, codec[1])
+        updates = [json.loads(raw) for raw in re.findall(
+            r'wheel-update \w+ \w+ \d+ (\{[^\r\n]+\})', block)]
+        require(updates and all(type(u) is dict and u.get("fps") in (30, 60)
+                                for u in updates), "missing frame-rate samples")
+        row.update(codec=codec[1], fps_cap=updates[0]["fps"])
+        require(all(u["fps"] == row["fps_cap"] for u in updates), "changed frame cap")
+        rows.append(row)
+        rendered.append({int(n) for n in re.findall(r'wheel-layer "\w+" (\d+)', block)})
+    return rows, rendered
+
+
+def verify(mac, host, probe, relay, rounds=10, udp=False, office=None):
     require(1 <= rounds <= 100 and (not udp or relay), "invalid trial parameters")
     route = "relay/udp" if udp else "relay/tcp" if relay else "host/udp"
     require("FAIL!" not in mac and "PASS   : ViewerTests::liveAccount()" in mac
@@ -29,6 +61,7 @@ def verify(mac, host, probe, relay, rounds=10, udp=False):
             and "grants=" not in hosts[-1],
             "expected first authorization and all completed reconnects")
     elapsed, begin, inputs, gaps, denied, alternate = [], 0, 0, [], 0, 0
+    rows_office, rendered = [], []
     for i, pulse in enumerate(pulses):
         viewer = mac[begin:pulse.start()]
         begin = pulse.end()
@@ -65,6 +98,9 @@ def verify(mac, host, probe, relay, rounds=10, udp=False):
                 and len({op for op, _, _ in sent}) == len(sent),
                 "missing, repeated or mismatched operation acknowledgements")
         count = 13 if relay and not i else 1 if fusion else 0
+        if office and not i:
+            rows_office, rendered = office_motion(viewer, pc, route, office, count)
+            count += office[0] * (office[1] + 6)
         writes = re.findall(r"action=text ok=(\d) target=(\d+)", pc)
         observed = re.findall(r'op \d+ "text" (true|false)', viewer)
         if watch:
@@ -81,11 +117,18 @@ def verify(mac, host, probe, relay, rounds=10, udp=False):
         require(len(catalog) == 1 and 0 < int(catalog[0][1]) <= int(catalog[0][0]),
                 "missing background icon delivery")
     markers = [line for line in probe.splitlines() if "marker=" in line]
-    require(len(markers) == inputs and all(
-        re.fullmatch(r"window=A marker=L foreground=1 shift=0 tick=\d+", line)
-        for line in markers) and probe.count("destroyed=A") == 1,
-        "wrong window or incomplete desktop marker evidence")
+    if office:
+        from check_trusted_live import check_probe
+        before = 13 if relay else 1
+        after = inputs - before - office[0] * (office[1] + 6)
+        check_probe(probe, *office, 0, rendered, before=before, after=after)
+    else:
+        require(len(markers) == inputs and all(
+            re.fullmatch(r"window=A marker=L foreground=1 shift=0 tick=\d+", line)
+            for line in markers) and probe.count("destroyed=A") == 1,
+            "wrong window or incomplete desktop marker evidence")
     return dict(ice=route, reconnects=len(elapsed), watch_denied=denied, markers=inputs,
+                **({"office": rows_office} if office else {}),
                 sessions_with_route_change=alternate,
                 first_layer_min_ms=min(elapsed), first_layer_max_ms=max(elapsed),
                 first_layer_median_ms=statistics.median(elapsed),
@@ -145,6 +188,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["direct", "relay", "relay-udp"])
     parser.add_argument("--rounds", type=int, default=10)
+    parser.add_argument("--office", nargs=3, type=int, metavar=("GROUPS", "SAMPLES", "WHEELS"))
     parser.add_argument("--timings", action="store_true", help="verify optional startup traces")
     parser.add_argument("logs", nargs=3, type=Path, metavar="LOG",
                         help="Mac log, Windows host log and Windows probe log")
@@ -152,7 +196,7 @@ def main():
     try:
         texts = [file.read_text(encoding="utf-8-sig", errors="replace") for file in args.logs]
         result = verify(*texts, relay=args.mode != "direct", rounds=args.rounds,
-                        udp=args.mode == "relay-udp")
+                        udp=args.mode == "relay-udp", office=args.office)
         if args.timings:
             result["timings_ms"] = timings(texts[0], args.rounds)
         print(json.dumps(result, sort_keys=True))

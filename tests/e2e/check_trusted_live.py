@@ -72,17 +72,20 @@ def reconnects(mac, host):
     return times, clients[-1], hosts[-1], acks
 
 
-def compare_block(block, mode, count, wheels):
+def compare_block(block, mode, count, wheels, route="host/udp", codec="H264"):
     header = block.splitlines()[0]
     active = 2 if mode == "multi" else 1
-    require(header.startswith(f'compare-start "{mode}" "host/udp" ')
+    require(route in ("host/udp", "relay/udp", "relay/tcp") and
+            header.startswith(f'compare-start "{mode}" "{route}" ')
             and f"active {active} expected {active} " in header, "wrong workload")
     size = re.search(r'canvas (\d+) (\d+) rtp QVariant\(\w+, (\d+)\) '
                      r'QVariant\(\w+, (\d+)\)', header)
     require(size and size.groups()[:2] == size.groups()[2:] and int(size[1]) > 1000
             and int(size[2]) > 0, "unmatched display and stream dimensions")
-    require(all(f'"{value}"' in header for value in ("video/H264", "MediaFoundation",
-                                                    "VideoToolbox")), "codec mismatch")
+    encoders = {"H264": ("MediaFoundation", "VideoToolbox"), "VP8": ("libvpx", "libvpx")}
+    require(codec in encoders and f'"video/{codec}"' in header and
+            all(header.count(f'"{value}"') == encoders[codec].count(value)
+                for value in encoders[codec]), "codec mismatch")
     samples = re.findall(r'compare "(\w+)" (-?\d+) layer ([\d.]+) ack ([\d.]+) '
                          r'dispatch ([\d.]+)', block)
     require([(name, int(n)) for name, n, *_ in samples] ==
@@ -120,15 +123,20 @@ def compare_block(block, mode, count, wheels):
             and list(map(float, stats[0][4:])) ==
             [percentile(delays, 50), percentile(delays, 95), max(delays)],
             "inconsistent motion statistics")
+    gaps = [b - a for a, b in zip(shown, shown[1:])]
     return dict(mode=mode, width=int(size[1]), height=int(size[2]), p50=p50, p95=p95,
-                max_ms=max(layers), frames=len(shown), fps=round(fps, 2),
-                wheel_p50=percentile(delays, 50), wheel_p95=percentile(delays, 95))
+                p99=percentile(layers, 99), max_ms=max(layers), frames=len(shown),
+                fps=round(fps, 2), max_gap_ms=round(max(gaps), 2),
+                gaps_over_100_ms=sum(gap > 100 for gap in gaps),
+                wheel_p50=percentile(delays, 50), wheel_p95=percentile(delays, 95),
+                wheel_p99=percentile(delays, 99), wheel_max_ms=max(delays))
 
 
-def check_probe(probe, groups, samples, wheels, idle, rendered):
-    wanted = ["S"] if idle else []
+def check_probe(probe, groups, samples, wheels, idle, rendered, before=0, after=0):
+    wanted = ["L"] * before + (["S"] if idle else [])
     for _ in range(groups):
         wanted += ["L"] * (samples + 4) + ["W"] + list(range(1, wheels + 1)) + ["V"]
+    wanted.extend(["L"] * after)
     events, ticks = [], []
     require("unexpected-wheel" not in probe, "unexpected wheel target, direction or overflow")
     notifications = 0

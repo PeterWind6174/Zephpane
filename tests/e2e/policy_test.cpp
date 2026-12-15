@@ -61,6 +61,11 @@ int main() {
   using enum CodecChoice;
   static_assert(preferAvc(Automatic, 1920, 1080, true, false, 0));
   static_assert(!preferAvc(Automatic, 1920, 1080, false, false, 0));
+  static_assert(preferAvc(Automatic, 1920, 1080, false, false, 0, true));
+  static_assert(!preferAvc(Automatic, 1280, 720, false, false, 0, true));
+  static_assert(!preferAvc(Software, 2560, 1440, false, false, 0, true));
+  static_assert(!preferAvc(Automatic, 2560, 1440, false, true, 0, true));
+  static_assert(!preferAvc(Automatic, 2560, 1440, false, false, 2, true));
   static_assert(!preferAvc(Automatic, 1024, 768, true, false, 0));
   static_assert(!preferAvc(PreferHardware, 1921, 1080, true, false, 0));
   static_assert(preferAvc(PreferHardware, 1232, 812, false, false, 1));

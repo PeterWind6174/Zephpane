@@ -43,7 +43,15 @@ void ViewerTests::liveAccount() {
     QVERIFY(login == "qaaccount" && config["password"].toString().size() == 43);
   }
   QMap<quint64, bool> results;
+  const bool compare = qEnvironmentVariableIntValue("ZP_TEST_ACCOUNT_COMPARE") == 1;
+  QMap<qint64, int> paints;
   Viewer v;
+  if (compare) {
+    const auto codec = qEnvironmentVariable("ZP_TEST_VIDEO", "auto");
+    QVERIFY(codec == "auto" || codec == "vp8" || codec == "avc");
+    v.setPreference("codec", codec);
+    v.layerProbe = [&](qint64 track, int state) { paints[track] = state; };
+  }
   v.testLoopbackTurn = !external && mode == "relay";
   auto cleanup = qScopeGuard([&] { v.disconnectHost(); });
   connect(&v, &Viewer::operationFinished, &v, [&](const QJsonObject &ack) {
@@ -220,6 +228,13 @@ void ViewerTests::liveAccount() {
         qInfo() << "live-catalog" << v.apps.size() << "icons" << loaded;
         QVERIFY(loaded > 0);
       }
+    }
+    if (!cycle && compare) {
+      compareOffice(v, token, rounds, paints);
+      if (QTest::currentTestFailed())
+        return;
+      QCOMPARE(v.trustSince, since);
+      QCOMPARE(v.rights, zeph::standard);
     }
     QVERIFY(!v.checkCodes() && v.broker.clients().empty());
     QTest::qWait(350);

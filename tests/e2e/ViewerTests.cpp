@@ -23,6 +23,8 @@ class ViewerTests : public QObject {
   Q_OBJECT
   enum class FileTest { Local, LiveRead, LocalEdit, LiveEdit };
   void testTransfer(FileTest test);
+  void compareOffice(Viewer &, const QString &token, int rounds,
+                     QMap<qint64, int> &paints);
   void verifyWriteback(Viewer &v, zeph::Peer *host, const QByteArray &sample);
   void checkDrops(Viewer &v, QQuickWindow *w, QString root, QString captures,
                   zeph::Peer &peer);
