@@ -77,6 +77,7 @@ Viewer::Viewer() {
                              {"stillImages", true},
                              {"theme", "system"},
                              {"startFusion", true},
+                             {"recoverLink", false},
                              {"hideOnShare", true},
                              {"keepMenu", true},
                              {"axEnabled", true},
@@ -446,6 +447,10 @@ void Viewer::setPreference(QString key, QVariant value) {
       pending.key.startsWith("AX:"))
     cancelAutomation("ax-disabled");
   settings.setValue(key, value);
+  if (recovery && !value.toBool() &&
+      (key == "recoverLink" || key == "rememberDevices" ||
+       (key == "lanKey" && recovery->domain.isEmpty())))
+    cancelOpening();
   if (key == "lanKey" || key == "rememberDevices")
     emit devicesChanged();
   if (key == "rememberDevices" && !peer && accountInfo.value("state") == "online") {
@@ -1331,13 +1336,18 @@ void Viewer::receive(QJsonObject j) {
       return;
     }
     epoch = j["epoch"].toInteger();
-    if (first)
+    const bool restored = first && recovery.has_value();
+    if (first) {
+      recovery.reset();
       recordStage("granted");
+    }
     separatePointer = j["pointerVersion"].toInt() == 1;
     ignoreInputThrough = sequence;
     isFusion = j["mode"] == "fusion";
     note = isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
+    if (restored && (rights & zeph::Input))
+      reselectAfterLink = true;
     if (peer && !(rights & ~zeph::viewingRights))
       peer->allowLinkRecovery();
     if (isFusion)
@@ -1600,6 +1610,8 @@ void Viewer::tick() {
     timer.setInterval(interval);
   if (service && !peer)
     accountTick();
+  if (recovery)
+    reconnectTick();
   automationTick();
   if (!peer)
     return;
@@ -1619,6 +1631,8 @@ void Viewer::tick() {
       auto error = QString::fromStdString(e.text);
       if (!connected() && !peerKey.isEmpty() && error == "peer closed")
         error = "配对已结束，尚未开始共享";
+      if (beginReconnect(error))
+        return;
       if (service && error == "account-closed" && retryLogin("account-closed"))
         return;
       disconnectHost();

@@ -199,7 +199,7 @@ def reconnect(win, viewer, config):
                 expect(mac, "Mac", rb"fixture-refused signed-in no-grant")
                 print("workspace refusal=signed-in no-grant", flush=True)
             seen = set()
-            grants = [3, 3, 15, 3] if config["viewOnly"] else [15, 3, 15, 31, 65551, 15]
+            grants = [3, 3, 15, 3, 3] if config["viewOnly"] else [15, 3, 15, 31, 65551, 15, 15]
             for number, rights in enumerate(grants, start=1):
                 if number > 1:
                     mac.stdin.write(b"ready\n")
@@ -211,6 +211,9 @@ def reconnect(win, viewer, config):
                 quick = number not in ((1, 3) if config["viewOnly"] else (1, 4, 5))
                 if not quick:
                     mac.stdin.write(b"match\n")
+                if number == len(grants):
+                    expect(mac, "Mac", rb"fixture-reconnect renewed-proof")
+                    print("workspace automatic reconnect=ok", flush=True)
                 expect(mac, "Mac", f"fixture-session {number} {rights} {int(quick)}".encode())
                 if number != len(grants):
                     read_status(win, False, marker=f"fixture-returned {number}".encode())

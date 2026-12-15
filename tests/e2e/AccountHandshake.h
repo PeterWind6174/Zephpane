@@ -16,7 +16,7 @@ struct AccountRound {
   bool quick;
   bool watch;
   const char *view;
-  static constexpr int count(bool viewOnly) { return viewOnly ? 4 : 6; }
+  static constexpr int count(bool viewOnly) { return viewOnly ? 5 : 7; }
   static AccountRound get(bool viewOnly, int n) {
     using namespace zeph;
     if (viewOnly) {

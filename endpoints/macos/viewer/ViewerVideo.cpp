@@ -32,6 +32,8 @@ qint64 resident() {
 }
 } // namespace
 void Viewer::startConnection() {
+  if (recovery && !recovery->issuing)
+    recovery.reset();
   connectionClock.start();
   milestones.clear();
   remoteMilestones.clear();
@@ -39,6 +41,7 @@ void Viewer::startConnection() {
   recordStage("start");
 }
 void Viewer::stopConnection() {
+  recovery.reset();
   if (!connectionClock.isValid())
     return;
   if (opening())
@@ -50,6 +53,13 @@ void Viewer::cancelOpening() {
   if (!opening())
     return;
   recordStage("cancelled");
+  if (recovery && !recovery->attempted && service && !peer) {
+    // No new request has left the device. Leave the authenticated lobby alone.
+    stopConnection();
+    note = "已取消自动重连";
+    emit changed();
+    return;
+  }
   const bool resume = usingRecord && hasLogin() && !peer;
   closeSession(service && peer && !service->temporary());
   if (!busy() && resume)

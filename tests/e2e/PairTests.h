@@ -210,6 +210,34 @@ void ViewerTests::lanPairing() {
       QCOMPARE(v.device, QString(alias));
     }
     QVERIFY(!v.devices().first().toMap().contains("publicKey"));
+    if (phase == 1) {
+      const auto record = v.trustRecord();
+      const auto saved = v.settings.value(record).toMap();
+      QVERIFY(!v.beginReconnect("ICE disconnected"));
+      v.setPreference("recoverLink", true);
+      QVERIFY(!v.beginReconnect("peer closed"));
+      v.hostPaused = true;
+      QVERIFY(!v.beginReconnect("ICE disconnected"));
+      v.hostPaused = false;
+      QVERIFY(v.beginReconnect("ICE disconnected"));
+      QVERIFY(v.recovery && v.busy() && v.opening() && !v.peer);
+      QCOMPARE(v.recovery->view, "desktop");
+      QVERIFY(v.sameGrant(*v.recovery));
+      for (auto field : {"trusted", "trustSince", "trustDays", "trustScope",
+                         "publicKey", "keyHint"}) {
+        auto changed = saved;
+        changed.remove(field);
+        v.settings.setValue(record, changed);
+        QVERIFY(!v.sameGrant(*v.recovery));
+      }
+      auto expired = saved;
+      expired["trustSince"] = zeph::utcSeconds() - 86400LL * 40;
+      v.settings.setValue(record, expired);
+      v.recovery->delay = QDeadlineTimer(0);
+      v.reconnectTick();
+      QVERIFY(!v.recovery && !v.peer && !v.busy() && !v.opening());
+      v.settings.setValue(record, saved);
+    }
     v.disconnectHost();
     QVERIFY(!v.connected() && !v.checkCodes() && !v.trusted() &&
             v.agents.empty());

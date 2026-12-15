@@ -25,6 +25,7 @@
 #include <QUdpSocket>
 #include <QVariantList>
 #include <map>
+#include <optional>
 class Viewer : public QObject {
   friend class ViewerTests;
   friend class DocumentCenter;
@@ -130,7 +131,9 @@ public:
   QString route() const { return path; }
   QString routeKind() const;
   bool connected() const { return epoch != 0; }
-  bool busy() const { return bool(peer) || loadingKey || service; }
+  bool busy() const {
+    return bool(peer) || loadingKey || service || (recovery && !recovery->issuing);
+  }
   bool selfHosted() const { return !accountDomain.isEmpty(); }
   QVariantMap account() const { return accountInfo; }
   Q_INVOKABLE void signIn(QString origin, QString pin, QString login,
@@ -494,6 +497,20 @@ private:
   quint64 send(QJsonObject j);
   void finishConnection();
   void closeSession(bool staySignedIn);
+  // One in-memory retry. Never serialize keys, commands or a session ticket.
+  struct Reconnect {
+    QString record, key, hint, alias, domain, binding, view;
+    quint32 scope{}, rights{};
+    qint64 since{};
+    int days{};
+    bool watch{}, attempted{}, issuing{};
+    QDeadlineTimer delay{2000}, deadline{35000};
+  };
+  std::optional<Reconnect> recovery;
+  QDeadlineTimer retryCooldown{0};
+  bool sameGrant(const Reconnect &pending) const;
+  bool beginReconnect(const QString &failure);
+  void reconnectTick();
   void clear();
   void stopAgent(const QString &key);
   Agent *ensureAgent(const QString &key);

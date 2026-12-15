@@ -42,6 +42,8 @@ void ViewerTests::accountSessions() {
       QVERIFY(std::getline(std::cin, input));
       QVERIFY(input == "ready");
     }
+    if (n == count)
+      QVERIFY(v.recovery && v.opening() && !v.rights && !v.connected());
     QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || (state() == "online" &&
                              row()["online"].toBool()), 20000);
     QVERIFY2(v.busy() && v.selfHosted() && !v.peer, qPrintable(v.status()));
@@ -86,6 +88,10 @@ void ViewerTests::accountSessions() {
       QVERIFY(v.idleLobby() && !v.opening());
       v.connectHome(binding, {}, "service", watch, view, false);
       QVERIFY(v.opening());
+    } else if (n == count) {
+      // The viewer has to request this session without an explicit command.
+      QVERIFY(v.recovery && !v.peer);
+      v.recovery->delay = QDeadlineTimer(0);
     } else {
       v.accountCommand(request);
     }
@@ -128,9 +134,29 @@ void ViewerTests::accountSessions() {
     }
     QVERIFY(v.devices().isEmpty() && v.trustSince == since && v.trustRecord() == record);
     QVERIFY(v.settings.value(record).toMap().value("trusted").toBool());
+    if (n == count) {
+      QVERIFY(!v.recovery && v.milestones.contains("reconnect"));
+      QCOMPARE(v.reselectAfterLink, !watch);
+      QVERIFY(!v.beginReconnect("ICE disconnected")); // No retry loop.
+      std::cout << "fixture-reconnect renewed-proof" << std::endl;
+    }
     std::cout << "fixture-session " << n << ' ' << v.rights << ' ' << quick << std::endl;
     if (n < count) {
-      v.endSession();
+      if (n == count - 1) {
+        v.setPreference("recoverLink", false);
+        QVERIFY(!v.beginReconnect("ICE disconnected"));
+        v.setPreference("recoverLink", true);
+        QVERIFY(!v.beginReconnect("peer closed"));
+        QVERIFY(!v.beginReconnect("account-closed"));
+        v.manualPause = true;
+        QVERIFY(!v.beginReconnect("ICE disconnected"));
+        v.manualPause = false;
+        QVERIFY(v.beginReconnect("ICE disconnected"));
+        // Wait for the Windows fixture before progressing to a new request.
+        v.recovery->delay = QDeadlineTimer(30000);
+      } else {
+        v.endSession();
+      }
       QVERIFY(v.busy() && v.selfHosted() && !v.peer && !v.connected() &&
               v.sources.isEmpty() && v.comparison.isEmpty() && !v.rights);
     } else {

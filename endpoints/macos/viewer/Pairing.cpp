@@ -149,6 +149,15 @@ bool Viewer::acceptKey(QString code) {
                      activeTrust(stored, zeph::utcSeconds()) &&
                      stored["keyHint"].toString() == keyHint &&
                      stored["publicKey"].toString() == peerKey;
+  if (recovery && (!known || newApproval || !recovery->attempted ||
+                   recovery->key != peerKey || recovery->hint != keyHint ||
+                   recovery->record != trustRecord() ||
+                   recovery->watch != watchOnly || !sameGrant(*recovery))) {
+    disconnectHost();
+    note = "设备或授权有变化，已停止自动重连";
+    emit changed();
+    return false;
+  }
   quickPair = known && !newApproval;
   retainable = known && newApproval;
   legacyScope = known && !stored.contains("trustScope");
@@ -206,6 +215,9 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
   const bool saved = persistentKey && reset["remembered"].toBool();
   const bool retained = reset["retained"].toBool();
   const uint32_t granted = uint32_t(reset["rights"].toInt());
+  if (recovery && (!quick || !saved || recovery->alias != alias ||
+                   recovery->rights != granted || !sameGrant(*recovery)))
+    return false;
   if (quick != quickPair || (quick && !saved) ||
       (retained && (!saved || !retainable || quick)) ||
       reset["viewOnly"].toBool() != watchOnly ||
@@ -1083,4 +1095,100 @@ void Viewer::accountTick() {
       accountError("profile");
     }
   }
+}
+
+bool Viewer::sameGrant(const Reconnect &attempt) const {
+  if (attempt.deadline.hasExpired() || !prefs.value("recoverLink").toBool() ||
+      !prefs.value("rememberDevices").toBool() || attempt.key.isEmpty() ||
+      attempt.hint.isEmpty() || attempt.domain != accountDomain ||
+      (attempt.domain.isEmpty() && !prefs.value("lanKey").toBool()))
+    return false;
+  const auto receipt = settings.value(attempt.record).toMap();
+  return activeTrust(receipt, zeph::utcSeconds()) &&
+         receipt.value("publicKey") == attempt.key &&
+         receipt.value("keyHint") == attempt.hint &&
+         receipt.value("profile").toString() == attempt.domain &&
+         receipt.value("trustScope").toUInt() == attempt.scope &&
+         receipt.value("trustSince").toLongLong() == attempt.since &&
+         receipt.value("trustDays").toInt() == attempt.days;
+}
+
+bool Viewer::beginReconnect(const QString &failure) {
+  // A stopped or expired share, account failure, lost consent, secure
+  // desktop or closed data channel is not an invitation to control again.
+  if (failure != "ICE disconnected" || !peer || !trusted() || !confirmedPair ||
+      !quickPair || newApproval || legacyScope || !persistentKey ||
+      (hostPaused && !linkPause) || manualPause || hiddenView ||
+      !movedDisplay.isEmpty() || requestedView == "hd" || recovery ||
+      !retryCooldown.hasExpired() || !rights || (trustScope & ~zeph::standard) ||
+      rights != (watchOnly ? trustScope & zeph::viewingRights : trustScope) ||
+      (selfHosted() && (!service || service->temporary())))
+    return false;
+  Reconnect attempt{trustRecord(), peerKey, keyHint, pairAlias, accountDomain,
+                    expectedBinding, isFusion ? "standard" : "desktop",
+                    trustScope, rights, trustSince, trustDays, watchOnly};
+  if (!sameGrant(attempt))
+    return false;
+  closeSession(!attempt.domain.isEmpty());
+  if (!attempt.domain.isEmpty() && (!service || accountDomain != attempt.domain))
+    return false;
+  retryCooldown = QDeadlineTimer(90000);
+  startConnection();
+  recovery = std::move(attempt);
+  recordStage("reconnect");
+  note = "网络连接中断，正在重新核验设备";
+  emit showWorkspace(0);
+  emit changed();
+  return true;
+}
+
+void Viewer::reconnectTick() {
+  const auto stop = [this] {
+    cancelOpening();
+    note = "未能恢复原授权，请在设备页重新连接";
+    emit changed();
+  };
+  if (recovery->deadline.hasExpired())
+    return stop();
+  if (recovery->attempted || !recovery->delay.hasExpired())
+    return;
+  if (!sameGrant(*recovery))
+    return stop();
+  const auto attempt = *recovery;
+  QVariantMap request;
+  if (!attempt.domain.isEmpty()) {
+    // An account lobby must first publish a fresh device list. Never follow
+    // a display name, an online flag cached before the fault, or a new key.
+    if (!idleLobby())
+      return;
+    const auto devices = accountInfo.value("devices").toList();
+    for (const auto &value : devices) {
+      const auto row = value.toMap();
+      if (row.value("binding") != attempt.binding ||
+          accountKey(row.value("public_key").toString()) != attempt.key)
+        continue;
+      if (row.value("state") != "active" || row.value("paused").toBool())
+        return stop();
+      if (!row.value("online").toBool())
+        return;
+      request = {{"op", "connect"}, {"host", row.value("device")},
+                 {"key", row.value("public_key")}, {"watch", attempt.watch},
+                 {"view", attempt.view}};
+      break;
+    }
+    if (request.isEmpty() || !currentAccountTarget(request))
+      return stop();
+  }
+  recovery->attempted = recovery->issuing = true;
+  if (request.isEmpty())
+    connectDevice(attempt.record.section('/', 1), attempt.watch, attempt.view, false);
+  else
+    accountCommand(request);
+  if (!recovery)
+    return;
+  recovery->issuing = false;
+  if (expectedKey != attempt.key || expectedBinding != attempt.binding ||
+      newApproval || watchOnly != attempt.watch || requestedView != attempt.view)
+    return stop();
+  recordStage("reconnect");
 }

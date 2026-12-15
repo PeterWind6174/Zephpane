@@ -89,6 +89,11 @@ PageFlow {
             caption: d.t("已配对设备沿用上次视图，也可在设备页单独选择。","已配對裝置沿用上次檢視，也能在裝置頁個別選擇。","Paired devices use their last view. You can change it in Devices.")
         }
         SwitchLine {
+            setting: "recoverLink"
+            text: d.t("断网后自动重连一次","斷網後自動重連一次","Retry once after a network outage")
+            caption: d.t("仅限已配对的日常控制或观看。恢复后请重新点击目标窗口。","僅限已配對的日常控制或觀看。恢復後請重新點選目標視窗。","Only for trusted everyday control or viewing. Click the window again to resume input.")
+        }
+        SwitchLine {
             setting: "hideOnShare"; text: d.t("远程画面出现后自动收起主窗口","遠端畫面出現後自動收合主視窗","Hide the workspace when video appears")
             caption: d.t("只在设备页自动收起。断开时恢复窗口。","僅在裝置頁自動收合。中斷時還原視窗。","Only on the Devices page. Restore the window when you disconnect.")
         }

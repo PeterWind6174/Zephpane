@@ -175,6 +175,8 @@ PageFlow {
             ZText {
                 d: home.ui; strong: true; wrap: true; Layout.fillWidth: true
                 text: home.s.checkCodes ? d.t("请核对设备身份","請核對裝置身分","Check device identity")
+                    : opening.times.reconnect !== undefined && opening.times.peer === undefined
+                      ? d.t("网络中断，正在重连已授权的设备","網路中斷，正在重連已授權的裝置","Reconnecting to the trusted PC")
                     : opening.times.decoded !== undefined ? d.t("正在显示画面","正在顯示畫面","Presenting the first frame")
                     : opening.waiting ? d.t("已连接，等待可见窗口","已連線，等候可見視窗","Connected, waiting for a window")
                     : opening.granted ? d.t("正在接收画面","正在接收畫面","Receiving video")
