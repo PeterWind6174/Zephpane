@@ -1,6 +1,8 @@
 #include "session-recovery.h"
 #include "catalog.h"
 #include <objbase.h>
+#include <cstdint>
+#include <cwchar>
 #include <string>
 #include <string_view>
 
@@ -59,6 +61,20 @@ bool SessionRecovery::crash(DWORD code) {
   default:
     return false;
   }
+}
+
+DWORD SessionRecovery::readExit(const wchar_t *arg) {
+  // Accept just the canonical decimal form of a known exception status.
+  // No arbitrary command-line text goes to the workspace or its diagnostics.
+  if (!arg || std::wcslen(arg) != 10)
+    return 0;
+  uint64_t number{};
+  for (const auto c : std::wstring_view(arg)) {
+    if (c < L'0' || c > L'9')
+      return 0;
+    number = number * 10 + (c - L'0');
+  }
+  return number <= MAXDWORD && crash(DWORD(number)) ? DWORD(number) : 0;
 }
 
 bool SessionRecovery::active() const {
@@ -125,7 +141,8 @@ int SessionRecovery::monitor(const wchar_t *parent, const wchar_t *event,
       return 0;
     if (!interactiveDesktop())
       continue;
-    return startSelf(exe, std::wstring(L"--recovered \"") + isolated + L"\"")
+    return startSelf(exe, std::wstring(L"--recovered \"") + isolated + L"\" " +
+                              std::to_wstring(code))
                ? 0 : 1;
   }
   return 0;

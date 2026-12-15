@@ -3004,6 +3004,8 @@ public:
       // All media, capability grants and input versions die with this Host.
       if (!gate.explicitPause())
         returnToAccount();
+      if (approved && workspace && workspace->unified)
+        workspace->desktopInterrupted = true;
       std::cout << "stop=desktop-unavailable\n";
       return 0;
     };
@@ -3371,7 +3373,11 @@ public:
 int wmain(int argc, wchar_t **argv) {
   const bool login = argc == 2 && !wcscmp(argv[1], L"--login");
 #ifdef ZP_WINDOWS_QUICK
-  const bool recovered = argc == 3 && !wcscmp(argv[1], L"--recovered");
+  const bool recovered = argc >= 2 && !wcscmp(argv[1], L"--recovered");
+  const DWORD previousExit =
+      recovered && argc == 4 ? SessionRecovery::readExit(argv[3]) : 0;
+  if (recovered && argc != 3 && !previousExit)
+    return 2;
 #else
   constexpr bool recovered = false;
 #endif
@@ -3461,11 +3467,15 @@ int wmain(int argc, wchar_t **argv) {
       DWORD owners[2]{};
       if (GetConsoleProcessList(owners, 2) == 1)
         FreeConsole();
-      Workspace home(argc == 3 && !(recovered && !wcscmp(argv[2], L"-"))
+      Workspace home((recovered || argc == 3) &&
+                             !(recovered && !wcscmp(argv[2], L"-"))
                          ? argv[2] : L"");
       if (recovered && !home.prefs.recoverCrash)
         return 0;
       home.recovered = recovered;
+#ifdef ZP_WINDOWS_QUICK
+      home.previousExit = previousExit;
+#endif
       WindowLayout::recoverOnStart(home.state, home.layoutRecovery);
 #ifdef ZP_WINDOWS_QUICK
       return runQuickWorkspace(home, [&home] {

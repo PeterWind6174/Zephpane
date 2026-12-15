@@ -145,6 +145,37 @@ PageFlow {
         }
     }
     Box {
+        id: interruption
+        d: access.ui
+        inset: 14
+        readonly property var report: access.s.lastInterruption
+        visible: !!report.time && !access.sharing
+        RowLayout {
+            ZText {
+                d: access.ui; wrap: true; Layout.fillWidth: true
+                objectName: "lastInterruptionText"
+                text: {
+                    const info = interruption.report
+                    if (!info.time) return ""
+                    if (!info.restarted)
+                        return d.t("%1  Windows 切换了桌面，上次共享已结束。完成本机确认或解锁后，可从 Mac 重新连接。",
+                                   "%1  Windows 切換了桌面，上次分享已結束。完成本機確認或解鎖後，可從 Mac 重新連線。",
+                                   "%1  Sharing ended when the Windows desktop became unavailable. Reconnect from the Mac after approval or unlock.").arg(info.time)
+                    const reason = info.code ? " (" + info.code + ")" : ""
+                    return d.t("%1  Zephpane 已从异常退出中恢复%2。上次连接的操作已清除。",
+                               "%1  Zephpane 已從意外結束中復原%2。上次連線的操作已清除。",
+                               "%1  Zephpane restarted after a crash%2. Previous input was discarded.").arg(info.time).arg(reason)
+                }
+            }
+            ZButton {
+                d: access.ui; quiet: true; small: true
+                objectName: "dismissInterruption"
+                text: d.t("知道了","知道了","Dismiss")
+                onClicked: access.s.dismissInterruption()
+            }
+        }
+    }
+    Box {
         d: access.ui; visible: access.s.agentStatus === 1
         RowLayout {
             ZText {

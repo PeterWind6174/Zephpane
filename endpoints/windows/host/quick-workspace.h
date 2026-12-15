@@ -32,6 +32,7 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(bool idleAccess READ idleAccess NOTIFY activityChanged)
   Q_PROPERTY(bool resumable READ resumable NOTIFY activityChanged)
   Q_PROPERTY(QString recoveryStatus READ recoveryStatus NOTIFY recoveryChanged)
+  Q_PROPERTY(QVariantMap lastInterruption READ lastInterruption NOTIFY interruptionChanged)
   Q_PROPERTY(QObject *scope READ scope CONSTANT)
   Q_PROPERTY(QObject *server READ server CONSTANT)
   Q_PROPERTY(QString phase READ phase NOTIFY activityChanged)
@@ -90,6 +91,8 @@ public:
   }
   bool resumable() const;
   QString recoveryStatus() const;
+  QVariantMap lastInterruption() const { return interruption; }
+  Q_INVOKABLE void dismissInterruption();
   Q_INVOKABLE void cancelPairing();
   Q_INVOKABLE bool ready(bool enabled);
   Q_INVOKABLE bool toTray();
@@ -119,6 +122,7 @@ public:
   Q_INVOKABLE void copyEndpoint(const QString &address);
 Q_SIGNALS:
   void recoveryChanged();
+  void interruptionChanged();
   void settingsChanged();
   void requestChanged();
   void activityChanged();
@@ -142,6 +146,9 @@ private:
   std::unique_ptr<SessionRecovery> recovery;
   bool recoveryDelayed{}, recoveryIssue{};
   QString lastRecoveryStatus;
+  QVariantMap interruption;
+  QTimer interruptionExpiry;
+  void reportInterruption(bool restarted);
   void updateRecovery();
   bool exiting{}, autoHidden{}, rebind{}, hold{}, launched{}, pairingNearby{};
   bool pairingOpen{};

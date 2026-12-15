@@ -10,6 +10,7 @@
 #include <QQmlError>
 #include <QScreen>
 #include <QTemporaryDir>
+#include <QTime>
 #include <QUuid>
 #include <chrono>
 #include <iostream>
@@ -60,6 +61,11 @@ HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
     if (zeph::utcSeconds() >= earliestExpiry)
       loadDevices();
   });
+  interruptionExpiry.setSingleShot(true);
+  connect(&interruptionExpiry, &QTimer::timeout, this,
+          &HostWorkspaceModel::dismissInterruption);
+  if (home.recovered)
+    reportInterruption(true);
   recoveryCheck.setInterval(2000);
   connect(&recoveryCheck, &QTimer::timeout, this, &HostWorkspaceModel::updateRecovery);
   poll.setInterval(90);
@@ -119,6 +125,24 @@ void HostWorkspaceModel::initializeDesktop(bool fromLogin) {
   if (account.automatic() && settingsCurrent() && account.startSaved(true))
     return;
   arm();
+}
+void HostWorkspaceModel::reportInterruption(bool restarted) {
+  // One local hint only, never serialized or sent to the other computer.
+  // The time is the local observation time, not the time of a crash.
+  interruption = {{"time", QTime::currentTime().toString("HH:mm")},
+                  {"restarted", restarted}};
+  if (restarted && SessionRecovery::crash(home.previousExit)) {
+    interruption.insert("code", "0x" + QString::number(home.previousExit, 16).toUpper());
+  }
+  interruptionExpiry.start(30 * 60 * 1000);
+  Q_EMIT interruptionChanged();
+}
+void HostWorkspaceModel::dismissInterruption() {
+  if (interruption.isEmpty())
+    return;
+  interruptionExpiry.stop();
+  interruption.clear();
+  Q_EMIT interruptionChanged();
 }
 QString HostWorkspaceModel::recoveryStatus() const {
   if (!home.prefs.recoverCrash)
@@ -835,6 +859,7 @@ void HostWorkspaceModel::tick() {
       result = task.get();
     } catch (...) {
     }
+    const bool interrupted = home.desktopInterrupted.exchange(false);
     const bool returning = home.trustedOnly;
     const bool remembered = home.savedPair.exchange(false);
     const bool cancelled = home.cancel && !rebind && !exiting;
@@ -850,6 +875,8 @@ void HostWorkspaceModel::tick() {
       QCoreApplication::quit();
       return;
     }
+    if (interrupted && !cancelled)
+      reportInterruption(false);
     if (login) {
       // A signed service session never resumes as a LAN listener. Only a
       // trusted viewer ending its own session can leave this login waiting.
@@ -893,6 +920,7 @@ void HostWorkspaceModel::tick() {
     if (!autoHidden && (stage == Stage::Sharing || stage == Stage::Local ||
                         stage == Stage::Link || stage == Stage::Paused)) {
       autoHidden = true;
+      dismissInterruption();
       if (home.savedPair)
         loadDevices();
       if (window && home.prefs.hideOnShare && !toTray() &&

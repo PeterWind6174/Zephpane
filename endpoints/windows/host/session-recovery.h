@@ -16,6 +16,7 @@ public:
   bool arm(const std::filesystem::path &isolated);
   void disarm();
   static bool crash(DWORD code);
+  static DWORD readExit(const wchar_t *arg);
   static int monitor(const wchar_t *parent, const wchar_t *event,
                      const wchar_t *isolated);
 };

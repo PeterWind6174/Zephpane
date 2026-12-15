@@ -109,6 +109,10 @@ struct Workspace {
   bool acceptingPair(uint64_t now) const { return pairingUntil.load() > now; }
   bool takePairing(uint64_t now) { return pairingUntil.exchange(0) > now; }
   bool trustedOnly{}, isolated{}, recovered{};
+  DWORD previousExit{};
+  // Only the media worker reports an interrupted share. The local workspace
+  // consumes this after join, never as a reason to accept another session.
+  std::atomic<bool> desktopInterrupted{};
   bool unified{};
   std::filesystem::path state;
   HostOptions prefs;

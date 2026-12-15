@@ -93,6 +93,13 @@ private Q_SLOTS:
     for (DWORD code : {0u, 1u, 2u, 259u, 0xc000013au, 0xffffffffu})
       QVERIFY(!SessionRecovery::crash(code));
     QCOMPARE(SessionRecovery::monitor(L"0", L"bad", L"-"), 2);
+    QCOMPARE(SessionRecovery::readExit(L"3221225477"), DWORD(EXCEPTION_ACCESS_VIOLATION));
+    QCOMPARE(SessionRecovery::readExit(std::to_wstring(0xe06d7363u).c_str()),
+             DWORD(0xe06d7363u));
+    for (const auto *arg : {L"-1", L"0", L"03221225477", L" 221225477",
+                            L"7516192773", L"3221225477x", L"4294967295",
+                            L"0000000000", L"0xc0000005"})
+      QCOMPARE(SessionRecovery::readExit(arg), DWORD(0));
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
     Workspace home(folder.path().toStdWString());
@@ -106,6 +113,63 @@ private Q_SLOTS:
     QVERIFY(!HostOptions::load(home.state).recoverCrash);
     QCOMPARE(model.recoveryStatus(), QString("off"));
     QCOMPARE(changed.count(), 2);
+  }
+  void interruptedSessionHint() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    home.recovered = true;
+    home.previousExit = EXCEPTION_ACCESS_VIOLATION;
+    std::atomic<int> attempts{};
+    HostWorkspaceModel session(home, [&] {
+      if (++attempts < 3) {
+        home.desktopInterrupted = true;
+        return 0;
+      }
+      home.access = shareAccess(zeph::standard);
+      home.stage = Stage::Sharing;
+      while (!home.cancel)
+        std::this_thread::sleep_for(5ms);
+      return 0;
+    });
+    QQmlApplicationEngine engine;
+    QVERIFY(session.load(engine));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window && window->setProperty("section", 5));
+    auto *hint = window->findChild<QQuickItem *>("lastInterruptionText");
+    auto *dismiss = window->findChild<QQuickItem *>("dismissInterruption");
+    QVERIFY(hint && dismiss);
+    auto message = [&] { return hint->property("text").toString(); };
+    QTRY_VERIFY(hint->isVisible() && message().contains("0xC0000005"));
+    QCOMPARE(session.lastInterruption().size(), 3);
+    QVERIFY(session.lastInterruption()["restarted"].toBool());
+    QVERIFY(QRegularExpression("^[0-9]{2}:[0-9]{2}$")
+                .match(session.lastInterruption()["time"].toString()).hasMatch());
+    QSignalSpy changed(&session, &HostWorkspaceModel::interruptionChanged);
+    QVERIFY(session.share(true, "127.0.0.1:48730"));
+    QTRY_VERIFY(!session.busy());
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(session.lastInterruption().size(), 2);
+    QVERIFY(!session.lastInterruption()["restarted"].toBool());
+    QVERIFY(!home.desktopInterrupted);
+    QTRY_VERIFY(message().contains("Mac") && !message().contains("0x"));
+    QTRY_VERIFY(dismiss->isVisible() && dismiss->width() > 1);
+    QTest::mouseClick(window, Qt::LeftButton, {},
+                      dismiss->mapToScene(dismiss->boundingRect().center()).toPoint());
+    QTRY_VERIFY(session.lastInterruption().isEmpty() && !hint->isVisible());
+    session.dismissInterruption();
+    QCOMPARE(changed.count(), 2);
+    QVERIFY(session.share(true, "127.0.0.1:48730"));
+    QTRY_VERIFY(!session.busy() && hint->isVisible());
+    QVERIFY(session.share(true, "127.0.0.1:48730"));
+    QTRY_COMPARE(session.phase(), QString("sharing"));
+    QVERIFY(session.lastInterruption().isEmpty());
+    session.stop();
+    QTRY_VERIFY(!session.busy());
+    QCOMPARE(changed.count(), 4);
+    Workspace reopened(folder.path().toStdWString());
+    HostWorkspaceModel fresh(reopened, {});
+    QVERIFY(fresh.lastInterruption().isEmpty());
   }
   void standbyPermissions() {
     QTemporaryDir folder;
