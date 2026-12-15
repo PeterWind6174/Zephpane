@@ -1,5 +1,6 @@
 #include "input-pulse.h"
 #include "policy.h"
+#include "route-selection.h"
 #include "video-policy.h"
 #include "vp8-workers.h"
 #include <array>
@@ -48,6 +49,24 @@ static bool workerLimits() {
 
 int main() {
   using namespace zeph;
+  {
+    using namespace std::chrono_literals;
+    using Loss = ice::Interruption;
+    using Result = Loss::Result;
+    Loss ice;
+    const auto t = Loss::Time{} + 1s;
+    if (ice.update(true, false, t) != Result::Unchanged ||
+        ice.update(false, false, t) != Result::Terminate ||
+        ice.update(false, true, t) != Result::Hold ||
+        ice.update(false, true, t + 10s) != Result::Unchanged ||
+        ice.expired(t + 11999ms) || !ice.expired(t + 12s) ||
+        ice.update(true, true, t + 12s) != Result::Terminate)
+      return 120;
+    ice = {};
+    if (ice.update(false, true, t) != Result::Hold ||
+        ice.update(true, true, t + 6s) != Result::Rejoined || ice.expired(t + 40s))
+      return 121;
+  }
   if (!workerLimits())
     return 101;
   for (uint32_t i = 0; i <= knownRights; ++i) {
@@ -111,6 +130,40 @@ int main() {
     InputPulse pulse;
     ViewerPulse viewer;
     const uint64_t step = lan ? 300 : 500, start = 5000;
+    {
+      InputPulse p;
+      ViewerPulse v;
+      ControlGate gate;
+      p.begin(lan, start);
+      const auto old = gate.version();
+      const auto a = p.poll(gate, start);
+      v.observe(start, a, 0, p.timeoutMs());
+      p.transport(gate, true, start + 25);
+      v.transport(true, start + 25);
+      v.observe(start + 27, a + 1, a, p.timeoutMs());
+      if (p.echo(gate, a, start + 30) || gate.accepts(old) || !v.waiting() ||
+          p.poll(gate, start + 500))
+        return 122;
+      p.transport(gate, false, start + 550);
+      v.transport(false, start + 550);
+      const auto b = p.poll(gate, start + 550);
+      v.observe(start + 555, b, a, p.timeoutMs());
+      if (p.echo(gate, a, start + 580) || !b || !v.waiting() ||
+          !p.echo(gate, b, start + 580) || gate.accepts(old) ||
+          !gate.accepts(gate.version()))
+        return 123;
+      v.observe(start + 600 + step, p.poll(gate, start + 600 + step),
+                p.confirmed(), p.timeoutMs());
+      if (v.waiting() || v.stats().recovered != 1)
+        return 124;
+      ViewerPulse watch;
+      watch.transport(true, start);
+      if (!watch.waiting())
+        return 125;
+      watch.transport(false, start + 100);
+      if (watch.waiting() || watch.stats().lastHoldMs != 100)
+        return 126;
+    }
     // Old hosts do not acknowledge the echo. They must remain usable.
     viewer.observe(start, 1, 0, 0);
     viewer.poll(start + 20000);

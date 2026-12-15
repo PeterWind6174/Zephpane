@@ -465,7 +465,7 @@ private:
   void applyAccess(const QJsonObject &j);
   void applyInputBoundary(bool wasSuspended, uint32_t priorVersion);
   void checkPulse(uint64_t now, uint64_t token = 0, uint64_t confirmed = 0,
-                  unsigned timeoutMs = 0);
+                  unsigned timeoutMs = 0, int transportDown = -1);
   quint64 layoutAction(int id, QString screen, bool automatic);
   void autoLayout();
   int nextMovable(const QString &screen) const;

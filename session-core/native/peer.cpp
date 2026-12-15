@@ -450,6 +450,8 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   using Clock = std::chrono::steady_clock;
   Clock::time_point connectBy = Clock::time_point::max();
   ice::Gathering gathering;
+  ice::Interruption interruption;
+  bool linkRecovery{};
   PeerStartup startup;
   bool localPair = false, streamRelay = false, udpRelay = false;
   bool external = false, receivedSignal = false, forcedRelay = false;
@@ -608,12 +610,12 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   void OnConnectionChange(PC::PeerConnectionState s) override {
     if (std::getenv("ZP_TRACE"))
       std::cerr << "connection state " << int(s) << "\n";
-    if (s == PC::PeerConnectionState::kFailed ||
-        s == PC::PeerConnectionState::kDisconnected) {
-      std::cerr << (host ? "host" : "viewer") << " ICE state=" << int(s)
-                << "\n";
+    if (s == PC::PeerConnectionState::kFailed)
       q->put('!', "ICE disconnected");
-    }
+    else if (s == PC::PeerConnectionState::kDisconnected)
+      q->put('-');
+    else if (s == PC::PeerConnectionState::kConnected)
+      q->put('+');
   }
   void OnIceSelectedCandidatePairChanged(
       const w::CandidatePairChangeEvent &e) override {
@@ -715,6 +717,8 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     };
     if (failed)
       return {};
+    if (interruption.expired(Clock::now()))
+      return fail("ICE disconnected");
     if (signal) {
       int n = zp_signal_poll(signal.get(), signalBuffer.data(),
                              signalBuffer.size());
@@ -747,6 +751,23 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
           return events;
         }
         return fail(s);
+      }
+      if (type == '-' || type == '+') {
+        using Result = ice::Interruption::Result;
+        switch (interruption.update(type == '+', linkRecovery && auth.complete(),
+                                    Clock::now())) {
+        case Result::Hold:
+          events.push_back({Event::Interrupted, {}});
+          break;
+        case Result::Rejoined:
+          events.push_back({Event::Rejoined, {}});
+          break;
+        case Result::Terminate:
+          return fail("ICE disconnected");
+        case Result::Unchanged:
+          break;
+        }
+        continue;
       }
       if ((type == 'C' || type == 'S') && !auth.complete())
         return fail("premature data");
@@ -903,6 +924,7 @@ std::vector<Frame> Peer::frames() {
     result.push_back(std::move(f));
   return result;
 }
+void Peer::allowLinkRecovery() { p->linkRecovery = true; }
 bool Peer::localNetwork() const { return p->localPair; }
 bool Peer::streamRelay() const { return p->streamRelay; }
 bool Peer::udpRelay() const { return p->udpRelay; }

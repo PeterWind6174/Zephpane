@@ -955,6 +955,25 @@ private slots:
     QVERIFY(!v.validPointer(cursor));
   }
   void viewerLinkRecovery() {
+    {
+      Viewer preview;
+      preview.timer.stop();
+      preview.epoch = 9;
+      preview.inputVersion = 2;
+      preview.rights = zeph::standard;
+      preview.isFusion = true;
+      preview.checkPulse(100, 1, 0, 1500);
+      preview.checkPulse(130, 0, 0, 0, 1);
+      QVERIFY(preview.paused() && preview.linkPaused() && preview.reselectAfterLink);
+      preview.checkPulse(150, 2, 1, 1500);
+      QVERIFY(preview.paused() && preview.linkPaused());
+      preview.checkPulse(200, 0, 0, 0, 0);
+      preview.checkPulse(250, 3, 1, 1500);
+      QVERIFY(preview.paused() && preview.linkPaused());
+      preview.checkPulse(550, 4, 3, 1500);
+      QVERIFY(!preview.paused() && preview.reselectAfterLink && preview.isFusion);
+      QCOMPARE(preview.epoch, 9ull);
+    }
     Viewer v;
     v.timer.stop();
     v.epoch = 7;

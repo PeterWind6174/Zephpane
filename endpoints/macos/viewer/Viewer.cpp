@@ -542,9 +542,11 @@ void Viewer::applyAccess(const QJsonObject &j) {
   applyInputBoundary(wasSuspended, priorVersion);
 }
 void Viewer::checkPulse(uint64_t now, uint64_t token, uint64_t confirmed,
-                        unsigned timeoutMs) {
+                        unsigned timeoutMs, int transportDown) {
   const bool waiting = viewerPulse.waiting();
-  if (token)
+  if (transportDown >= 0)
+    viewerPulse.transport(transportDown != 0, now);
+  else if (token)
     viewerPulse.observe(now, token, confirmed, timeoutMs);
   else
     viewerPulse.poll(now);
@@ -1336,6 +1338,8 @@ void Viewer::receive(QJsonObject j) {
     isFusion = j["mode"] == "fusion";
     note = isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
+    if (peer && !(rights & ~zeph::viewingRights))
+      peer->allowLinkRecovery();
     if (isFusion)
       plannedDisplay = fusionTarget();
     supportsMedia = j["mediaVersion"].toInt() == 2;
@@ -1367,6 +1371,8 @@ void Viewer::receive(QJsonObject j) {
     if (token > 0 && confirmedPair && connected()) {
       checkPulse(inputClock(), token, j["confirmed"].toInteger(),
                  j["timeoutMs"].toInt());
+      if (peer && viewerPulse.enabled())
+        peer->allowLinkRecovery();
       send({{"action", "pulse"}, {"token", token}});
     }
   } else if (t == "pointer") {
@@ -1627,6 +1633,10 @@ void Viewer::tick() {
       recordStage("verified");
     if (e.kind == zeph::Event::ServiceStatus)
       accountStatus(e.text);
+    if (e.kind == zeph::Event::Interrupted || e.kind == zeph::Event::Rejoined) {
+      checkPulse(inputClock(), 0, 0, 0, e.kind == zeph::Event::Interrupted);
+      continue;
+    }
     if (e.kind == zeph::Event::Route) {
       selectedRoute(QString::fromStdString(e.text));
       recordStage("route");

@@ -158,7 +158,8 @@ static std::string tcpLoopback(const std::string &sdp) {
 static void transfer(const std::string &url, const std::string &user,
                      const std::string &password, bool badKey = false,
                      bool fallback = false, bool batch = false,
-                     bool tcpStart = false) {
+                     bool tcpStart = false, bool loss = false,
+                     bool permanent = false) {
   DeviceKey first, second;
   ServiceRoute a, b;
   a.remoteDevice = publicBytes(second);
@@ -188,18 +189,33 @@ static void transfer(const std::string &url, const std::string &user,
   std::string codes[2], path[2];
   bool published = false, delivered = false, ack = false;
   bool probeSent = false, probeReply = false;
+  bool armed = false, newFrame = false, newAck = false, green = false;
+  unsigned held = 0, resumed = 0;
   unsigned receipt = 0;
   std::vector<uint8_t> pixels(192 * 108 * 4, 0);
   for (size_t i = 2; i < pixels.size(); i += 4)
     pixels[i] = 241;
-  auto until = std::chrono::steady_clock::now() + 18s;
+  auto until = std::chrono::steady_clock::now() + (loss ? 75s : 18s);
   auto next = std::chrono::steady_clock::now();
   while (std::chrono::steady_clock::now() < until) {
     for (auto *p : {&host, &viewer}) {
       bool sending = p == &host;
       auto &dest = sending ? viewer : host;
       for (const auto &e : p->poll()) {
+        if (armed && e.kind == Event::Interrupted) {
+          held |= 1u << sending;
+          std::cout << "interrupted=" << sending << std::endl;
+        }
+        if (armed && e.kind == Event::Rejoined) {
+          require(!permanent && (held & (1u << sending)), "unexpected rejoin");
+          resumed |= 1u << sending;
+          std::cout << "rejoined=" << sending << std::endl;
+        }
         if (e.kind == Event::Fault) {
+          if (permanent && held && e.text == "ICE disconnected") {
+            std::cout << "timeout=disconnected" << std::endl;
+            return;
+          }
           if (badKey && !sending && e.text == "wrong device for session" &&
               codes[0].empty())
             return;
@@ -225,6 +241,12 @@ static void transfer(const std::string &url, const std::string &user,
           require(host.send("{\"ack\":887}"), "ack");
         if (e.kind == Event::Control && !sending && e.text == "{\"ack\":887}")
           ack = true;
+        if (green && e.kind == Event::Control && sending &&
+            e.text == R"({"after":887})")
+          require(host.send(R"({"fresh":887})"), "fresh ack");
+        if (newFrame && e.kind == Event::Control && !sending &&
+            e.text == R"({"fresh":887})")
+          newAck = true;
       }
     }
     if (!published && !codes[0].empty() && !codes[1].empty()) {
@@ -255,9 +277,15 @@ static void transfer(const std::string &url, const std::string &user,
       next = std::chrono::steady_clock::now() + 50ms;
     }
     for (auto &frame : viewer.frames()) {
-      require(frame.track == 887 && frame.width == 192 && frame.height == 108 &&
-                  frame.bgra.at(2) > 180,
+      require(frame.track == 887 && frame.width == 192 && frame.height == 108,
               "media");
+      if (green && frame.bgra.at(1) > 180 && frame.bgra.at(2) < 70) {
+        if (!newFrame)
+          require(viewer.send(R"({"after":887})"), "fresh receipt");
+        newFrame = true;
+      } else if (!armed) {
+        require(frame.bgra.at(2) > 180 && frame.bgra.at(1) < 70, "red");
+      }
       if (!delivered)
         require(viewer.send("{\"video\":887}"), "receipt");
       delivered = true;
@@ -277,9 +305,27 @@ static void transfer(const std::string &url, const std::string &user,
           require(expected, "wrong route");
         }
       }
+      if (loss && !armed) {
+        host.allowLinkRecovery();
+        viewer.allowLinkRecovery();
+        armed = true;
+        std::cout << "media-ready" << std::endl;
+      }
+      if (armed && held && held == resumed && !green) {
+        green = true;
+        for (size_t i = 0; i < pixels.size(); i += 4) {
+          pixels[i + 1] = 244;
+          pixels[i + 2] = 0;
+        }
+      }
+      if (armed && (!newAck || held != resumed)) {
+        std::this_thread::sleep_for(6ms);
+        continue;
+      }
       require(host.finish(R"({"goodbye":true})"), "finish");
       std::cout << "route=" << path[1] << "," << path[0]
-                << " video=192x108 digest=red dtls_ack=ok" << std::endl;
+                << " video=192x108 digest=" << (armed ? "green" : "red")
+                << " dtls_ack=ok" << std::endl;
       return;
     }
     // Exercise a controller that receives local-SDP, candidate and gather
@@ -296,7 +342,10 @@ int main(int argc, char **argv) try {
     return 0;
   }
   const bool batch = argc == 2 && std::string(argv[1]) == "--turn-batched";
-  if (batch || (argc == 2 && std::string(argv[1]) == "--turn")) {
+  const bool timeout = argc == 2 && std::string(argv[1]) == "--turn-timeout";
+  const bool recover = argc == 2 && std::string(argv[1]) == "--turn-recovery";
+  if (recover || timeout || batch ||
+      (argc == 2 && std::string(argv[1]) == "--turn")) {
     std::string url, user, password;
     std::getline(std::cin, url);
     std::getline(std::cin, user);
@@ -304,6 +353,10 @@ int main(int argc, char **argv) try {
     require(url.starts_with("turn:127.0.0.1:") && !user.empty() &&
                 !password.empty(),
             "missing test relay");
+    if (recover || timeout) {
+      transfer(url, user, password, false, false, false, false, true, timeout);
+      return 0;
+    }
     transfer(url, user, password, false, false, batch);
     transfer(url, user, password, false, true, batch);
     transfer("", "", "");

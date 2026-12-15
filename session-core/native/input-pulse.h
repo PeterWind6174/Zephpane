@@ -13,15 +13,27 @@ class InputPulse {
   std::array<Probe, 8> probes{};
   uint64_t serial{}, seen{}, last{}, next{};
   unsigned interval{}, expiry{};
+  bool interrupted{};
 
 public:
   void begin(bool lan, uint64_t now) {
+    interrupted = false;
     interval = lan ? 300 : 500;
     expiry = 5 * interval;
     last = next = now;
     probes = {};
   }
   bool enabled() const { return interval != 0; }
+  // Invalidate even a very recent echo on both edges of an ICE interruption.
+  // Rejoining does not itself release the gate. Only a new round trip can.
+  void transport(ControlGate &gate, bool down, uint64_t now) {
+    if (!enabled())
+      return;
+    interrupted = down;
+    probes = {};
+    next = now;
+    gate.holdForLink(true, now);
+  }
   uint64_t confirmed() const { return seen; }
   unsigned timeoutMs() const { return expiry; }
 
@@ -29,7 +41,7 @@ public:
   // long batch. Expiring both generations prevents an old up/down pair from
   // acquiring a new target after the connection recovers.
   uint64_t poll(ControlGate &gate, uint64_t now) {
-    if (!enabled())
+    if (!enabled() || interrupted)
       return 0;
     if (!gate.waitingForLink() && (now < last || now - last >= expiry)) {
       gate.holdForLink(true, now);
@@ -44,7 +56,7 @@ public:
     return serial;
   }
   bool echo(ControlGate &gate, uint64_t token, uint64_t now) {
-    if (!enabled() || token <= seen)
+    if (!enabled() || interrupted || token <= seen)
       return false;
     const Probe &probe = probes[token % probes.size()];
     if (probe.token != token || now < probe.sent ||
@@ -78,7 +90,7 @@ private:
   std::array<Receipt, 8> receipts{};
   uint64_t latest{}, verified{}, last{};
   unsigned expiry{};
-  bool held{};
+  bool held{}, interrupted{};
   uint64_t previousProbe{}, heldSince{};
   Stats summary{};
 
@@ -89,20 +101,37 @@ public:
   bool overdue(uint64_t now) const {
     return held || (expiry && (now < last || now - last >= expiry));
   }
+  void transport(bool down, uint64_t now) {
+    interrupted = down;
+    receipts = {};
+    if (down)
+      poll(now);
+    else if (!enabled() && held)
+      recovered(now); // View-only sessions have no input lease to restore.
+  }
   void poll(uint64_t now) {
-    if (!held && overdue(now)) {
+    if (!held && (interrupted || overdue(now))) {
       held = true;
       heldSince = now;
       ++summary.timeouts;
       receipts = {};
     }
   }
+private:
+  void recovered(uint64_t now) {
+    ++summary.recovered;
+    summary.lastHoldMs = now >= heldSince ? now - heldSince : 0;
+    summary.longestHoldMs = std::max(summary.longestHoldMs, summary.lastHoldMs);
+    held = false;
+  }
+
+public:
   void observe(uint64_t now, uint64_t token, uint64_t confirmed,
                unsigned timeoutMs) {
     poll(now);
     // Older hosts send just the token. Keep echoing it, but don't wait
     // for an acknowledgement they cannot send.
-    if (token <= latest || confirmed >= token ||
+    if (interrupted || token <= latest || confirmed >= token ||
         (timeoutMs != 1500 && timeoutMs != 2500))
       return;
     if (!expiry) {
@@ -117,13 +146,8 @@ public:
         now >= receipt.received && now - receipt.received < expiry) {
       verified = confirmed;
       last = receipt.received;
-      if (held) {
-        ++summary.recovered;
-        summary.lastHoldMs = now >= heldSince ? now - heldSince : 0;
-        summary.longestHoldMs =
-            std::max(summary.longestHoldMs, summary.lastHoldMs);
-      }
-      held = false;
+      if (held)
+        recovered(now);
     }
     latest = token;
     receipts[token % receipts.size()] = {token, now};

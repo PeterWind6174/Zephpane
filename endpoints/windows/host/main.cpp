@@ -3078,6 +3078,14 @@ public:
           std::cerr << e.text << "\n";
           return 1;
         }
+        if (e.kind == zeph::Event::Interrupted || e.kind == zeph::Event::Rejoined) {
+          const bool down = e.kind == zeph::Event::Interrupted;
+          pulse.transport(gate, down, GetTickCount64());
+          updateAccess("link-rejoin");
+          if (!down)
+            pollLink();
+          continue;
+        }
         if (e.kind == zeph::Event::Route) {
           std::cout << "ICE " << e.text << "\n";
           changeVideo();
@@ -3259,6 +3267,8 @@ public:
             pulse.begin(peer.localNetwork(), GetTickCount64());
             pollLink();
           }
+          if (pulse.enabled() || !(rights & ~zeph::viewingRights))
+            peer.allowLinkRecovery();
         }
       }
       if (approved) {

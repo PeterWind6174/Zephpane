@@ -23,7 +23,8 @@ struct StreamStats {
   int efficient{-1};
 };
 struct Event {
-  enum Kind { Pair, Open, Control, Route, Signal, ServiceStatus, Fault } kind;
+  enum Kind { Pair, Open, Control, Route, Signal, ServiceStatus, Fault,
+              Interrupted, Rejoined } kind;
   std::string text;
 };
 // Only the fingerprint is available outside the native WebRTC implementation.
@@ -76,6 +77,7 @@ public:
   // external channel. All subsequent negotiation stays inside DTLS.
   bool acceptSignal(const std::string &sdp);
   const std::string &remoteKey() const;
+  void allowLinkRecovery();
   ~Peer();
   std::vector<Event> poll();
   std::vector<Frame> frames();

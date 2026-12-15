@@ -5,6 +5,39 @@
 #include <string_view>
 
 namespace zeph::ice {
+// A brief disconnection can recover on the already authenticated DTLS
+// association. Never extend the deadline with repeated state notifications.
+// A failed/closed transport or a revoked grant still terminates immediately.
+class Interruption {
+public:
+  using Time = std::chrono::steady_clock::time_point;
+  enum class Result { Unchanged, Hold, Rejoined, Terminate };
+
+private:
+  std::optional<Time> since;
+
+public:
+  bool expired(Time now) const {
+    return since && (now < *since || now - *since >= std::chrono::seconds(12));
+  }
+  Result update(bool up, bool protectedSession, Time now) {
+    if (expired(now))
+      return Result::Terminate;
+    if (up) {
+      if (!since)
+        return Result::Unchanged;
+      since.reset();
+      return protectedSession ? Result::Rejoined : Result::Terminate;
+    }
+    if (!protectedSession)
+      return Result::Terminate;
+    if (since)
+      return Result::Unchanged;
+    since = now;
+    return Result::Hold;
+  }
+};
+
 // Order only different path classes. Within a class keep libwebrtc's
 // network cost, priority, connectivity and RTT comparisons.
 enum class Path {
