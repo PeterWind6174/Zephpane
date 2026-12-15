@@ -67,7 +67,14 @@ def run(binary, peer, test):
                     if test == "timeout":
                         client.wait(lambda: client.has("error"), allow_error=True)
                     elif test == "twice":
+                        # Hold through a 2 s backoff and a 6 s read timeout.
+                        # Poll in the retry gap, while the test server is still
+                        # suspended. It must not publish the old grant as live.
                         time.sleep(8.6)
+                        client.pump()
+                        require(client.state == {"state": "offline"} and
+                                not client.has("error") and not client.has("grant"),
+                                "authority or failure during the second retry gap")
                     elif test == "stale":
                         # Submit while the second read is in flight. The client
                         # must not apply it when that read eventually succeeds.
@@ -84,7 +91,14 @@ def run(binary, peer, test):
                 else:
                     client.wait(online)
                     if test == "twice":
-                        require(17 <= time.monotonic() - start < 22, "expected two missed polls")
+                        # Measure from the first observed timeout. Initial
+                        # poll timing differs between the two roles and is not
+                        # part of retry scheduling. 2 s + 6 s + 2 s, allowing
+                        # for sampling and local scheduling delay.
+                        after_offline = time.monotonic() - start - offline
+                        require(9.8 <= after_offline < 13 and offline + after_offline < 22,
+                                f"second retry after {after_offline:.2f}s offline")
+                        print(f"second retry after {after_offline:.2f}s offline")
                     require((client.state["device"], client.state["key"]) == (device, key),
                             "recovery changed the device")
                     if test == "stale":
