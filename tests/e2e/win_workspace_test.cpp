@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QQmlApplicationEngine>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QTemporaryDir>
 #include <iostream>
 #include <thread>
@@ -70,10 +71,20 @@ class HostWorkspaceTest final : public QObject {
   Q_OBJECT
 private Q_SLOTS:
   void initTestCase() {
-    QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
+    if (!nativeHoverRun())
+      QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
     winrt::init_apartment(winrt::apartment_type::single_threaded);
   }
   void cleanupTestCase() { winrt::uninit_apartment(); }
+  void initialBounds() {
+    auto bounds = [](QRect work) {
+      return HostWorkspaceModel::initialBounds(work, {1036, 706}, {812, 555});
+    };
+    QCOMPARE(bounds({0, 0, 2560, 1392}), QRect(762, 343, 1036, 706));
+    QCOMPARE(bounds({-960, 40, 960, 640}), QRect(-944, 76, 928, 576));
+    QCOMPARE(bounds({48, -900, 848, 593}), QRect(64, -864, 816, 555));
+    QCOMPARE(bounds({0, 0, 800, 512}), QRect(0, 36, 812, 555));
+  }
   void crashPolicy() {
     QVERIFY(SessionRecovery::crash(EXCEPTION_ACCESS_VIOLATION));
     QVERIFY(SessionRecovery::crash(EXCEPTION_STACK_OVERFLOW));
@@ -161,6 +172,17 @@ private Q_SLOTS:
     QVERIFY(session.load(engine));
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     QVERIFY(window);
+    if (nativeHoverRun()) {
+      QTRY_VERIFY(window->isExposed());
+      QCOMPARE(window->screen(), QGuiApplication::primaryScreen());
+      checkWorkspaceSizes(window, [&](const char *key, const char *value) {
+        QVERIFY(session.setPreference(key, value));
+      });
+      QVERIFY(!session.busy());
+      QCOMPARE(starts.load(), 0);
+      QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+      return;
+    }
     auto click = [&](const char *name) {
       auto *item = window->findChild<QQuickItem *>(name);
       QVERIFY(item);

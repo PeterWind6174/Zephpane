@@ -7,7 +7,7 @@ ApplicationWindow {
     id: root
     required property var session
     width: 1036; height: 706; minimumWidth: 812; minimumHeight: 555
-    visible: true; title: "Zephpane"
+    visible: false; title: "Zephpane" // HostWorkspaceModel positions before showing.
     color: design.canvas
     property int section: 0
     property bool quitting: false

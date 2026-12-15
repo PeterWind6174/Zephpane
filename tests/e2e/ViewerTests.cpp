@@ -103,7 +103,8 @@ private slots:
   void standbyDenial();
   void workspace();
   void navigation() {
-    QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
+    if (!nativeHoverRun())
+      QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
     Viewer v;
     v.timer.stop();
     DesktopShell shell(v);
@@ -121,6 +122,13 @@ private slots:
     auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().front());
     QVERIFY(w);
     QCOMPARE(w->title(), QString("Zephpane"));
+    if (nativeHoverRun()) {
+      checkWorkspaceSizes(w, [&](const char *key, const char *value) {
+        v.setPreference(key, value);
+      });
+      QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
+      return;
+    }
     checkWorkspaceNavigation(w);
     if (QTest::currentTestFailed())
       return;

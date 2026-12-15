@@ -5,6 +5,7 @@
 #include <QImage>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QtTest>
 
 // Exercise the same form in both roles. No sign-in or external server.
@@ -192,6 +193,17 @@ inline void checkWorkspaceNavigation(QQuickWindow *window) {
   QTRY_VERIFY(settings->width() > 60);
 }
 
+// Explicit opt-in only, and only this single QtTest function. The native run
+// creates a disposable workspace, uses the app's own scene graph readback,
+// and never reads pixels from another app or changes the system cursor.
+inline bool nativeHoverRun() {
+  const auto args = QCoreApplication::arguments();
+  return qEnvironmentVariable("ZP_TEST_HOVER_NATIVE") == "1" &&
+         args.size() == 2 && args[1] == "navigation" &&
+         (QGuiApplication::platformName() == "cocoa" ||
+          QGuiApplication::platformName() == "windows");
+}
+
 // Check the transition too. A correctly held end colour can still have a
 // dark intermediate frame if the fill animates from transparent black.
 inline void checkHoverTransition(QQuickWindow *window, QQuickItem *button,
@@ -211,7 +223,7 @@ inline void checkHoverTransition(QQuickWindow *window, QQuickItem *button,
   };
   hover(outside);
   QTRY_COMPARE(bg->property("color").value<QColor>().alpha(), 0);
-  // In the opt-in offscreen run, also sample the composited surface. Use
+  // In pixel runs, also sample the composited surface. Use
   // the clear strip between the focus border and the first glyph. Never
   // grab the host desktop or save an image.
   auto pixel = [window, button]() -> QColor {
@@ -225,8 +237,17 @@ inline void checkHoverTransition(QQuickWindow *window, QQuickItem *button,
   QColor idle;
   int frames = 0, middle = 0, excursion = 0;
   if (pixels) {
-    QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
-    QCOMPARE(qgetenv("QT_QUICK_BACKEND"), QByteArray("software"));
+    if (nativeHoverRun()) {
+      QTRY_VERIFY(window->isExposed());
+      const auto api = window->rendererInterface()->graphicsApi();
+      qInfo() << "hover renderer" << api << "DPR" << window->devicePixelRatio();
+      QVERIFY(api == QSGRendererInterface::Metal ||
+              api == QSGRendererInterface::Direct3D11 ||
+              api == QSGRendererInterface::Direct3D12);
+    } else {
+      QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
+      QCOMPARE(qgetenv("QT_QUICK_BACKEND"), QByteArray("software"));
+    }
     QTest::qWait(45);
     idle = pixel();
     QVERIFY(idle.isValid() && idle != target);
@@ -320,11 +341,19 @@ void checkWorkspaceSizes(QQuickWindow *window, Set pref) {
         QTRY_COMPARE(window->property("compact").toBool(), compact);
         QTRY_COMPARE(toggle->isEnabled(), !compact);
         QTRY_VERIFY((bar->width() < 80) == compact);
-        QTRY_VERIFY(rect(bar).contains(rect(brand)));
-        QTRY_VERIFY(rect(bar).contains(rect(toggle)));
+        auto geometry = [&]() {
+          QString report;
+          QDebug(&report) << language << theme << "expected" << width << "actual"
+                          << window->size() << window->devicePixelRatio()
+                          << "sidebar" << rect(bar) << "brand" << rect(brand)
+                          << "toggle" << rect(toggle);
+          return report;
+        };
+        QTRY_VERIFY2(rect(bar).contains(rect(brand)), qPrintable(geometry()));
+        QTRY_VERIFY2(rect(bar).contains(rect(toggle)), qPrintable(geometry()));
         if (QString(language) == "zh-Hans" && (width == 812 || width == 1036)) {
           const bool pixels =
-              qEnvironmentVariableIntValue("ZP_TEST_HOVER_PIXELS") == 1 &&
+              (nativeHoverRun() || qEnvironmentVariableIntValue("ZP_TEST_HOVER_PIXELS") == 1) &&
               QString(theme) != "system";
           window->setProperty("section", pixels ? 2 : 0);
           for (int slot : {5, 0, 1, 3}) {

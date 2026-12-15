@@ -8,6 +8,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQmlError>
+#include <QScreen>
 #include <QTemporaryDir>
 #include <QUuid>
 #include <chrono>
@@ -285,13 +286,35 @@ QString HostWorkspaceModel::phase() const {
     return "idle";
   }
 }
+QRect HostWorkspaceModel::initialBounds(QRect work, QSize size, QSize minimum) {
+  // Qt screen coordinates throughout. Leave room for the native title bar
+  // and taskbar even if the workspace can only fit at its minimum size.
+  const auto fit = size.boundedTo(work.size() - QSize(32, 64)).expandedTo(minimum);
+  return QRect(work.x() + qMax(0, (work.width() - fit.width()) / 2),
+               work.y() + qMax(36, (work.height() - fit.height()) / 2),
+               fit.width(), fit.height());
+}
 bool HostWorkspaceModel::load(QQmlApplicationEngine &engine) {
   engine.setInitialProperties({{"session", QVariant::fromValue(this)}});
   engine.load(QUrl("qrc:/ui/HostWindow.qml"));
   if (engine.rootObjects().isEmpty())
     return false;
   window = qobject_cast<QWindow *>(engine.rootObjects().first());
-  return !window.isNull();
+  if (!window)
+    return false;
+  // After a crash or an unattended launch the last active display may be a
+  // virtual fusion target. Keep local controls on the primary work area on
+  // first show. A user's later window moves remain untouched.
+  if (QGuiApplication::platformName() == "windows") {
+    if (auto *screen = QGuiApplication::primaryScreen()) {
+      window->setScreen(screen);
+      const auto work = screen->availableGeometry();
+      if (work.isValid())
+        window->setGeometry(initialBounds(work, window->size(), window->minimumSize()));
+    }
+  }
+  window->show();
+  return true;
 }
 void HostWorkspaceModel::refresh() {
   if (!editable() && !idleAccess())

@@ -45,6 +45,7 @@ public:
                      QuickScope::Scan provider = {},
                      std::function<std::wstring()> endpoint = Workspace::localEndpoint);
   ~HostWorkspaceModel() override;
+  static QRect initialBounds(QRect work, QSize size, QSize minimum);
   bool load(QQmlApplicationEngine &engine);
   QVariantMap preferences() const { return appearance; }
   QVariantMap local() const { return config; }
