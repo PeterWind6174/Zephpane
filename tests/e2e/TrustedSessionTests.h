@@ -265,6 +265,31 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
             << "stale-input-blocked" << true;
   }
   const auto width = find()["width"].toInt(), height = find()["height"].toInt();
+  const int switches = qEnvironmentVariableIntValue("ZP_TEST_PAIR_SWITCHES");
+  QVERIFY(switches >= 0 && switches <= 100 && switches % 2 == 0);
+  for (int i = 0; i < switches; ++i) {
+    const bool toFusion = !v.isFusion;
+    const auto before = v.epoch;
+    QElapsedTimer switching;
+    switching.start();
+    v.switchMode();
+    QTRY_VERIFY_WITH_TIMEOUT(v.isFusion == toFusion && v.epoch > before &&
+                                 ready(probe()), 16000);
+    const auto target = probe();
+    QCOMPARE(v.routeKind(), path);
+    QCOMPARE(target["display"].toString(), display);
+    QCOMPARE(target["width"].toInt(), width);
+    QCOMPARE(target["height"].toInt(), height);
+    QVERIFY(v.connected() && v.trusted() && !v.watchOnly);
+    if (toFusion) {
+      QCOMPARE(target["app"].toString(), app);
+      QCOMPARE(target["title"].toString(), title);
+    } else {
+      QVERIFY(target["app"].toString().isEmpty());
+    }
+    qInfo() << "view-switch" << i + 1 << (toFusion ? "fusion" : "desktop")
+            << "epoch" << v.epoch << "first-layer-ms" << switching.elapsed();
+  }
   const int idleSeconds = qEnvironmentVariable("ZP_TEST_PAIR_IDLE_SECONDS", "0").toInt();
   QVERIFY(idleSeconds >= 0 && idleSeconds <= 480);
   const int count = qEnvironmentVariable("ZP_TEST_PAIR_SAMPLES", "50").toInt();
@@ -581,6 +606,15 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       deadline.start(5000);
       loop.exec();
       deadline.stop();
+      if (!ack || !acks.value(op)["ok"].toBool() || dispatched <= 0 || layer < dispatched) {
+        const auto sample = stats();
+        qInfo() << "marker-mismatch" << mode << i << "expected" << expected
+                << "paint" << paints.value(track, -1)
+                << "accepted" << acks.value(op)["ok"].toBool() << "ack" << ack
+                << "dispatch" << dispatched << "layer" << layer
+                << "sender" << sample["pushed"] << "decoded" << sample["decoded"]
+                << "held" << v.held.contains(track) << "lost" << sample["lost"];
+      }
       QVERIFY(ack && acks.value(op)["ok"].toBool() && dispatched > 0 && layer >= dispatched);
       if (pauseStill && i == -4) {
         qInfo() << "idle-still-first-ms" << layer / 1e6 << "ack-ms" << ack / 1e6;
@@ -611,9 +645,16 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       // begin at zero, advance monotonically and finish at the requested
       // count. One video frame may represent several wheel events.
       v.dispatchProbe = {};
+      int reducedFrames = 0, nativeAfter = -1;
+      QElapsedTimer nativeTimer;
       v.frameMarker = [&](const zeph::Frame &f) {
         if (f.track != track || f.width < 640 || f.height < 360)
           return -1;
+        // Each helper has just one frame outstanding. Verify the final
+        // wheel marker is readable at the original pixel dimensions too.
+        const bool native = f.width == width && f.height == height;
+        if (!native)
+          ++reducedFrames;
         auto bit = [&](int n, int band) {
           auto x = size_t(f.width) * (16 + n) / 32;
           auto y = size_t(f.height) * band / 8;
@@ -631,6 +672,9 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
             return -1;
           code |= a << n;
         }
+        if (native && code == 256 + wheels && nativeTimer.isValid() &&
+            nativeAfter < 0)
+          nativeAfter = int(nativeTimer.elapsed());
         return (code >> 8) == 1 ? code : -1;
       };
       int observed = -1, stale = 0, rejected = 0, repeats = 0;
@@ -668,6 +712,7 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       QVERIFY(accepted(post(row, "text", {{"text", "W;"}})));
       QTRY_COMPARE_WITH_TIMEOUT(observed, 0, 3600);
       continuous.restart();
+      nativeTimer.start();
       QTimer next;
       connect(&v, &Viewer::videoChanged, &next, [&] {
         const auto current = stats();
@@ -742,6 +787,10 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
               << "p99" << motion[(motion.size() * 99 - 1) / 100];
       // Include sender statistics, which are polled asynchronously.
       QTest::qWait(1150);
+      if (reducedFrames)
+        QTRY_VERIFY_WITH_TIMEOUT(nativeAfter >= 0, 3800);
+      qInfo() << "wheel-resolution" << mode << "reduced" << reducedFrames
+              << "native-after-last-ms" << nativeAfter - qRound(sent.last() / 1e6);
       v.frameMarker = {};
       paints.remove(track);
       v.layerProbe = [&](qint64 frame, int value) { paints[frame] = value; };

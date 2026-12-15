@@ -93,11 +93,11 @@ public:
   bool streamRelay() const;
   bool udpRelay() const;
   uint64_t controlBuffered() const;
-  void repeat(uint64_t track);
+  void repeat(uint64_t track, bool preview = false);
   void idle(uint64_t track);
   void remove(uint64_t track);
   void push(uint64_t track, int width, int height, const uint8_t *bgra,
-            int stride);
+            int stride, bool preview = false);
 
 private:
   struct Impl;

@@ -33,6 +33,41 @@ public:
 
 using FrameClock = std::chrono::steady_clock;
 
+// Only sustained, accepted wheel input on this track can lower the
+// resolution. Keep the full captured frame for a prompt native refresh,
+// including when WGC stops delivering frames as soon as scrolling ends.
+constexpr int scrollDivisor(int width, int height) {
+  // Limit transient software frames to roughly half a megapixel on
+  // large displays. At least 640x360 is kept even in wide aspect ratios.
+  return width >= 3200 && height >= 1800 ? 4
+         : width >= 2304 && height >= 1296 ? 3
+                                            : 2;
+}
+class ScrollBurst {
+  FrameClock::time_point previous{}, until{};
+  unsigned count{};
+
+public:
+  void input(bool wheel, FrameClock::time_point now) {
+    using namespace std::chrono_literals;
+    if (!wheel || now < previous || (now >= until && now - previous > 60ms)) {
+      *this = {};
+      if (!wheel)
+        return;
+    }
+    previous = now;
+    count = std::min(3u, count + 1);
+    if (count == 3)
+      until = now + 260ms;
+  }
+  bool reduce(FrameClock::time_point now, int width, int height, bool relay,
+              bool avc, bool sharp) const {
+    return count == 3 && now >= previous && now < until && relay && !avc &&
+           !sharp && width >= 1280 && height >= 720 &&
+           uint64_t(width) * height >= 1920u * 1080u;
+  }
+};
+
 // A reliable TURN stream can queue video ahead of the input heartbeat.
 // Give the active window a head start, then stagger background windows even
 // when only two windows are visible. A focused popup bypasses the wait.

@@ -1009,7 +1009,7 @@ void Peer::remove(uint64_t id) {
   p->dirty = true;
 }
 void Peer::push(uint64_t id, int width, int height, const uint8_t *bgra,
-                int stride) {
+                int stride, bool preview) {
   auto i = p->publications.find(id);
   if (i == p->publications.end() || !bgra || width < 1 || height < 1 ||
       stride < width * 4)
@@ -1020,20 +1020,28 @@ void Peer::push(uint64_t id, int width, int height, const uint8_t *bgra,
                          b->StrideV(), width, height))
     return;
   i->second.source->last = b;
-  repeat(id);
+  repeat(id, preview);
 }
 void Peer::idle(uint64_t id) {
   auto i = p->publications.find(id);
   if (i != p->publications.end())
     i->second.source->last = nullptr;
 }
-void Peer::repeat(uint64_t id) {
+void Peer::repeat(uint64_t id, bool preview) {
   auto i = p->publications.find(id);
   if (i == p->publications.end() || !i->second.source->last)
     return;
+  auto frame = i->second.source->last;
+  if (preview && frame->width() >= 4 && frame->height() >= 4) {
+    const int divisor = scrollDivisor(frame->width(), frame->height());
+    auto scaled = w::I420Buffer::Create((frame->width() / divisor) & ~1,
+                                        (frame->height() / divisor) & ~1);
+    scaled->ScaleFrom(*frame);
+    frame = std::move(scaled);
+  }
   i->second.source->broadcaster.OnFrame(
       w::VideoFrame::Builder()
-          .set_video_frame_buffer(i->second.source->last)
+          .set_video_frame_buffer(frame)
           .set_timestamp_us(w::TimeMicros())
           .build());
 }

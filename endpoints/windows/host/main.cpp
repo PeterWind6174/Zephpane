@@ -15,6 +15,7 @@
 #include "peer.h"
 #include "pointer-press.h"
 #include "pointer-trace.h"
+#include "route-card.h"
 #include "selection-input.h"
 #include "service.h"
 #include "session.h"
@@ -142,6 +143,8 @@ struct Live {
   double inputToFrame{-1};
   zeph::PointerTrace nextPush;
   zeph::CapturePacing pacing;
+  zeph::ScrollBurst scrolling;
+  bool reduced{};
   uint64_t delayReports{};
   std::string cornerInsets;
   uint64_t captures{}, pushed{}, repeated{};
@@ -193,6 +196,7 @@ class Host {
   Clock::time_point pollPointer{}, repeatPointer{};
   bool linked = false, fastEntry = false, watch = false, retained = false;
   zeph::LocalGrant linkedGrant;
+  std::string routeProof;
   bool preview = false, allScreens = false;
   std::wstring display, device;
   std::filesystem::path ruleFile;
@@ -672,6 +676,8 @@ class Host {
     l.nextPush = {};
     l.pacing = {};
     l.cadence = {};
+    l.scrolling = {};
+    l.reduced = false;
     l.delayReports = 0;
     l.cornerInsets.clear();
     l.target = 0;
@@ -902,6 +908,8 @@ class Host {
       if (linked) {
         num(j, L"trustDays", linkedGrant.days);
         num(j, L"trustScope", linkedGrant.rights);
+        if (!routeProof.empty())
+          str(j, L"routeProof", to_hstring(routeProof));
       }
       if (workspace && !account) {
         const auto address = Workspace::localEndpoint();
@@ -2036,8 +2044,10 @@ class Host {
       const auto before = l.interest;
       l.interest = unsigned(level);
       l.cadence = {};
-      if (level < 2)
+      if (level < 2) {
         l.pacing = {};
+        l.scrolling = {};
+      }
       if (!level) {
         if (inputSource == l.id)
           release("hidden");
@@ -2294,6 +2304,10 @@ class Host {
       auto r = l.source.rect;
       auto width = r.right - r.left, height = r.bottom - r.top;
       try {
+        const bool reduce = front && l.interest >= 2 &&
+                            l.scrolling.reduce(now, width, height,
+                                               peer.udpRelay(), l.avc,
+                                               policy.sharp);
         bool updated = false, resumed = false;
         l.capture->frame(width, height, [&](auto pixels, int stride) {
           timing.completed("readback");
@@ -2319,7 +2333,8 @@ class Host {
             l.inputToFrame = elapsed < 1500. ? elapsed : -1;
             l.operated = {};
           }
-          peer.push(l.track, width, height, pixels, stride);
+          peer.push(l.track, width, height, pixels, stride, reduce);
+          l.reduced = reduce;
           if (firstSubmit < 0)
             peer.startup().mark(firstSubmit);
           timing.completed("submit");
@@ -2347,10 +2362,15 @@ class Host {
           l.repeat =
               l.lastFrame + zeph::videoRepeatDelay(starting, paced,
                                                    resumed && l.interest >= 2);
-        } else if (l.presented && now >= l.repeat) {
+        } else if (l.presented && (now >= l.repeat || (l.reduced && !reduce))) {
+          // A held, lossless image is already native. Never replace it with
+          // a stale repeat, even if its video preview was downscaled.
           if (!detail || !detail->stats(l.track).held) {
-            peer.repeat(l.track);
+            l.reduced = l.reduced && reduce;
+            peer.repeat(l.track, l.reduced);
             ++l.repeated;
+          } else {
+            l.reduced = false;
           }
           l.repeat =
               Clock::now() + zeph::videoRepeatDelay(starting, paced, false);
@@ -2790,6 +2810,7 @@ class Host {
               l.cadence = {};
             if (l.operated == Clock::time_point{} || now >= l.responsiveUntil)
               l.operated = now;
+            l.scrolling.input(action == L"wheel", now);
             l.responsiveUntil = now + 450ms;
           }
         } else if (edge)
@@ -3186,6 +3207,17 @@ public:
             if (permission() != linkedGrant)
               return 1;
             retained = linked = true;
+          }
+          if (linked && workspace && account && !account->temporary() &&
+              !account->binding().empty()) {
+            try {
+              // A proof joins two already verified rows on this viewer. It
+              // never creates a LAN grant or unlocks LAN discovery.
+              routeProof = zeph::card::sign(*loadHostKey(workspace->state),
+                                             account->binding());
+            } catch (...) {
+              routeProof.clear(); // A damaged LAN key must not block service.
+            }
           }
           if (linked && workspace) {
             // The UI blocks grant changes during verification. Publish the

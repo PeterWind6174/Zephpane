@@ -22,6 +22,37 @@ bool captureOrder() {
   }
   return true;
 }
+bool scrollBurst() {
+  using namespace std::chrono_literals;
+  const auto start = zeph::FrameClock::time_point{} + 2s;
+  zeph::ScrollBurst scroll;
+  auto reduced = [&](auto t) {
+    return scroll.reduce(t, 2560, 1440, true, false, false);
+  };
+  scroll.input(true, start);
+  scroll.input(true, start + 25ms);
+  scroll.input(true, start + 130ms);
+  scroll.input(true, start + 145ms);
+  if (reduced(start + 145ms))
+    return false;
+  const auto at = start + 160ms;
+  scroll.input(true, at);
+  if (!reduced(at) || !reduced(at + 259ms) || reduced(at + 260ms) ||
+      reduced(start) || scroll.reduce(at, 1920, 1080, false, false, false) ||
+      scroll.reduce(at, 2560, 1440, true, true, false) ||
+      scroll.reduce(at, 2560, 1440, true, false, true) ||
+      scroll.reduce(at, 1280, 720, true, false, false))
+    return false;
+  scroll.input(true, at + 105ms);
+  if (!reduced(at + 350ms))
+    return false;
+  scroll.input(false, at + 360ms);
+  static_assert(zeph::scrollDivisor(1920, 1080) == 2);
+  static_assert(zeph::scrollDivisor(2560, 1440) == 3);
+  static_assert(zeph::scrollDivisor(3840, 2160) == 4);
+  return !reduced(at + 360ms);
+}
+
 bool cadence() {
   using namespace zeph;
   using namespace std::chrono;
@@ -128,6 +159,8 @@ Result simulate(bool enabled, bool congestion) {
 int main() {
   using namespace zeph;
   using namespace std::chrono_literals;
+  if (!scrollBurst())
+    return 21;
   if (!cadence())
     return 12;
   if (!captureOrder())
