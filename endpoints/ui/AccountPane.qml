@@ -11,13 +11,13 @@ ColumnLayout {
     readonly property bool online: dataView.state === "online"
     readonly property bool available: online && !dataView.submitting
     readonly property var devices: online ? s.deviceHome.remote || [] : []
-    // A status update can arrive between down and up. Keep focus, the
-    // selected view and the press on a label-only refresh. A change to
-    // identity, consent or availability must invalidate the old action.
+    // Rebuild rows for an identity or consent change. An online/offline
+    // update must keep the chosen path and view. DeviceButton cancels an
+    // in-flight press when its route changes or becomes unavailable.
     readonly property string actions: JSON.stringify(devices.map(m => [
         dataView.device, dataView.extended, m.device, m.public_key, m.binding,
-        m.state, m.online, m.paused, m.trusted, m.canInput, m.view,
-        m.validUntil, m.extraAccess, m.lan ? [m.lan.key, m.lan.online, m.lan.direct, m.lan.canInput, m.lan.validUntil, m.lan.extraAccess] : []
+        m.state, m.trusted, m.canInput, m.view, m.validUntil, m.extraAccess,
+        m.lan ? [m.lan.key, m.lan.canInput, m.lan.validUntil, m.lan.extraAccess] : []
     ]))
     property string candidate: ""
     property string details: ""
@@ -31,6 +31,9 @@ ColumnLayout {
         property string pressedTarget: ""
         signal chosen()
         d: account.d
+        onTargetChanged: pressedTarget = ""
+        onEnabledChanged: if (!enabled) pressedTarget = ""
+        onVisibleChanged: if (!visible) pressedTarget = ""
         onPressed: pressedTarget = target
         onCanceled: pressedTarget = ""
         onClicked: {
@@ -66,7 +69,8 @@ ColumnLayout {
             readonly property var lan: modelData.lan || ({})
             property string path: "auto"
             readonly property bool useLocal: !!lan.key && (path === "lan" ||
-                (path === "auto" && lan.online && (lan.canInput || !modelData.online || !modelData.canInput)))
+                (path === "auto" && lan.online && lan.direct &&
+                 (lan.canInput || !modelData.online || !modelData.canInput)))
             readonly property bool actionable: (useLocal ? !!lan.direct : !!modelData.online) &&
                                                 !modelData.paused && modelData.state === "active"
             readonly property bool canControl: useLocal ? !!lan.canInput : !!modelData.canInput

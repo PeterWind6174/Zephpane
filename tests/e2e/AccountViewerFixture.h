@@ -1,5 +1,101 @@
 #pragma once
 #include "AccountHandshake.h"
+#include <QCryptographicHash>
+
+// Windows signs an example LAN endpoint with its disposable workspace key.
+// The separate account proof must have arrived in the authenticated reset.
+// Never dial the example address or write a grant into a real profile.
+void ViewerTests::checkDualCard(Viewer &v, const QString &binding,
+                                const QString &lan, const QByteArray &beacon,
+                                bool viewOnly) {
+  QVERIFY(v.idleLobby() && zeph::deviceId(lan.toStdString()));
+  const auto id = QString::fromLatin1(QCryptographicHash::hash(
+      ("lan:" + lan).toUtf8(), QCryptographicHash::Sha256).toHex().left(32));
+  const auto storage = "devices/" + id;
+  const auto receipt = "serviceReceipts/" + binding;
+  const auto original = v.settings.value(receipt).toMap();
+  QVERIFY(!original.isEmpty() && !v.settings.contains(storage));
+  const auto now = QDateTime::currentSecsSinceEpoch();
+  // Exercise both directions of a mismatched input grant.
+  const auto scope = viewOnly ? zeph::standard : zeph::viewingRights;
+  v.settings.setValue(storage, QVariantMap{
+      {"key", id}, {"name", "Different LAN alias"}, {"publicKey", lan},
+      {"trusted", true}, {"trustSince", now}, {"trustDays", 7},
+      {"trustScope", unsigned(scope)}, {"listen", true}});
+  v.setPreference("lanKey", true);
+  auto merged = [&]() -> QVariantMap {
+    auto home = v.deviceHome();
+    if (!home["local"].toList().isEmpty())
+      return {};
+    for (const auto &entry : home["remote"].toList())
+      if (entry.toMap().value("binding") == binding)
+        return entry.toMap();
+    return {};
+  };
+  const auto before = merged();
+  const auto local = before.value("lan").toMap();
+  QCOMPARE(local.value("key").toString(), id);
+  QCOMPARE(local.value("canInput").toBool(), viewOnly);
+  QCOMPARE(before.value("canInput").toBool(), !viewOnly);
+  QVERIFY(!local.value("online").toBool() && !local.value("direct").toBool());
+  QNetworkAddressEntry subnet;
+  subnet.setIp(QHostAddress("192.168.88.3"));
+  subnet.setPrefixLength(24);
+  const QHostAddress sender("192.168.88.118");
+  QVERIFY(!v.recordPresence(beacon, QHostAddress("192.168.88.119"), {subnet}, 2900));
+  QVERIFY(v.recordPresence(beacon, sender, {subnet}, 2900));
+  QVERIFY(!v.recordPresence(beacon, sender, {subnet}, 2900));
+  QVERIFY(merged().value("lan").toMap().value("online").toBool());
+  {
+    DesktopShell shell(v);
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{"session", QVariant::fromValue(&v)},
+                                 {"shell", QVariant::fromValue(&shell)}});
+    engine.load(QUrl("qrc:/ui/Main.qml"));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().front());
+    QVERIFY(w);
+    auto find = [&](auto &&self, QQuickItem *p) -> QQuickItem * {
+      if (p->objectName().startsWith("accountChoose") && p->isVisible() &&
+          p->property("target").toString().startsWith("connect/"))
+        return p;
+      for (auto *child : p->childItems())
+        if (auto *hit = self(self, child))
+          return hit;
+      return nullptr;
+    };
+    QTRY_VERIFY(find(find, w->contentItem()));
+    QPointer<QQuickItem> button = find(find, w->contentItem());
+    auto localRoute = [&] {
+      return button && button->property("target").toString().contains("/" + id + "/");
+    };
+    QCOMPARE(localRoute(), viewOnly);
+    // Both paths offer a different scope. Choose LAN manually and let its
+    // presence expire. It must not silently send a request via the server.
+    QQuickItem *card = button;
+    while (card && !card->property("path").isValid())
+      card = card->parentItem();
+    QVERIFY(card && card->property("path").toString() == "auto");
+    QVERIFY(card->setProperty("path", "lan"));
+    QTRY_VERIFY(localRoute());
+    QCOMPARE(card->property("canControl").toBool(), viewOnly);
+    v.presence[id].expires = QDeadlineTimer(0);
+    Q_EMIT v.devicesChanged();
+    QTRY_VERIFY(button && !button->isEnabled());
+    QVERIFY(card->property("path").toString() == "lan");
+    QVERIFY(card->setProperty("path", "auto"));
+    QTRY_VERIFY(button && button->isEnabled() && !localRoute());
+    QCOMPARE(card->property("canControl").toBool(), !viewOnly);
+    QVERIFY(v.idleLobby() && !v.opening());
+  }
+  QCOMPARE(v.settings.value(receipt).toMap(), original);
+  v.presence.remove(id);
+  v.settings.remove(storage);
+  v.setPreference("lanKey", false);
+  QVERIFY(v.devices().isEmpty() && !merged().contains("lan"));
+  std::cout << "fixture-dual signed separate-grants stable-route" << std::endl;
+}
+
 
 // Only the disposable, loopback-only test controller sends login fields.
 // The normal test run never contacts a service or uses a Keychain profile.
@@ -15,6 +111,8 @@ void ViewerTests::accountSessions() {
               .match(origin).hasMatch());
   const auto host = config["host"].toString();
   const bool viewOnly = config["viewOnly"].toBool();
+  const auto lan = config["lanPublic"].toString();
+  const auto beacon = QByteArray::fromHex(config["beacon"].toString().toLatin1());
   const auto saved = viewOnly ? zeph::viewingRights : zeph::standard;
   const auto count = AccountRound::count(viewOnly);
   Viewer v;
@@ -84,6 +182,9 @@ void ViewerTests::accountSessions() {
       QVERIFY(v.idleLobby());
       const auto profile = v.accountDomain, hint = v.keyHint;
       const auto binding = row()["binding"].toString();
+      checkDualCard(v, binding, lan, beacon, viewOnly);
+      if (QTest::currentTestFailed())
+        return;
       v.parkLobby();
       QVERIFY(!v.selfHosted() && !v.busy() && v.keyHint.isEmpty() && v.accountInfo.isEmpty());
       v.restoreLobby();
@@ -152,6 +253,7 @@ void ViewerTests::accountSessions() {
     }
     if (!viewOnly && n == 5) {
       QVERIFY(v.inBackground() && v.singleAgent() && v.agents.empty());
+      QVERIFY(!v.opening() && v.startup().contains("background"));
       QCOMPARE(status()["state"].toString(), "connected");
       QVERIFY(!agent.call("connect", {{"device", invitation}})["ok"].toBool());
       QVERIFY(v.enableAgent("extra-client", false, false, {}).isEmpty());

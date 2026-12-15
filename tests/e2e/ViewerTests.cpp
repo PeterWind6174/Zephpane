@@ -22,6 +22,8 @@
 class ViewerTests : public QObject {
   Q_OBJECT
   enum class FileTest { Local, LiveRead, LocalEdit, LiveEdit };
+  void checkDualCard(Viewer &, const QString &binding, const QString &lan,
+                     const QByteArray &beacon, bool viewOnly);
   void testTransfer(FileTest test);
   void checkLayoutGroup(Viewer &v, int root, int other, const QJsonObject &origin,
                         const QString &target, QMap<quint64, QJsonObject> &acks);
@@ -317,7 +319,7 @@ private slots:
     QVERIFY(dashboard->property("serverOnline").toBool());
     click("accountDevice0Heading");
     QTRY_COMPARE(pane->property("details").toString(), host + "/" + key);
-    auto duringRefresh = [&](bool invalidate) {
+    auto duringRefresh = [&](bool invalidate, bool bounce = false) {
       QSignalSpy frame(w, &QQuickWindow::frameSwapped);
       w->update();
       QTRY_VERIFY_WITH_TIMEOUT(!frame.isEmpty(), 1800);
@@ -328,19 +330,29 @@ private slots:
       QVERIFY(chosen.isValid());
       QTest::mousePress(w, Qt::LeftButton, {}, center);
       QVERIFY(control && control->property("pressed").toBool());
-      if (invalidate)
+      if (bounce) {
+        row["online"] = false;
+        update();
+        QTRY_VERIFY(control && !control->isEnabled());
+        row["online"] = true;
+      } else if (invalidate) {
         row["public_key"] = other;
-      else
+      } else {
         row["name"] = "PC renamed";
+      }
       update();
       QTest::qWait(35);
       QTest::mouseRelease(w, Qt::LeftButton, {}, center);
-      QCOMPARE(chosen.size(), invalidate ? 0 : 1);
+      QCOMPARE(chosen.size(), invalidate || bounce ? 0 : 1);
     };
     QPointer<QQuickItem> views = visual(visual, w->contentItem(), "accountView0");
     QVERIFY(views && QMetaObject::invokeMethod(
                          views, "picked", Q_ARG(QVariant, QVariant("desktop"))));
     QCOMPARE(views->property("current").toString(), "desktop");
+    duringRefresh(false, true);
+    if (QTest::currentTestFailed())
+      return;
+    QVERIFY(views && views->property("current").toString() == "desktop");
     duringRefresh(false);
     if (QTest::currentTestFailed())
       return;

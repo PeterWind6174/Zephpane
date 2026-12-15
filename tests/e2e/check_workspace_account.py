@@ -187,6 +187,8 @@ def reconnect(win, viewer, config):
     host, code = read_status(win, True)
     app = viewer.with_name("viewer_test")
     require(code == "-" and app.is_file(), "expected offscreen account fixtures")
+    lan_key, beacon = expect(win, "Windows", rb"fixture-card ([A-Fa-f0-9]{64}) ([a-f0-9]{164})").groups()
+    config = {**config, "lanPublic": lan_key.decode("ascii"), "beacon": beacon.decode("ascii")}
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
                ZP_ACCOUNT_FIXTURE="1", QML_DISABLE_DISK_CACHE="1", QTEST_FUNCTION_TIMEOUT="300000")
     with subprocess.Popen([app, "accountSessions", "-o", "-,txt"], env=env,
@@ -203,6 +205,9 @@ def reconnect(win, viewer, config):
             for number, rights in enumerate(grants, start=1):
                 if number > 1:
                     mac.stdin.write(b"ready\n")
+                if number == 2:
+                    expect(mac, "Mac", rb"fixture-dual signed separate-grants stable-route")
+                    print("workspace signed dual path, separate grants and manual selection=ok", flush=True)
                 pattern = rb"fixture-proof ([0-9a-f]{64})"
                 proof = expect(win, "Windows", pattern).group(1)
                 require(proof not in seen and proof == expect(mac, "Mac", pattern).group(1),

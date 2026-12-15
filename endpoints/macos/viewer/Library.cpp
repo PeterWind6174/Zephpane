@@ -198,7 +198,13 @@ QVariantMap Viewer::deviceHome() const {
         if (!routeChecks.value(check))
           continue;
         row["lan"] = lan;
-        row["last"] = std::max(row["last"].toLongLong(), lan.value("last").toLongLong());
+        // Remember the latest view across this verified device's two paths.
+        // A remembered HD view is a hint, never a grant to move windows.
+        if (lan.value("last").toLongLong() > row.value("last").toLongLong()) {
+          row["last"] = lan.value("last");
+          const auto view = lan.value("view").toString();
+          row["view"] = view == "desktop" || view == "hd" ? view : "standard";
+        }
         if (row.value("label").toString().isEmpty())
           row["label"] = lan.value("name");
         if (!custom.contains("pinned"))

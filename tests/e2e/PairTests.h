@@ -70,6 +70,15 @@ void ViewerTests::deviceHome() {
   QVERIFY(!cardRow.value("lan").toMap().value("canInput").toBool());
   QVERIFY(!cardRow.contains("routeProof") && !cardRow.value("lan").toMap().contains("publicKey"));
   QCOMPARE(cardRow.value("last").toInt(), 3);
+  lanGrant["view"] = "desktop";
+  auto selected = [&] { return update()["remote"].toList().first().toMap()["view"]; };
+  QCOMPARE(selected().toString(), "desktop");
+  accountGrant["last"] = 4;
+  QCOMPARE(selected().toString(), "standard");
+  accountGrant["view"] = "hd";
+  QCOMPARE(selected().toString(), "hd");
+  lanGrant["last"] = 5;
+  QCOMPARE(selected().toString(), "desktop");
   v.editDevice(pair, " Work PC ", true);
   const auto named = v.deviceHome()["remote"].toList().first().toMap();
   QCOMPARE(named.value("label").toString(), "Work PC");

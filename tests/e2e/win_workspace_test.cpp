@@ -14,6 +14,7 @@
 #include <thread>
 #include <winrt/base.h>
 #include "AccountHostFixture.h"
+#include "lan-presence.h"
 
 using namespace std::chrono_literals;
 using Stage = Workspace::Stage;
@@ -609,6 +610,17 @@ private Q_SLOTS:
     // The driver consumes this line without logging it.
     std::cout << "fixture-ready " << field("device").toStdString() << ' '
               << (temporary ? field("code").toStdString() : "-") << std::endl;
+    if (reconnect) {
+      // Only this disposable workspace's public test identity and a synthetic
+      // LAN beacon. The real account route proof travels over WebRTC.
+      const auto card = loadHostKey(home.state);
+      QVERIFY(card);
+      const auto beacon = zeph::lan::presence(*card, 0xc0a85876u, 48730, 2900);
+      const auto data = QByteArray(reinterpret_cast<const char *>(beacon.data()),
+                                   int(beacon.size()));
+      std::cout << "fixture-card " << card->publicId() << ' '
+                << data.toHex().constData() << std::endl;
+    }
     QVERIFY(std::getline(std::cin, input));
     auto key = QString::fromStdString(input).trimmed();
     QVERIFY(key.size() == 43);
