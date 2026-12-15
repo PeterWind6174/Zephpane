@@ -1,7 +1,7 @@
 #pragma once
 
 // Opt-in live counterpart to accountSessions. Use a disposable account on
-// the isolated loopback service, an isolated Windows --workspace, and a
+// a private service, an isolated Windows --workspace, and a
 // desktop_probe --compare. The operator checks the Mac key, both codes and
 // explicitly grants seven days of office access in the Windows UI.
 void ViewerTests::liveAccount() {
@@ -11,23 +11,40 @@ void ViewerTests::liveAccount() {
   QVERIFY(QFileInfo(QCoreApplication::applicationDirPath() +
                     "/ZephpaneAgent").isExecutable());
   auto token = qEnvironmentVariable("ZP_TEST_PAIR_TOKEN");
-  const auto mode = qEnvironmentVariable("ZP_TEST_ACCOUNT_VIA", "direct");
-  QVERIFY(mode == "direct" || mode == "relay");
-  const auto node = mode == "relay" ? QString("local") : QString{};
-  const auto route = mode == "relay" ? QString("relay/tcp") : QString("host/udp");
+  const auto via = qEnvironmentVariable("ZP_TEST_ACCOUNT_VIA", "direct");
+  const bool external = via.startsWith("wan-");
+  const auto mode = external ? via.mid(4) : via;
+  QVERIFY(mode == "direct" || mode == "relay" || (external && mode == "auto"));
+  bool number{};
+  const int rounds = qEnvironmentVariable("ZP_TEST_ACCOUNT_ROUNDS", "10").toInt(&number);
+  QVERIFY(number && rounds >= 0 && rounds <= 100);
+  const int period = qEnvironmentVariable("ZP_TEST_ACCOUNT_PERIOD_MS", "0").toInt(&number);
+  QVERIFY(number && period >= 0 && period <= 60000);
   QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
   const auto title = "Zephpane QA " + token;
   std::string input;
   QVERIFY(std::getline(std::cin, input));
   auto config = QJsonDocument::fromJson(QByteArray::fromStdString(input)).object();
   const auto origin = config["origin"].toString();
-  QVERIFY(QRegularExpression("^http://127[.]0[.]0[.]1:[1-9][0-9]{3,4}$")
-              .match(origin).hasMatch());
-  QVERIFY(config["login"] == "qaaccount" && config["pin"].toString().size() == 43 &&
-          config["password"].toString().size() == 43);
+  const auto login = config["login"].toString();
+  const auto node = mode == "direct" ? QString{} :
+                    external ? config["node"].toString() : QString("local");
+  QVERIFY(config["pin"].toString().size() == 43);
+  if (external) {
+    // Opt-in only. The origin is pinned out of band. Never exercise a
+    // personal account, and never relax the production ICE rules.
+    QVERIFY(origin.startsWith("https://") &&
+            origin == qEnvironmentVariable("ZP_TEST_ACCOUNT_ORIGIN"));
+    QVERIFY(QRegularExpression(R"(\Atest[0-9a-f]{8}\z)").match(login).hasMatch());
+    QVERIFY(config["password"].toString().size() >= 24);
+  } else {
+    QVERIFY(QRegularExpression("^http://127[.]0[.]0[.]1:[1-9][0-9]{3,4}$")
+                .match(origin).hasMatch());
+    QVERIFY(login == "qaaccount" && config["password"].toString().size() == 43);
+  }
   QMap<quint64, bool> results;
   Viewer v;
-  v.testLoopbackTurn = mode == "relay";
+  v.testLoopbackTurn = !external && mode == "relay";
   auto cleanup = qScopeGuard([&] { v.disconnectHost(); });
   connect(&v, &Viewer::operationFinished, &v, [&](const QJsonObject &ack) {
     results[ack["op"].toInteger()] = ack["ok"].toBool();
@@ -49,7 +66,7 @@ void ViewerTests::liveAccount() {
   });
   v.setPreference("rememberDevices", true);
   v.setPreference("lanKey", false);
-  v.signIn(origin, config["pin"].toString(), "qaaccount", config["password"].toString(),
+  v.signIn(origin, config["pin"].toString(), login, config["password"].toString(),
            mode, node, false);
   config = {};
   std::fill(input.begin(), input.end(), 0);
@@ -97,7 +114,7 @@ void ViewerTests::liveAccount() {
   };
   qint64 since{};
   QString record, last, device, publicKey;
-  for (int cycle = 0; cycle <= 10; ++cycle) {
+  for (int cycle = 0; cycle <= rounds; ++cycle) {
     QVERIFY2(QTest::qWaitFor([&] {
       return !v.busy() || (state() == "online" && !host().isEmpty());
     }, cycle ? 20000 : 160000), qPrintable(v.status()));
@@ -122,7 +139,7 @@ void ViewerTests::liveAccount() {
     QVERIFY2(QTest::qWaitFor([&] {
       return !v.busy() || v.checkCodes() || v.confirmedPair ||
              v.accountInfo.value("requestEnded").toBool();
-    }, cycle ? 23000 : 90000), qPrintable(v.status()));
+    }, cycle ? (external ? 42000 : 23000) : 90000), qPrintable(v.status()));
     QVERIFY2(v.peer && !v.comparison.isEmpty(), qPrintable(v.status()));
     QVERIFY(v.comparison != last);
     last = v.comparison;
@@ -153,8 +170,17 @@ void ViewerTests::liveAccount() {
     qInfo() << "live-account" << cycle << view << "watch" << watch
             << "open-ms" << opened << "first-layer-ms" << timer.elapsed()
             << "route" << v.routeKind();
-    QCOMPARE(v.routeKind(), route);
-    QCOMPARE(v.peer->streamRelay(), mode == "relay");
+    if (external) {
+      const auto kind = v.routeKind();
+      QVERIFY(kind != "unknown");
+      if (mode == "relay")
+        QVERIFY(kind.contains("relay"));
+      if (mode == "direct")
+        QVERIFY(!kind.contains("relay"));
+    } else {
+      QCOMPARE(v.routeKind(), mode == "relay" ? QString("relay/tcp") : QString("host/udp"));
+      QCOMPARE(v.peer->streamRelay(), mode == "relay");
+    }
     auto failureReport = qScopeGuard([&] {
       if (QTest::currentTestFailed()) {
         const auto stats = v.viewerPulse.stats();
@@ -201,10 +227,17 @@ void ViewerTests::liveAccount() {
     qInfo() << "live-pulse" << cycle << "max-gap-ms" << pulse.maxGapMs
             << "timeouts" << pulse.timeouts << "recovered" << pulse.recovered;
     QCOMPARE(pulse.timeouts, 0ull);
+    qInfo().noquote() << "startup-ms" << cycle
+                      << QJsonDocument::fromVariant(v.startup()).toJson(QJsonDocument::Compact);
     v.endSession();
     QVERIFY(v.busy() && v.selfHosted() && !v.peer && !v.connected() &&
             v.sources.isEmpty() && v.comparison.isEmpty() && !v.rights);
     QTest::qWait(1000);
+    // Respect the operator's relay credential window during longer runs.
+    // The delay is between independent sessions and excluded from latency.
+    const auto rest = period - timer.elapsed();
+    if (rest > 0 && cycle < rounds)
+      QTest::qWait(int(rest));
   }
   QTRY_VERIFY_WITH_TIMEOUT(state() == "online" && host()["trusted"].toBool(),
                            18000);

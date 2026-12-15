@@ -450,6 +450,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   using Clock = std::chrono::steady_clock;
   Clock::time_point connectBy = Clock::time_point::max();
   ice::Gathering gathering;
+  PeerStartup startup;
   bool localPair = false, streamRelay = false;
   bool external = false, receivedSignal = false, forcedRelay = false;
   Bytes32 remoteHash{};
@@ -569,6 +570,8 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   }
   void setLocal() {
     const auto now = Clock::now();
+    if (initial)
+      startup.mark(startup.gather);
     gathering.begin(initial, forcedRelay,
                     now + std::chrono::seconds(external ? 8 : 5));
     if (initial && external)
@@ -577,6 +580,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     pc->SetLocalDescription(w::make_ref_counted<LocalDone>(q));
   }
   void remote(const std::string &sdp) {
+    startup.mark(startup.remote);
     if (initial)
       connectBy = Clock::now() + std::chrono::seconds(35);
     auto desc = w::CreateSessionDescription(
@@ -592,7 +596,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   void OnDataChannel(w::scoped_refptr<w::DataChannelInterface>) override {}
   void OnIceCandidate(const w::IceCandidate *c) override {
     if (std::string_view(c->candidate().type_name()) == "relay")
-      q->put('T');
+      q->put(c->candidate().relay_protocol() == "udp" ? 'U' : 'T');
     if (std::getenv("ZP_TRACE"))
       std::cerr << "candidate " << c->candidate().address().ToString() << " "
                 << c->candidate().protocol() << "\n";
@@ -744,8 +748,12 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         return fail("premature data");
       if (type == 'S' && !auth.sameCertificate(s))
         return fail("certificate changed");
-      if (type == 'P')
+      if (type == 'T' || type == 'U')
+        startup.mark(startup.relay);
+      if (type == 'P') {
+        startup.mark(startup.route);
         events.push_back({Event::Route, s});
+      }
       // Both ends consume the selected path. The viewer uses it to send
       // backlog reports, while only the host sets outgoing video rates.
       if (type == 'B') {
@@ -779,6 +787,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       if (result == ice::Gathering::Result::MissingLocal)
         return fail("local SDP unavailable");
       if (result == ice::Gathering::Result::Publish) {
+        startup.mark(startup.local);
         std::string desc;
         signaling->BlockingCall([&] {
           if (auto *local = pc->local_description())
@@ -800,6 +809,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
           events.push_back({Event::Fault, "SDP delivery failed"});
       }
       if (type == 'O') {
+        startup.mark(startup.channel);
         // The answerer may get channel-open before the next poll. Initial SDP
         // has already left.
         auto hello = signaling->BlockingCall([this] {
@@ -824,6 +834,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         if (auth.complete()) {
           if (external && expectedDevice != auth.peerKey())
             return fail("wrong device for session");
+          startup.mark(startup.verified);
           initial = false;
           events.push_back({Event::Pair, auth.pairCode()});
           events.push_back({Event::Open, {}});
@@ -889,6 +900,7 @@ std::vector<Frame> Peer::frames() {
 }
 bool Peer::localNetwork() const { return p->localPair; }
 bool Peer::streamRelay() const { return p->streamRelay; }
+const PeerStartup &Peer::startup() const { return p->startup; }
 uint64_t Peer::controlBuffered() const { return p->channel->buffered_amount(); }
 bool Peer::configureVideo(uint64_t track, unsigned fps, unsigned kbps,
                           bool sharp) {

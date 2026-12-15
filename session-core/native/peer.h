@@ -1,6 +1,7 @@
 #pragma once
 #include "identity.h"
 #include "port.h"
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -38,6 +39,24 @@ public:
 };
 enum class VideoCodec { VP8, HardwareAvc };
 enum class RouteMode { Direct, Automatic, Relay };
+// Local monotonic offsets, recorded once on the thread pumping Peer.
+// They intentionally have no IP, SDP, token or device identifiers. Never
+// subtract one endpoint's clock from the other endpoint's clock.
+struct PeerStartup {
+  using Clock = std::chrono::steady_clock;
+  const Clock::time_point start = Clock::now();
+  int gather{-1}, relay{-1}, local{-1}, remote{-1}, route{-1}, channel{-1},
+      verified{-1};
+  int elapsed() const {
+    return int(std::chrono::duration_cast<std::chrono::milliseconds>(
+                   Clock::now() - start)
+                   .count());
+  }
+  void mark(int &slot) const {
+    if (slot < 0)
+      slot = elapsed();
+  }
+};
 struct ServiceRoute {
   Bytes32 realm{}, remoteDevice{}, remoteFingerprint{};
   MediaIdentity local;
@@ -69,6 +88,7 @@ public:
                bool interactive = false);
   bool configureVideo(uint64_t track, unsigned fps, unsigned kbps, bool sharp);
   std::vector<StreamStats> statistics();
+  const PeerStartup &startup() const;
   bool localNetwork() const;
   bool streamRelay() const;
   uint64_t controlBuffered() const;

@@ -264,6 +264,14 @@ quint64 Viewer::send(QJsonObject j) {
     emit changed();
     return 0;
   }
+  if (!firstInput && presented) {
+    const auto action = j["action"].toString();
+    if (action == "down" || action == "text" || action == "key" ||
+        action == "wheel" || action == "activate") {
+      firstInput = sequence;
+      recordStage("input");
+    }
+  }
   // Keep only surfaces that could have held a button or key since focus.
   // Releases are idempotent and the Windows host checks the actual source.
   const auto id = j["id"].toInt();
@@ -1079,6 +1087,7 @@ void Viewer::readAgent(Agent &a) {
         // installed the matching frame. Mode switches are not new sessions.
         if (connected() && !presented && !hiddenView && j["windows"].toInt() > 0) {
           presented = true;
+          recordStage("display");
           QTimer::singleShot(0, this, [this, link = keyRequest] {
             if (connected() && link == keyRequest && !hiddenView &&
                 choiceEpoch != epoch && !agents.empty())
@@ -1201,6 +1210,8 @@ void Viewer::receiveFrames(std::vector<zeph::Frame> frames) {
     if (simulateNoDecoder)
       continue;
 #endif
+    if (!presented && f.width > 0 && f.height > 0)
+      recordStage("decoded");
     receivedVideo(f.track, f.backlogMs);
     if (!held.contains(f.track))
       frame(std::move(f), batch);
@@ -1308,6 +1319,8 @@ void Viewer::receive(QJsonObject j) {
       return;
     }
     epoch = j["epoch"].toInteger();
+    if (first)
+      recordStage("granted");
     separatePointer = j["pointerVersion"].toInt() == 1;
     ignoreInputThrough = sequence;
     isFusion = j["mode"] == "fusion";
@@ -1449,6 +1462,8 @@ void Viewer::receive(QJsonObject j) {
     if (it != agents.end())
       write(*it->second, wire(j));
   } else if (t == "ack") {
+    if (firstInput && j["op"].toInteger() == qint64(firstInput))
+      recordStage(j["ok"].toBool() ? "ack" : "rejected");
     clickTrace(j).record(j["ok"].toBool() ? "ack" : "rejected");
     documentCenter.reply(j);
     if (layoutOp && layoutOp == quint64(j["op"].toInteger())) {
@@ -1594,10 +1609,13 @@ void Viewer::tick() {
     if (e.kind == zeph::Event::Pair &&
         !acceptKey(QString::fromStdString(e.text)))
       return;
+    if (e.kind == zeph::Event::Open)
+      recordStage("verified");
     if (e.kind == zeph::Event::ServiceStatus)
       accountStatus(e.text);
     if (e.kind == zeph::Event::Route) {
       selectedRoute(QString::fromStdString(e.text));
+      recordStage("route");
       qInfo() << "ICE" << path;
     }
     if (e.kind == zeph::Event::Control) {

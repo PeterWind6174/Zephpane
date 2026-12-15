@@ -3,10 +3,10 @@ import unittest
 from check_account_live import verify
 
 
-def example(relay):
+def example(relay, rounds=10):
     route = "relay/tcp" if relay else "host/udp"
     mac, host, marks = ["test PAIR fixture"], [], []
-    for i in range(11):
+    for i in range(rounds + 1):
         watch, fusion = i % 4 in (2, 3), not i % 2
         kind = "standard" if fusion else "desktop"
         mac.extend([f'ICE "{route} a:{100+i} -> b:{200+i}"',
@@ -33,6 +33,18 @@ def example(relay):
 
 
 class LiveEvidenceTest(unittest.TestCase):
+    def test_external_udp_and_variable_length(self):
+        logs = [s.replace("relay/tcp", "relay/udp") for s in example(True, 20)]
+        logs[0] = logs[0].replace('ICE "', 'ICE "relay/tcp a:900 -> b:901"\nICE "', 1)
+        stats = verify(*logs, True, rounds=20, udp=True)
+        self.assertEqual((stats["watch_denied"], stats["sessions_with_route_change"]), (10, 1))
+        self.assertEqual(stats["first_layer_p95_ms"], 456)
+        with self.assertRaises(ValueError):
+            verify(*logs, True, udp=True)
+        logs[0] = logs[0].replace("relay/tcp", "host/udp", 1)
+        with self.assertRaises(ValueError):
+            verify(*logs, True, rounds=20, udp=True)
+
     def test_matches_independent_sessions(self):
         for relay in (True, False):
             summary = verify(*example(relay), relay)

@@ -4,7 +4,7 @@
 #include <chrono>
 
 namespace zeph::ice {
-// The observer produces local description (L), relay candidate (T) and
+// The observer produces local description (L), relay candidate (T or U) and
 // gathering complete (G) on the signaling thread. Consume the same queue
 // for all three. Reading the peer's current state while processing L can
 // jump ahead of T and G, even when they are in the very same polling batch.
@@ -15,14 +15,14 @@ public:
 
 private:
   Time deadline{};
-  bool active{}, initial{}, requireRelay{}, local{}, relay{}, complete{};
+  bool active{}, initial{}, requireRelay{}, local{}, relay{}, udp{}, complete{};
 
 public:
   void begin(bool first, bool forced, Time until) {
     active = true;
     initial = first;
     requireRelay = first && forced;
-    local = relay = complete = false;
+    local = relay = udp = complete = false;
     deadline = until;
   }
   bool pending() const { return active; }
@@ -34,9 +34,10 @@ public:
     case 'L':
       local = true;
       break;
+    case 'U': // a TURN allocation over UDP
+      udp = true;
+      [[fallthrough]];
     case 'T':
-      if (!relay && requireRelay)
-        deadline = std::min(deadline, now + std::chrono::milliseconds(750));
       relay = true;
       break;
     case 'G':
@@ -52,6 +53,13 @@ public:
     default:
       return Result::Wait;
     }
+    // The first description carries the candidates, with no later trickle.
+    // A usable relay is already a fallback for automatic mode. Do not wait
+    // out every unrelated adapter's STUN timeout. Give slower transports a
+    // brief chance to join, especially if the first allocation used TCP.
+    // Host-only or STUN-only discovery keeps its full budget.
+    if (initial && local && relay)
+      deadline = std::min(deadline, now + std::chrono::milliseconds(udp ? 240 : 750));
     if (!local || (initial && !complete) || (requireRelay && !relay))
       return Result::Wait;
     active = false;

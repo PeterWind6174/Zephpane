@@ -48,6 +48,18 @@ const AGENTS: u32 = 0x1f0;
 const MAX_SDP: usize = 16384 - 28;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 
+// Opt-in timing only. Use monotonic offsets for durations and never log
+// service values, credentials, keys, session IDs or network addresses.
+fn timing(host: bool, phase: &'static str) {
+    if std::env::var("ZP_TRACE_TIMING").as_deref() != Ok("1") {
+        return;
+    }
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let elapsed = START.get_or_init(Instant::now).elapsed().as_millis();
+    let side = if host { "host" } else { "viewer" };
+    eprintln!("signal_side={side} phase={phase} elapsed_ms={elapsed}");
+}
+
 fn guard(condition: bool) -> R<()> {
     condition.then_some(()).ok_or(INVALID)
 }
@@ -520,7 +532,9 @@ impl ClientState {
         if !code.is_empty() {
             request["code"] = json!(code);
         }
+        timing(self.host, "send-request");
         let reply = self.call(request.clone()).await?;
+        timing(self.host, "request-received");
         exact::<18>(&reply["session"])?;
         x.id = reply["session"].clone();
         x.request = request;
@@ -541,7 +555,9 @@ impl ClientState {
         x.peer = self.incoming["public_key"].clone();
         x.rights = limited(rights(&self.incoming["scopes"])? & self.allowed, cmd)?;
         guard(x.rights & 3 != 0)?;
+        timing(self.host, "approve");
         self.call(json!({"op":"accept","session":x.id,"key_exchange":x.public,"fingerprint":self.fingerprint,"scopes":scopes(x.rights)})).await?;
+        timing(self.host, "approved");
         self.session = Some(x);
         Ok(())
     }
@@ -555,6 +571,7 @@ impl ClientState {
                 .ok_or(INVALID)?
                 .seal(kind, &data[1..])?;
             data.zeroize();
+            timing(self.host, "publish-description");
             self.call(packet).await?;
             return Ok(());
         }
@@ -639,6 +656,9 @@ impl ClientState {
             if self.host {
                 // Preserve the intent of the signed request. A server narrowing
                 // an expanded request must not turn it into unattended access.
+                if self.incoming.is_null() {
+                    timing(self.host, "incoming-verified");
+                }
                 self.incoming = json!({"id":sid,"temporary":temporary,"device":other["device"],
                     "public_key":other["public_key"],"binding":pair,"scopes":s["scopes"],
                     "requested":requested,"mask":mask,"request":request});
@@ -738,6 +758,7 @@ impl ClientState {
                 }
             }
             self.io.valid.authorize(integer(&ticket["expires"])?)?;
+            timing(self.host, "route-authorized");
             self.io.event(b'R', &record)?;
             record.zeroize();
         } else {
@@ -753,6 +774,7 @@ impl ClientState {
                 .and_then(|x| x.signals.as_mut())
                 .ok_or(INVALID)?
                 .open(kind, &cmd)?;
+            timing(self.host, "receive-description");
             self.io.event(b'S', &plain)?;
             self.call(json!({"op":"ack","session":sid,"sequence":1}))
                 .await?;
@@ -900,13 +922,18 @@ impl ClientState {
                             .session
                             .as_ref()
                             .is_some_and(|x| x.signals.as_ref().is_none_or(|s| !s.seen));
+                        // Short polling is limited to the signed handshake.
+                        // An idle viewer doesn't need the host's responsiveness.
+                        // Keep active-session lease refreshes unchanged.
                         next = Instant::now()
                             + Duration::from_millis(if opening {
-                                300
-                            } else if self.session.is_none() {
-                                1300
-                            } else {
+                                110
+                            } else if self.session.is_some() {
                                 2400
+                            } else if self.host {
+                                700
+                            } else {
+                                1300
                             });
                     }
                 }

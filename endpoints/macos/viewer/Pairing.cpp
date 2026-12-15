@@ -28,6 +28,7 @@ void Viewer::loadConnection(QString a, QString expected, bool watch,
     disconnectHost();
   if (!expected.isEmpty() && !zeph::deviceId(expected.toStdString()))
     return;
+  startConnection();
   findHosts(false);
   expectedKey = expected;
   watchOnly = watch;
@@ -93,6 +94,7 @@ void Viewer::beginPeer(QString a, const zeph::DeviceKey &identity) {
   try {
     keyHint = QString::fromStdString(identity.publicId().substr(0, 16));
     peer = std::make_unique<zeph::Peer>(false, a.toStdString(), identity);
+    recordStage("peer");
     note =
         a.startsWith("listen@") ? "等待 Windows 主机连接" : "正在连接 Windows";
   } catch (const std::exception &e) {
@@ -635,6 +637,7 @@ void Viewer::accountCommand(QVariantMap args) {
   if (!service || peer || !currentAccountTarget(args))
     return;
   if (args.value("op") == "connect") {
+    startConnection();
     watchOnly = args.value("watch").toBool();
     const bool extended = args.value("fresh").toBool() && !watchOnly &&
                           accountExtended && !args.contains("code");
@@ -692,6 +695,8 @@ void Viewer::accountCommand(QVariantMap args) {
     accountError("profile");
     return;
   }
+  if (args.value("op") == "connect")
+    recordStage("request");
   accountInfo["submitting"] = true;
   emit accountChanged();
 }
@@ -754,8 +759,10 @@ void Viewer::accountStatus(const std::string &json) {
           note = "已登录，请选择在线设备";
         }
       }
-      if (state == "request")
+      if (state == "request") {
+        recordStage("pending");
         note = "正在等待主机接受";
+      }
     }
   }
   if (accountInfo != before)
@@ -787,7 +794,9 @@ void Viewer::accountTick() {
         return;
       }
       persistentKey = prefs.value("rememberDevices").toBool() && !service->temporary();
+      recordStage("authorized");
       peer = service->attach();
+      recordStage("peer");
       note = "正在连接 Windows";
       emit changed();
     } catch (...) {

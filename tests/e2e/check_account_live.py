@@ -2,8 +2,10 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 import re
+import statistics
 import sys
 
 from ice_evidence import trial_routes
@@ -14,18 +16,19 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def verify(mac, host, probe, relay):
-    route = "relay/tcp" if relay else "host/udp"
+def verify(mac, host, probe, relay, rounds=10, udp=False):
+    require(1 <= rounds <= 100 and (not udp or relay), "invalid trial parameters")
+    route = "relay/udp" if udp else "relay/tcp" if relay else "host/udp"
     require("FAIL!" not in mac and "PASS   : ViewerTests::liveAccount()" in mac
             and mac.count(" PAIR ") == 1, "must pass with one initial pairing")
     require("waiting for link true" not in mac and "link-stalled" not in host,
             "input heartbeat stalled")
     pulses = list(re.finditer(r"live-pulse (\d+) max-gap-ms (\d+) timeouts (\d+) recovered (\d+)", mac))
     hosts = re.split(r"(?m)^stop=viewer-quit\s*$", host)
-    require(len(pulses) == mac.count("live-account ") == 11 and len(hosts) == 12
+    require(len(pulses) == mac.count("live-account ") == rounds + 1 and len(hosts) == rounds + 2
             and "grants=" not in hosts[-1],
-            "expected first authorization and ten completed reconnects")
-    elapsed, begin, inputs, gaps = [], 0, 0, []
+            "expected first authorization and all completed reconnects")
+    elapsed, begin, inputs, gaps, denied, alternate = [], 0, 0, [], 0, 0
     for i, pulse in enumerate(pulses):
         viewer = mac[begin:pulse.start()]
         begin = pulse.end()
@@ -45,8 +48,14 @@ def verify(mac, host, probe, relay):
             elapsed.append(int(layer))
         require(not int(pulse[3]) and not int(pulse[4]), "recovered input timeout")
         gaps.append(int(pulse[2]))
-        require(set(trial_routes(viewer, pc)) == {route}
-                and set(re.findall(r"(?m)^ICE (\S+)", pc)) == {route}, "unexpected path")
+        paths = trial_routes(viewer, pc)
+        remote = re.findall(r"(?m)^ICE (\S+)", pc)
+        # TCP can precede the UDP nomination. In this mode both endpoints
+        # must still use TURN throughout and finish on a matching UDP pair.
+        allowed = {route, "relay/tcp"} if udp else {route}
+        require(paths[-1] == remote[-1] == route and set(paths + remote) <= allowed,
+                "unexpected path")
+        alternate += int(len(set(paths + remote)) > 1)
         require(re.findall(r"(?m)^grants=(\d+)\s*$", pc) == ["3" if watch else "15"]
                 and pc.count("consent=approved") == pc.count("peer=verified") == 1,
                 "mismatched permission grant")
@@ -59,6 +68,7 @@ def verify(mac, host, probe, relay):
         writes = re.findall(r"action=text ok=(\d) target=(\d+)", pc)
         observed = re.findall(r'op \d+ "text" (true|false)', viewer)
         if watch:
+            denied += 1
             require(writes == [("0", "0")] and observed == ["false"]
                     and "action=mode ok=1" in pc, "missing view-only refusal or switch")
         else:
@@ -75,20 +85,25 @@ def verify(mac, host, probe, relay):
         re.fullmatch(r"window=A marker=L foreground=1 shift=0 tick=\d+", line)
         for line in markers) and probe.count("destroyed=A") == 1,
         "wrong window or incomplete desktop marker evidence")
-    return dict(ice=route, reconnects=len(elapsed), watch_denied=5, markers=inputs,
+    return dict(ice=route, reconnects=len(elapsed), watch_denied=denied, markers=inputs,
+                sessions_with_route_change=alternate,
                 first_layer_min_ms=min(elapsed), first_layer_max_ms=max(elapsed),
+                first_layer_median_ms=statistics.median(elapsed),
+                first_layer_p95_ms=sorted(elapsed)[math.ceil(len(elapsed) * .95) - 1],
                 max_probe_gap_ms=max(gaps))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["direct", "relay"])
+    parser.add_argument("mode", choices=["direct", "relay", "relay-udp"])
+    parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("logs", nargs=3, type=Path, metavar="LOG",
                         help="Mac log, Windows host log and Windows probe log")
     args = parser.parse_args()
     try:
         texts = (file.read_text(encoding="utf-8-sig", errors="replace") for file in args.logs)
-        print(json.dumps(verify(*texts, relay=args.mode == "relay"), sort_keys=True))
+        print(json.dumps(verify(*texts, relay=args.mode != "direct", rounds=args.rounds,
+                                udp=args.mode == "relay-udp"), sort_keys=True))
     except (OSError, ValueError) as error:
         print("FAIL:", error, file=sys.stderr)
         return 1

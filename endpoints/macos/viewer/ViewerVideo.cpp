@@ -31,6 +31,39 @@ qint64 resident() {
   return qint64(info.resident_size);
 }
 } // namespace
+void Viewer::startConnection() {
+  connectionClock.start();
+  milestones.clear();
+  remoteMilestones.clear();
+  firstInput = 0;
+  recordStage("start");
+}
+void Viewer::recordStage(const QString &key) {
+  if (!connectionClock.isValid() || milestones.contains(key))
+    return;
+  milestones[key] = connectionClock.elapsed();
+  if (qEnvironmentVariableIntValue("ZP_TRACE_TIMING") == 1)
+    qInfo().noquote() << "startup" << key << milestones.value(key).toLongLong();
+  emit startupChanged();
+}
+QVariantMap Viewer::startup() const {
+  auto trace = milestones;
+  if (peer) {
+    const auto &p = peer->startup();
+    QVariantMap media;
+    for (const auto &[name, time] : std::initializer_list<std::pair<QString, int>>{
+             {"gather", p.gather}, {"relay", p.relay}, {"local", p.local},
+             {"remote", p.remote}, {"route", p.route}, {"channel", p.channel},
+             {"verified", p.verified}})
+      if (time >= 0)
+        media[name] = time;
+    if (!media.isEmpty())
+      trace["viewerPeer"] = media;
+  }
+  if (!remoteMilestones.isEmpty())
+    trace["hostPeer"] = remoteMilestones;
+  return trace;
+}
 QString Viewer::routeKind() const {
   // The endpoints can have different ICE candidate types. Only allow the
   // exact type pair and transport in the UI, history and diagnostic export.
@@ -274,6 +307,19 @@ void Viewer::mediaEvent(const QJsonObject &j) {
     if (detail)
       detail->clear();
   } else if (type == "videoStats") {
+    if (remoteMilestones.isEmpty() && j["startup"].isObject()) {
+      // Fixed numeric fields only. Never copy a host-provided object into
+      // the diagnostic export or use host times for authorization.
+      const auto times = j["startup"].toObject();
+      for (const auto name : {"gather", "relay", "local", "remote", "route",
+                              "channel", "verified", "granted", "capture", "submit"}) {
+        const int value = times.value(name).toInt(-1);
+        if (value >= 0 && value <= 600000)
+          remoteMilestones[name] = value;
+      }
+      if (!remoteMilestones.isEmpty())
+        emit startupChanged();
+    }
     // Delayed reports can arrive back to back. Keep the last full set of
     // counter baselines and fold the burst into the next usable interval.
     // Layer timestamps are recorded independently, including the full stall.
@@ -448,6 +494,7 @@ QString Viewer::diagnostics() const {
     streams.append(row);
   }
   view["rows"] = streams;
+  view["startupMs"] = startup();
   view["version"] = QStringLiteral(ZP_BUILD);
   return QString::fromUtf8(
       QJsonDocument::fromVariant(view).toJson(QJsonDocument::Indented));

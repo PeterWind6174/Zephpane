@@ -170,6 +170,7 @@ static bool textInput(const std::wstring &text) {
 }
 class Host {
   LoopTrace timing;
+  int acceptedAt{-1}, firstReadback{-1}, firstSubmit{-1};
   std::shared_ptr<zeph::ServiceClient> account;
   std::unique_ptr<zeph::Peer> connection;
   zeph::Peer &peer;
@@ -2081,6 +2082,21 @@ class Host {
     nextReport = now + 1s;
     auto stats = peer.statistics();
     auto report = message(L"videoStats");
+    if (firstSubmit >= 0) {
+      const auto &p = peer.startup();
+      J start;
+      num(start, L"gather", p.gather);
+      num(start, L"relay", p.relay);
+      num(start, L"local", p.local);
+      num(start, L"remote", p.remote);
+      num(start, L"route", p.route);
+      num(start, L"channel", p.channel);
+      num(start, L"verified", p.verified);
+      num(start, L"granted", acceptedAt);
+      num(start, L"capture", firstReadback);
+      num(start, L"submit", firstSubmit);
+      report.Insert(L"startup", start);
+    }
     num(report, L"fps", policy.hz);
     num(report, L"kbps", policy.kbps);
     PROCESS_MEMORY_COUNTERS memory{};
@@ -2278,6 +2294,8 @@ class Host {
         bool updated = false, resumed = false;
         l.capture->frame(width, height, [&](auto pixels, int stride) {
           timing.completed("readback");
+          if (firstReadback < 0)
+            peer.startup().mark(firstReadback);
           ++l.captures;
           // Polling an empty pool must not spend a frame interval.
           l.cadence.captured(now, fps);
@@ -2299,6 +2317,8 @@ class Host {
             l.operated = {};
           }
           peer.push(l.track, width, height, pixels, stride);
+          if (firstSubmit < 0)
+            peer.startup().mark(firstSubmit);
           timing.completed("submit");
           if (l.nextPush.gesture) {
             if (l.nextPush.geometry == l.geometry &&
@@ -3189,6 +3209,7 @@ public:
           panel.show(options.theme, shareAccess(rights));
           beginData(std::move(targets));
           approved = true;
+          peer.startup().mark(acceptedAt);
           lastVersion = gate.version();
           std::cout << "grants=" << rights << "\n";
           std::cout << "consent=approved\n";

@@ -178,7 +178,13 @@ void ViewerTests::testTransfer(FileTest test) {
     QCOMPARE(hostCpu(1, 125.25), -1.);
     // A burst must neither create a zero-duration CPU sample nor overwrite
     // the baseline used by the next valid interval.
-    v.mediaEvent({{"type", "videoStats"}, {"time", 501}, {"cpuMs", 251.5}});
+    v.remoteMilestones.clear();
+    v.mediaEvent({{"type", "videoStats"}, {"time", 501}, {"cpuMs", 251.5},
+                  {"startup", QJsonObject{{"local", 184}, {"remote", "PrivateTiming42"},
+                                         {"capture", 600001}, {"granted", -1},
+                                         {"PrivateTag42", 589}}}});
+    QCOMPARE(v.remoteMilestones.size(), 1);
+    QCOMPARE(v.remoteMilestones["local"].toInt(), 184);
     QCOMPARE(v.lastHostTime, 1);
     QCOMPARE(v.video()["series"].toList().size(), 1);
     QCOMPARE(hostCpu(1001, 281.5), 15.625);
@@ -201,6 +207,8 @@ void ViewerTests::testTransfer(FileTest test) {
     QCOMPARE(v.video()["rows"].toList().first().toMap()["label"].toString(),
              QString("PrivateWindow42"));
     auto preview = v.diagnostics();
+    QVERIFY(preview.contains("startupMs") && !preview.contains("PrivateTiming42") &&
+            !preview.contains("PrivateTag42"));
     QVERIFY(preview.contains("host/udp") && preview.contains("video/VP8"));
     QCOMPARE(v.video()["route"].toString(), "host+prflx/tcp");
     QVERIFY(preview.contains("host+prflx/tcp") &&

@@ -31,6 +31,7 @@ class Viewer : public QObject {
   Q_OBJECT
   Q_PROPERTY(QVariantMap video READ video NOTIFY videoChanged)
   Q_PROPERTY(QString diagnostics READ diagnostics NOTIFY videoChanged)
+  Q_PROPERTY(QVariantMap startup READ startup NOTIFY startupChanged)
   Q_PROPERTY(QObject *sharing READ sharing CONSTANT)
   Q_PROPERTY(QObject *transfers READ transfers CONSTANT)
   Q_PROPERTY(QObject *documents READ documents CONSTANT)
@@ -86,6 +87,7 @@ public:
   QObject *sound() { return &soundCenter; }
   QVariantMap video() const;
   QString diagnostics() const;
+  QVariantMap startup() const;
   Q_INVOKABLE bool exportStats();
   QObject *sharing() { return &dataControls; }
   QObject *transfers() { return &fileCenter; }
@@ -200,6 +202,7 @@ signals:
   void changed();
   void accountChanged();
   void videoChanged();
+  void startupChanged();
   void catalogChanged();
   void appIconChanged(const QString &key);
   void devicesChanged();
@@ -289,6 +292,11 @@ private:
   QElapsedTimer routeClock;
   void selectedRoute(const QString &value);
   QVariantMap videoView;
+  QElapsedTimer connectionClock;
+  QVariantMap milestones, remoteMilestones;
+  quint64 firstInput{};
+  void startConnection();
+  void recordStage(const QString &key);
   QMap<qint64, QVariantMap> previousStats;
   int codecChoice() const;
   void receivedVideo(qint64 track, unsigned backlogMs);

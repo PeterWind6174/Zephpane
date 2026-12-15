@@ -63,6 +63,26 @@ static void gathering() {
               !state.due(now + 749ms) && state.due(now + 750ms) &&
               state.observe('D', now + 750ms) == Publish,
           "relay candidate grace period");
+  for (bool forced : {false, true}) {
+    state.begin(true, forced, now + 8s);
+    require(state.observe('L', now) == Wait &&
+                state.observe('T', now + 60ms) == Wait &&
+                state.observe('U', now + 100ms) == Wait &&
+                state.observe('U', now + 250ms) == Wait &&
+                !state.due(now + 339ms) &&
+                state.observe('D', now + 340ms) == Publish &&
+                state.observe('G', now + 350ms) == Wait,
+            "publish once after UDP allocation despite a stalled adapter");
+    state.begin(true, forced, now + 8s);
+    require(state.observe('U', now) == Wait && !state.due(now + 1s) &&
+                state.observe('L', now + 1s) == Wait &&
+                state.observe('D', now + 1240ms) == Publish,
+            "never shorten the local description deadline");
+  }
+  state.begin(true, false, now + 8s);
+  require(state.observe('L', now) == Wait && !state.due(now + 7999ms) &&
+              state.observe('G', now + 7999ms) == Publish,
+          "no relay allocation preserves direct discovery");
   state.begin(true, false, now + 5s);
   require(state.observe('L', now) == Wait && state.observe('G', now) == Publish,
           "direct gathering");
