@@ -2452,11 +2452,25 @@ void ViewerTests::livePreparation() {
         QVERIFY(v.trusted() && !v.quickPair);
         QCOMPARE(v.trustScope, zeph::standard);
       }
-      qInfo() << "layout-test abrupt transport loss";
-      // Simulate a link loss by omitting the application goodbye.
-      // Keep DataPort alive until its still/audio/file readers release it.
-      v.confirmedPair = false;
-      v.disconnectHost();
+      const auto transitions = qEnvironmentVariable("ZP_TEST_DESKTOP_SWITCH");
+      if (which == "layout-return" && !transitions.isEmpty()) {
+        QDir dir(transitions);
+        QVERIFY(dir.exists() && dir.isAbsolute());
+        const auto resume = dir.filePath("resume-hd");
+        QVERIFY(!QFile::exists(resume));
+        qInfo() << "await-desktop-switch hd";
+        QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 150000);
+        QVERIFY2(v.status().contains("本机确认"), qPrintable(v.status()));
+        QVERIFY(!v.rights && !v.epoch && !v.confirmedPair && v.sources.isEmpty());
+        qInfo() << "desktop-switch-closed hd";
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(resume), 150000);
+      } else {
+        qInfo() << "layout-test abrupt transport loss";
+        // Simulate a link loss by omitting the application goodbye.
+        // Keep DataPort alive until its still/audio/file readers release it.
+        v.confirmedPair = false;
+        v.disconnectHost();
+      }
       QVERIFY(!v.peer && !v.detail && v.agents.empty());
       if (which == "layout-return") {
         QElapsedTimer wait;

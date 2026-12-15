@@ -2912,6 +2912,28 @@ public:
       std::cout << "stop=trust-invalid\n";
       return 0;
     };
+    auto desktopUnavailable = [&] {
+      // OpenInputDesktop cannot tell us that this is *only* a UAC prompt.
+      // End this peer even for a transient switch. Do not send key-ups to
+      // another desktop, queue old input, or reuse a pending confirmation.
+      gate.invalidate();
+      keys.clear();
+      pointerKeys = {};
+      buttons.reset([](unsigned) {});
+      release("desktop-unavailable");
+      automation.cancel();
+      endData();
+      if (layout.active())
+        layout.onTransportLoss(restoreDelay);
+      if (confirmed && supportsConsentResult)
+        peer.finish(R"({"type":"desktopUnavailable"})");
+      // This only returns a valid signed device to the account lobby.
+      // All media, capability grants and input versions die with this Host.
+      if (!gate.explicitPause())
+        returnToAccount();
+      std::cout << "stop=desktop-unavailable\n";
+      return 0;
+    };
     if (workspace && !account)
       workspace->waitForPair();
     for (;;) {
@@ -2953,11 +2975,8 @@ public:
         std::cout << "stop=console-q\n";
         return 0;
       }
-      if ((approved || approval.pending()) && !interactiveDesktop()) {
-        release("locked");
-        std::cout << "desktop locked; consent ended\n";
-        return 0;
-      }
+      if ((approved || approval.pending()) && !interactiveDesktop())
+        return desktopUnavailable();
       if (approved && linked && Clock::now() >= checkTrust) {
         checkTrust = Clock::now() + 1s;
         if (permission() != linkedGrant)
@@ -3116,6 +3135,8 @@ public:
           return 0;
         }
         if (confirmed && (approval.decision() == IDYES || quickRequested)) {
+          if (!interactiveDesktop())
+            return desktopUnavailable();
           fastEntry = quickRequested;
           const auto ceiling = account ? account->ceiling() : zeph::knownRights;
           rights = zeph::sessionScope(
@@ -3185,6 +3206,8 @@ public:
         }
       }
       if (approved) {
+        if (!interactiveDesktop())
+          return desktopUnavailable();
         pollLink();
         tickDocument();
         tickSound();

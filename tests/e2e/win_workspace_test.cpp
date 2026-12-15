@@ -1,5 +1,6 @@
 #include "WorkspaceNavChecks.h"
 #include "quick-workspace.h"
+#include "quick-tray.h"
 #include "service.h"
 #include "trust-store.h"
 #include <QJsonArray>
@@ -72,6 +73,39 @@ private Q_SLOTS:
     winrt::init_apartment(winrt::apartment_type::single_threaded);
   }
   void cleanupTestCase() { winrt::uninit_apartment(); }
+  void postedTrayEvents() {
+    QWindow window;
+    HostTray tray(&window, [](HostTray::Command) { QFAIL("unexpected command"); });
+    const QByteArray dispatcher("windows_dispatcher_MSG");
+    const QByteArray native("windows_generic_MSG");
+    MSG msg{};
+    msg.hwnd = reinterpret_cast<HWND>(window.winId());
+    QVERIFY(!IsWindow(msg.hwnd));
+    msg.message = RegisterWindowMessageW(L"Zephpane.Host.ShowWorkspace");
+    QVERIFY(msg.message);
+    qintptr result = 77;
+    QVERIFY(!tray.nativeEventFilter(dispatcher, nullptr, &result));
+    QCOMPARE(result, 77);
+    QVERIFY(tray.nativeEventFilter(dispatcher, &msg, nullptr));
+    QVERIFY(window.isVisible());
+    window.hide();
+    QVERIFY(tray.nativeEventFilter(native, &msg, &result));
+    QCOMPARE(result, 0);
+    QVERIFY(window.isVisible());
+    window.hide();
+    msg.message = WM_APP + 719;
+    msg.wParam = 1;
+    msg.lParam = WM_MOUSEMOVE;
+    QVERIFY(tray.nativeEventFilter(dispatcher, &msg, nullptr));
+    QVERIFY(!window.isVisible());
+    msg.lParam = WM_LBUTTONUP;
+    QVERIFY(tray.nativeEventFilter(dispatcher, &msg, nullptr));
+    QVERIFY(window.isVisible());
+    msg.wParam = 2;
+    result = 77;
+    QVERIFY(!tray.nativeEventFilter(native, &msg, &result));
+    QCOMPARE(result, 77);
+  }
   void navigation() {
     QTemporaryDir folder;
     QVERIFY(folder.isValid());

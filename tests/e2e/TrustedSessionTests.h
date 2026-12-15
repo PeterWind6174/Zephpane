@@ -119,6 +119,35 @@ void ViewerTests::liveTrusted() {
             << "connected" << v.connected() << "displayed" << displayed();
     return shown && v.connected() && displayed();
   };
+  // The operator triggers a real desktop transition and dismisses it on
+  // Windows. Do not try to reconnect until the operator signals that the
+  // ordinary desktop is back. No input or elevation is generated here.
+  const auto transitions = qEnvironmentVariable("ZP_TEST_DESKTOP_SWITCH");
+  if (!transitions.isEmpty()) {
+    QDir dir(transitions);
+    QVERIFY(dir.exists() && dir.isAbsolute());
+    // A saved office grant never includes moving applications. The HD
+    // variant runs in livePreparation/layout-return with one-off consent.
+    const QStringList views{"standard", "desktop"};
+    for (int index = 0; index < views.size(); ++index) {
+      if (index)
+        QVERIFY2(join(index, false, views[index]), qPrintable(v.status()));
+      const auto resume = dir.filePath(QString("resume-%1").arg(index));
+      QVERIFY(!QFile::exists(resume));
+      qInfo() << "await-desktop-switch" << index << views[index];
+      QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 150000);
+      QVERIFY2(v.status().contains("本机确认"), qPrintable(v.status()));
+      QVERIFY(!v.peer && !v.rights && !v.epoch && !v.confirmedPair &&
+              v.sources.isEmpty() && v.broker.clients().isEmpty());
+      QVERIFY(v.devices().first().toMap()["trusted"].toBool());
+      qInfo() << "desktop-switch-closed" << index;
+      QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(resume), 150000);
+    }
+    QVERIFY2(join(views.size(), false, "standard"), qPrintable(v.status()));
+    QVERIFY(v.trustSince == since && v.trusted() && v.quickPair);
+    qInfo() << "desktop-switch-recovered" << views.size();
+    return;
+  }
   for (int cycle = 1; cycle <= rounds; ++cycle) {
     bool watch = cycle % 4 == 2 || cycle % 4 == 3;
     const auto view = cycle % 2 == 0 ? "standard" : "desktop";

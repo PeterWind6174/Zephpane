@@ -295,6 +295,15 @@ void ViewerTests::savedAccess() {
       QVERIFY(!v.documentCenter.supportsOpen);
     }
     QCOMPARE(v.devices().first().toMap()["days"].toInt(), 7);
+    if (step == 1) {
+      const auto saved = v.settings.value("devices/" + id);
+      QVERIFY(host.finish(R"({"type":"desktopUnavailable"})"));
+      QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 4000);
+      QVERIFY(!v.connected() && !v.confirmedPair && !v.rights && !v.epoch);
+      QVERIFY(v.status().contains("本机确认"));
+      QCOMPARE(v.settings.value("devices/" + id), saved);
+      continue;
+    }
     if (step == 9) {
       const auto record = "devices/" + id;
       const auto before = v.settings.value(record).toMap();

@@ -56,8 +56,11 @@ HostTray::HostTray(QWindow *window, Callback action)
     : owner(window), act(std::move(action)) {
   icon.cbSize = sizeof(icon);
   icon.hWnd = reinterpret_cast<HWND>(window->winId());
-  SetPropW(icon.hWnd, workspaceProperty, reinterpret_cast<HANDLE>(1));
   icon.uID = 1;
+  // Non-native windows (e.g. the offscreen Qt platform) have no shell.
+  if (!IsWindow(icon.hWnd))
+    return;
+  SetPropW(icon.hWnd, workspaceProperty, reinterpret_cast<HANDLE>(1));
   icon.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
   icon.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
   icon.uCallbackMessage = callback;
@@ -74,7 +77,7 @@ void HostTray::install() {
     reveal();
 }
 HostTray::~HostTray() {
-  if (owner)
+  if (owner && IsWindow(icon.hWnd))
     RemovePropW(icon.hWnd, workspaceProperty);
   QCoreApplication::instance()->removeNativeEventFilter(this);
   if (installed)
@@ -102,11 +105,14 @@ void HostTray::reveal() {
 }
 bool HostTray::nativeEventFilter(const QByteArray &, void *message,
                                  qintptr *result) {
-  auto *msg = static_cast<MSG *>(message);
-  if (msg->hwnd != icon.hWnd || !owner)
+  const auto *msg = static_cast<const MSG *>(message);
+  if (!msg || msg->hwnd != icon.hWnd || !owner)
     return false;
+  // Posted messages can reach the dispatcher without a window-procedure
+  // result slot. Consume them even then (notably a second launch's reveal).
   if (revealMessage() && msg->message == revealMessage()) {
-    *result = 0;
+    if (result)
+      *result = 0;
     reveal();
     return true;
   }
@@ -117,7 +123,8 @@ bool HostTray::nativeEventFilter(const QByteArray &, void *message,
   if (msg->message != callback ||
       (modern ? HIWORD(msg->lParam) : msg->wParam) != icon.uID)
     return false;
-  *result = 0;
+  if (result)
+    *result = 0;
   const auto event = modern ? LOWORD(msg->lParam) : UINT(msg->lParam);
   if (event != WM_MOUSEMOVE && qEnvironmentVariableIsSet("ZP_QA_TRAY"))
     qInfo() << "tray-event" << event << "v4" << modern;
