@@ -37,11 +37,15 @@ void Viewer::startConnection() {
     endAgentLink();
   if (recovery && !recovery->issuing)
     recovery.reset();
+  const bool hadDiagnostics = hasLastDiagnostics();
+  lastDiagnostics.clear();
   connectionClock.start();
   milestones.clear();
   remoteMilestones.clear();
   firstInput = 0;
   recordStage("start");
+  if (hadDiagnostics)
+    emit videoChanged();
 }
 void Viewer::stopConnection() {
   documentCenter.cancelOpening();
@@ -50,8 +54,27 @@ void Viewer::stopConnection() {
     return;
   if (opening())
     milestones["stopped"] = connectionClock.elapsed();
+  else
+    milestones["ended"] = connectionClock.elapsed();
+  // The peer and frame counters are destroyed on disconnect. Snapshot before
+  // that point, without retaining an address, window label or file contents.
+  // Exclude cancelled requests and background-only tasks. A file session
+  // which was promoted to a visible desktop can still have useful stats.
+  if (!milestones.contains("cancelled") &&
+      (!milestones.contains("background") || milestones.contains("display")))
+    lastDiagnostics = diagnostics();
   connectionClock.invalidate();
   emit startupChanged();
+  emit videoChanged();
+}
+void Viewer::forgetDiagnostics() {
+  if (connectionClock.isValid() || lastDiagnostics.isEmpty())
+    return;
+  lastDiagnostics.clear();
+  milestones.clear();
+  remoteMilestones.clear();
+  emit startupChanged();
+  emit videoChanged();
 }
 void Viewer::cancelOpening() {
   if (!opening())
@@ -381,6 +404,9 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       inbound[m.track] = m;
     QVariantList rows;
     double total = 0;
+    double shownRate = -1;
+    qint64 peak = -1;
+    int busyStreams = 0;
     for (auto value : j["rows"].toArray()) {
       if (rows.size() >= 96)
         break;
@@ -461,6 +487,15 @@ void Viewer::mediaEvent(const QJsonObject &j) {
                std::max(0., row.value("detailBytesRate").toDouble());
       row["sourceW"] = sources.value(source)["width"].toInt();
       row["sourceH"] = sources.value(source)["height"].toInt();
+      // Retain the busiest visible stream's presentation rate, not a sum
+      // across unrelated windows. -1 means no comparable pair of samples.
+      if (!row.value("fixed").toBool() && row.value("interest").toInt() >= 2) {
+        shownRate = std::max(shownRate, row.value("shownRate").toDouble());
+        if (row.value("pushedRate").toDouble() > 0)
+          ++busyStreams;
+      }
+      if (row.contains("excessPeakMs"))
+        peak = qMax(peak, row.value("excessPeakMs").toLongLong());
       previousStats[id] = row;
       row["label"] = sources.value(source)["title"].toString().left(120);
       rows.append(row);
@@ -473,6 +508,11 @@ void Viewer::mediaEvent(const QJsonObject &j) {
                        {"controlMs", lastControlMs},
                        {"mbps", total * 8 / 1e6},
                        {"streams", rows.size()},
+                       {"busyStreams", busyStreams},
+                       {"peakShownRate", shownRate},
+                       {"excessPeakMs", peak},
+                       {"fusion", isFusion},
+                       {"preview", isPreview},
                        {"route", routeKind()},
                        {"span", now}};
     series.append(sample);
@@ -507,11 +547,22 @@ QVariantMap Viewer::video() const {
   return view;
 }
 QString Viewer::diagnostics() const {
+  if (hasLastDiagnostics())
+    return lastDiagnostics;
   auto view = video();
+  if (view.isEmpty() && !routeHistory.isEmpty())
+    view["routeHistory"] = routeHistory;
   QVariantList streams;
   for (auto r : view.value("rows").toList()) {
-    auto row = r.toMap();
-    row.remove("label");
+    const auto values = r.toMap();
+    QVariantMap row;
+    for (auto it = values.cbegin(); it != values.cend(); ++it) {
+      const auto type = it.value().typeId();
+      if (type == QMetaType::Int || type == QMetaType::UInt ||
+          type == QMetaType::LongLong || type == QMetaType::ULongLong ||
+          type == QMetaType::Double || type == QMetaType::Bool)
+        row[it.key()] = it.value();
+    }
     // Free-form implementation names should remain visible locally, but a
     // diagnostics download must not carry a peer-supplied string as a name.
     static const QRegularExpression formats(
@@ -520,8 +571,13 @@ QString Viewer::diagnostics() const {
         "MediaFoundation|MF H264|VT H264|none|cpu|bandwidth|other)$",
         QRegularExpression::CaseInsensitiveOption);
     for (auto key : {"encoder", "decoder", "codec", "limited"})
-      if (row.contains(key) && !formats.match(row[key].toString()).hasMatch())
-        row[key] = "unknown";
+      if (values.contains(key)) {
+        const auto name = values.value(key).toString();
+        const auto match = formats.match(name);
+        row[key] = match.hasMatch() && match.capturedLength() == name.size()
+                       ? name
+                       : QStringLiteral("unknown");
+      }
     streams.append(row);
   }
   view["rows"] = streams;
@@ -531,7 +587,7 @@ QString Viewer::diagnostics() const {
       QJsonDocument::fromVariant(view).toJson(QJsonDocument::Indented));
 }
 bool Viewer::exportStats() {
-  if (videoView.isEmpty() && !milestones.contains("stopped"))
+  if (videoView.isEmpty() && !hasLastDiagnostics())
     return false;
 #ifdef ZP_FIXTURE_BINARY
   auto dir = QDir(bundles.path()).canonicalPath() + "/Diagnostics";

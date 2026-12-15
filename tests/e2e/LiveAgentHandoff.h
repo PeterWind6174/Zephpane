@@ -50,6 +50,7 @@ void ViewerTests::liveAgentHandoff() {
   QCOMPARE(v.rights, zeph::agentSession(true, true));
   QCOMPARE(status()["state"].toString(), "connected");
   QVERIFY(v.inBackground() && v.agents.empty());
+  QVERIFY(!v.opening() && v.startup().contains("background"));
   QVERIFY(!agent.call("connect", {{"device", grant}})["ok"].toBool());
   qInfo() << "independent-background" << v.routeKind() << "no-surfaces" << v.agents.empty();
   QTest::qWait(3400);
@@ -199,5 +200,6 @@ void ViewerTests::liveAgentHandoff() {
   QTRY_VERIFY_WITH_TIMEOUT(!v.connected() && !v.singleAgent(), 5000);
   QVERIFY(v.clients().isEmpty() && !QFileInfo::exists(agent.path));
   QVERIFY(v.agents.empty() && v.sources.empty());
+  QVERIFY(!v.startup().contains("stopped") && !v.hasLastDiagnostics());
   qInfo() << "agent-release verified";
 }

@@ -551,6 +551,10 @@ void Viewer::applyAccess(const QJsonObject &j) {
   supportsFileView = j["supportsTransferView"].toBool();
   fileView = supportsFileView && j["transferView"].toBool();
   hiddenView = fileView || j["background"].toBool();
+  // Background automation and a file-only transfer intentionally have no
+  // remote surface. A granted session is ready without a displayed frame.
+  if (hiddenView && connected() && opening() && milestones.contains("granted"))
+    recordStage("background");
   // Count only observed transitions, not every access message or a
   // change of reason while a link hold is already in effect. Keep input
   // origins, coordinates and key data off the wire and out of diagnostics.

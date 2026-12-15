@@ -9,6 +9,15 @@ Box {
     property bool expanded: false
     property bool preview: false
     property bool exported: false
+    readonly property bool archived: !!d.session.hasLastDiagnostics && !live
+    onArchivedChanged: {
+        preview = false
+        exported = false
+    }
+    onLiveChanged: {
+        preview = false
+        exported = false
+    }
     readonly property var settings: d.pref
     readonly property var stats: d.session.video
     readonly property var rows: stats.rows ?? []
@@ -243,11 +252,36 @@ Box {
                 }
             }
         }
+    }
+    ColumnLayout {
+        objectName: "diagnosticActions"
+        Layout.fillWidth: true; spacing: 8
+        visible: panel.archived || (panel.live && panel.expanded)
+        ZText {
+            d: panel.d; visible: panel.archived; Layout.fillWidth: true; wrap: true; muted: true; px: 12
+            text: d.t("上次连接的脱敏诊断仅保存在内存中。下次连接或退出时清除。",
+                      "上次連線的去識別診斷僅保留在記憶體中。下次連線或結束時清除。",
+                      "The last redacted report stays in memory until the next connection or until you quit.")
+        }
         RowLayout {
-            ZButton { d: panel.d; text: d.t("预览脱敏数据","預覽去識別資料","Preview redacted data"); onClicked: panel.preview = !panel.preview }
-            ZButton { d: panel.d; enabled: panel.preview; text: d.t("导出 JSON","匯出 JSON","Export JSON")
+            Layout.fillWidth: true
+            ZButton {
+                objectName: "previewDiagnostics"
+                d: panel.d
+                text: panel.preview ? d.t("收起预览","收合預覽","Hide preview")
+                                    : d.t("预览脱敏数据","預覽去識別資料","Preview redacted data")
+                onClicked: panel.preview = !panel.preview
+            }
+            ZButton { objectName: "exportDiagnostics"; d: panel.d; enabled: panel.preview; text: d.t("导出 JSON","匯出 JSON","Export JSON")
                 onClicked: panel.exported = panel.d.session.exportStats() }
             ZText { d: panel.d; visible: panel.exported; text: d.t("已导出","已匯出","Exported"); color: d.success }
+            Item { Layout.fillWidth: true }
+            ZButton {
+                objectName: "forgetDiagnostics"
+                d: panel.d; quiet: true; small: true; visible: panel.archived
+                text: d.t("清除记录","清除紀錄","Clear report")
+                onClicked: panel.d.session.forgetDiagnostics()
+            }
         }
         ScrollView {
             visible: panel.preview

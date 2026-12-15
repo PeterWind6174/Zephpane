@@ -204,6 +204,10 @@ void ViewerTests::testTransfer(FileTest test) {
                     {"rows", QJsonArray{stream}}});
     }
     QCOMPARE(v.video()["series"].toList().size(), 90);
+    const auto point = v.video()["series"].toList().last().toMap();
+    QVERIFY(point.contains("peakShownRate") && point.contains("busyStreams") &&
+            point.contains("excessPeakMs") && point.contains("fusion") &&
+            point.contains("preview") && !point.contains("label"));
     QCOMPARE(v.video()["rows"].toList().first().toMap()["label"].toString(),
              QString("PrivateWindow42"));
     auto preview = v.diagnostics();

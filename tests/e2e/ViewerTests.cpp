@@ -102,6 +102,62 @@ private slots:
   void localPresentation();
   void standbyDenial();
   void workspace();
+  void diagnosticRetention() {
+    Viewer v;
+    v.timer.stop();
+    QVERIFY(!v.hasLastDiagnostics() && !v.exportStats());
+    for (bool files : {false, true}) {
+      v.startConnection();
+      v.epoch = 78;
+      v.recordStage("granted");
+      v.applyAccess({{"rights", int(zeph::standard)}, {"inputVersion", 1},
+                     {"supportsTransferView", files}, {"transferView", files},
+                     {"background", !files}});
+      QVERIFY(v.inBackground() && v.startup().contains("background"));
+      QVERIFY(!v.opening() && !v.startup().contains("display"));
+      v.cancelOpening();
+      QVERIFY(v.connected());
+      v.disconnectHost();
+      QVERIFY(!v.startup().contains("stopped") && !v.hasLastDiagnostics());
+      QVERIFY(!v.exportStats());
+    }
+    v.startConnection();
+    v.selectedRoute("relay/udp PrivatePeerAddress");
+    v.recordStage("route");
+    v.recordStage("granted");
+    v.recordStage("background");
+    v.recordStage("display"); // User brought a background session to the front.
+    v.remoteMilestones["gather"] = 231;
+    QVariantMap row{{"label", "PrivateWindow"}, {"track", 4},
+                    {"decoder", "PrivateDecoder"}, {"codec", "video/VP8"},
+                    {"unrecognized", "PrivateValue"}, {"enabled", true}};
+    v.videoView = {{"fps", 30}, {"rows", QVariantList{row}}};
+    v.forgetDiagnostics(); // Cannot discard the live session.
+    QVERIFY(v.startup().contains("display"));
+    v.disconnectHost();
+    QVERIFY(!v.opening() && v.hasLastDiagnostics() && v.video().isEmpty());
+    const auto archived = v.diagnostics();
+    QVERIFY(!archived.contains("Private") && !archived.contains("unrecognized"));
+    QVERIFY(archived.contains("relay/udp") && archived.contains("video/VP8"));
+    const auto report = QJsonDocument::fromJson(archived.toUtf8()).object();
+    QCOMPARE(report["fps"].toInt(), 30);
+    QCOMPARE(report["startupMs"].toObject()["hostPeer"].toObject()["gather"].toInt(), 231);
+    QVERIFY(report["startupMs"].toObject().contains("ended"));
+    QVERIFY(v.exportStats());
+    v.disconnectHost();
+    QCOMPARE(v.diagnostics(), archived);
+    v.forgetDiagnostics();
+    QVERIFY(!v.hasLastDiagnostics() && !v.exportStats() && v.startup().isEmpty());
+    QVERIFY(!v.diagnostics().contains("relay/udp"));
+    v.startConnection();
+    v.recordStage("request");
+    v.disconnectHost();
+    QVERIFY(v.hasLastDiagnostics() && v.startup().contains("stopped"));
+    v.startConnection();
+    QVERIFY(!v.hasLastDiagnostics() && !v.exportStats());
+    v.cancelOpening();
+    QVERIFY(!v.hasLastDiagnostics() && !v.exportStats());
+  }
   void navigation() {
     if (!nativeHoverRun())
       QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
@@ -335,6 +391,17 @@ private slots:
     v.disconnectHost();
     QVERIFY(v.startup().contains("stopped") && !v.startup().contains("cancelled"));
     QVERIFY(v.exportStats() && !v.diagnostics().contains("PrivateTestAddress"));
+    QTRY_VERIFY(item("failedStartup")->isVisible());
+    QVERIFY(item("failedStage")->property("text").toString().contains("等待设备响应"));
+    w->setProperty("section", 3);
+    QTRY_VERIFY(item("diagnosticActions")->isVisible());
+    QVERIFY(!item("exportDiagnostics")->isEnabled());
+    QVERIFY(QMetaObject::invokeMethod(item("previewDiagnostics"), "click"));
+    QTRY_VERIFY(item("exportDiagnostics")->isEnabled());
+    QVERIFY(QMetaObject::invokeMethod(item("forgetDiagnostics"), "click"));
+    QTRY_VERIFY(!item("diagnosticActions")->isVisible() && !v.hasLastDiagnostics());
+    w->setProperty("section", 0);
+    QTRY_VERIFY(!item("failedStartup")->isVisible());
     v.startConnection();
     v.recordStage("display");
     QVERIFY(!v.opening() && !v.startup().contains("stopped"));

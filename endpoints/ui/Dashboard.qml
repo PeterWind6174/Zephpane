@@ -214,11 +214,24 @@ PageFlow {
         }
     }
     RowLayout {
-        visible: !home.s.connected && !home.s.opening && home.s.startup.stopped !== undefined &&
-                 home.s.startup.cancelled === undefined
+        objectName: "failedStartup"
+        visible: !home.s.connected && !home.s.opening && home.s.hasLastDiagnostics &&
+                 home.s.startup.stopped !== undefined && home.s.startup.cancelled === undefined
         ZText {
             d: home.ui; muted: true; wrap: true; Layout.fillWidth: true
-            text: d.t("连接未完成。可重新选择设备，或导出不含地址和设备名的诊断。","連線未完成。可重新選擇裝置，或匯出不含位址與裝置名稱的診斷。","Connection ended early. Select a device to retry or export diagnostics without names or addresses.")
+            objectName: "failedStage"
+            readonly property var last: home.s.startup || ({})
+            readonly property string step: last.decoded !== undefined ? d.t("显示画面","顯示畫面","display")
+                : last.granted !== undefined ? d.t("接收首帧","接收首幀","first frame")
+                : last.verified !== undefined ? d.t("等待授权","等候授權","access approval")
+                : last.route !== undefined ? d.t("核对身份","核對身分","identity check")
+                : last.peer !== undefined ? d.t("建立网络连接","建立網路連線","network setup")
+                : last.request !== undefined ? d.t("等待设备响应","等候裝置回應","device response")
+                : d.t("准备连接","準備連線","connection setup")
+            text: d.t("连接在「%1」阶段结束，用时 %2 秒。可重试或导出脱敏诊断。",
+                      "連線在「%1」階段結束，耗時 %2 秒。可重試或匯出去識別診斷。",
+                      "Connection ended during %1 after %2 s. Retry or export a redacted report.")
+                   .arg(step).arg(((last.stopped || 0) / 1000).toFixed(1))
         }
         ZButton {
             d: home.ui; small: true
