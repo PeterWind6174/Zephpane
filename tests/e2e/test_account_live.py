@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from check_account_live import timings, verify
+from check_account_live import switch_timings, timings, verify
 
 
 def example(relay, rounds=10):
@@ -34,6 +34,24 @@ def example(relay, rounds=10):
 
 
 class LiveEvidenceTest(unittest.TestCase):
+    def test_switch_requires_matching_live_epoch_and_view(self):
+        first = "view-switch 1 desktop epoch 12 first-layer-ms 432"
+        second = "view-switch 2 fusion epoch 14 first-layer-ms 563"
+        viewer = f"{first}\n{second}"
+        host = "\n".join(f"op={i} source=0 geom=0 action=mode ok=1 target=0 epoch={i}"
+                         for i in (12, 14))
+        stats = switch_timings(viewer, host, 2)
+        self.assertEqual(stats["desktop"]["n"], 1)
+        self.assertEqual(stats["fusion"]["p95"], 563)
+        for mac, pc in [(first, host), (viewer + "\n" + second, host),
+                        (second + "\n" + first, host), (viewer, host.splitlines()[0]),
+                        (viewer, host.replace("epoch=14", "epoch=13")),
+                        (viewer.replace("fusion", "desktop"), host),
+                        (viewer.replace("14", "12"), host.replace("14", "12")),
+                        (viewer.replace("563", "16001"), host)]:
+            with self.subTest(mac=mac, pc=pc), self.assertRaises(ValueError):
+                switch_timings(mac, pc, 2)
+
     def test_timing_order_and_coverage(self):
         peer = dict(gather=1, local=6, remote=12, channel=30, verified=40)
         trace = dict(request=0, pending=65, authorized=188, peer=191, route=400,

@@ -16,7 +16,25 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def office_motion(viewer, host, route, settings, before):
+def switch_timings(viewer, host, count):
+    require(0 <= count <= 100 and count % 2 == 0, "expected paired switches")
+    frames = re.findall(r"view-switch (\d+) (\w+) epoch (\d+) first-layer-ms (\d+)", viewer)
+    epochs = re.findall(r"(?m)^op=\d+ source=0 geom=0 action=mode ok=1 target=0 epoch=(\d+)", host)
+    require(len(frames) == count and len(epochs) >= count, "missing view switches")
+    times = {"desktop": [], "fusion": []}
+    previous = 0
+    for i, (seq, mode, epoch, duration) in enumerate(frames):
+        require(int(seq) == i + 1 and mode == ("desktop", "fusion")[i % 2] and
+                int(epoch) > previous and epoch == epochs[i] and 0 <= int(duration) <= 16000,
+                "display and host switch do not match")
+        previous = int(epoch)
+        times[mode].append(int(duration))
+    return {mode: {"n": len(values), "median": statistics.median(values),
+                   "p95": sorted(values)[math.ceil(len(values) * .95) - 1],
+                   "maximum": max(values)} for mode, values in times.items() if values}
+
+
+def office_motion(viewer, host, route, settings, before, switches=0):
     from check_trusted_live import compare_block, cuts, operations
 
     groups, samples, wheels = settings
@@ -27,7 +45,7 @@ def office_motion(viewer, host, route, settings, before):
     actions = operations(viewer, host)
     require(all(ok for _, ok in actions) and
             sum(name == "wheel" for name, _ in actions) == groups * wheels and
-            sum(name == "mode" for name, _ in actions) == groups - 1 and
+            sum(name == "mode" for name, _ in actions) == groups - 1 + switches and
             sum(name == "text" for name, _ in actions) == before + groups * (samples + 6),
             "incomplete office operations")
     rows, rendered = [], []
@@ -48,7 +66,8 @@ def office_motion(viewer, host, route, settings, before):
     return rows, rendered
 
 
-def verify(mac, host, probe, relay, rounds=10, udp=False, office=None):
+def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=0):
+    require(not switches or office, "switches require an office workload")
     require(1 <= rounds <= 100 and (not udp or relay), "invalid trial parameters")
     route = "relay/udp" if udp else "relay/tcp" if relay else "host/udp"
     require("FAIL!" not in mac and "PASS   : ViewerTests::liveAccount()" in mac
@@ -99,7 +118,8 @@ def verify(mac, host, probe, relay, rounds=10, udp=False, office=None):
                 "missing, repeated or mismatched operation acknowledgements")
         count = 13 if relay and not i else 1 if fusion else 0
         if office and not i:
-            rows_office, rendered = office_motion(viewer, pc, route, office, count)
+            durations = switch_timings(viewer, pc, switches)
+            rows_office, rendered = office_motion(viewer, pc, route, office, count, switches)
             count += office[0] * (office[1] + 6)
         writes = re.findall(r"action=text ok=(\d) target=(\d+)", pc)
         observed = re.findall(r'op \d+ "text" (true|false)', viewer)
@@ -129,6 +149,7 @@ def verify(mac, host, probe, relay, rounds=10, udp=False, office=None):
             "wrong window or incomplete desktop marker evidence")
     return dict(ice=route, reconnects=len(elapsed), watch_denied=denied, markers=inputs,
                 **({"office": rows_office} if office else {}),
+                **({"switch_ms": durations} if switches else {}),
                 sessions_with_route_change=alternate,
                 first_layer_min_ms=min(elapsed), first_layer_max_ms=max(elapsed),
                 first_layer_median_ms=statistics.median(elapsed),
@@ -189,6 +210,7 @@ def main():
     parser.add_argument("mode", choices=["direct", "relay", "relay-udp"])
     parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--office", nargs=3, type=int, metavar=("GROUPS", "SAMPLES", "WHEELS"))
+    parser.add_argument("--switches", type=int, default=0, help="additional paired view changes")
     parser.add_argument("--timings", action="store_true", help="verify optional startup traces")
     parser.add_argument("logs", nargs=3, type=Path, metavar="LOG",
                         help="Mac log, Windows host log and Windows probe log")
@@ -196,7 +218,7 @@ def main():
     try:
         texts = [file.read_text(encoding="utf-8-sig", errors="replace") for file in args.logs]
         result = verify(*texts, relay=args.mode != "direct", rounds=args.rounds,
-                        udp=args.mode == "relay-udp", office=args.office)
+                        udp=args.mode == "relay-udp", office=args.office, switches=args.switches)
         if args.timings:
             result["timings_ms"] = timings(texts[0], args.rounds)
         print(json.dumps(result, sort_keys=True))
