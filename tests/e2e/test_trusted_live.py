@@ -1,6 +1,8 @@
+from contextlib import redirect_stderr
+from io import StringIO
 import unittest
 
-from check_trusted_live import compare_block, continuity, cuts, device_page, verify
+from check_trusted_live import compare_block, continuity, cuts, device_page, parse_args, verify
 
 
 def example(idle):
@@ -87,6 +89,19 @@ def example(idle):
 
 
 class TrustedLiveTest(unittest.TestCase):
+    def test_observation_command_limits_match_live_session(self):
+        names = ["viewer", "host", "probe"]
+        for duration in (10, 1801, 9000, 10800):
+            options = parse_args(names + ["--observe", str(duration), "--reselect"])
+            self.assertEqual(options.observe, duration)
+            self.assertTrue(options.reselect)
+        for args in (["--observe", "0"], ["--observe", "9"], ["--observe", "10801"],
+                     ["--reselect"], ["--observe", "100", "--device-page"]):
+            with self.subTest(args=args), redirect_stderr(StringIO()):
+                with self.assertRaises(SystemExit) as exit_code:
+                    parse_args(names + args)
+                self.assertEqual(exit_code.exception.code, 2)
+
     def test_comparison_checks_actual_route_and_codec(self):
         mac, _, _ = example(0)
         block = cuts(mac, "compare-start ")[0]

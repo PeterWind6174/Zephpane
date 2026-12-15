@@ -9,6 +9,8 @@ import sys
 
 from ice_evidence import trial_routes
 
+OBSERVE_SECONDS = range(10, 10801)
+
 
 def require(ok, message):
     if not ok:
@@ -292,7 +294,7 @@ def device_page(mac, host, probe):
 
 def continuity(mac, host, probe, seconds, reselect=False):
     """Reconcile a steady one-operation-at-a-time run, including refusals."""
-    require(10 <= seconds <= 10800, "invalid duration")
+    require(seconds in OBSERVE_SECONDS, "invalid duration")
     require("FAIL!" not in mac and mac.count("PASS   : ViewerTests::liveTrusted()") == 1
             and mac.count(" PAIR ") == 1 and mac.count("quick-complete 0") == 1
             and 'live-pair reverse false direct true days 7 route "host/udp"' in mac,
@@ -382,19 +384,26 @@ def continuity(mac, host, probe, seconds, reselect=False):
                 max_layer_ms=max(delays), max_ack_ms=max(acks))
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", type=Path, nargs=3, metavar="LOG",
                         help="Mac log, Windows host log, Windows probe log")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--device-page", action="store_true")
     group.add_argument("--idle", type=int, default=0, choices=range(481), metavar="SECONDS")
-    group.add_argument("--observe", type=int, choices=range(10, 1801), metavar="SECONDS")
+    group.add_argument("--observe", type=int, metavar="SECONDS", help="observe for 10 to 10800 seconds")
     parser.add_argument("--reselect", action="store_true",
                         help="check new target selections after a pause in an observation")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.observe is not None and args.observe not in OBSERVE_SECONDS:
+        parser.error("--observe must be between 10 and 10800 seconds")
     if args.reselect and not args.observe:
         parser.error("--reselect requires --observe")
+    return args
+
+
+def main():
+    args = parse_args()
     try:
         texts = (path.read_text(encoding="utf-8-sig", errors="replace") for path in args.logs)
         if args.device_page:

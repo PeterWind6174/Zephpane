@@ -16,6 +16,24 @@ def require(check, message):
         raise ValueError(message)
 
 
+# Both platforms can link the same parts of the app into a test runner.
+# Reject the runner and the private sign-in / forced-exit fixture even when
+# the app name and embedded build ID are correct. These markers are compiled
+# as C strings, Qt literals or Windows wide strings, depending on the target.
+TEST_MARKERS = (
+    "fixturePointer", "fixtureAX", "ZP_AX_TEST", "ZP_TEST_BITMAP_FALLBACK",
+    "ZP_TEST_MEMORY_BOARD", "ZP_TEST_DOCK_MENU", "ZP_TEST_AGENT_APPS",
+    "ZP_TEST_HOVER_NATIVE", "ZP_TEST_ACCOUNT_LIVE", "ZP_ACCOUNT_FIXTURE",
+    "qa-sign-in.once", "qa-exit-", "qa=fields-ready",
+)
+
+
+def check_production_image(image):
+    for marker in TEST_MARKERS:
+        for encoding in ("ascii", "utf-16le"):
+            require(marker.encode(encoding) not in image, f"test fixture in release: {marker}")
+
+
 def inspect(zip_path, build, mac):
     with zipfile.ZipFile(zip_path) as bundle:
         items = bundle.infolist()
@@ -65,9 +83,7 @@ def inspect(zip_path, build, mac):
             for exe in sorted(executables):
                 entry = bundle.getinfo(prefix + "MacOS/" + exe)
                 require((entry.external_attr >> 16) & 0o111, "non-executable helper")
-                image = bundle.read(entry)
-                require(not any(flag in image for flag in (b"fixturePointer", b"fixtureAX", b"ZP_AX_TEST")),
-                        "Mac test fixture in release")
+                check_production_image(bundle.read(entry))
             for n in notices | {"Qt-LICENSE.txt", "Qt-Copyright.txt"}:
                 require(bundle.getinfo(prefix + "Resources/Notices/" + n).file_size, "notice")
             binary = prefix + "MacOS/Zephpane"
@@ -76,7 +92,9 @@ def inspect(zip_path, build, mac):
                      "fixtures/A/Sample.txt", "fixtures/B/Sample.txt",
                      "fixtures/layout.html", "fixtures/performance.html"}
             binary = "ZephpaneHost.exe"
-            if "--workspace-smoke".encode("utf-16le") in bundle.read(binary):
+            host_image = bundle.read(binary)
+            check_production_image(host_image)
+            if "--workspace-smoke".encode("utf-16le") in host_image:
                 runtime = Path(__file__).resolve().parents[2] / "scripts/qt-windows-6.11.1.sha256"
                 for line in runtime.read_text(encoding="ascii").splitlines():
                     digest, path = line.split("  ", 1)
