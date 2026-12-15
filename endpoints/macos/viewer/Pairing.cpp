@@ -1,6 +1,7 @@
 #include "../../ui/ServiceFields.h"
 #include "Viewer.h"
 #include "trust.h"
+#include <QDateTime>
 #include "lan-presence.h"
 #include <QCryptographicHash>
 #include <QJsonArray>
@@ -74,6 +75,7 @@ void Viewer::loadConnection(QString a, QString expected, bool watch,
         return;
       loadingKey = false;
       if (!result->success) {
+        stopConnection();
         endpoint.clear();
         note = "无法读取配对密钥。请检查钥匙串，或关闭「在这台 Mac 上记住配对」后仅连接一次。";
         emit changed();
@@ -89,6 +91,7 @@ void Viewer::loadConnection(QString a, QString expected, bool watch,
   } catch (...) {
     loadingKey = false;
     endpoint.clear();
+    stopConnection();
     note = "无法初始化本机身份";
     emit changed();
   }
@@ -103,6 +106,7 @@ void Viewer::beginPeer(QString a, const zeph::DeviceKey &identity) {
         a.startsWith("listen@") ? "等待 Windows 主机连接" : "正在连接 Windows";
   } catch (const std::exception &e) {
     endpoint.clear();
+    stopConnection();
     note = QString::fromUtf8(e.what());
   }
   emit changed();
@@ -248,10 +252,15 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
   if (selfHosted()) {
     device = "service:" + accountDomain + ":" + peerKey;
     if (remembered && prefs.value("rememberDevices").toBool()) {
-      const QVariantMap receipt{{"trusted", true}, {"trustScope", trustScope},
+      QVariantMap receipt{{"trusted", true}, {"trustScope", trustScope},
                                 {"trustSince", trustSince}, {"trustDays", trustDays},
                                 {"profile", accountDomain}, {"publicKey", peerKey},
                                 {"keyHint", keyHint}, {"view", requestedView}};
+      const auto proof = reset.value("routeProof").toString();
+      zeph::Bytes64 bytes{};
+      if (zeph::unhex(proof.toStdString(), bytes.data(), bytes.size()))
+        receipt["routeProof"] = proof;
+      receipt["last"] = QDateTime::currentMSecsSinceEpoch();
       settings.setValue(trustRecord(), receipt);
     }
     return true;
@@ -373,6 +382,12 @@ bool Viewer::recordPresence(const QByteArray &data, QHostAddress from,
     const bool update = previous.expires.hasExpired() ||
                         previous.address != endpoint;
     previous = {stamp, endpoint, QDeadlineTimer(5500)};
+    if (prefs.value("rememberDevices").toBool() &&
+        now - item.value("lastSeen").toLongLong() / 1000 >= 120) {
+      auto seen = item;
+      seen["lastSeen"] = now * 1000;
+      settings.setValue("devices/" + key, seen);
+    }
     return update;
   }
   return false;
@@ -389,8 +404,40 @@ void Viewer::closeDiscovery() {
   scanning = false;
 }
 
+bool Viewer::idleLobby() const {
+  return service && !peer && !loadingKey && !loginAttempt &&
+         !lobby.client && accountInfo.value("state") == "online" &&
+         !accountInfo.value("submitting").toBool() && expectedBinding.isEmpty() &&
+         expectedKey.isEmpty() && !service->ready() && service->error().empty();
+}
+void Viewer::parkLobby() {
+  if (!idleLobby())
+    return;
+  lobby = {std::move(service), accountDomain, keyHint, accountInfo,
+           accountExtended, usingRecord};
+  accountDomain.clear();
+  accountInfo.clear();
+  keyHint.clear();
+  accountExtended = usingRecord = false;
+  emit accountChanged();
+}
+void Viewer::restoreLobby() {
+  if (!lobby.client || busy())
+    return;
+  service = std::move(lobby.client);
+  accountDomain = lobby.domain;
+  keyHint = lobby.hint;
+  accountInfo = lobby.info;
+  accountExtended = lobby.extended;
+  usingRecord = lobby.saved;
+  lobby = {};
+  refreshAccountTrust();
+  accountTick(); // Consume queued offline/revocation events before re-enabling UI.
+  emit accountChanged();
+  emit changed();
+}
 void Viewer::observeDevices(bool enabled) {
-  if (!enabled || busy()) {
+  if (!enabled || (busy() && !idleLobby())) {
     if (!scanning)
       closeDiscovery();
     return;
@@ -696,6 +743,10 @@ void Viewer::forgetServer() {
     eraseLogin(true);
 }
 void Viewer::signOut() {
+  if (lobby.client) {
+    lobby.client->forgetLogin();
+    lobby = {};
+  }
   if (service)
     service->forgetLogin();
   eraseLogin(false);
@@ -838,7 +889,7 @@ bool Viewer::currentAccountTarget(const QVariantMap &args) const {
   }
   return false;
 }
-static QString accountKey(const QString &token) {
+QString Viewer::accountKey(const QString &token) {
   if (!zeph::fields::token(token, 32))
     return {};
   return QString::fromLatin1(
@@ -926,6 +977,14 @@ void Viewer::refreshAccountTrust() {
     if (expiry > 0 && (!accountExpiry || expiry < accountExpiry))
       accountExpiry = expiry;
     row["trusted"] = expiry != 0;
+    if (expiry && row.value("online").toBool() && row.value("state") == "active") {
+      const auto storage = "serviceCards/" + row.value("binding").toString();
+      auto card = settings.value(storage).toMap();
+      if (now - card.value("lastSeen").toLongLong() / 1000 >= 120) {
+        card["lastSeen"] = qint64(now * 1000);
+        settings.setValue(storage, card);
+      }
+    }
     row["canInput"] = !expiry || (receipt.value("trustScope").toUInt() & zeph::Input);
     const auto preferred = receipt.value("view").toString();
     row["view"] = expiry && (preferred == "desktop" || preferred == "hd")
@@ -941,6 +1000,8 @@ void Viewer::accountStatus(const std::string &json) {
   auto state = status["state"].toString();
   const auto before = accountInfo;
   if (state == "action-error") {
+    if (!peer)
+      stopConnection();
     accountInfo.remove("submitting");
     if (!peer) {
       expectedBinding.clear();
@@ -968,6 +1029,7 @@ void Viewer::accountStatus(const std::string &json) {
         note = "请在另一台受信任设备核对本机公钥";
       if (state == "online") {
         if (status["requestEnded"].toBool()) {
+          stopConnection();
           expectedBinding.clear();
           expectedKey.clear();
           requestedView.clear();

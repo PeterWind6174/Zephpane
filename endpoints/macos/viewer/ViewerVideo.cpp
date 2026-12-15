@@ -38,6 +38,23 @@ void Viewer::startConnection() {
   firstInput = 0;
   recordStage("start");
 }
+void Viewer::stopConnection() {
+  if (!connectionClock.isValid())
+    return;
+  if (opening())
+    milestones["stopped"] = connectionClock.elapsed();
+  connectionClock.invalidate();
+  emit startupChanged();
+}
+void Viewer::cancelOpening() {
+  if (!opening())
+    return;
+  recordStage("cancelled");
+  const bool resume = usingRecord && hasLogin() && !peer;
+  closeSession(service && peer && !service->temporary());
+  if (!busy() && resume)
+    resumeLogin();
+}
 void Viewer::recordStage(const QString &key) {
   if (!connectionClock.isValid() || milestones.contains(key))
     return;
@@ -500,7 +517,7 @@ QString Viewer::diagnostics() const {
       QJsonDocument::fromVariant(view).toJson(QJsonDocument::Indented));
 }
 bool Viewer::exportStats() {
-  if (videoView.isEmpty())
+  if (videoView.isEmpty() && !milestones.contains("stopped"))
     return false;
 #ifdef ZP_FIXTURE_BINARY
   auto dir = QDir(bundles.path()).canonicalPath() + "/Diagnostics";

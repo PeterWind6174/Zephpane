@@ -53,6 +53,8 @@ Viewer::Viewer(const QTemporaryDir *profile)
 Viewer::Viewer() {
 #endif
   soundCenter.command = [this](QJsonObject request) { return send(request); };
+  connect(this, &Viewer::devicesChanged, this, &Viewer::homeChanged);
+  connect(this, &Viewer::accountChanged, this, &Viewer::homeChanged);
   setupAutomation();
   const QVariantMap defaults{{"desktopIme", "windows"},
                              {"fusionIme", "mac"},
@@ -175,6 +177,7 @@ void Viewer::endSession() {
   closeSession(connected() && service && !service->temporary());
 }
 void Viewer::closeSession(bool staySignedIn) {
+  stopConnection();
   clearVideo(true);
   soundCenter.close();
   dataControls.close();
@@ -1576,6 +1579,8 @@ void Viewer::receive(QJsonObject j) {
   }
 }
 void Viewer::tick() {
+  if (lobby.client && !busy())
+    restoreLobby();
   checkPulse(inputClock());
   const bool realtime = peer && supportsMedia && !hiddenView && !suspended &&
                         std::any_of(interest.cbegin(), interest.cend(),

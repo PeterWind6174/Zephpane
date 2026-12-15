@@ -82,7 +82,7 @@ Box {
         visible: panel.settings.codec !== "vp8"
         text: panel.settings.codec === "avc"
             ? d.t("最多两路。尺寸不兼容或解码失败时使用 VP8。","最多兩路。尺寸不相容或解碼失敗時使用 VP8。","Up to two streams. Incompatible sizes or decode failures use VP8.")
-            : d.t("局域网大窗口优先使用硬件。切换编码会短暂刷新画面。","區域網路大視窗優先使用硬體。切換編碼會短暫重新整理畫面。","Large LAN streams favor hardware. Changing codecs briefly refreshes video.")
+            : d.t("局域网和 UDP 中继的大窗口优先使用硬件。切换编码会短暂刷新画面。","區域網路和 UDP 中繼的大視窗優先使用硬體。切換編碼會短暫重新整理畫面。","Large LAN and UDP relay streams favor hardware. Changing codecs briefly refreshes video.")
     }
     RowLayout {
         visible: panel.chosen === "custom"; spacing: 8
@@ -115,6 +115,17 @@ Box {
     ColumnLayout {
         visible: panel.live && panel.expanded
         Layout.fillWidth: true; spacing: 9
+        ZText {
+            objectName: "startupSummary"
+            d: panel.d; wrap: true; Layout.fillWidth: true; px: 12
+            readonly property var timings: d.session.startup || ({})
+            visible: timings.display !== undefined
+            text: d.t("网络 ","網路 ","Network ") + panel.num(timings.route, 0) + " ms   ·   " +
+                  d.t("授权 ","授權 ","Access ") + panel.num(timings.granted, 0) + " ms   ·   " +
+                  d.t("首帧 ","首幀 ","First frame ") + panel.num(timings.display, 0) + " ms" +
+                  (timings.ack !== undefined ? "   ·   " + d.t("首次操作确认 ","首次操作確認 ","First input ACK ") +
+                        panel.num(timings.ack - timings.input, 0) + " ms" : "")
+        }
         ZText {
             objectName: "routeChanges"
             d: panel.d; Layout.fillWidth: true; wrap: true; px: 12

@@ -305,6 +305,27 @@ private slots:
     dashboard->setProperty("accountMode", false);
     QTRY_VERIFY(item("serverSecret")->property("text").toString().isEmpty());
     QTRY_VERIFY(item("pairAddress")->isVisible() && !v.busy());
+    v.loadingKey = true;
+    v.startConnection();
+    v.endpoint = "PrivateTestAddress";
+    Q_EMIT v.changed();
+    QTRY_VERIFY(item("openingStatus")->isVisible());
+    v.recordStage("peer");
+    v.recordStage("route");
+    v.recordStage("verified");
+    QVERIFY(v.opening() && v.startup().contains("route") && !v.startup().contains("display"));
+    QTRY_VERIFY(v.openingTime() > 0);
+    click("cancelOpening");
+    QTRY_VERIFY(!v.busy() && !v.opening() && !item("openingStatus")->isVisible());
+    QVERIFY(v.startup().contains("cancelled") && !v.startup().contains("display"));
+    v.startConnection();
+    v.recordStage("request");
+    v.disconnectHost();
+    QVERIFY(v.startup().contains("stopped") && !v.startup().contains("cancelled"));
+    QVERIFY(v.exportStats() && !v.diagnostics().contains("PrivateTestAddress"));
+    v.startConnection();
+    v.recordStage("display");
+    QVERIFY(!v.opening() && !v.startup().contains("stopped"));
     v.epoch = 7;
     v.device = "fixture";
     v.endpoint = "listen@127.0.0.1:48730";
@@ -558,6 +579,7 @@ private slots:
   void framePipe();
   void discovery();
   void savedAccess();
+  void deviceHome();
   void mcpScopeAndRevocation() {
     using J = QJsonObject;
     using A = QJsonArray;

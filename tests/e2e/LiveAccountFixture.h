@@ -142,8 +142,14 @@ void ViewerTests::liveAccount() {
     results.clear();
     QElapsedTimer timer;
     timer.start();
-    v.accountCommand({{"op", "connect"}, {"host", device}, {"key", publicKey},
-                      {"watch", watch}, {"view", view}});
+    if (cycle % 2) {
+      QVERIFY(v.idleLobby());
+      v.connectHome(target["binding"].toString(), {}, "service", watch, view, false);
+      QVERIFY(v.opening());
+    } else {
+      v.accountCommand({{"op", "connect"}, {"host", device}, {"key", publicKey},
+                        {"watch", watch}, {"view", view}});
+    }
     QVERIFY2(QTest::qWaitFor([&] {
       return !v.busy() || v.checkCodes() || v.confirmedPair ||
              v.accountInfo.value("requestEnded").toBool();
@@ -227,6 +233,13 @@ void ViewerTests::liveAccount() {
             });
         qInfo() << "live-catalog" << v.apps.size() << "icons" << loaded;
         QVERIFY(loaded > 0);
+        if (compare) {
+          // A fresh probe starts green. Each of the 13 catalog markers
+          // toggles once. The final response must reach the layer before
+          // starting a timed pair of opposite colors on the same track.
+          QTRY_COMPARE_WITH_TIMEOUT(paints.value(row["track"].toInteger(), -1),
+                                    1, 5000);
+        }
       }
     }
     if (!cycle && compare) {

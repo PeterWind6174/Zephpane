@@ -33,6 +33,7 @@ class Viewer : public QObject {
   Q_PROPERTY(QVariantMap video READ video NOTIFY videoChanged)
   Q_PROPERTY(QString diagnostics READ diagnostics NOTIFY videoChanged)
   Q_PROPERTY(QVariantMap startup READ startup NOTIFY startupChanged)
+  Q_PROPERTY(bool opening READ opening NOTIFY startupChanged)
   Q_PROPERTY(QObject *sharing READ sharing CONSTANT)
   Q_PROPERTY(QObject *transfers READ transfers CONSTANT)
   Q_PROPERTY(QObject *documents READ documents CONSTANT)
@@ -56,6 +57,7 @@ class Viewer : public QObject {
   Q_PROPERTY(QString deviceName READ deviceName NOTIFY changed)
   Q_PROPERTY(QString deviceGroup READ deviceGroup NOTIFY changed)
   Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
+  Q_PROPERTY(QVariantMap deviceHome READ deviceHome NOTIFY homeChanged)
   Q_PROPERTY(bool inBackground READ inBackground NOTIFY changed)
   Q_PROPERTY(bool transfersOnly READ transfersOnly NOTIFY changed)
   Q_PROPERTY(QObject *sound READ sound CONSTANT)
@@ -91,6 +93,14 @@ public:
   QVariantMap video() const;
   QString diagnostics() const;
   QVariantMap startup() const;
+  bool opening() const {
+    return connectionClock.isValid() && !milestones.contains("display") &&
+           !milestones.contains("background");
+  }
+  Q_INVOKABLE qint64 openingTime() const {
+    return opening() ? connectionClock.elapsed() : 0;
+  }
+  Q_INVOKABLE void cancelOpening();
   Q_INVOKABLE bool exportStats();
   QObject *sharing() { return &dataControls; }
   QObject *transfers() { return &fileCenter; }
@@ -153,6 +163,10 @@ public:
   QString deviceName() const;
   QString deviceGroup() const;
   QVariantList devices() const;
+  QVariantMap deviceHome() const;
+  Q_INVOKABLE void editDevice(QString key, QString label, bool pinned);
+  Q_INVOKABLE void connectHome(QString binding, QString lanKey, QString route,
+                               bool watch, QString view, bool fresh);
   Q_INVOKABLE void saveDevice(QString label, QString group);
   Q_INVOKABLE void forget(QString key);
   Q_INVOKABLE void reconnect(QString key);
@@ -224,6 +238,7 @@ signals:
   void catalogChanged();
   void appIconChanged(const QString &key);
   void devicesChanged();
+  void homeChanged();
   void clientsChanged();
   void shortcutsChanged();
   void shortcutRequested(QString key);
@@ -314,6 +329,7 @@ private:
   QVariantMap milestones, remoteMilestones;
   quint64 firstInput{};
   void startConnection();
+  void stopConnection();
   void recordStage(const QString &key);
   QMap<qint64, QVariantMap> previousStats;
   int codecChoice() const;
@@ -400,6 +416,19 @@ private:
   int presenceBudget{};
   QDeadlineTimer budgetWindow;
   std::unique_ptr<zeph::ServiceClient> service;
+  // When an independent LAN session uses the viewer, retain only the
+  // idle service lobby. Never carry its keys or grants into the LAN peer.
+  struct Lobby {
+    std::unique_ptr<zeph::ServiceClient> client;
+    QString domain, hint;
+    QVariantMap info;
+    bool extended{}, saved{};
+  } lobby;
+  bool idleLobby() const;
+  void parkLobby();
+  void restoreLobby();
+  mutable QHash<QString, bool> routeChecks;
+  static QString accountKey(const QString &token);
   QString accountDomain, expectedBinding;
   bool accountExtended{};
   zeph::ServiceProfile savedServer;

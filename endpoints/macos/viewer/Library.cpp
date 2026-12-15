@@ -1,6 +1,7 @@
 #include "KeyBindings.h"
 #include "Viewer.h"
 #include "policy.h"
+#include "route-card.h"
 #include "trust.h"
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -76,8 +77,16 @@ QString Viewer::appKey(QString app) const {
 QString Viewer::deviceName() const {
   if (!connected())
     return {};
-  if (selfHosted())
+  if (selfHosted()) {
+    if (prefs.value("rememberDevices").toBool() &&
+        zeph::deviceId(expectedBinding.toStdString())) {
+      const auto name = settings.value("serviceCards/" + expectedBinding)
+                            .toMap().value("label").toString();
+      if (!name.isEmpty())
+        return name;
+    }
     return QString("Windows · %1").arg(deviceKey().left(4).toUpper());
+  }
   return settings.value("devices/" + deviceKey())
       .toMap()
       .value("name", "Windows")
@@ -144,6 +153,126 @@ QVariantList Viewer::devices() const {
     return a["last"].toLongLong() > b["last"].toLongLong();
   });
   return out;
+}
+// The lobby receives only the account's public device list. Join a LAN
+// record only when the paired host signed this exact account / viewer /
+// device binding with its independent LAN key. Names and IPs play no part.
+QVariantMap Viewer::deviceHome() const {
+  auto local = devices();
+  const bool active = selfHosted() && accountInfo.value("state") == "online";
+  auto remote = active ? accountInfo.value("devices").toList() : QVariantList{};
+  const auto me = accountInfo.value("device");
+  QSet<QString> consumed;
+  const auto candidates = local;
+  for (auto &entry : remote) {
+    auto row = entry.toMap();
+    const auto binding = row.value("binding").toString();
+    if (row.value("device") == me || row.value("state") != "active" ||
+        !zeph::deviceId(binding.toStdString()))
+      continue;
+    const auto key = accountKey(row.value("public_key").toString());
+    const auto receipt = accountReceipt(binding, key);
+    const auto proof = receipt.value("routeProof").toString();
+    const auto keyId = "serviceCards/" + binding;
+    const auto custom = prefs.value("rememberDevices").toBool()
+                            ? settings.value(keyId).toMap()
+                            : QVariantMap{};
+    row["last"] = receipt.value("last", 0);
+    row["lastSeen"] = custom.value("lastSeen", 0);
+    row["label"] = custom.value("label");
+    row["pinned"] = custom.value("pinned", false);
+    if (proof.size() == 128) {
+      for (const auto &candidate : candidates) {
+        const auto lan = candidate.toMap();
+        const auto id = lan.value("key").toString();
+        if (!lan.value("saved").toBool() || consumed.contains(id))
+          continue;
+        const auto pub = settings.value("devices/" + id).toMap().value("publicKey").toString();
+        const auto check = pub + binding + proof;
+        if (!routeChecks.contains(check)) {
+          if (routeChecks.size() >= 256)
+            routeChecks.clear();
+          routeChecks.insert(check, zeph::card::matches(
+              pub.toStdString(), binding.toStdString(), proof.toStdString()));
+        }
+        if (!routeChecks.value(check))
+          continue;
+        row["lan"] = lan;
+        row["last"] = std::max(row["last"].toLongLong(), lan.value("last").toLongLong());
+        if (row.value("label").toString().isEmpty())
+          row["label"] = lan.value("name");
+        if (!custom.contains("pinned"))
+          row["pinned"] = lan.value("pinned", false);
+        consumed.insert(id);
+        break;
+      }
+    }
+    entry = row;
+  }
+  local.removeIf([&](const auto &v) {
+    return consumed.contains(v.toMap().value("key").toString());
+  });
+  std::stable_sort(remote.begin(), remote.end(), [](auto a, auto b) {
+    return a.toMap().value("pinned").toBool() && !b.toMap().value("pinned").toBool();
+  });
+  return {{"local", local}, {"remote", remote}};
+}
+
+void Viewer::editDevice(QString id, QString label, bool pinned) {
+  if (!prefs.value("rememberDevices").toBool() || id.isEmpty())
+    return;
+  auto home = deviceHome();
+  for (const bool remote : {false, true}) {
+    const auto rows = home.value(remote ? "remote" : "local").toList();
+    for (const auto &entry : rows) {
+      const auto row = entry.toMap();
+      if (row.value(remote ? "binding" : "key").toString() != id ||
+          (remote ? !zeph::deviceId(id.toStdString()) || row.value("state") != "active"
+                  : id.size() != 32 || id.contains('/') || row.value("fingerprint").toString().isEmpty()))
+        continue;
+      const auto record = (remote ? "serviceCards/" : "devices/") + id;
+      auto item = settings.value(record).toMap();
+      label = label.simplified().left(48);
+      if (!label.isEmpty())
+        item[remote ? "label" : "name"] = label;
+      item["pinned"] = pinned;
+      settings.setValue(record, item);
+      emit devicesChanged();
+      return;
+    }
+  }
+}
+
+// The caller specifies the actual route shown when the button was pressed.
+// Re-read live receipts and status to reject stale rows. Never fall through
+// to a second request on a different identity or under a different grant.
+void Viewer::connectHome(QString binding, QString lanKey, QString route, bool watch,
+                         QString view, bool fresh) {
+  if (!idleLobby() || !zeph::deviceId(binding.toStdString()) ||
+      (route != "lan" && route != "service") ||
+      (view != "standard" && view != "desktop" && view != "hd"))
+    return;
+  const auto rows = deviceHome().value("remote").toList();
+  for (const auto &entry : rows) {
+    const auto row = entry.toMap();
+    if (row.value("binding") != binding || row.value("state") != "active" ||
+        row.value("paused").toBool() || row.value("device") == accountInfo.value("device"))
+      continue;
+    if (route == "lan") {
+      const auto lan = row.value("lan").toMap();
+      if (lanKey.isEmpty() || lan.value("key") != lanKey ||
+          !lan.value("saved").toBool() || !lan.value("direct").toBool())
+        return;
+      connectDevice(lanKey, watch, view, !watch &&
+                    (fresh || view == "hd" || !lan.value("canInput").toBool()));
+    } else {
+      accountCommand({{"op", "connect"}, {"host", row.value("device")},
+                      {"key", row.value("public_key")}, {"watch", watch},
+                      {"view", view}, {"fresh", fresh},
+                      {"requestControl", !watch && !row.value("canInput").toBool()}});
+    }
+    return;
+  }
 }
 void Viewer::saveDevice(QString label, QString group) {
   if (selfHosted() || !connected() || endpoint.isEmpty() || device.isEmpty())
@@ -220,7 +349,7 @@ void Viewer::reconnect(QString key) {
 }
 void Viewer::connectDevice(QString key, bool watch, QString view,
                            bool requestApproval) {
-  if (busy() || key.size() != 32 || key.contains('/') ||
+  if ((busy() && !idleLobby()) || key.size() != 32 || key.contains('/') ||
       (!view.isEmpty() && view != "standard" && view != "desktop" && view != "hd"))
     return;
   const auto item = settings.value("devices/" + key).toMap();
@@ -255,6 +384,7 @@ void Viewer::connectDevice(QString key, bool watch, QString view,
     watch = true;
   if (watch && view == "hd")
     view = "standard";
+  parkLobby();
   loadConnection(address, identity, watch, view, requestApproval || view == "hd");
 }
 void Viewer::expiredPair() {

@@ -10,14 +10,14 @@ ColumnLayout {
     readonly property var dataView: s.account || ({})
     readonly property bool online: dataView.state === "online"
     readonly property bool available: online && !dataView.submitting
-    readonly property var devices: online ? dataView.devices || [] : []
+    readonly property var devices: online ? s.deviceHome.remote || [] : []
     // A status update can arrive between down and up. Keep focus, the
     // selected view and the press on a label-only refresh. A change to
     // identity, consent or availability must invalidate the old action.
     readonly property string actions: JSON.stringify(devices.map(m => [
         dataView.device, dataView.extended, m.device, m.public_key, m.binding,
         m.state, m.online, m.paused, m.trusted, m.canInput, m.view,
-        m.validUntil, m.extraAccess
+        m.validUntil, m.extraAccess, m.lan ? [m.lan.key, m.lan.online, m.lan.direct, m.lan.canInput, m.lan.validUntil, m.lan.extraAccess] : []
     ]))
     property string candidate: ""
     property string details: ""
@@ -63,18 +63,24 @@ ColumnLayout {
                 device: "", name: "", state: "revoked", public_key: "", online: false
             })
             readonly property bool pending: modelData.state === "pending"
-            readonly property bool actionable: modelData.online && !modelData.paused && modelData.state === "active"
+            readonly property var lan: modelData.lan || ({})
+            property string path: "auto"
+            readonly property bool useLocal: !!lan.key && (path === "lan" ||
+                (path === "auto" && lan.online && (lan.canInput || !modelData.online || !modelData.canInput)))
+            readonly property bool actionable: (useLocal ? !!lan.direct : !!modelData.online) &&
+                                                !modelData.paused && modelData.state === "active"
+            readonly property bool canControl: useLocal ? !!lan.canInput : !!modelData.canInput
+            readonly property string destination: identity + "/" + (useLocal ? lan.key : "service") + "/" + preferred
             readonly property string identity: modelData.device + "/" + modelData.public_key
             readonly property bool expanded: account.details === identity
             property string preferred: modelData.view === "desktop" ? "desktop" : "standard"
-            readonly property bool hdRequested: preferred === "hd" && !!account.dataView.extended
+            readonly property bool hdRequested: preferred === "hd" && (useLocal || !!account.dataView.extended)
             function toggleDetails() {
                 account.details = expanded ? "" : identity
             }
             function request(watch: bool, fresh: bool) {
-                account.s.accountCommand({op:"connect", host:modelData.device, key:modelData.public_key,
-                                          watch:watch, fresh:fresh, view:preferred,
-                                          requestControl:!watch && !modelData.canInput})
+                account.s.connectHome(modelData.binding || "", lan.key || "",
+                                      useLocal ? "lan" : "service", watch, preferred, fresh)
             }
             visible: modelData.device !== account.dataView.device && modelData.state !== "revoked"
             Layout.fillWidth: true; spacing: 6
@@ -82,10 +88,12 @@ ColumnLayout {
                 d: account.d; objectName: "accountDevice" + row.index
                 interactive: !row.pending
                 onActivated: row.toggleDetails()
-                title: row.modelData.name
+                title: row.modelData.label || row.modelData.name
                 subtitle: row.pending ? d.t("等待批准","等候核准","Pending approval")
                         : row.modelData.paused ? d.t("已暂停接入","已暫停接入","Paused")
                         : !row.actionable ? d.t("离线","離線","Offline")
+                        : row.useLocal ? (row.lan.online ? d.t("局域网在线","區域網路上線","LAN online") : d.t("局域网 · 上次地址","區域網路 · 上次位址","LAN · last address")) +
+                            (row.canControl ? d.t(" · 已配对"," · 已配對"," · Paired") : d.t(" · 仅观看"," · 僅觀看"," · View only"))
                         : !row.modelData.trusted ? d.t("在线 · 需双方确认","上線 · 需雙方確認","Online · Approval required")
                         : row.modelData.canInput ? d.t("在线 · 已配对","上線 · 已配對","Online · Paired")
                         : d.t("在线 · 仅观看","上線 · 僅觀看","Online · View only")
@@ -96,19 +104,19 @@ ColumnLayout {
                 }
                 DeviceButton {
                     objectName: "accountWatch" + row.index
-                    target: "watch/" + row.identity + "/" + row.preferred
-                    visible: row.actionable; small: true; primary: !row.modelData.canInput
+                    target: "watch/" + row.destination
+                    visible: row.actionable; small: true; primary: !row.canControl
                     enabled: account.available && row.actionable
                     text: d.t("仅观看","僅觀看","View only")
                     onChosen: row.request(true, false)
                 }
                 DeviceButton {
                     objectName: "accountChoose" + row.index
-                    target: (row.pending ? "review/" : "connect/") + row.identity + "/" + row.preferred
-                    small: true; primary: row.actionable && !!row.modelData.canInput
+                    target: (row.pending ? "review/" : "connect/") + row.destination
+                    small: true; primary: row.actionable && row.canControl
                     visible: row.pending || row.actionable
                     text: row.pending ? d.t("核对身份","核對身分","Verify")
-                        : !row.modelData.canInput || row.hdRequested ? d.t("申请控制","申請控制","Request control")
+                        : !row.canControl || row.hdRequested ? d.t("申请控制","申請控制","Request control")
                         : d.t("控制","控制","Control")
                     enabled: account.available && (row.pending || row.actionable)
                     onChosen: {
@@ -121,8 +129,53 @@ ColumnLayout {
             ZText {
                 d: account.d; muted: true; wrap: true; px: 12; Layout.fillWidth: true
                 visible: row.expanded && !!row.modelData.trusted
-                text: d.trustLabel(row.modelData.validUntil || 0) +
+                text: d.t("自建服务   ","自建服務   ","Server   ") + d.trustLabel(row.modelData.validUntil || 0) +
                       (row.modelData.extraAccess ? "  ·  " + d.savedExtras(row.modelData.extraAccess) : "")
+            }
+            ZText {
+                d: account.d; visible: row.expanded && !!row.lan.key
+                wrap: true; muted: true; px: 12; Layout.fillWidth: true
+                text: d.t("局域网   ","區域網路   ","LAN   ") + d.trustLabel(row.lan.validUntil || 0) +
+                      (row.lan.extraAccess ? "  ·  " + d.savedExtras(row.lan.extraAccess) : "") +
+                      (row.lan.canInput ? "" : d.t("  ·  仅观看","  ·  僅觀看","  ·  View only"))
+            }
+            ZChoice {
+                objectName: "accountRoute" + row.index
+                visible: row.expanded && !!row.lan.key
+                d: account.d; current: row.path
+                options: [["auto",d.t("自动","自動","Auto")],
+                          ["lan",d.t("局域网","區域網路","LAN")],
+                          ["service",d.t("自建服务","自建服務","Server")]]
+                onPicked: value => row.path = value
+            }
+            ZText {
+                d: account.d; wrap: true; px: 12; muted: true; Layout.fillWidth: true
+                visible: row.expanded && !!text
+                text: (row.modelData.last ? d.t("上次连接 ","上次連線 ","Last connected ") +
+                      Qt.formatDateTime(new Date(row.modelData.last), "yyyy/MM/dd hh:mm") : "") +
+                      (!row.actionable && row.modelData.lastSeen ? (row.modelData.last ? "   ·   " : "") +
+                        d.t("上次在线 ","上次上線 ","Last seen ") +
+                        Qt.formatDateTime(new Date(row.modelData.lastSeen), "MM/dd hh:mm") : "")
+            }
+            RowLayout {
+                visible: row.expanded && !!row.modelData.binding && account.d.pref.rememberDevices
+                ZInput {
+                    id: aliasField; d: account.d; maximumLength: 48; Layout.fillWidth: true
+                    placeholderText: row.modelData.label || row.modelData.name
+                }
+                ZButton {
+                    d: account.d; small: true; enabled: !!aliasField.text.trim()
+                    text: d.t("重命名","重新命名","Rename")
+                    onClicked: {
+                        account.s.editDevice(row.modelData.binding, aliasField.text, !!row.modelData.pinned)
+                        aliasField.clear()
+                    }
+                }
+                ZButton {
+                    d: account.d; glyph: "pin"; small: true; selected: !!row.modelData.pinned; quiet: true
+                    hint: selected ? d.t("取消固定","取消釘選","Unpin") : d.t("固定设备","釘選裝置","Pin")
+                    onClicked: account.s.editDevice(row.modelData.binding, "", !row.modelData.pinned)
+                }
             }
             RowLayout {
                 visible: row.expanded && row.actionable
@@ -136,9 +189,9 @@ ColumnLayout {
                 }
                 Item { Layout.fillWidth: true }
                 DeviceButton {
-                    target: "fresh/" + row.identity + "/" + row.preferred; small: true
+                    target: "fresh/" + row.destination; small: true
                     objectName: "accountFresh" + row.index
-                    visible: !!account.dataView.extended && !!row.modelData.trusted
+                    visible: (row.useLocal || !!account.dataView.extended) && !!row.modelData.trusted
                     text: d.t("申请本次扩展","申請本次擴充","Request more access")
                     enabled: account.available && row.actionable
                     onChosen: row.request(false, true)
@@ -148,7 +201,7 @@ ColumnLayout {
                 d: account.d; wrap: true; muted: true; px: 12; Layout.fillWidth: true
                 visible: row.expanded && row.actionable &&
                          (row.preferred === "hd" || (row.preferred === "standard" && row.modelData.view === "hd"))
-                text: row.preferred !== "hd" ? d.previousHd : !account.dataView.extended
+                text: row.preferred !== "hd" ? d.previousHd : !row.useLocal && !account.dataView.extended
                     ? d.t("当前登录仅允许办公权限，将使用标准融合。需要高清融合时，请重新登录并允许申请扩展权限。",
                           "目前登入僅允許辦公權限，將使用標準融合。需要高畫質融合時，請重新登入並允許申請擴充權限。",
                           "This sign-in allows office access only. Sign in with extended access to request HD fusion.")

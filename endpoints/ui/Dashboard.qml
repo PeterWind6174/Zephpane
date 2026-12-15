@@ -21,16 +21,19 @@ PageFlow {
     property string removeKey: ""
     property string groupFilter: ""
     property string search: ""
-    readonly property var filtered: s.devices.filter(m => ui.match(search, m.name + " " + m.group) && (!groupFilter || m.group === groupFilter))
+    readonly property var localDevices: serverOnline ? s.deviceHome.local : s.devices
+    readonly property bool localList: !useService || (serverOnline && localDevices.length > 0)
+    readonly property bool canBrowse: !s.busy || (serverOnline && !s.account.submitting)
+    readonly property var filtered: localDevices.filter(m => ui.match(search, m.name + " " + m.group) && (!groupFilter || m.group === groupFilter))
     // Recreate buttons only when their target or action changes. A status
     // update from a signed LAN beacon must not cancel a press or steal focus.
-    readonly property string cardActions: useService ? "[]" : JSON.stringify(
+    readonly property string cardActions: !localList ? "[]" : JSON.stringify(
         filtered.map(m => [m.key, m.direct, m.canInput, m.saved, m.view, m.listen]))
     Timer {
         interval: 1000
         repeat: true; triggeredOnStart: true
         running: home.visible && !!home.Window.window && home.Window.window.visible
-                 && !home.s.busy && !home.useService && home.s.devices.length > 0
+                 && home.canBrowse && (!home.useService || home.serverOnline) && home.s.devices.length > 0
         onTriggered: home.s.observeDevices(true)
         onRunningChanged: if (!running && home.s) home.s.observeDevices(false)
     }
@@ -101,7 +104,7 @@ PageFlow {
         wideActions: home.s.connected && d.lang === "en"
         eyebrow: home.s.connected ? d.state() : home.useService ? d.t("自建服务  /  账号","自建服務  /  帳號","SELF-HOSTED  /  ACCOUNT") : d.t("附近设备  /  局域网","附近裝置  /  區域網路","NEARBY  /  LOCAL NETWORK")
         title: home.s.connected ? home.s.deviceName
-                    : home.serverOnline ? d.t("已登录自建服务","已登入自建服務","Signed in to your server")
+                    : home.serverOnline ? d.t("我的设备","我的裝置","My devices")
                     : home.s.busy ? d.t("建立安全连接","建立安全連線","Pair your devices")
                     : d.t("在 Mac 上使用 Windows","在 Mac 上使用 Windows","Use Windows on your Mac")
         summary: d.focusHelp ? d.focusAdvice(false) : home.s.connected ?
@@ -152,6 +155,77 @@ PageFlow {
         Layout.fillWidth: true; wrap: true; text: d.notice; color: d.warning
     }
     Box {
+        id: opening
+        d: home.ui
+        objectName: "openingStatus"
+        visible: home.s.opening && home.s.busy
+        readonly property var times: home.s.startup || ({})
+        property real elapsed: 0
+        readonly property bool verified: times.verified !== undefined
+        readonly property bool granted: times.granted !== undefined
+        readonly property bool routed: times.route !== undefined
+        readonly property bool local: !home.s.selfHosted
+        readonly property bool waiting: home.s.connected && !home.s.monitors.length && elapsed > 5000
+        Timer {
+            interval: 200; repeat: true; triggeredOnStart: true
+            running: opening.visible
+            onTriggered: opening.elapsed = home.s.openingTime()
+        }
+        RowLayout {
+            ZText {
+                d: home.ui; strong: true; wrap: true; Layout.fillWidth: true
+                text: home.s.checkCodes ? d.t("请核对设备身份","請核對裝置身分","Check device identity")
+                    : opening.times.decoded !== undefined ? d.t("正在显示画面","正在顯示畫面","Presenting the first frame")
+                    : opening.waiting ? d.t("已连接，等待可见窗口","已連線，等候可見視窗","Connected, waiting for a window")
+                    : opening.granted ? d.t("正在接收画面","正在接收畫面","Receiving video")
+                    : opening.verified ? d.t("等待 Windows 授权","等候 Windows 授權","Waiting for permission")
+                    : opening.routed ? d.t("正在核验设备身份","正在核驗裝置身分","Verifying devices")
+                    : opening.times.peer !== undefined ? d.t("正在建立网络连接","正在建立網路連線","Connecting to the PC")
+                    : opening.times.pending !== undefined ? d.t("等待主机接受","等候主機接受","Waiting for the PC")
+                    : opening.local ? d.t("正在准备本机身份","正在準備本機身分","Preparing local identity")
+                                    : d.t("正在请求连接","正在要求連線","Requesting access")
+            }
+            ZText { d: home.ui; muted: true; text: (opening.elapsed / 1000).toFixed(1) + " s" }
+            ZButton {
+                objectName: "cancelOpening"
+                d: home.ui; small: true; text: d.t("取消","取消","Cancel")
+                onClicked: home.s.cancelOpening()
+            }
+        }
+        RowLayout {
+            spacing: 8
+            Repeater {
+                model: [[opening.routed, home.ui.t("网络","網路","Network")],
+                        [opening.verified, home.ui.t("身份","身分","Identity")],
+                        [opening.granted, home.ui.t("授权","授權","Access")],
+                        [opening.times.decoded !== undefined, home.ui.t("画面","畫面","Video")]]
+                ColumnLayout {
+                    required property var modelData
+                    Layout.fillWidth: true; Layout.preferredWidth: 1; spacing: 5
+                    Rectangle {
+                        Layout.fillWidth: true; implicitHeight: 3; radius: 1.5
+                        color: parent.modelData[0] ? home.ui.accent : home.ui.faint
+                    }
+                    ZText { d: home.ui; px: 11; muted: !parent.modelData[0]; text: parent.modelData[1] }
+                }
+            }
+        }
+    }
+    RowLayout {
+        visible: !home.s.connected && !home.s.opening && home.s.startup.stopped !== undefined &&
+                 home.s.startup.cancelled === undefined
+        ZText {
+            d: home.ui; muted: true; wrap: true; Layout.fillWidth: true
+            text: d.t("连接未完成。可重新选择设备，或导出不含地址和设备名的诊断。","連線未完成。可重新選擇裝置，或匯出不含位址與裝置名稱的診斷。","Connection ended early. Select a device to retry or export diagnostics without names or addresses.")
+        }
+        ZButton {
+            d: home.ui; small: true
+            text: d.t("导出诊断","匯出診斷","Export diagnostics")
+            onClicked: home.toast(home.s.exportStats() ? d.t("诊断已导出","診斷已匯出","Diagnostics exported")
+                                                     : d.t("导出失败","匯出失敗","Export failed"))
+        }
+    }
+    Box {
         d: home.ui
         visible: home.showPairing
         RowLayout {
@@ -176,7 +250,7 @@ PageFlow {
                 }
             }
         }
-        AccountPane { d: home.ui; visible: home.useService }
+        AccountPane { d: home.ui; visible: home.useService && !home.s.opening }
         RowLayout {
             visible: !home.useService
             spacing: 8
@@ -349,11 +423,12 @@ PageFlow {
     }
     RowLayout {
         objectName: "lanDevices"
-        visible: !home.useService
+        visible: home.localList
         PanelTitle {
             d: home.ui
-            text: d.t("我的设备","我的裝置","My devices")
-            hint: home.s.devices.length + ""
+            text: home.serverOnline ? d.t("其他局域网设备","其他區域網路裝置","Other LAN devices")
+                                    : d.t("我的设备","我的裝置","My devices")
+            hint: home.localDevices.length + ""
         }
         ZInput {
             id: deviceSearch; d: home.ui; visible: home.s.devices.length > 2; glyph: "search"
@@ -367,7 +442,7 @@ PageFlow {
         }
     }
     Box {
-        d: home.ui; visible: !home.useService && !home.filtered.length
+        d: home.ui; visible: home.localList && !home.filtered.length
         RowLayout {
             spacing: 14
             EntryIcon { d: home.ui; size: 39; glyph: "pc" }
@@ -388,7 +463,7 @@ PageFlow {
             d: home.ui
             inset: d.pref.listMode ? 10 : 16
             readonly property bool expanded: home.detailsKey === modelData.key
-            readonly property bool idle: !home.s.busy && !home.s.connected
+            readonly property bool idle: home.canBrowse && !home.s.connected
             readonly property string view: expanded && home.chosenView ? home.chosenView
                                            : modelData.view === "desktop" ? "desktop" : "standard"
             readonly property bool fresh: view === "hd"
@@ -440,7 +515,7 @@ PageFlow {
                 }
                 ZButton {
                     d: home.ui; objectName: "controlDevice"; small: d.pref.listMode
-                    primary: true; enabled: device.idle
+                    primary: true; enabled: device.idle && (!!device.modelData.direct || !home.serverOnline)
                     text: !device.modelData.direct ? d.t("查找设备","尋找裝置","Find device")
                            : device.fresh || !device.modelData.canInput ? d.t("申请控制","申請控制","Request control")
                            : d.t("远程控制","遠端控制","Control")
@@ -486,6 +561,21 @@ PageFlow {
                     visible: device.modelData.view === "hd" && !home.chosenView && !!device.modelData.saved
                     text: d.previousHd
                 }
+                RowLayout {
+                    visible: device.idle && !!device.modelData.fingerprint && !!home.ui.pref.rememberDevices
+                    ZInput {
+                        id: localName; d: home.ui; maximumLength: 48; Layout.fillWidth: true
+                        placeholderText: device.modelData.name || d.t("设备名称","裝置名稱","Device name")
+                    }
+                    ZButton {
+                        d: home.ui; small: true; enabled: !!localName.text.trim()
+                        text: d.t("重命名","重新命名","Rename")
+                        onClicked: {
+                            home.s.editDevice(device.modelData.key, localName.text, !!device.modelData.pinned)
+                            localName.clear()
+                        }
+                    }
+                }
                 DirectAccess {
                     objectName: "devicePairKey"
                     visible: device.idle && !!device.modelData.direct && !device.modelData.saved && !home.showPairing
@@ -493,6 +583,9 @@ PageFlow {
                 ZText {
                     d: home.ui; muted: true; px: 12; wrap: true; Layout.fillWidth: true
                     text: d.t("上次连接 ","上次連線 ","Last connected ") + Qt.formatDateTime(new Date(device.modelData.last), "yyyy/MM/dd hh:mm")
+                          + (!device.modelData.online && device.modelData.lastSeen ?
+                             "   ·   " + d.t("上次在线 ","上次上線 ","Last seen ") +
+                             Qt.formatDateTime(new Date(device.modelData.lastSeen), "MM/dd hh:mm") : "")
                           + (device.modelData.fingerprint ? "   ·   ID  " + device.modelData.fingerprint : "")
                 }
                 RowLayout {
@@ -504,7 +597,7 @@ PageFlow {
                     }
                     ZButton {
                         d: home.ui; small: true; visible: !!device.modelData.listen
-                        enabled: device.idle; text: d.t("反向连接","反向連線","Reverse")
+                        enabled: !home.s.busy; text: d.t("反向连接","反向連線","Reverse")
                         onClicked: home.s.reconnect(device.modelData.key)
                     }
                     Item { Layout.fillWidth: true }

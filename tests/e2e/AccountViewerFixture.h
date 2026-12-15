@@ -74,7 +74,21 @@ void ViewerTests::accountSessions() {
       QVERIFY(v.currentAccountTarget(request));
       std::cout << "fixture-refused signed-in no-grant" << std::endl;
     }
-    v.accountCommand(request);
+    if (n == 2) {
+      QVERIFY(v.idleLobby());
+      const auto profile = v.accountDomain, hint = v.keyHint;
+      const auto binding = row()["binding"].toString();
+      v.parkLobby();
+      QVERIFY(!v.selfHosted() && !v.busy() && v.keyHint.isEmpty() && v.accountInfo.isEmpty());
+      v.restoreLobby();
+      QVERIFY(v.idleLobby() && v.accountDomain == profile && v.keyHint == hint);
+      v.connectHome(binding, "unknown", "lan", watch, view, false);
+      QVERIFY(v.idleLobby() && !v.opening());
+      v.connectHome(binding, {}, "service", watch, view, false);
+      QVERIFY(v.opening());
+    } else {
+      v.accountCommand(request);
+    }
     QVERIFY(QTest::qWaitFor([&] {
       return !v.busy() || v.checkCodes() || v.confirmedPair;
     }, 25000));
@@ -110,6 +124,7 @@ void ViewerTests::accountSessions() {
       since = v.trustSince;
       record = v.trustRecord();
       QVERIFY(record.startsWith("serviceReceipts/"));
+      QCOMPARE(v.settings.value(record).toMap().value("routeProof").toString().size(), 128);
     }
     QVERIFY(v.devices().isEmpty() && v.trustSince == since && v.trustRecord() == record);
     QVERIFY(v.settings.value(record).toMap().value("trusted").toBool());

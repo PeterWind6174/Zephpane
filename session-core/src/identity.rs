@@ -199,8 +199,65 @@ pub extern "C" fn zp_presence_verify(pk: &Block, header: &[u8; 18], signature: &
         .is_ok()
 }
 
+// An account binding commits to the verified issuer, user, both registered
+// devices, their keys and roles. Its signature associates a local device card
+// with that one pair. It never authenticates a session or confers a grant.
+// Sign only fixed-size bindings, never a server- or user-supplied message.
+const ROUTE_CARD: &[u8] = b"org.zephpane.route-card\x00v1\x00";
+
+fn card_message(binding: &Block) -> Vec<u8> {
+    [ROUTE_CARD, binding].concat()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_route_card_sign(seed: &Block, binding: &Block, signature: &mut Pair) -> bool {
+    if *seed == [0; 32] || *binding == [0; 32] {
+        return false;
+    }
+    *signature = SigningKey::from_bytes(seed)
+        .sign(&card_message(binding))
+        .to_bytes();
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_route_card_verify(pk: &Block, binding: &Block, signature: &Pair) -> bool {
+    let Ok(key) = VerifyingKey::from_bytes(pk) else {
+        return false;
+    };
+    *binding != [0; 32]
+        && key
+            .verify_strict(&card_message(binding), &Signature::from_bytes(signature))
+            .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn card_signature_only_links_the_original_account_pair() {
+        let seed = [17; 32];
+        let pk = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
+        let other = SigningKey::from_bytes(&[19; 32]).verifying_key().to_bytes();
+        let binding = [23; 32];
+        let mut sig = [0; 64];
+        assert!(!zp_route_card_sign(&seed, &[0; 32], &mut sig));
+        assert!(!zp_route_card_sign(&[0; 32], &binding, &mut sig));
+        assert!(zp_route_card_sign(&seed, &binding, &mut sig));
+        assert!(zp_route_card_verify(&pk, &binding, &sig));
+        assert!(!zp_route_card_verify(&other, &binding, &sig));
+        assert!(!zp_route_card_verify(&pk, &[0; 32], &sig));
+        assert!(!zp_presence_verify(&pk, &[23; 18], &sig));
+        for i in 0..32 {
+            let mut modified = binding;
+            modified[i] ^= 1;
+            assert!(!zp_route_card_verify(&pk, &modified, &sig));
+        }
+        sig[0] ^= 1;
+        assert!(!zp_route_card_verify(&pk, &binding, &sig));
+        zp_presence_sign(&seed, &[23; 18], &mut sig);
+        assert!(!zp_route_card_verify(&pk, &binding, &sig));
+    }
+
     #[test]
     fn lan_address_signature_binds_every_byte_and_is_not_a_device_proof() {
         let key = SigningKey::from_bytes(&[91; 32]);

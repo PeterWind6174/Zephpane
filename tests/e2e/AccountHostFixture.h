@@ -1,5 +1,6 @@
 #pragma once
 #include "AccountHandshake.h"
+#include "route-card.h"
 
 // Replace the Host worker with a synthetic control endpoint. No installed
 // identities, desktop, input, files, real application sources or automation.
@@ -77,7 +78,12 @@ struct AccountHostFixture {
           home.grantPeer = binding;
         }
         const bool desktop = packet["view"] == "desktop";
+        const auto signer = loadHostKey(home.state);
+        const auto proof = card::sign(*signer, binding);
+        if (!card::matches(signer->publicId(), binding, proof))
+          return 11;
         const QJsonObject reset{
+            {"routeProof", QString::fromStdString(proof)},
             {"type", "reset"}, {"epoch", 1}, {"revision", 1},
             {"device", "{01020304-0000-0000-0000-000000000001}"},
             {"mode", desktop ? "desktop" : "fusion"}, {"rights", qint64(rights)},

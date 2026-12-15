@@ -1,5 +1,97 @@
 #pragma once
 #include "lan-presence.h"
+#include "route-card.h"
+#include <QCryptographicHash>
+
+void ViewerTests::deviceHome() {
+  using namespace zeph;
+  Viewer v;
+  v.setPreference("lanKey", true);
+  const DeviceKey original, other, server;
+  const auto lan = QString::fromStdString(original.publicId());
+  const auto remote = QString::fromStdString(server.publicId());
+  const auto token = QString::fromLatin1(QByteArray::fromHex(remote.toLatin1()).toBase64(
+      QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+  const auto id = QString::fromLatin1(QCryptographicHash::hash(
+      ("lan:" + lan).toUtf8(), QCryptographicHash::Sha256).toHex().left(32));
+  const QString pair(64, 'A');
+  const QString local = "devices/" + id, receipt = "serviceReceipts/" + pair;
+  const auto now = QDateTime::currentSecsSinceEpoch();
+  v.accountDomain = "testRealm";
+  v.keyHint = "Mac";
+  QVariantMap lanGrant{{"name", "Same name"}, {"publicKey", lan}, {"key", id},
+                       {"trusted", true}, {"trustDays", 7}, {"trustSince", now},
+                       {"trustScope", uint32_t(viewingRights)}, {"last", 3}};
+  QVariantMap accountGrant{{"publicKey", remote}, {"profile", v.accountDomain},
+                           {"keyHint", v.keyHint}, {"trusted", true},
+                           {"trustDays", 30}, {"trustSince", now},
+                           {"trustScope", uint32_t(standard)}, {"last", 1}};
+  QVariantMap host{{"device", QString(24, 'H')}, {"binding", pair},
+                   {"public_key", token}, {"name", "Same name"},
+                   {"state", "active"}, {"online", true}};
+  auto update = [&] {
+    v.settings.setValue(local, lanGrant);
+    v.settings.setValue(receipt, accountGrant);
+    v.accountInfo = {{"state", "online"}, {"device", QString(24, 'V')},
+                     {"devices", QVariantList{host}}};
+    v.refreshAccountTrust();
+    return v.deviceHome();
+  };
+  auto separate = [&] {
+    auto home = update();
+    const auto rows = home.value("remote").toList();
+    return home.value("local").toList().size() == 1 && rows.size() == 1 &&
+           !rows[0].toMap().contains("lan");
+  };
+  QVERIFY(separate());
+  accountGrant["routeProof"] = QString::fromStdString(card::sign(other, pair.toStdString()));
+  QVERIFY(separate());
+  const auto proof = QString::fromStdString(card::sign(original, pair.toStdString()));
+  QCOMPARE(proof.size(), 128);
+  accountGrant["routeProof"] = proof;
+  auto merged = update();
+  QCOMPARE(merged["local"].toList().size(), 0);
+  auto cardRow = merged["remote"].toList().first().toMap();
+  QVERIFY(cardRow.value("canInput").toBool());
+  QVERIFY(!cardRow.value("lan").toMap().value("canInput").toBool());
+  QVERIFY(!cardRow.contains("routeProof") && !cardRow.value("lan").toMap().contains("publicKey"));
+  QCOMPARE(cardRow.value("last").toInt(), 3);
+  v.editDevice(pair, " Work PC ", true);
+  const auto named = v.deviceHome()["remote"].toList().first().toMap();
+  QCOMPARE(named.value("label").toString(), "Work PC");
+  QVERIFY(named.value("pinned").toBool());
+  QCOMPARE(v.settings.value(local).toMap(), lanGrant);
+  QCOMPARE(v.settings.value(receipt).toMap(), accountGrant);
+  v.editDevice("../invalid", "name", true);
+  QVERIFY(!v.settings.contains("serviceCards/../invalid"));
+  host["binding"] = QString(64, 'B');
+  QVERIFY(separate());
+  host["binding"] = pair;
+  host["state"] = "pending";
+  QVERIFY(separate());
+  host["state"] = "active";
+  v.keyHint = "Another Mac";
+  QVERIFY(separate());
+  v.keyHint = "Mac";
+  lanGrant["trustSince"] = now - 86400 * 7;
+  QVERIFY(separate());
+  lanGrant["trustSince"] = now;
+  accountGrant["trustSince"] = now - 86400 * 30;
+  QVERIFY(separate());
+  accountGrant["trustSince"] = now;
+  v.setPreference("lanKey", false);
+  QVERIFY(separate());
+  v.setPreference("lanKey", true);
+  v.setPreference("rememberDevices", false);
+  QVERIFY(separate());
+  v.setPreference("rememberDevices", true);
+  lanGrant["publicKey"] = QString::fromStdString(other.publicId());
+  QVERIFY(separate());
+  v.accountDomain.clear();
+  QCOMPARE(v.deviceHome()["remote"].toList().size(), 0);
+  QVERIFY(!v.peer && !v.trusted() && !v.rights);
+}
+
 // A real loopback Peer with synthetic IDs. No keychain, remote desktop, camera
 // or physical device credentials are touched by this test.
 void ViewerTests::lanPairing() {
