@@ -23,7 +23,8 @@ def require(check, message):
 TEST_MARKERS = (
     "fixturePointer", "fixtureAX", "ZP_AX_TEST", "ZP_TEST_BITMAP_FALLBACK",
     "ZP_TEST_MEMORY_BOARD", "ZP_TEST_DOCK_MENU", "ZP_TEST_AGENT_APPS",
-    "ZP_TEST_HOVER_NATIVE", "ZP_TEST_ACCOUNT_LIVE", "ZP_ACCOUNT_FIXTURE",
+    "ZP_TEST_HOVER_NATIVE", "ZP_TEST_OFFICE_SAMPLES", "ZP_TEST_ACCOUNT_LIVE",
+    "ZP_ACCOUNT_FIXTURE",
     "qa-sign-in.once", "qa-exit-", "qa=fields-ready",
 )
 

@@ -1508,7 +1508,7 @@ void ViewerTests::livePreparation() {
                    "readonly",    "agent",        "ax",           "layout",
                    "layout-drop", "layout-crash", "layout-return", "layout-group",
                    "layout-start", "dock",
-                   "clicks",       "windowload"})
+                   "clicks",       "windowload", "office-edits"})
           .contains(which));
   const auto title = "Zephpane QA " + token;
   const auto previousFixture = qgetenv("ZP_AX_TEST");
@@ -1981,12 +1981,14 @@ void ViewerTests::livePreparation() {
         return row["id"].toInt();
     return 0;
   };
-  auto choose = [&](int id, int target) {
+  auto choose = [&](int id, int target, quint64 *operation = nullptr) {
     const auto row = v.sources.value(id);
     if (!id || !ready(id) || !ready(target))
       return false;
     v.selectEntry({{"id", id}, {"app", row["app"]}});
     const auto op = v.activationOp;
+    if (operation)
+      *operation = op;
     if (!accepted(op) || acks[op]["target"].toInt() != target ||
         acks[op]["id"].toInt() != id || v.activationOp)
       return false;
@@ -1996,6 +1998,77 @@ void ViewerTests::livePreparation() {
   if (which != "desktop") {
     v.switchMode();
     QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && !v.agents.contains(""), 15000);
+  }
+  if (which == "office-edits") {
+    // Requires the separate, freshly generated six-file sample set. Never
+    // type based on the foreground alone. An uncertain write ends the run.
+    QCOMPARE(v.grants(), int(zeph::standard));
+    QVERIFY(QRegularExpression("^[a-f0-9]{16}$").match(token).hasMatch());
+    QCOMPARE(qEnvironmentVariable("ZP_TEST_OFFICE_SAMPLES"), token);
+    struct Sample {
+      QString name, exe;
+    };
+    const Sample cases[] = {{"Note", "notepad.exe"}, {"Code", "Code.exe"},
+                            {"VS", "devenv.exe"},    {"Word", "WINWORD.EXE"},
+                            {"Excel", "EXCEL.EXE"},  {"PPT", "POWERPNT.EXE"}};
+    for (const auto &[name, exe] : cases) {
+      const QRegularExpression titleMatch(
+          "^[*●•·\\s]*ZP" + name + token + "(?:[.\\s]|$)");
+      auto match = [&] {
+        int result = 0;
+        for (const auto &item : std::as_const(v.sources)) {
+          if (!titleMatch.match(item["title"].toString()).hasMatch() ||
+              !item["app"].toString().endsWith("\\" + exe, Qt::CaseInsensitive))
+            continue;
+          if (result || item["activeDialog"].toBool())
+            return 0;
+          result = item["id"].toInt();
+        }
+        return result;
+      };
+      qInfo().noquote() << "office-select" << name;
+      QTRY_VERIFY_WITH_TIMEOUT(match() && ready(match()), 15000);
+      const int id = match();
+      const auto row = v.sources.value(id);
+      quint64 first = 0;
+      QVERIFY(choose(id, id, &first));
+      QCOMPARE(acks[first]["action"].toString(), QStringLiteral("activate"));
+      const auto version = v.inputVersion;
+      quint64 last = first;
+      auto deliver = [&](QString kind, QJsonObject content) {
+        const auto now = v.sources.value(id);
+        if (match() != id || !v.connected() || !v.fusion() || !ready(id) ||
+            v.inputVersion != version || now["app"] != row["app"] ||
+            now["geometry"] != row["geometry"] || now["track"] != row["track"])
+          return false;
+        last = post(now, kind, content);
+        return accepted(last) && acks[last]["id"].toInt() == id &&
+               acks[last]["action"].toString() == kind;
+      };
+      auto key = [&](int vk, bool down) {
+        return deliver("key", {{"vk", vk}, {"down", down}});
+      };
+      auto press = [&](int vk) { return key(vk, true) && key(vk, false); };
+      auto ctrl = [&](int vk) {
+        return key(17, true) && press(vk) && key(17, false);
+      };
+      if (name == "PPT") {
+        QVERIFY(ctrl('M')); // New slide, retain the first slide and its title.
+      } else {
+        if (name != "Excel")
+          QVERIFY(ctrl(35)); // End of the synthetic paragraph or source file.
+        QVERIFY(deliver("text", {{"text", "ZP" + token + "OK"}}));
+        if (name == "Excel")
+          QVERIFY(press(13)); // Commit the preselected empty C5.
+      }
+      QTest::qWait(320);
+      QVERIFY(ctrl('S'));
+      QTest::qWait(660);
+      qInfo().noquote() << "office-saved" << name << token << "id" << id
+                        << "first" << first << "last" << last;
+    }
+    v.disconnectHost();
+    return; // File contents are verified independently, outside the session.
   }
   if (which == "dock") {
     QCOMPARE(v.grants(), int(zeph::standard));

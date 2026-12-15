@@ -164,6 +164,20 @@ python3 tests/e2e/check_pointer.py viewer.log host.log --expect click,local-move
 
 脚本按会话代际、来源、轨道、几何版本、输入版本、手势和操作序号配对。单击应恰好入队一次按下和一次抬起，标题拖动应零次入队且 Mac 原点改变。每台设备只比较本机单调时钟。下一个图像提交或图层更新可能是已在传输的帧，同一子窗口也可承载多个控件。是否真正点击目标、Windows 矩形是否未变，仍需对照应用状态。Office 自绘标题栏的工具按钮走常规单击。搜索框和空白都返回标题命中时，只有原地按下、未拖动且原地抬起的单击会在抬起时成组入队，记录为 `ribbon-tap`。诊断不自动重试操作。新增 `pointer_trace` 行不含坐标、标题、正文、路径、句柄或密钥。其他应用日志应留在本机。
 
+### 六应用临时文档回写
+
+仅用于闲置的测试桌面。需要启用 Python 的 `python-docx`、`openpyxl` 和 `python-pptx`。先以 `python3 -B tests/e2e/check_office_edits.py create <不存在的临时目录>` 创建六份带随机样本号的文件。即使需要重跑也要重新生成，不能替换成个人文件。将目录复制到 Windows 的独立本地目录。用记事本、VS Code、Visual Studio、Word、Excel、PowerPoint 依文件名打开对应样本，保留 Excel 的 C5 选区，关闭启动提示。避免切到其他文档或修改焦点。
+
+从独立 Windows 工作区选择「添加 Mac」。在 Mac 本地图形会话中执行下列命令，随后比对本次两段代码，在 Windows 只批准本次「日常办公」，不开启数据、Agent、高清或无人值守权限。
+
+```sh
+ZP_TEST_PREP_ADDRESS="$windows_ip:48730" ZP_TEST_CASE=office-edits \
+  ZP_TEST_TOKEN="$sample_id" ZP_TEST_OFFICE_SAMPLES="$sample_id" \
+  "$build/viewer_test" livePreparation >"$private/viewer.log" 2>&1
+```
+
+测试用窗口标题、进程名、窗口编号、几何版本和视频轨确认目标。通过普通融合键盘操作在源码和文字末尾追加标识，填写 Excel 单元格，在 PowerPoint 增加一页，然后分别保存。操作应答不明确时中止，先检查文件，不重复发送。把六份结果和 Windows 宿主日志复制到本机私有目录。用 `python3 -B tests/e2e/check_office_edits.py check "$sample_id" "$private/results" "$private/viewer.log" "$private/host.log"` 比对实际文档内容、两端 57 次激活和键盘操作的顺序与目标。该测试不调用 UIA，控件查询及授权交接另行检查。
+
 ### Office 标题菜单专项
 
 Mac 侧另用 `build/mac/ZephpaneFixtureAgent --dialog-probe` 在自己的 AppKit 测试窗口验证弹窗获得焦点、恢复、首帧早于抬起、切换窗口、换轨、拖动和暂停。这个入口需要交互桌面，直接运行会将探针窗口前置。
