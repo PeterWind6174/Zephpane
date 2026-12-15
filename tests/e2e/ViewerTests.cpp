@@ -684,6 +684,10 @@ private slots:
               {"windows",
                A{J{{"id", 1}, {"app", "Public"}, {"geometry", 2}},
                  J{{"id", 5}, {"app", "NotAuthorized"}, {"geometry", 2}}}}});
+      else if (args["action"] == "find")
+        done({{"ok", true}, {"nodes", A{J{{"focused", args.value("focused")},
+                                            {"actions", A{"focus"}}}}},
+              {"truncated", true}, {"truncatedBy", "limit"}});
       else
         done({{"ok", true}, {"nodes", A{J{{"actions", A{"toggle"}}}}}});
     };
@@ -704,7 +708,22 @@ private slots:
     auto info = client.call("controls", query);
     QVERIFY(info["ok"].toBool());
     QVERIFY(!QJsonDocument(info).toJson().contains("toggle"));
+    auto find = query;
+    find["action"] = "find";
+    for (bool focused : {false, true}) {
+      find["focused"] = focused;
+      const auto result = client.call("controls", find);
+      QCOMPARE(result["truncatedBy"].toString(), QString("limit"));
+      auto node = result["nodes"].toArray().first().toObject();
+      QCOMPARE(node["focused"].toBool(), focused);
+      QVERIFY(node["actions"].toArray().isEmpty());
+    }
     auto calls = count;
+    find["focused"] = "true";
+    QVERIFY(client.call("controls", find).isEmpty());
+    find["focused"] = true;
+    find["action"] = "tree";
+    QVERIFY(client.call("controls", find).isEmpty());
     query["id"] = 5;
     QCOMPARE(client.call("controls", query)["error"].toString(),
              QString("invalid-or-denied-window"));

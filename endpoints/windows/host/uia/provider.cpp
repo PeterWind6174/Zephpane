@@ -431,9 +431,17 @@ class Inspector {
   std::vector<Node> path;
   JsonArray nodes;
   Json result{nullptr};
-  size_t bytes = 128;
+  size_t bytes = 192;
   unsigned visited{}, visibleChildren{};
-  bool truncated{}, password{};
+  bool password{};
+  const wchar_t *truncatedBy{};
+
+  // Report one actionable cause. A hard stop supersedes a skipped branch.
+  // Never include provider details, skipped node labels or window handles.
+  void partial(const wchar_t *reason, bool stop = false) {
+    if (!truncatedBy || stop)
+      truncatedBy = reason;
+  }
 
   bool needLabels() const {
     return request.op != Op::caret || !request.element.empty();
@@ -566,12 +574,13 @@ class Inspector {
 
   bool collect(Node &n, unsigned depth, const std::wstring &parent) {
     if (request.op == Op::tree || request.op == Op::find) {
-      if (!request.matches(roleName(n.meta.type), n.name, n.id))
+      if (!request.matches(roleName(n.meta.type), n.name, n.id,
+                           n.meta.focused != FALSE))
         return true;
       auto row = describe(job, n, depth, parent, false);
       size_t size = winrt::to_string(row.Stringify()).size() + 1;
       if (bytes + size > maxResult || nodes.Size() >= request.limit) {
-        truncated = true;
+        partial(bytes + size > maxResult ? L"bytes" : L"limit", true);
         return false;
       }
       bytes += size;
@@ -609,19 +618,19 @@ class Inspector {
         (request.op == Op::tree || request.op == Op::find ||
          request.op == Op::protection)) {
       // Reserve time for target revalidation and the bounded JSON reply.
-      truncated = true;
+      partial(L"time", true);
       return false;
     }
     if (++visited > maxVisited ||
         ((request.op == Op::tree || request.op == Op::find) &&
          nodes.Size() >= request.limit)) {
-      truncated = true;
+      partial(visited > maxVisited ? L"visited" : L"limit", true);
       return false;
     }
     Node n;
     n.element = e;
     if (!metadata(e, job, depth == 0, n.meta)) {
-      truncated = true;
+      partial(L"provider");
       return true;
     }
     if (n.meta.password) {
@@ -632,7 +641,7 @@ class Inspector {
       try {
         plainControl(n);
       } catch (const Failure &) {
-        truncated = true;
+        partial(L"provider");
         return true;
       }
     }
@@ -649,7 +658,7 @@ class Inspector {
         if (failure.code != std::wstring_view(L"protected") &&
             failure.code != std::wstring_view(L"provider-error"))
           throw;
-        truncated = true;
+        partial(L"provider");
         return true;
       }
       path.push_back(std::move(n));
@@ -659,9 +668,10 @@ class Inspector {
     Element child;
     if (FAILED(walker->GetFirstChildElementBuildCache(e.get(), cache.get(),
                                                       child.put()))) {
-      truncated = true;
+      partial(L"provider");
     } else if (depth >= request.depth) {
-      truncated |= bool(child);
+      if (child)
+        partial(L"depth");
     } else {
       while (child) {
         if (!walk(child, depth + 1))
@@ -669,7 +679,7 @@ class Inspector {
         Element next;
         if (FAILED(walker->GetNextSiblingElementBuildCache(
                 child.get(), cache.get(), next.put()))) {
-          truncated = true;
+          partial(L"provider");
           break;
         }
         child = std::move(next);
@@ -714,9 +724,9 @@ public:
     if (request.op == Op::protection) {
       const wchar_t *state = status.blocked ? L"protected" :
           password ? L"password" :
-          (status.uncertain || truncated || !visibleChildren) ? L"unknown" :
+          (status.uncertain || truncatedBy || !visibleChildren) ? L"unknown" :
           L"clear";
-      return protection(state, truncated, status.known);
+      return protection(state, truncatedBy != nullptr, status.known);
     }
     require(!status.blocked && !status.uncertain, L"protected");
     if (result)
@@ -724,7 +734,9 @@ public:
     if (request.op == Op::tree || request.op == Op::find) {
       require(request.op != Op::tree || nodes.Size(), L"provider-error");
       auto j = success();
-      flag(j, L"truncated", truncated);
+      flag(j, L"truncated", truncatedBy != nullptr);
+      if (truncatedBy)
+        str(j, L"truncatedBy", truncatedBy);
       j.Insert(L"nodes", nodes);
       return j;
     }

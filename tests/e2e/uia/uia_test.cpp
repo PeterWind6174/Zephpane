@@ -81,6 +81,9 @@ void contracts() {
                  LR"({"action":"tree","element":"x"})",
                  LR"({"action":"find","name":false})",
                  LR"({"action":"find","role":""})",
+                 LR"({"action":"tree","focused":true})",
+                 LR"({"action":"find","focused":"true"})",
+                 LR"({"action":"find","focused":1})",
                  LR"({"action":"invoke","element":"bad"})",
                  LR"({"action":"setValue","text":"x"})",
                  LR"({"action":"focus","x":100,"y":100})",
@@ -226,10 +229,12 @@ void checkTree(Fixture &w) {
   auto limited = w.run(Json::Parse(LR"({"action":"tree","limit":1})"));
   expect(limited, "tree limit");
   check(limited.GetNamedBoolean(L"truncated") &&
+        limited.GetNamedString(L"truncatedBy") == L"limit" &&
         limited.GetNamedArray(L"nodes").Size() == 1, "node cap");
   auto shallow = w.run(Json::Parse(LR"({"action":"tree","depth":0})"));
   expect(shallow, "depth limit");
   check(shallow.GetNamedBoolean(L"truncated") &&
+        shallow.GetNamedString(L"truncatedBy") == L"depth" &&
         shallow.GetNamedArray(L"nodes").Size() == 1, "depth cap");
   auto queryOnly = w.access;
   queryOnly.input = false;
@@ -313,6 +318,20 @@ void checkEdit(Fixture &w) {
   expect(w.run(action(L"focus", id)), "focus");
   pump(60);
   check(GetFocus() == w.edit, "focus readback");
+  auto queryOnly = w.access;
+  queryOnly.input = false;
+  auto focus = call(w.root, Json::Parse(
+      LR"({"action":"find","focused":true,"role":"Edit"})"), queryOnly);
+  expect(focus, "find focused");
+  auto nodes = focus.GetNamedArray(L"nodes");
+  check(nodes.Size() == 1 && nodes.GetObjectAt(0).GetNamedBoolean(L"focused") &&
+            !nodes.GetObjectAt(0).HasKey(L"value") &&
+            !nodes.GetObjectAt(0).GetNamedArray(L"actions").Size(),
+        "focused result must be a read-only control, without text values");
+  auto miss = w.run(Json::Parse(
+      LR"({"action":"find","focused":true,"role":"Button"})"));
+  expect(miss, "find unfocused button");
+  check(!miss.GetNamedArray(L"nodes").Size(), "focus filter ignored");
   expect(w.run(replace(id)), "setValue");
   pump(60);
   w.verifyText(L"合成标记-UIA-42");

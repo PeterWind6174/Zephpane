@@ -28,6 +28,8 @@ Request decode(const Json &j, const Access &access) {
     r.name = field(L"name");
     r.role = field(L"role");
     r.automationId = field(L"automationId");
+    if (j.HasKey(L"focused"))
+      r.focused = j.GetNamedBoolean(L"focused");
     r.element = field(L"element");
     if (r.op == Op::setValue)
       r.text = std::wstring(j.GetNamedString(L"text"));

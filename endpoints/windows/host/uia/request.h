@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -39,7 +40,8 @@ inline bool allowedKey(Op op, std::wstring_view key) {
   if (op == Op::tree || op == Op::find)
     return key == L"depth" || key == L"limit" ||
            (op == Op::find &&
-            (key == L"role" || key == L"name" || key == L"automationId"));
+            (key == L"role" || key == L"name" || key == L"automationId" ||
+             key == L"focused"));
   return (op != Op::protection && key == L"element") ||
          (op == Op::setValue && key == L"text");
 }
@@ -68,17 +70,20 @@ struct Request {
   Op op{};
   unsigned depth = maxDepth, limit = maxNodes;
   std::wstring element, role, name, automationId, text;
+  std::optional<bool> focused;
 
   bool matches(std::wstring_view kind, std::wstring_view label,
-               std::wstring_view id) const {
-    return (role.empty() || role == kind) &&
+               std::wstring_view id, bool hasFocus) const {
+    return (!focused.has_value() || *focused == hasFocus) &&
+           (role.empty() || role == kind) &&
            (name.empty() || label.find(name) != label.npos) &&
            (automationId.empty() || automationId == id);
   }
   void authorize(bool query, bool input) const {
     require(query && (!writes(op) || input), L"denied");
     if (op == Op::find)
-      require(!role.empty() || !automationId.empty() || !name.empty());
+      require(!role.empty() || !automationId.empty() || !name.empty() ||
+              focused.has_value());
     if (op == Op::state || writes(op) || !element.empty())
       require(validToken(element));
     for (const auto *value : {&role, &name, &automationId})

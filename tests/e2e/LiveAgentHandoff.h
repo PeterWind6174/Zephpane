@@ -93,6 +93,15 @@ void ViewerTests::liveAgentHandoff() {
   QVERIFY(!edit.isEmpty() && !button.isEmpty());
   QVERIFY(call("action", clear, {{"action", "invoke"}, {"element", button}})["ok"].toBool());
   QVERIFY(call("action", clear, {{"action", "focus"}, {"element", edit}})["ok"].toBool());
+  auto filtered = call("controls", clear, {{"action", "find"}, {"role", "Edit"},
+                                           {"focused", true}});
+  QVERIFY(filtered["ok"].toBool());
+  QCOMPARE(filtered["nodes"].toArray().size(), 1);
+  auto focusedEdit = filtered["nodes"].toArray().first().toObject();
+  QVERIFY(focusedEdit["focused"].toBool() && !focusedEdit.contains("value"));
+  auto limited = call("controls", clear, {{"action", "tree"}, {"limit", 1}});
+  QVERIFY(limited["truncated"].toBool() && limited["truncatedBy"] == "limit");
+  qInfo() << "focus filter and limit reason verified";
   auto sample = "Zephpane-" + token;
   QVERIFY(call("action", clear, {{"action", "setValue"}, {"element", edit},
                                 {"text", sample}})["ok"].toBool());
@@ -157,7 +166,22 @@ void ViewerTests::liveAgentHandoff() {
     }
     qInfo() << "app-tree" << name << ui["ok"].toBool() << nodes.size()
             << "active" << activated << "buttons edit menu tabs" << buttons << edits
-            << menus << tabs << "cut" << ui["truncated"].toBool();
+            << menus << tabs << "cut" << ui["truncated"].toBool()
+            << ui["truncatedBy"].toString();
+    if (activated && (name == "Code" || name == "Note" || name == "Word" ||
+                      name == "Excel" || name == "PPT" || name == "VS")) {
+      const auto result = call("controls", target,
+                               {{"action", "find"}, {"focused", true}});
+      const auto actual = result["nodes"].toArray();
+      int editors = 0;
+      for (auto entry : actual) {
+        auto row = entry.toObject();
+        QVERIFY(row["focused"].toBool() && !row.contains("value"));
+        editors += row["role"] == "Document" || row["role"] == "Edit";
+      }
+      qInfo() << "app-focused" << name << result["ok"].toBool()
+              << actual.size() << editors << result["truncatedBy"].toString();
+    }
     auto invoke = [&](J node) {
       if (!activated || !node["actions"].toArray().contains("invoke"))
         return false;

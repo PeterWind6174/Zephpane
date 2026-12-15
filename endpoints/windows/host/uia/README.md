@@ -41,22 +41,26 @@ if (pending.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
 | action | 请求字段 | 成功结果 |
 | --- | --- | --- |
 | `tree` | `depth` 默认 8，`limit` 默认 96，均可省略 | `nodes` 按前序排列，根节点深度 0，`parent` 为空字符串 |
-| `find` | `name` 子串、`role` 和 `automationId` 精确匹配，至少一项，区分大小写，条件取交集。也接受 `depth` 和 `limit` | `nodes` 只含匹配项，父元素可能未入选 |
+| `find` | `name` 子串、`role` 和 `automationId` 精确匹配，`focused` 接受布尔值。至少一项，区分大小写，条件取交集。也接受 `depth` 和 `limit` | `nodes` 只含匹配项，父元素可能未入选 |
 | `state` | `element` | `node` 及支持的状态字段 |
 | `caret` | 可选 `element`，省略时仅查本窗内有键盘焦点的编辑框或文档 | `caret` 含 `x,y,width,height`。优先使用活动的 TextPattern2 插入点，旧式 Edit 可回退到同一控件的系统插入点 |
 | `invoke`、`toggle`、`select`、`expand`、`collapse`、`focus` | `element` | `dispatched:true` 表示一次语义调用返回成功，实际 UI 变化须复查 |
 | `setValue` | `element` 和 `text`。仅限已聚焦、可写、非密码且支持 ValuePattern 的 Edit。替换整个值，空字符串会清空 | `dispatched:true`。不调用键盘、剪贴板和坐标输入 |
 | `protection` | 无 | `protection`、`truncated`、`affinityKnown`、`captureSafe:false`。不读取名称或文本 |
 
+查找按钮可使用 `{"action":"find","role":"Button","name":"Synthetic Invoke","limit":4}`。查询已经选中窗口内有键盘焦点的控件时使用以下请求。
+
 ```json
-{"action":"find","role":"Button","name":"Synthetic Invoke","limit":4}
+{"action":"find","focused":true}
 ```
+
+此查询仅筛选同一可见树中的焦点标记，不会激活窗口或移动焦点。可以再加 `role` 限制类型。使用 Mac 的 `zephpane_controls` 时还需带上刚从 `zephpane_windows` 取得的 `epoch`、`id` 和 `geometry`。返回的是查询时的状态，执行写入仍会独立检查焦点、权限和目标。
 
 `nodes` 中的记录含 `element,parent,depth,role,name,automationId,x,y,width,height,enabled,focused,actions`。坐标为相对目录中 DWM 窗口边框左上角的物理像素，矩形裁切到该边框。只读调用的 `actions` 为空。具备写权限时列出可用模式，实际执行仍须通过焦点、可见性和目标复核。按可用能力返回 `readOnly`、`toggleState`、`selected`、`expandState`。状态数值使用 Windows UIA 枚举。仅显式 `state` 对安全 Edit 请求 ValuePattern 的值，`value` 最多 4096 个 UTF-16 单元，`valueTruncated` 标注截断。展示时将 C0 控制字符和 DEL 替换为空格。
 
 元素标识为 64 个小写十六进制字符，约 60 秒后失效。标识使用本机进程的随机密钥进行 HMAC 校验，绑定本次授权、窗口实例、几何、进程创建时间、父级、控件运行时标识、类型、名称、自动化 ID 和位置。变更后重新查找。不得以相同文本、列表位置或坐标自动重试。主机仍须按操作序号拒绝重放，在目录判定 HWND 复用时分配新实例。
 
-请求最多 16 KiB UTF-8，响应最多 144 KiB。深度范围 0～24，节点上限 1～256。最多检查 512 个原始节点。名称和筛选值最多 256 个 UTF-16 单元。名称过长时给出 `labelTruncated:true`，相应控件不可写。输入最多 4096 个 UTF-16 单元，拒绝控制字符及无效代理对。只接受表中字段。枚举因数量、深度、字节或提供方缺失提前结束时标注 `truncated:true`。密码、其他进程、越过根窗口的控件和不可见控件不返回正文。UIA 不可靠、自绘或跨进程宿主可能仅返回部分树。
+请求最多 16 KiB UTF-8，响应最多 144 KiB。深度范围 0～24，节点上限 1～256。最多检查 512 个原始节点。名称和筛选值最多 256 个 UTF-16 单元。名称过长时给出 `labelTruncated:true`，相应控件不可写。输入最多 4096 个 UTF-16 单元，拒绝控制字符及无效代理对。只接受表中字段。当 `tree` 或 `find` 仅返回部分结果时，`truncated:true` 和 `truncatedBy` 会指出一项限制。`limit` 指本次结果条数，`depth` 指最大层数，`visited` 指遍历节点预算，`bytes` 指响应大小，`time` 指时间预算，`provider` 表示部分控件不可读。优先报告导致遍历停止的限制。遇到条数或字节限制可以改用较具体的 `find`。部分结果中没有某项时，不能据此断言控件不存在。密码、其他进程、越过根窗口的控件和不可见控件不返回正文。UIA 不可靠、自绘或跨进程宿主可能仅返回部分树。
 
 ## 保护和失败
 

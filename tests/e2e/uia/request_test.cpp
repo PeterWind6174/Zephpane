@@ -30,7 +30,7 @@ int main() {
     check(allowedKey(r.op, L"action"));
     check(allowedKey(r.op, L"text") == (i == 11));
     check(allowedKey(r.op, L"element") == (i == 2 || i == 3 || i >= 5));
-    for (auto key : {L"role", L"name", L"automationId"})
+    for (auto key : {L"role", L"name", L"automationId", L"focused"})
       check(allowedKey(r.op, key) == (i == 1));
     for (auto key : {L"limit", L"depth"})
       check(allowedKey(r.op, key) == (i <= 1));
@@ -47,10 +47,14 @@ int main() {
       r.role = L"Button";
       r.name = L"标记";
       r.automationId = L"9";
-      check(r.matches(L"Button", L"测试标记A", L"9"));
-      check(!r.matches(L"Edit", L"测试标记A", L"9"));
-      check(!r.matches(L"Button", L"测试标记A", L"99"));
-      check(!r.matches(L"Button", L"测试", L"9"));
+      check(r.matches(L"Button", L"测试标记A", L"9", false));
+      check(!r.matches(L"Edit", L"测试标记A", L"9", false));
+      check(!r.matches(L"Button", L"测试标记A", L"99", false));
+      check(!r.matches(L"Button", L"测试", L"9", false));
+      r.focused = true;
+      check(r.matches(L"Button", L"测试标记A", L"9", true));
+      check(!r.matches(L"Button", L"测试标记A", L"9", false));
+      check(!r.matches(L"Edit", L"测试标记A", L"9", true));
     }
     if (i == 2 || i >= 5)
       r.element.assign(tokenSize, L'a');
@@ -91,6 +95,11 @@ int main() {
   check(rejected([&] { r.authorize(true, true); }));
   r = {};
   r.op = Op::find;
+  r.focused = false;
+  r.authorize(true, false);
+  check(r.matches(L"Edit", L"", L"", false));
+  check(!r.matches(L"Edit", L"", L"", true));
+  r.focused.reset();
   r.name.assign(maxLabel, L'z');
   r.authorize(true, false);
   r.name += L'z';
