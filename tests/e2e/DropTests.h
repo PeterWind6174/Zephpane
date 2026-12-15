@@ -47,6 +47,94 @@ void ViewerTests::checkDrops(Viewer &v, QQuickWindow *w, QString root,
   QCOMPARE(outbound->urls().size(), 3);
   QCOMPARE(outbound->urls().first(), QUrl::fromLocalFile(root + "/Sample.txt"));
   QVERIFY(!drop.received());
+
+  // AppKit can ask for promises in arbitrary order. All files have
+  // separate temporary roots, even if a directory is included in the drag.
+  auto &x = v.fileCenter;
+  const auto before = x.history();
+  QTemporaryDir destination;
+  QVERIFY(destination.isValid());
+  const auto base = QDir(destination.path()).canonicalPath() + "/";
+  auto check = [](QString path, QByteArray bytes) {
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) && f.readAll() == bytes;
+  };
+  auto exportTo = [&](finder::Promise promise, QString name, bool wanted, bool cancelled = false) {
+    auto result = std::make_shared<int>(0);
+    finder::fulfill(std::move(promise), base + name,
+                    [result](bool ok) { *result = ok ? 1 : -1; }, cancelled);
+    QVERIFY(QTest::qWaitFor([&] { return *result != 0; }, 12000));
+    QCOMPARE(*result, wanted ? 1 : -1);
+  };
+  auto single = [&] {
+    auto rows = drop.remoteFiles({"Sample.txt"});
+    return rows.isEmpty() ? finder::Promise{} : rows.first();
+  };
+  QVERIFY(drop.remoteFiles({"../outside.txt"}).isEmpty());
+  QVERIFY(drop.remoteFiles({"Sample.txt", "Sample.txt"}).isEmpty());
+  auto group = drop.remoteFiles({"Sample.txt", "Notes.txt", "Empty"});
+  QCOMPARE(group.size(), 3);
+  QCOMPARE(group[0].name, "Sample.txt");
+  QVERIFY(!group[0].folder && group[2].folder);
+  QVERIFY(!x.hasWork()); // drag start alone never fetches bytes
+  exportTo(group[1], "Notes.txt", true);
+  exportTo(group[0], "Sample.txt", true);
+  exportTo(group[2], "Empty", true);
+  QVERIFY(check(base + "Notes.txt", "Mac side"));
+  QVERIFY(check(base + "Sample.txt", "another version"));
+  QVERIFY(QFileInfo(base + "Empty").isDir());
+  QVERIFY(check(base + "Empty/nested/测试.txt", "nested contents"));
+  QCOMPARE(QDir(base + "Empty").entryList(QDir::NoDotAndDotDot | QDir::AllEntries |
+                                          QDir::Hidden), QStringList{"nested"});
+  exportTo(group[0], "Sample 2.txt", false); // replay
+  QVERIFY(!QFileInfo::exists(base + "Sample 2.txt"));
+  exportTo(single(), "different.app", false);
+  QVERIFY(!QFileInfo::exists(base + "different.app"));
+  QFile kept(base + "Sample 2.txt");
+  QVERIFY(kept.open(QIODevice::NewOnly | QIODevice::WriteOnly));
+  QCOMPARE(kept.write("existing"), 8);
+  kept.close();
+  exportTo(single(), "Sample 2.txt", false); // no overwrite
+  QVERIFY(check(base + "Sample 2.txt", "existing"));
+  exportTo(single(), "Sample 3.txt", true); // system disambiguation
+  QVERIFY(check(base + "Sample 3.txt", "another version"));
+  exportTo(single(), "Sample 5.txt", false, true); // cancelled drag
+  QVERIFY(!QFileInfo::exists(base + "Sample 5.txt"));
+  if (qEnvironmentVariable("ZP_TEST_FINDER") == "1") {
+    QVERIFY(finder::readable(single()));
+    QVERIFY(finder::readable(group[2]));
+    QVERIFY(!x.hasWork());
+    qInfo() << "finder-promises advertised types verified through AppKit";
+  }
+  auto rejected = single();
+  QVERIFY(rejected.session);
+  drop.cancelDownloads();
+  exportTo(rejected, "Sample 4.txt", false);
+  QVERIFY(!QFileInfo::exists(base + "Sample 4.txt"));
+  v.hiddenView = true;
+  QVERIFY(drop.remoteFiles({"Sample.txt"}).isEmpty());
+  v.fileView = true;
+  QVERIFY(drop.files({"Sample.txt"}));
+  auto pending = single();
+  QVERIFY(pending.request);
+  x.pause(true);
+  auto count = std::make_shared<int>(0);
+  pending.request([count](finder::Staging staged) {
+    *count += staged ? 100 : 1;
+  });
+  QCOMPARE(*count, 0);
+  QCOMPARE(drop.downloads.size(), 1);
+  v.suspended = true;
+  drop.refresh();
+  QCOMPARE(*count, 1);
+  QVERIFY(drop.downloads.isEmpty());
+  QVERIFY(drop.remoteFiles({"Sample.txt"}).isEmpty());
+  v.suspended = v.fileView = v.hiddenView = false;
+  x.pause(false);
+  QTRY_VERIFY(!x.hasWork());
+  QCOMPARE(*count, 1);
+  QCOMPARE(x.history(), before);
+  qInfo() << "finder-promises verified file nested-folder stale replay collision pause";
   QMimeData text;
   text.setText("融合测试甲 · Clipboard 🌙");
   QVERIFY(!submit(text));
@@ -113,16 +201,28 @@ void ViewerTests::checkDrops(Viewer &v, QQuickWindow *w, QString root,
   QTRY_VERIFY(host.status().mode == ToViewer && data.clip()["ready"].toBool());
   QVERIFY(!drop.submit(old) && !submit(text) && !drop.received());
   QCOMPARE(board.writes, 3);
-  board.item = Clip{"from Windows"};
+  board.item = Clip{"from Windows", "<b>from Windows</b>",
+                    "{\\rtf1\\b from Windows}"};
   ++board.number;
   QTRY_VERIFY(data.clip()["canDrag"].toBool());
   auto received = drop.received();
   QVERIFY(received && received->hasText() &&
           received->text() == "from Windows");
+  QVERIFY(!received->hasHtml() && !received->hasFormat("text/rtf"));
   QVERIFY(picture("drop-out"));
+  QVERIFY(data.synchronize(ToViewer, ClipText | ClipImage, true));
+  QTRY_VERIFY(host.status().rich && data.clip()["ready"].toBool());
+  board.item = Clip{"Office text", "<b>Office text</b>", "{\\rtf1\\b Office text}"};
+  ++board.number;
+  QTRY_VERIFY(data.clip()["canDrag"].toBool());
+  received = drop.received();
+  QVERIFY(received && received->text() == "Office text");
+  QCOMPARE(received->html(), QString::fromStdString(board.item.html));
+  QCOMPARE(received->data("text/rtf"), QByteArray::fromStdString(board.item.rtf));
+  auto previous = data.clip()["received"].toInt();
   board.item = remoteImage;
   ++board.number;
-  QTRY_VERIFY(data.clip()["received"].toInt() >= 2);
+  QTRY_VERIFY(data.clip()["received"].toInt() > previous);
   received = drop.received();
   QVERIFY(received && received->hasImage());
   QVERIFY(qvariant_cast<QImage>(received->imageData()) == swatch);

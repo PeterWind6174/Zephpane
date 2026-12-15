@@ -453,7 +453,7 @@ struct Exchange::Impl {
     if (size > maxSize)
       throw Problem{ZP_FILE_LIMIT};
     ZpTransfer *opened = nullptr;
-    check(zp_file_receive(root.get(), path.c_str(), size,
+    check(zp_file_receive(selectedOrRoot(), path.c_str(), size,
                           current.digest.c_str(),
                           base.empty() ? nullptr : base.c_str(), &opened));
     File file(opened, zp_file_free);
@@ -696,8 +696,8 @@ struct Exchange::Impl {
     publish();
     if (folder && download) {
       check(current.job.newFolder
-                ? zp_files_create_folder(root.get(), target.c_str())
-                : zp_files_mkdir(root.get(), target.c_str()));
+                ? zp_files_create_folder(selectedOrRoot(), target.c_str())
+                : zp_files_mkdir(selectedOrRoot(), target.c_str()));
       return;
     }
     ++serial;
@@ -858,7 +858,11 @@ uint64_t Exchange::submit(FileJob job) {
     const bool local =
         (job.op == FileOp::PublishLocal || job.op == FileOp::RestoreLocal) &&
         job.target.find('/') == job.target.npos;
-    if (!upload && !local)
+    const bool staged = job.op == FileOp::Download && !job.target.empty() &&
+                        job.target.find('/') == job.target.npos &&
+                        job.target == job.source.substr(job.source.rfind('/') + 1) &&
+                        job.base.empty() && job.expected.empty();
+    if (!upload && !local && !staged)
       return 0;
   }
   if (job.op == FileOp::PublishLocal &&

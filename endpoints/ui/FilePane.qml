@@ -83,14 +83,19 @@ Rectangle {
                     Accessible.checkable: true; Accessible.checked: selected
                     glyph: selected ? "tick" : row.modelData.folder ? "folder" : "doc"
                     selected: pane.selected.includes(row.modelData.path); text: row.modelData.name
-                    hint: row.modelData.path; detail: row.modelData.folder ? "" : pane.center.bytes(row.modelData.size)
+                    hint: row.modelData.path + (pane.host && pane.info.download
+                        ? pane.d.t(" · 拖到 Finder 以复制"," · 拖曳到 Finder 來複製"," · Drag to Finder to copy") : "")
+                    detail: row.modelData.folder ? "" : pane.center.bytes(row.modelData.size)
                     onClicked: pane.toggle(row.modelData)
                     DragHandler {
-                        target: null; enabled: !pane.host && !pane.info.loading
+                        target: null
+                        enabled: !pane.info.loading && (!pane.host || pane.info.download)
                         onActiveChanged: {
                             if (!active) return
                             const files = pane.selected.includes(row.modelData.path) ? pane.selected : [row.modelData.path]
-                            if (!pane.d.session.drops.dragFiles(files))
+                            const ok = pane.host ? pane.d.session.drops.dragRemoteFiles(files)
+                                                 : pane.d.session.drops.dragFiles(files)
+                            if (!ok)
                                 pane.center.toast(pane.d.t("请刷新后重新选择，最多 32 项。","請重新整理後選取，最多 32 項。","Refresh and select up to 32 items."))
                         }
                     }

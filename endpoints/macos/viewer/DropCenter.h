@@ -1,6 +1,8 @@
 #pragma once
+#include "FinderDrag.h"
 #include "clipboard.h"
 #include <QDeadlineTimer>
+#include <QHash>
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
@@ -17,6 +19,7 @@ class DropCenter final : public QObject {
 
 public:
   explicit DropCenter(Viewer &viewer);
+  ~DropCenter() override;
   void attach(QWindow *window);
   QVariantMap offer() const { return preview; }
   bool hovering() const { return hover; }
@@ -25,6 +28,7 @@ public:
   Q_INVOKABLE void dismiss();
   Q_INVOKABLE bool submit(QString ticket);
   Q_INVOKABLE bool dragFiles(QStringList items);
+  Q_INVOKABLE bool dragRemoteFiles(QStringList items);
   Q_INVOKABLE bool dragReceived();
 signals:
   void changed();
@@ -40,9 +44,22 @@ private:
   uint32_t input{}, permission{}, announced{};
   QDeadlineTimer expiry;
   bool hover = false;
+  zeph::finder::Session fileSession;
+  uint64_t fileEpoch{};
+  struct Pending {
+    QString name;
+    bool folder{};
+    zeph::finder::Staging root;
+    zeph::finder::Ready ready;
+  };
+  QHash<quint64, Pending> downloads;
+  void cancelDownloads();
+  QList<zeph::finder::Promise> remoteFiles(QStringList items);
+  void stageFile(QVariantMap row, zeph::finder::Ready ready);
   bool eventFilter(QObject *watched, QEvent *event) override;
   bool review(zeph::Clip data, QString app);
   bool active() const;
+  bool fileActive() const;
   bool valid() const;
   void refresh();
   std::unique_ptr<QMimeData> files(QStringList items) const;

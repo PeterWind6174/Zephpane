@@ -127,6 +127,12 @@ public:
       c.text = utf8([item stringForType:NSPasteboardTypeString]);
       if (c.text.empty())
         return {};
+      auto html = utf8([item stringForType:NSPasteboardTypeHTML]);
+      if (portableHtml(html))
+        c.html = std::move(html);
+      auto rtf = raw([item dataForType:NSPasteboardTypeRTF]);
+      if (portableRtf(rtf))
+        c.rtf = std::move(rtf);
       return c;
     }
   }
@@ -244,7 +250,8 @@ bool isolatedClipboardCheck() {
     if (!board.write(c, board.sequence()) || board.read(zeph::ClipText, true))
       return false;
     auto delivery = board.readDelivery();
-    if (!delivery || delivery->text != "two" || !delivery->html.empty())
+    if (!delivery || delivery->text != "two" || delivery->html != c.html ||
+        delivery->rtf != c.rtf)
       return false;
     if (![[pb stringForType:NSPasteboardTypeString] isEqual:@"two"] ||
         ![[pb stringForType:NSPasteboardTypeHTML] isEqual:@"<b>two</b>"])

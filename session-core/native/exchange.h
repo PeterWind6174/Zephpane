@@ -34,8 +34,9 @@ struct FileJob {
   std::string base;
   // For previewed operations, bind the sender to the reviewed source bytes.
   std::string expected;
-  // A local selection is never decoded from the wire. Only the sender of
-  // an approved Finder upload or the local publisher can use this handle.
+  // Only created by the local caller, never decoded from the wire. A
+  // selected download writes a fresh copy at the root of a private staging
+  // directory for an outgoing file promise. It cannot replace a file.
   std::shared_ptr<ZpFiles> selection;
   // Opaque, host-generated, limited to a single file within one session.
   std::string recycleKey;

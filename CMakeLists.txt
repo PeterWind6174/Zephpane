@@ -263,10 +263,12 @@ if(APPLE)
       endpoints/macos/viewer/Sync.cpp
       endpoints/macos/viewer/DocumentCenter.cpp endpoints/macos/viewer/DocumentCenter.h
       endpoints/macos/viewer/DropCenter.cpp endpoints/macos/viewer/DropCenter.h
+      endpoints/macos/viewer/FinderDrag.mm endpoints/macos/viewer/FinderDrag.h
       endpoints/macos/viewer/SoundCenter.cpp endpoints/macos/viewer/SoundCenter.h
       endpoints/macos/viewer/DataControls.cpp endpoints/macos/viewer/DataControls.h endpoints/macos/viewer/Clipboard.mm
       endpoints/macos/viewer/ClipboardImage.mm endpoints/macos/viewer/ClipboardImage.h)
-  set_source_files_properties(endpoints/macos/viewer/Clipboard.mm endpoints/macos/viewer/Activation.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  set_source_files_properties(endpoints/macos/viewer/Clipboard.mm endpoints/macos/viewer/Activation.mm
+      endpoints/macos/viewer/FinderDrag.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   qt_add_executable(Zephpane MACOSX_BUNDLE endpoints/macos/viewer/main.cpp endpoints/macos/viewer/Keychain.mm ${viewer_sources})
   set_source_files_properties(endpoints/macos/viewer/Keychain.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   qt_add_resources(Zephpane ui PREFIX "/ui" BASE endpoints/ui FILES ${ui_files})
@@ -279,7 +281,7 @@ if(APPLE)
   endforeach()
   target_sources(Zephpane PRIVATE endpoints/macos/viewer/DesktopShell.mm endpoints/macos/viewer/DesktopShell.h)
   set_source_files_properties(endpoints/macos/viewer/DesktopShell.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-  target_link_libraries(Zephpane PRIVATE "-framework Carbon" "-framework AppKit")
+  target_link_libraries(Zephpane PRIVATE "-framework Carbon" "-framework AppKit" "-framework UniformTypeIdentifiers")
   set_target_properties(Zephpane PROPERTIES MACOSX_BUNDLE_ICON_FILE Zephpane.icns
       MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/endpoints/macos/viewer/Viewer.plist.in")
   target_link_libraries(Zephpane PRIVATE transport Qt6::Quick Qt6::Network Qt6::Qml)
@@ -313,7 +315,7 @@ if(APPLE)
   endif()
   qt_add_resources(viewer_test workspace_ui PREFIX "/ui" BASE endpoints/ui FILES ${ui_files})
   target_sources(viewer_test PRIVATE endpoints/macos/viewer/DesktopShell.mm endpoints/macos/viewer/DesktopShell.h)
-  target_link_libraries(viewer_test PRIVATE "-framework Carbon" "-framework AppKit")
+  target_link_libraries(viewer_test PRIVATE "-framework Carbon" "-framework AppKit" "-framework UniformTypeIdentifiers")
   target_compile_definitions(viewer_test PRIVATE ZP_BUILD="${ZP_BUILD}")
   target_link_libraries(viewer_test PRIVATE transport Qt6::Quick Qt6::Network Qt6::Test)
   add_dependencies(viewer_test ZephpaneAgent Zephpane ZephpaneFixtureAgent)

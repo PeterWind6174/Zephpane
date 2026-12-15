@@ -419,6 +419,13 @@ void TransferCenter::process() {
       continue; // dismissal also discards a late cancel or error
     if (r.status)
       lastError = r.status;
+    if (r.job.op == FileOp::Download && r.job.selection) {
+      // A Finder promise lives outside both panes. Never create a writeback
+      // record, history path or a pane refresh for the private staging file.
+      lastError = r.status;
+      emit completed(r);
+      continue;
+    }
     if (r.job.op == FileOp::LocalList || r.job.op == FileOp::RemoteList) {
       bool remote = r.job.op == FileOp::RemoteList;
       collect(remote, r);

@@ -1,6 +1,7 @@
 #include "DropCenter.h"
 #include "DataControls.h"
 #include "Viewer.h"
+#include "transfer.h"
 #include <QBuffer>
 #include <QDir>
 #include <QDrag>
@@ -12,6 +13,7 @@
 #include <QUuid>
 #include <QWindow>
 #include <cstring>
+#include <utility>
 
 using namespace zeph;
 namespace {
@@ -61,6 +63,32 @@ DropCenter::DropCenter(Viewer &viewer) : v(viewer) {
   connect(&v.dataControls, &DataControls::clipboardChanged, this,
           &DropCenter::refresh);
   connect(&v, &Viewer::changed, this, &DropCenter::refresh);
+  connect(&v.fileCenter, &TransferCenter::closed, this, &DropCenter::cancelDownloads);
+  connect(&v.fileCenter, &TransferCenter::completed, this, [this](const FileResult &r) {
+    if (r.job.op != FileOp::Download || !r.job.selection || !downloads.contains(r.id))
+      return;
+    auto item = downloads.take(r.id);
+    const auto path = QDir(item.root->path()).canonicalPath() + "/" + item.name;
+    const QFileInfo info(path);
+    if (r.status || r.conflict || !fileActive() || fileEpoch != v.epoch || !fileSession || !*fileSession ||
+        r.actual != item.name.toStdString() || info.isSymLink() || info.isBundle() ||
+        info.canonicalFilePath() != path || (item.folder ? !info.isDir() : !info.isFile()))
+      item.ready({});
+    else
+      item.ready(std::move(item.root));
+  });
+}
+DropCenter::~DropCenter() { cancelDownloads(); }
+void DropCenter::cancelDownloads() {
+  if (fileSession)
+    *fileSession = false;
+  fileSession.reset();
+  auto pending = std::exchange(downloads, {});
+  for (auto it = pending.begin(); it != pending.end(); ++it) {
+    if (v.fileCenter.exchange)
+      v.fileCenter.exchange->cancel(it.key());
+    it->ready({});
+  }
 }
 void DropCenter::attach(QWindow *view) {
   if (window)
@@ -72,6 +100,10 @@ void DropCenter::attach(QWindow *view) {
 bool DropCenter::active() const {
   return v.connected() && !v.suspended && !v.hiddenView && v.peer && v.epoch;
 }
+bool DropCenter::fileActive() const {
+  return v.connected() && !v.suspended && v.peer && !v.singleAgent() &&
+         (!v.hiddenView || v.transfersOnly());
+}
 unsigned DropCenter::formats() const {
   auto s = v.dataControls.clipboardStatus();
   return active() && s.ready && (s.mode & ToHost)
@@ -79,6 +111,8 @@ unsigned DropCenter::formats() const {
              : 0u;
 }
 void DropCenter::refresh() {
+  if (fileSession && (!fileActive() || fileEpoch != v.epoch))
+    cancelDownloads();
   const auto next = formats();
   if (announced != next) {
     announced = next;
@@ -226,7 +260,7 @@ bool DropCenter::eventFilter(QObject *watched, QEvent *event) {
 std::unique_ptr<QMimeData> DropCenter::files(QStringList items) const {
   auto &x = v.fileCenter;
   const auto info = x.state();
-  if (!active() || items.isEmpty() || items.size() > 32 ||
+  if (!fileActive() || items.isEmpty() || items.size() > 32 ||
       !info.value("open").toBool() || info.value("loading").toBool() ||
       x.folder.isEmpty() || QFileInfo(x.folder).canonicalFilePath() != x.folder)
     return {};
@@ -258,8 +292,15 @@ std::unique_ptr<QMimeData> DropCenter::received() const {
   auto data = std::make_unique<QMimeData>();
   if (c->right() == ClipImage)
     data->setImageData(imageOf(*c).copy());
-  else
+  else {
     data->setText(QString::fromStdString(c->text));
+    if (v.dataControls.clipboardStatus().rich) {
+      if (!c->html.empty())
+        data->setHtml(QString::fromStdString(c->html));
+      if (!c->rtf.empty())
+        data->setData("text/rtf", QByteArray::fromStdString(c->rtf));
+    }
+  }
   return data;
 }
 bool DropCenter::sendToSystem(std::unique_ptr<QMimeData> data) {
@@ -274,4 +315,72 @@ bool DropCenter::sendToSystem(std::unique_ptr<QMimeData> data) {
 bool DropCenter::dragReceived() { return sendToSystem(received()); }
 bool DropCenter::dragFiles(QStringList items) {
   return sendToSystem(files(std::move(items)));
+}
+
+QList<finder::Promise> DropCenter::remoteFiles(QStringList paths) {
+  auto &x = v.fileCenter;
+  if (!fileActive() || !x.exchange || !(x.allowed & FileSend) || paths.isEmpty() ||
+      paths.size() > 32 || x.panes[1].request || x.syncId || x.mutationId ||
+      !x.pastePending.isEmpty())
+    return {};
+  QHash<QString, QVariantMap> rows;
+  for (const auto &entry : x.remote()) {
+    auto row = entry.toMap();
+    rows.insert(row.value("path").toString(), row);
+  }
+  if (!fileSession || fileEpoch != v.epoch) {
+    cancelDownloads();
+    fileSession = std::make_shared<std::atomic_bool>(true);
+    fileEpoch = v.epoch;
+  }
+  QList<finder::Promise> offers;
+  for (const auto &path : paths) {
+    auto row = rows.take(path);
+    auto name = row.value("name").toString();
+    if (name.isEmpty() || name.startsWith('.') || name.contains('/') ||
+        name != path.section('/', -1) || !zp_file_valid(name.toUtf8().constData()))
+      return {};
+    auto start = [guard = QPointer<DropCenter>(this), grant = fileSession, row,
+                  epoch = v.epoch, until = QDeadlineTimer(90000),
+                  claimed = std::make_shared<std::atomic_bool>(false)](finder::Ready ready) {
+      if (claimed->exchange(true) || !guard || !*grant || until.hasExpired() ||
+          guard->fileSession != grant || guard->v.epoch != epoch)
+        return ready({});
+      guard->stageFile(row, std::move(ready));
+    };
+    offers.push_back({name, row.value("folder").toBool(), fileSession, std::move(start)});
+  }
+  return offers;
+}
+
+void DropCenter::stageFile(QVariantMap row, finder::Ready ready) {
+  auto &x = v.fileCenter;
+  if (!fileActive() || !x.exchange || !(x.allowed & FileSend) || x.panes[1].request ||
+      x.syncId || x.mutationId || !x.pastePending.isEmpty() ||
+      downloads.size() >= 32 || !x.remote().contains(row))
+    return ready({});
+  auto root = std::make_shared<QTemporaryDir>();
+  if (!root->isValid())
+    return ready({});
+  const auto dir = QDir(root->path()).canonicalPath();
+  if (dir.isEmpty())
+    return ready({});
+  auto name = row["name"].toString();
+  bool folder = row["folder"].toBool();
+  FileJob job{FileOp::Download, row["path"].toString().toStdString(),
+              name.toStdString(), folder};
+  // Keep the root alive through cancellation until the worker has stopped
+  // accessing it. This handle can create copies, never read or write back.
+  job.selection.reset(zp_files_new(dir.toUtf8().constData(), ZP_FILE_CREATE),
+                      [root](ZpFiles *p) { zp_files_free(p); });
+  if (!job.selection)
+    return ready({});
+  const auto id = x.exchange->submit(std::move(job));
+  if (!id)
+    return ready({});
+  downloads.insert(id, Pending{name, folder, std::move(root), std::move(ready)});
+}
+
+bool DropCenter::dragRemoteFiles(QStringList items) {
+  return finder::begin(window, remoteFiles(std::move(items)));
 }

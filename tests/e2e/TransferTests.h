@@ -516,7 +516,11 @@ void ViewerTests::testTransfer(FileTest test) {
     original.close();
     shell.show(4);
     QTRY_VERIFY(w->findChild<QQuickItem *>("dataPage")->isVisible());
+    QVERIFY(QDir(files.path()).mkpath("Empty/nested"));
+    QVERIFY(save(files.filePath("Empty/nested/测试.txt"), "nested contents"));
     checkDrops(v, w, root, captures, *host);
+    QVERIFY(QFile::remove(files.filePath("Empty/nested/测试.txt")));
+    QVERIFY(QDir(files.path()).rmdir("Empty/nested"));
     if (QTest::currentTestFailed())
       return;
     checkDocuments(model, v, w, root, QDir(files.path()).canonicalPath(),
