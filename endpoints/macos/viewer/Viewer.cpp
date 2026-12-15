@@ -156,6 +156,7 @@ void Viewer::clear() {
   considered.clear();
   plannedDisplay.clear();
   layoutOp = choiceEpoch = 0;
+  layoutChoices.clear();
   scheduling = false;
   layoutDue = QDeadlineTimer(700);
   displayInfo.clear();
@@ -316,15 +317,35 @@ quint64 Viewer::moveToDisplay(int id, QString screen) {
   auto op = layoutAction(id, screen, false);
   if (op) {
     auto app = sources.value(id)["app"].toString();
-    if (screen.isEmpty())
-      settings.setValue(appKey(app) + "/skipHD", true);
-    else
-      settings.remove(appKey(app) + "/skipHD");
+    // Suppress automatic retries immediately, but wait for actual success
+    // before changing this app's persistent HD preference.
+    layoutChoices[app] = {op, epoch, screen.isEmpty()};
     for (auto it = sources.cbegin(); it != sources.cend(); ++it)
       if (it.value()["app"].toString() == app)
         considered.insert(it.key());
   }
   return op;
+}
+void Viewer::confirmLayout(const QJsonObject &ack) {
+  if (layoutChoices.isEmpty() || ack["action"] != "layout")
+    return;
+  const auto op = quint64(ack["op"].toInteger());
+  for (auto it = layoutChoices.begin(); it != layoutChoices.end(); ++it) {
+    if (it->operation != op)
+      continue;
+    const auto app = it.key();
+    const auto choice = it.value();
+    layoutChoices.erase(it);
+    if (!ack["ok"].toBool() || epoch != choice.generation || !isFusion ||
+        !zeph::granted(rights, zeph::Layout) || !apps.contains(app))
+      return;
+    if (choice.restore)
+      settings.setValue(appKey(app) + "/skipHD", true);
+    else
+      settings.remove(appKey(app) + "/skipHD");
+    emit catalogChanged();
+    return;
+  }
 }
 quint64 Viewer::layoutAction(int id, QString screen, bool automatic) {
   const auto row = sources.value(id);
@@ -347,6 +368,7 @@ quint64 Viewer::layoutAction(int id, QString screen, bool automatic) {
                {"delay", qBound(0, prefs.value("restoreDelay").toInt(), 120)}});
 }
 quint64 Viewer::restoreLayout() {
+  layoutChoices.clear();
   stopLayout = true;
   return (rights & zeph::Layout) ? send({{"action", "restoreAll"}}) : 0;
 }
@@ -497,6 +519,8 @@ void Viewer::applyAccess(const QJsonObject &j) {
                 "/Library/Application Support/Zephpane/Exchange";
 #endif
   const bool fresh = !quickPair && !watchOnly;
+  if (!zeph::granted(rights, zeph::Layout))
+    layoutChoices.clear();
   fileCenter.bind(peer.get(), rights, fresh && j["writeback"].toBool(), folder,
                   j["fileVersion"].toInt(), j["selectedFolder"].toBool(),
                   fresh && j["recycle"].toBool());
@@ -1497,6 +1521,7 @@ void Viewer::receive(QJsonObject j) {
       recordStage(j["ok"].toBool() ? "ack" : "rejected");
     clickTrace(j).record(j["ok"].toBool() ? "ack" : "rejected");
     documentCenter.reply(j);
+    confirmLayout(j);
     if (layoutOp && layoutOp == quint64(j["op"].toInteger())) {
       layoutOp = 0;
       layoutDue = QDeadlineTimer(350);

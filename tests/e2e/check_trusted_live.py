@@ -292,7 +292,7 @@ def device_page(mac, host, probe):
 
 def continuity(mac, host, probe, seconds, reselect=False):
     """Reconcile a steady one-operation-at-a-time run, including refusals."""
-    require(10 <= seconds <= 1800, "invalid duration")
+    require(10 <= seconds <= 10800, "invalid duration")
     require("FAIL!" not in mac and mac.count("PASS   : ViewerTests::liveTrusted()") == 1
             and mac.count(" PAIR ") == 1 and mac.count("quick-complete 0") == 1
             and 'live-pair reverse false direct true days 7 route "host/udp"' in mac,

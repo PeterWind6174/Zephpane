@@ -226,7 +226,8 @@ def check_operations(mac, host, probe, case, result):
     return handled, activated
 
 
-def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False):
+def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, restarted=""):
+    require(bool(restarted) == (case == "layout-start"), "layout-start requires a separate --restarted log")
     require(not backlog or case == "media", "backlog probe belongs to media")
     require(not ax_refresh or case == "agent", "AX refresh belongs to agent")
     require("0 failed, 0 skipped" in mac and "FAIL!" not in mac, "QtTest incomplete")
@@ -428,6 +429,34 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False):
             require(re.search(r"layout-swatch 1[56] / 16", mac), "missing panel pixel evidence")
             require(sum(e[2:4] == ("down", "0") for e in handled) == 1, "panel hit not refused")
             require("stop=viewer-quit" in host, "graceful close not confirmed")
+        elif case == "layout-group":
+            expected.extend(["A:XP", "A:N", "A:O", "A:A"])
+            pids = re.findall(r"^popup-child=(\d+) parent=(\d+)", probe, re.M)
+            require(len(pids) == 1 and pids[0][0] != pids[0][1], "wrong popup process")
+            children = re.findall(r"layout-child (\w+) id (\d+) owner (\d+) moved (true|false)", mac)
+            require([c[0] for c in children] == ["XP", "N", "O", "A"] and
+                    len({c[1] for c in children}) == 4 and children[0][2] != "0" and
+                    children[1][2] == "0" and children[0][2] == children[2][2] == children[3][2],
+                    "missing or misattributed popup")
+            require(re.findall(r"picker=(\w+) selected=(\d+) error=(\d+)", probe) ==
+                    [("open", "0", "0"), ("save", "0", "0")], "file dialog error")
+            require(re.search(r"layout-maximized \d+ \d+", mac) and
+                    any(e[2:4] == ("layout", "0") for e in handled), "missing layout rejection")
+            apps = re.findall(r"layout-app (\w+) \d+ \d+ to \d+ \d+", mac)
+            matches = re.findall(r"layout-matched (\d+)", mac)
+            require(len(set(apps)) == len(apps) == len(matches) == len(set(matches)) and
+                    f"layout-group-restored {1 + len(apps)} normal and maximized" in mac,
+                    "incomplete group restore")
+            result.update(apps=apps, children=len(children))
+        elif case == "layout-start":
+            require("layout=transport-loss seconds=25" in host and
+                    "layout=delayed-recovery" not in host and "layout=startup" not in host,
+                    "wrong recovery path in original process")
+            require(restarted.count("layout=startup-recovery ok=1") == 1 and
+                    not re.search(r"consent=|^op=|^source=|layout=.*ok=0", restarted, re.M),
+                    "startup did not restore independently")
+            require("layout-test abrupt transport loss" in mac, "missing intentional disconnect")
+            result["recovered_on_start"] = True
         elif case == "layout-return":
             expected.append("A:RET")
         elif case == "layout-drop":
@@ -499,11 +528,13 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("case", choices=("all views priority readonly edge button q drop expired denied "
                                     "abandoned ax agent clicks media browserload browserclose windowload "
-                                    "cycles layout layout-drop layout-crash layout-return").split())
+                                    "cycles layout layout-drop layout-crash layout-return "
+                                    "layout-start layout-group").split())
     p.add_argument("mac", type=Path)
     p.add_argument("host", type=Path)
     p.add_argument("probe", nargs="?", type=Path)
     p.add_argument("--masked", type=Path)
+    p.add_argument("--restarted", type=Path)
     p.add_argument("--ax-refresh", action="store_true")
     p.add_argument("--backlog", action="store_true")
     args = p.parse_args()
@@ -511,7 +542,9 @@ def main():
         texts = [path.read_text(encoding="utf-8-sig", errors="replace") if path else ""
                  for path in (args.mac, args.host, args.probe)]
         masked = args.masked.read_text(encoding="utf-8-sig") if args.masked else ""
-        print(json.dumps(check(*texts, args.case, masked, args.ax_refresh, args.backlog), sort_keys=True))
+        restarted = args.restarted.read_text(encoding="utf-8-sig") if args.restarted else ""
+        print(json.dumps(check(*texts, args.case, masked, args.ax_refresh, args.backlog, restarted),
+                         sort_keys=True))
     except (ValueError, OSError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1

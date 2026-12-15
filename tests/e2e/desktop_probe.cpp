@@ -1,5 +1,5 @@
-// Interactive Windows companion. Only the three windows created here are
-// moved, focused, painted or destroyed. No clipboard or global input hook.
+// Interactive Windows companion. Only its own fixture windows are moved,
+// focused, painted or destroyed. No clipboard or global input hook.
 #include "PanelSample.h"
 #include <array>
 #include <iostream>
@@ -98,11 +98,12 @@ static HWND create(int i, RECT area, HWND parent = nullptr) {
   position(i, "opened");
   return h;
 }
+#include "LayoutProbe.h"
 static bool veto = false;
 static void command(int i, std::string s) {
   // Log only the fixed marker vocabulary, never arbitrary pasted text.
   static const std::string allowed =
-      " A0 A1 A5 B0 B1 B5 RET A2 B2 A3 B3 F P C1 D M R X K BAD REC END L S W V ";
+      " A0 A1 A5 B0 B1 B5 RET A2 B2 A3 B3 F P C1 D M R X K BAD REC END L S W V XP N O A ";
   if (s.empty() || s.size() > 3 || s.find(' ') != std::string::npos ||
       allowed.find(" " + s + " ") == std::string::npos)
     return;
@@ -129,6 +130,14 @@ static void command(int i, std::string s) {
     SetForegroundWindow(windows[1]);
   if (i == 0 && s == "K")
     veto = true;
+  if (layoutTrial && i == 0) {
+    if (s == "XP")
+      layoutProbe::external();
+    if (s == "O" || s == "A")
+      layoutProbe::picker(s == "A");
+    if (s == "N" && !windows[2] && create(2, primary))
+      SetWindowTextW(windows[2], (title + L" sibling").c_str());
+  }
   if (i == 0 && s == "P" && !windows[2]) {
     EnableWindow(windows[0], FALSE);
     if (!create(2, primary, windows[0]))
@@ -176,10 +185,17 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
   if (i < 0 || i > 2)
     return DefWindowProcW(h, msg, w, l);
   if (msg == WM_TIMER) {
+    if (layoutTrial && !i)
+      layoutProbe::tick();
     RECT indicator{12, 50, 72, 110};
     InvalidateRect(h, &indicator, FALSE);
     return 0;
   }
+  if (layoutTrial && msg == WM_SYSCOMMAND && !i &&
+      ((w & 0xfff0) == SC_MAXIMIZE || (w & 0xfff0) == SC_RESTORE))
+    std::cout << "system=" << ((w & 0xfff0) == SC_MAXIMIZE ? "maximize" : "restore")
+              << " in-picker=" << !layoutProbe::dialog.empty()
+              << " enabled=" << !!IsWindowEnabled(h) << "\n";
   if (msg == WM_CLOSE && i == 0 && veto) {
     veto = false;
     SetWindowTextW(h, (title + L" saved").c_str());
@@ -280,10 +296,12 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
 int wmain(int argc, wchar_t **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   layoutTrial = argc == 3 && !wcscmp(argv[2], L"--layout");
-  const bool longRun = argc == 3 && !wcscmp(argv[2], L"--compare-long");
+  const bool popup = argc == 3 && !wcscmp(argv[2], L"--owned");
+  const bool soak = argc == 3 && !wcscmp(argv[2], L"--compare-soak");
+  const bool longRun = soak || (argc == 3 && !wcscmp(argv[2], L"--compare-long"));
   comparison = longRun || (argc == 3 && !wcscmp(argv[2], L"--compare"));
   mediaTrial = comparison || (argc == 3 && !wcscmp(argv[2], L"--media"));
-  if ((argc != 2 && !layoutTrial && !mediaTrial) || wcslen(argv[1]) < 6 ||
+  if ((argc != 2 && !popup && !layoutTrial && !mediaTrial) || wcslen(argv[1]) < 6 ||
       wcslen(argv[1]) > 24 ||
       wcsspn(argv[1], L"0123456789abcdef") != wcslen(argv[1]))
     return 2;
@@ -319,18 +337,25 @@ int wmain(int argc, wchar_t **argv) {
     ShowWindow(sample, SW_SHOWNOACTIVATE);
     UpdateWindow(sample);
   }
-  if (dual && (comparison || !mediaTrial) && !create(1, secondary))
-    return 4;
-  if (!create(0, primary))
-    return 5;
-  GetWindowRect(windows[0], &original);
+  if (popup) {
+    HWND owner = layoutProbe::probeOwner();
+    if (!owner || !create(2, primary, owner))
+      return 8;
+    SetWindowTextW(windows[2], (title + L" external").c_str());
+  } else {
+    if (dual && (comparison || !mediaTrial) && !create(1, secondary))
+      return 4;
+    if (!create(0, primary))
+      return 5;
+    GetWindowRect(windows[0], &original);
+  }
   int priorShift = -1;
   bool covered = false;
   std::array<RECT, 3> previous{};
-  // The optional 30-minute continuity run needs time for initial pairing.
-  // Short trials retain their existing cutoff, stop file and Escape key.
-  const auto deadline = GetTickCount64() + (longRun ? 35 : 15) * 60'000ULL;
-  std::cout << "probe-minutes=" << (longRun ? 35 : 15) << "\n";
+  // Long runs are opt-in and retain the stop file and Escape key.
+  const int minutes = popup ? 1 : soak ? 190 : longRun ? 35 : 15;
+  const auto deadline = GetTickCount64() + minutes * 60'000ULL;
+  std::cout << "probe-minutes=" << minutes << "\n";
   while (GetTickCount64() < deadline &&
          GetFileAttributesW(stopFile.c_str()) == INVALID_FILE_ATTRIBUTES) {
     MSG msg;

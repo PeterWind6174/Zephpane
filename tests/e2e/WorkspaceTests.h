@@ -284,7 +284,24 @@ void ViewerTests::workspace() {
   QCOMPARE(v.nextMovable("HD"), 1);
   v.appPreference("A", "skipHD", true);
   QCOMPARE(v.nextMovable("HD"), 0);
+  auto confirm = [&](int op, bool ok) {
+    v.confirmLayout({{"op", op}, {"ok", ok}, {"action", "layout"}});
+  };
+  v.layoutChoices["A"] = {91, v.epoch, false};
+  confirm(91, false);
+  QCOMPARE(v.nextMovable("HD"), 0);
+  v.layoutChoices["A"] = {92, v.epoch - 1, false};
+  confirm(92, true);
+  QCOMPARE(v.nextMovable("HD"), 0);
+  v.layoutChoices["A"] = {93, v.epoch, false};
+  confirm(91, true);
+  QCOMPARE(v.nextMovable("HD"), 0);
+  confirm(93, true);
+  QCOMPARE(v.nextMovable("HD"), 1);
+  v.layoutChoices["A"] = {94, v.epoch, true};
   v.appPreference("A", "skipHD", false);
+  confirm(94, true);
+  QCOMPARE(v.nextMovable("HD"), 1);
   v.considered.insert(1);
   QCOMPARE(v.nextMovable("HD"), 0);
   v.considered.clear();

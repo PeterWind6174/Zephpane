@@ -479,6 +479,12 @@ private:
                   unsigned timeoutMs = 0, int transportDown = -1);
   quint64 layoutAction(int id, QString screen, bool automatic);
   void autoLayout();
+  struct LayoutChoice {
+    quint64 operation, generation;
+    bool restore;
+  };
+  QMap<QString, LayoutChoice> layoutChoices;
+  void confirmLayout(const QJsonObject &ack);
   int nextMovable(const QString &screen) const;
   QSet<int> considered;
   QDeadlineTimer layoutDue;

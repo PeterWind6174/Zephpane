@@ -18,7 +18,8 @@ public:
   static bool eligible(const Source &display);
   static bool ordinary(const Source &window);
   static int guard(const wchar_t *file, DWORD parent, const wchar_t *ready);
-  static bool recover(const std::filesystem::path &file);
+  static void recoverOnStart(const std::filesystem::path &directory,
+                             LayoutRecovery &recovery);
   explicit WindowLayout(const std::filesystem::path &directory,
                         LayoutRecovery *recovery = nullptr);
   WindowLayout(const WindowLayout &) = delete;

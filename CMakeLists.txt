@@ -340,7 +340,7 @@ endif()
 if(WIN32)
   add_executable(desktop_probe tests/e2e/desktop_probe.cpp)
   target_compile_definitions(desktop_probe PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
-  target_link_libraries(desktop_probe PRIVATE user32 gdi32)
+  target_link_libraries(desktop_probe PRIVATE user32 gdi32 comdlg32)
   # Opt-in companions for viewer_test livePreparation. Never run by CTest.
   add_executable(window_load_probe tests/e2e/window_load_probe.cpp)
   target_compile_definitions(window_load_probe PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)

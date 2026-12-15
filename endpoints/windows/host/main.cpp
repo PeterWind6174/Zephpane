@@ -3463,6 +3463,7 @@ int wmain(int argc, wchar_t **argv) {
       if (recovered && !home.prefs.recoverCrash)
         return 0;
       home.recovered = recovered;
+      WindowLayout::recoverOnStart(home.state, home.layoutRecovery);
 #ifdef ZP_WINDOWS_QUICK
       return runQuickWorkspace(home, [&home] {
         Host host(to_string(home.address), home.state / L"blacklist.txt", &home);

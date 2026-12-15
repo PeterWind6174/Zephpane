@@ -408,7 +408,7 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
     if (!run && observe) {
       // Optional continuity run on a named synthetic window. At most one
       // outstanding operation. A delayed or rejected one is never retried.
-      QVERIFY(observe >= 10 && observe <= 1800 && !idleSeconds && fusion);
+      QVERIFY(observe >= 10 && observe <= 10800 && !idleSeconds && fusion);
       QVERIFY(v.viewerPulse.enabled() && path == "host/udp" && rounds == 0);
       auto baseline = v.viewerPulse.stats();
       auto generation = v.inputVersion;

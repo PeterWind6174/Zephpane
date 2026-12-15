@@ -141,6 +141,43 @@ bool loadJournal(const fs::path &file, Journal &result) {
          sizeof(Record) * header.count);
   return true;
 }
+constexpr UINT positionFlags = SWP_NOZORDER | SWP_NOOWNERZORDER |
+                               SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+bool position(const Record &r, const RECT &box) {
+  return matches(r) && !IsRectEmpty(&box) &&
+         SetWindowPos(r.hwnd(), nullptr, box.left, box.top, box.right - box.left,
+                      box.bottom - box.top, positionFlags);
+}
+
+// A maximized window stays maximized on its current monitor if all we
+// restore is its maximized placement. First restore the *normal* placement.
+// Keep workspace coordinates in WINDOWPLACEMENT, never in SetWindowPos.
+bool restoreNormal(const Record &r, WINDOWPLACEMENT placement) {
+  const auto h = r.hwnd();
+  placement.showCmd = SW_SHOWNOACTIVATE;
+  placement.flags &= ~WPF_RESTORETOMAXIMIZED;
+  if (!SetWindowPlacement(h, &placement))
+    return false;
+  int stable = 0;
+  for (int i = 0; i < 28; ++i) {
+    if (!matches(r))
+      return false;
+    WINDOWPLACEMENT wp{sizeof(wp)};
+    if (!IsZoomed(h) && GetWindowPlacement(h, &wp) &&
+        EqualRect(&wp.rcNormalPosition, &placement.rcNormalPosition)) {
+      if (++stable == 2)
+        return true;
+    } else {
+      stable = 0;
+      // WM_DPICHANGED can apply a suggested position after the first move.
+      if (i == 4 || i == 14)
+        SetWindowPlacement(h, &placement);
+    }
+    Sleep(12);
+  }
+  return false;
+}
+
 bool restored(const Record &r) {
   auto h = r.hwnd();
   if (!matches(r))
@@ -149,41 +186,141 @@ bool restored(const Record &r) {
     return false;
   const bool minimized = IsIconic(h);
   const bool hidden = !IsWindowVisible(h);
+  const bool maximized = r.placement.showCmd == SW_SHOWMAXIMIZED;
   auto placement = r.placement;
   if (hidden)
     placement.showCmd = SW_HIDE;
   else if (minimized)
     placement.showCmd = SW_SHOWMINNOACTIVE;
-  else if (placement.showCmd != SW_SHOWMAXIMIZED)
+  else if (!maximized)
     placement.showCmd = SW_SHOWNOACTIVATE;
   placement.flags |= WPF_ASYNCWINDOWPLACEMENT;
+  const auto originalMonitor = MonitorFromRect(&r.original, MONITOR_DEFAULTTONULL);
+  if (maximized && !hidden && !minimized && originalMonitor) {
+    if (!restoreNormal(r, placement) && !matches(r))
+      return true;
+  }
   if (!SetWindowPlacement(h, &placement))
     return false;
-  // WM_DPICHANGED may reapply a suggested rectangle after the first placement.
-  // Retry at the original DPI and check the physical outer rect independently.
-  for (int i = 0; i < 20; ++i) {
+  int stable = 0;
+  for (int i = 0; i < 28; ++i) {
     if (!matches(r))
       return true;
     RECT now{};
-    WINDOWPLACEMENT wp{sizeof(WINDOWPLACEMENT)};
-    if (GetWindowPlacement(h, &wp) && GetWindowRect(h, &now) &&
-        ((hidden || minimized)
-             ? EqualRect(&wp.rcNormalPosition, &r.placement.rcNormalPosition)
-             : (EqualRect(&r.original, &now) &&
-                bool(IsZoomed(h)) ==
-                    (r.placement.showCmd == SW_SHOWMAXIMIZED)))) {
-      RemovePropW(h, property);
-      return true;
+    WINDOWPLACEMENT wp{sizeof(wp)};
+    if (!GetWindowPlacement(h, &wp) || !GetWindowRect(h, &now))
+      return false;
+    const bool normal = EqualRect(&wp.rcNormalPosition, &r.placement.rcNormalPosition);
+    const bool zoom = bool(IsZoomed(h)) == maximized;
+    bool correct = hidden || minimized
+        ? normal
+        : zoom && EqualRect(&r.original, &now) && (!maximized || normal);
+    // SetWindowPlacement adjusts an entirely disconnected location to a
+    // usable display. Do not push it off-screen again or leave a stale
+    // journal that repositions the user's window on every subsequent login.
+    if (!originalMonitor && !correct && !hidden && !minimized && zoom) {
+      MONITORINFO info{sizeof(info)};
+      auto screen = MonitorFromWindow(h, MONITOR_DEFAULTTONULL);
+      RECT visible{};
+      if (screen && GetMonitorInfoW(screen, &info) &&
+          IntersectRect(&visible, &now, &info.rcWork))
+        correct = visible.right - visible.left >= std::min<LONG>(96, now.right - now.left) &&
+                  visible.bottom - visible.top >= std::min<LONG>(32, now.bottom - now.top) &&
+                  now.top >= info.rcWork.top - 32;
     }
-    if (i == 6 && !hidden && !minimized &&
-        r.placement.showCmd != SW_SHOWMAXIMIZED) {
-      auto b = r.original;
-      SetWindowPos(h, nullptr, b.left, b.top, b.right - b.left,
-                   b.bottom - b.top,
-                   SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE |
-                       SWP_ASYNCWINDOWPOS);
+    if (correct) {
+      if (++stable == 2) {
+        RemovePropW(h, property);
+        return true;
+      }
+    } else {
+      stable = 0;
+      if (i == 4 || i == 14) {
+        if (!hidden && !minimized && !maximized && originalMonitor)
+          position(r, r.original);
+        else
+          SetWindowPlacement(h, &placement);
+      }
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    Sleep(12);
+  }
+  std::cout << "layout=restore-pending maximized=" << maximized
+            << " zoom=" << !!IsZoomed(h)
+            << " monitor=" << (MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == originalMonitor)
+            << "\n";
+  return false;
+}
+
+// Some per-monitor aware apps rescale the rectangle they receive as the
+// window crosses displays. Ask for the desired pixel size only once the
+// window is on the target DPI. Check the actual size before reporting success.
+bool placeOnDisplay(const Record &r, HMONITOR monitor, const RECT &box,
+                    const RECT &work, UINT sourceDpi, UINT destinationDpi) {
+  const auto h = r.hwnd();
+  const bool zoom = r.placement.showCmd == SW_SHOWMAXIMIZED;
+  if (zoom) {
+    if (!matches(r) || !ShowWindowAsync(h, SW_SHOWNOACTIVATE))
+      return false;
+    for (int i = 0; i < 18 && matches(r) && IsZoomed(h); ++i)
+      Sleep(10);
+    if (!matches(r) || IsZoomed(h))
+      return false;
+  }
+  RECT initial = box;
+  if (destinationDpi > sourceDpi) {
+    initial.right = initial.left + MulDiv(box.right - box.left, sourceDpi, destinationDpi);
+    initial.bottom = initial.top + MulDiv(box.bottom - box.top, sourceDpi, destinationDpi);
+  }
+  if (!position(r, initial))
+    return false;
+  int stable = 0;
+  bool adjusted = false;
+  RECT prior{};
+  for (int i = 0; i < 32; ++i) {
+    Sleep(12);
+    if (!matches(r) || !IsWindowVisible(h) || IsIconic(h))
+      return false;
+    RECT actual{};
+    if (!GetWindowRect(h, &actual) ||
+        MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != monitor) {
+      stable = 0;
+      continue;
+    }
+    const auto dpi = GetDpiForWindow(h);
+    if (dpi != destinationDpi && i < 8)
+      continue;
+    if (!EqualRect(&actual, &box) && (!adjusted || i == 8)) {
+      if (!position(r, box))
+        return false;
+      adjusted = true;
+      stable = 0;
+      continue;
+    }
+    if (!EqualRect(&actual, &prior)) {
+      prior = actual;
+      stable = 0;
+    }
+    if (++stable < 2)
+      continue;
+    if (!zoom) {
+      // Allow applications to round to a content grid or enforce their own
+      // minimum size. Never accept an inaccessible title or an oversized
+      // window caused by two consecutive DPI conversions.
+      if (actual.left >= work.left - 2 && actual.top >= work.top - 2 &&
+          actual.right <= work.right + 2 && actual.bottom <= work.bottom + 2)
+        return true;
+      continue;
+    }
+    if (!ShowWindowAsync(h, SW_SHOWMAXIMIZED))
+      return false;
+    for (int attempt = 0; attempt < 22; ++attempt) {
+      Sleep(12);
+      if (!matches(r))
+        return false;
+      if (IsZoomed(h) && MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == monitor)
+        return true;
+    }
+    return false;
   }
   return false;
 }
@@ -271,8 +408,27 @@ bool WindowLayout::eligible(const Source &s) {
   return name == L"zako display adapter" ||
          name == L"gameviewer virtual display adapter";
 }
-bool WindowLayout::recover(const fs::path &file) {
-  return recoverJournal(file);
+void WindowLayout::recoverOnStart(const fs::path &directory,
+                                  LayoutRecovery &recovery) {
+  // The workspace already holds the per-session host mutex. An earlier
+  // instance's guard will now defer to us, even if no new peer ever calls.
+  const auto file = fs::absolute(directory / L"layout-state.dpapi");
+  Journal journal;
+  if (!loadJournal(file, journal) || journal.records.empty())
+    return;
+  const auto now = GetTickCount64();
+  const auto until = std::min<ULONGLONG>(now + 120000, journal.header.deadline);
+  const auto delay = std::chrono::milliseconds(until > now ? until - now : 0);
+  auto resume = [file, owner = journal.header.parent] {
+    try {
+      const bool ok = recoverJournal(file, owner);
+      std::cout << "layout=startup-recovery ok=" << ok << "\n";
+    } catch (...) {
+      std::cout << "layout=startup-recovery failed\n";
+    }
+  };
+  if (!recovery.schedule(delay, resume))
+    resume();
 }
 int WindowLayout::guard(const wchar_t *file, DWORD parent,
                         const wchar_t *ready) {
@@ -445,6 +601,9 @@ struct WindowLayout::State {
       return false;
     }
     auto original = r.original, target = mi.rcWork;
+    if (r.placement.showCmd == SW_SHOWMAXIMIZED &&
+        !IsRectEmpty(&r.placement.rcNormalPosition))
+      original = r.placement.rcNormalPosition; // extents only, not position
     auto dpi = std::clamp<unsigned>(s.dpi, 48, 960);
     int w =
         std::min<int>(target.right - target.left,
@@ -466,24 +625,9 @@ struct WindowLayout::State {
                             target.top, target.bottom - height);
       }
     }
-    bool maximized = IsZoomed(h);
-    if (maximized)
-      ShowWindowAsync(h, SW_SHOWNOACTIVATE);
-    auto flags =
-        SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
-    bool moved = matches(r) && SetWindowPos(h, nullptr, x, y, w, height, flags);
-    if (moved) {
-      for (int i = 0; i < 18 && matches(r); ++i) {
-        if (MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == screen.monitor &&
-            (!maximized || !IsZoomed(h)))
-          break;
-        Sleep(15);
-      }
-      moved = matches(r) &&
-              MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == screen.monitor;
-      if (moved && maximized)
-        ShowWindowAsync(h, SW_SHOWMAXIMIZED);
-    }
+    const RECT destination{x, y, x + w, y + height};
+    const bool moved = placeOnDisplay(r, screen.monitor, destination, target,
+                                      dpi, screen.dpi);
     if (!moved && restored(r)) {
       journal.records.pop_back();
       save();

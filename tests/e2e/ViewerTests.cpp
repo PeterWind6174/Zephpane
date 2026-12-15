@@ -23,6 +23,8 @@ class ViewerTests : public QObject {
   Q_OBJECT
   enum class FileTest { Local, LiveRead, LocalEdit, LiveEdit };
   void testTransfer(FileTest test);
+  void checkLayoutGroup(Viewer &v, int root, int other, const QJsonObject &origin,
+                        const QString &target, QMap<quint64, QJsonObject> &acks);
   void compareOffice(Viewer &, const QString &token, int rounds,
                      QMap<qint64, int> &paints);
   void verifyWriteback(Viewer &v, zeph::Peer *host, const QByteArray &sample);
@@ -1398,7 +1400,8 @@ void ViewerTests::livePreparation() {
                    "rejected",    "drop",         "views",        "cycles",
                    "media",       "browserload",  "browserclose", "priority",
                    "readonly",    "agent",        "ax",           "layout",
-                   "layout-drop", "layout-crash", "layout-return",
+                   "layout-drop", "layout-crash", "layout-return", "layout-group",
+                   "layout-start",
                    "clicks",       "windowload"})
           .contains(which));
   const auto title = "Zephpane QA " + token;
@@ -2529,6 +2532,22 @@ void ViewerTests::livePreparation() {
     QVERIFY(!secondary.isEmpty());
     const auto a = find(title, mainDisplay), b = find(title, secondary);
     QVERIFY(a && b && a != b);
+    if (which == "layout-group" &&
+        qEnvironmentVariable("ZP_TEST_RECOVER_PREVIOUS_MAX") == "1") {
+      auto warm = v.sources.value(a);
+      QVERIFY(warm["app"].toString().endsWith("\\desktop_probe.exe",
+                                               Qt::CaseInsensitive));
+      QCOMPARE(warm["title"].toString(), title);
+      QCOMPARE(warm["width"].toInt(), 2560);
+      QCOMPARE(warm["dpi"].toInt(), 96);
+      QVERIFY(!warm["migrated"].toBool());
+      qInfo() << "prior-host-recovery-maximized" << warm["width"].toInt();
+      QVERIFY(choose(a, a));
+      QVERIFY(accepted(post(warm, "maximize")));
+      QTRY_VERIFY_WITH_TIMEOUT(ready(a) && v.sources.value(a)["width"].toInt() == 546,
+                               10000);
+      qInfo() << "prior-host-recovery-normal" << v.sources.value(a)["width"].toInt();
+    }
     const auto original = v.sources.value(a);
     QVERIFY(!v.moveToDisplay(a, mainDisplay));
     QVERIFY(
@@ -2540,7 +2559,8 @@ void ViewerTests::livePreparation() {
              now["geometry"] != original["geometry"] &&
              v.layoutDisplay() == secondary;
     };
-    v.prefs["restoreDelay"] = which == "layout-drop" ? 4 : 30;
+    v.prefs["restoreDelay"] = which == "layout-drop" ? 4
+                              : which == "layout-start" ? 25 : 30;
     if (which == "layout") {
       // Drive a single policy tick against the dedicated fixture only. Never
       // leave automatic migration enabled on a machine with other live apps.
@@ -2568,7 +2588,12 @@ void ViewerTests::livePreparation() {
             << after["height"].toInt() << "dpi" << after["dpi"].toInt();
     QVERIFY(mark(original, "BAD", false));
     QVERIFY(click(after, true, "A2", 0));
-    if (which == "layout-drop" || which == "layout-return") {
+    if (which == "layout-group") {
+      checkLayoutGroup(v, a, b, original, secondary, acks);
+      v.disconnectHost();
+      return;
+    }
+    if (which == "layout-drop" || which == "layout-start" || which == "layout-return") {
       const auto device = v.deviceKey();
       const auto key = v.peerKey;
       const auto receipt = v.trustSince;
@@ -2905,6 +2930,7 @@ void ViewerTests::livePreparation() {
   QVERIFY(v.agents.empty());
   QVERIFY(v.sources.isEmpty());
 }
+#include "LayoutTests.h"
 #include "AgentInputTests.h"
 #include "FramePipeTests.h"
 #include "PairTests.h"

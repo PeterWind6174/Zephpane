@@ -468,6 +468,7 @@ void Viewer::appPreference(QString app, QString key, QVariant value) {
     settings.setValue(path, value);
   }
   if (key == "skipHD") {
+    layoutChoices.remove(app);
     for (auto it = sources.cbegin(); it != sources.cend(); ++it) {
       if (it.value()["app"].toString() != app)
         continue;
