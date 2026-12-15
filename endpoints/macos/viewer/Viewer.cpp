@@ -103,6 +103,7 @@ Viewer::Viewer() {
   timer.setInterval(15);
   connect(&timer, &QTimer::timeout, this, &Viewer::tick);
   timer.start();
+  loadServiceProfile();
 }
 void Viewer::finishConnection() {
   if (peer && connected() && confirmedPair)
@@ -113,6 +114,9 @@ void Viewer::finishConnection() {
                      .toStdString());
 }
 Viewer::~Viewer() {
+#ifdef ZP_VIEWER_BINARY
+  fixtureLogin.fill(0);
+#endif
   clearVideo(true);
   soundCenter.close();
   dataControls.close();
@@ -190,6 +194,9 @@ void Viewer::closeSession(bool staySignedIn) {
     }
   }
   if (!returning) {
+    loginRetry.stop();
+    loginAttempt.reset();
+    usingRecord = false;
     service.reset();
     accountDomain.clear();
     accountExtended = false;
@@ -1601,6 +1608,8 @@ void Viewer::tick() {
       auto error = QString::fromStdString(e.text);
       if (!connected() && !peerKey.isEmpty() && error == "peer closed")
         error = "配对已结束，尚未开始共享";
+      if (service && error == "account-closed" && retryLogin("account-closed"))
+        return;
       disconnectHost();
       note = error;
       emit changed();

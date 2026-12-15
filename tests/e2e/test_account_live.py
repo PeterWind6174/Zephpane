@@ -1,6 +1,7 @@
+import json
 import unittest
 
-from check_account_live import verify
+from check_account_live import timings, verify
 
 
 def example(relay, rounds=10):
@@ -33,6 +34,32 @@ def example(relay, rounds=10):
 
 
 class LiveEvidenceTest(unittest.TestCase):
+    def test_timing_order_and_coverage(self):
+        peer = dict(gather=1, local=6, remote=12, channel=30, verified=40)
+        trace = dict(request=0, pending=65, authorized=188, peer=191, route=400,
+                     verified=450, granted=460, decoded=600, display=712,
+                     viewerPeer=peer, hostPeer=dict(peer, capture=430, submit=431))
+
+        def report(current):
+            rows = [dict(display=60000), trace, dict(trace, rejected=801),
+                    dict(trace, rejected=810), current]
+            return "\n".join(f"startup-ms {i} {json.dumps(row)}" for i, row in enumerate(rows))
+
+        complete = dict(trace, input=800, ack=820)
+        stats = timings(report(complete), 4)
+        self.assertEqual(stats["display"]["n"], 4)
+        self.assertEqual(stats["display"]["maximum"], 712)
+        self.assertEqual(stats["watch_rejected"]["n"], 2)
+        self.assertEqual(stats["input_to_ack"]["median"], 20)
+        self.assertEqual(stats["host_capture_to_submit"]["median"], 1)
+        for bad in [trace, dict(complete, display=5), dict(complete, rejected=819),
+                    dict(complete, viewerPeer=None), dict(complete, verified=True),
+                    dict(complete, ack=799)]:
+            with self.assertRaises(ValueError):
+                timings(report(bad), 4)
+        with self.assertRaises(ValueError):
+            timings(report(complete), 5)
+
     def test_external_udp_and_variable_length(self):
         logs = [s.replace("relay/tcp", "relay/udp") for s in example(True, 20)]
         logs[0] = logs[0].replace('ICE "', 'ICE "relay/tcp a:900 -> b:901"\nICE "', 1)

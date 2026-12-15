@@ -55,17 +55,25 @@ std::shared_ptr<zeph::ServiceClient>
 signInHost(const Workspace &ws, std::wstring_view origin,
            const std::wstring &pin, const std::wstring &login,
            std::wstring &password, std::wstring_view mode,
-           std::wstring_view node) {
+           std::wstring_view node, std::wstring_view receipt,
+           std::wstring_view resumeDevice) {
   Wipe<std::wstring> clearPassword{password};
   J cfg;
   put(cfg, L"origin", origin);
   put(cfg, L"pin", pin);
   put(cfg, L"login", login);
-  put(cfg, L"password", password);
+  if (resumeDevice.empty()) {
+    put(cfg, L"password", password);
+    if (!receipt.empty())
+      put(cfg, L"remember", receipt);
+  } else {
+    put(cfg, L"resume", receipt);
+    put(cfg, L"device", resumeDevice);
+  }
   put(cfg, L"mode", mode);
   put(cfg, L"node", node);
   cfg.Insert(L"rights", JsonValue::CreateNumberValue(zeph::knownRights));
-  auto identity = loadHostKey(ws.state, profile(pin, login));
+  auto identity = loadHostKey(ws.state, profile(pin, login), resumeDevice.empty());
   auto args = to_string(cfg.Stringify());
   Wipe<std::string> clearArgs{args};
   return std::make_shared<zeph::ServiceClient>(true, std::move(identity), args,

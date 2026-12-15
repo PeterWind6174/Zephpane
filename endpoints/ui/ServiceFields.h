@@ -2,6 +2,8 @@
 
 #include <QRegularExpression>
 #include <QUrl>
+#include <QUrlQuery>
+#include <QVariantMap>
 
 // Match the self-hosted service's canonical encodings before consulting
 // Keychain or opening a DPAPI profile. The service validates them again.
@@ -39,5 +41,31 @@ inline bool login(const QString &origin, const QString &pin,
          nodeId.match(node).hasMatch() &&
          ((mode == "direct" && node.isEmpty()) || mode == "auto" ||
           (mode == "relay" && !node.isEmpty()));
+}
+// Transfer only public bootstrap parameters. A link never carries account
+// credentials, requests rights, changes saved pins or initiates a connection.
+inline QString share(const QString &origin, const QString &pin,
+                     const QString &mode, const QString &node) {
+  if (origin.size() > 240 || !login(origin, pin, "user", "-", mode, node))
+    return {};
+  auto encode = [](const QString &s) { return QString::fromLatin1(QUrl::toPercentEncoding(s)); };
+  return "zephpane://server?v=1&origin=" + encode(origin) + "&pin=" + pin +
+         "&mode=" + mode + "&node=" + node;
+}
+inline QVariantMap serverLink(const QString &input) {
+  const auto text = input.trimmed();
+  if (!text.startsWith("zephpane://server?v=1&") || text.size() > 1024)
+    return {};
+  const QUrl url(text, QUrl::StrictMode);
+  if (!url.isValid())
+    return {};
+  const QUrlQuery q(url);
+  const auto origin = q.queryItemValue("origin", QUrl::FullyDecoded);
+  const auto pin = q.queryItemValue("pin");
+  const auto mode = q.queryItemValue("mode");
+  const auto node = q.queryItemValue("node");
+  if (share(origin, pin, mode, node) != text)
+    return {};
+  return {{"origin", origin}, {"pin", pin}, {"mode", mode}, {"node", node}};
 }
 } // namespace zeph::fields

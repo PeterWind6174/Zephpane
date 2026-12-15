@@ -1,5 +1,5 @@
 #pragma once
-#include "../../endpoints/ui/ServiceFields.h"
+#include "../../endpoints/ui/ServiceProfile.h"
 #include <QAccessible>
 #include <QGuiApplication>
 #include <QImage>
@@ -30,6 +30,35 @@ inline void checkServiceLogin(QQuickItem *form, bool host) {
   QVERIFY(!login("https://example.invalid", pin, "name", "secret", "auto",
                  "one/two"));
   QVERIFY(!token(QString(43, 'B'), 32));
+  const QString address = "https://example.invalid:58443";
+  const auto link = share(address, pin, "auto", "home");
+  QVERIFY(!link.isEmpty());
+  QCOMPARE(serverLink(link)["origin"].toString(), address);
+  QCOMPARE(serverLink(link)["mode"].toString(), "auto");
+  QVERIFY(serverLink(link + "&password=secret").isEmpty());
+  QVERIFY(serverLink(link + "&pin=" + pin).isEmpty());
+  QVERIFY(serverLink(link + "#ref").isEmpty());
+  QVERIFY(share("http://example.invalid", pin, "auto", {}).isEmpty());
+  zeph::ServiceLogin attempt, restored;
+  attempt.profile = {address, pin, "tester", "auto", "home", false, true, true};
+  attempt.generate();
+  QVERIFY(!attempt.saved() && attempt.pack().isEmpty());
+  QVERIFY(attempt.verified({{"device", QString(24, 'A')}, {"loginUntil", 123456}}));
+  QVERIFY(attempt.saved());
+  QVERIFY(!attempt.verified({{"device", QString(24, 'B')}, {"loginUntil", 123456}}));
+  QVERIFY(!attempt.verified({{"device", QString(24, 'A')}, {"loginUntil", 123457}}));
+  QVERIFY(restored.unpack(attempt.pack()));
+  QVERIFY(restored.profile == attempt.profile && restored.saved() &&
+          restored.receipt == attempt.receipt);
+  QVERIFY(!QJsonDocument::fromVariant(attempt.profile.form()).toJson().contains(attempt.receipt));
+  QVERIFY(!link.contains(attempt.receipt) && !link.contains("tester"));
+  auto bad = QJsonDocument::fromJson(attempt.pack()).object();
+  bad["password"] = "never";
+  QVERIFY(!restored.unpack(QJsonDocument(bad).toJson()));
+  QVERIFY(restored.receipt.isEmpty() && !restored.saved());
+  attempt.wipe();
+  QVERIFY(restored.unpack(attempt.pack()) && !restored.saved());
+  QVERIFY(!restored.unpack(QByteArray(4097, 'x')));
   QVERIFY(form);
   QTRY_VERIFY(form->isVisible());
   auto field = [form](const char *name) {
@@ -38,6 +67,11 @@ inline void checkServiceLogin(QQuickItem *form, bool host) {
   auto *submit = field("serverSubmit"), *secret = field("serverSecret");
   auto *node = field("serverNode"), *rights = field("serverRights");
   QVERIFY(submit && secret && node && rights);
+  QVERIFY(field("rememberLogin") && !form->property("keep").toBool());
+  QVERIFY(!field("resumeLogin")->isVisible());
+  form->setProperty("keep", true);
+  QCOMPARE(field("automaticService")->isVisible(), host);
+  form->setProperty("keep", false);
   QCOMPARE(rights->isVisible(), !host);
   QVERIFY(secret->property("echoMode").toInt() != 0);
   QVERIFY(secret->property("inputMethodHints").toInt() & Qt::ImhSensitiveData);

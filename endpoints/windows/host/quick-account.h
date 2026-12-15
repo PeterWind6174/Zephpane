@@ -1,6 +1,7 @@
 #pragma once
 
 #include "workspace.h"
+#include "../../ui/ServiceProfile.h"
 #include <QJsonObject>
 #include <QObject>
 #include <QTimer>
@@ -10,6 +11,10 @@
 // pass its client to the host worker. Local approval remains independent.
 class QuickAccount final : public QObject {
   Q_OBJECT
+  Q_PROPERTY(QVariantMap serviceProfile READ serviceProfile NOTIFY changed)
+  Q_PROPERTY(bool hasLogin READ hasLogin NOTIFY changed)
+  Q_PROPERTY(bool automatic READ automatic NOTIFY changed)
+  Q_PROPERTY(bool reconnect READ reconnect NOTIFY changed)
   Q_PROPERTY(bool active READ active NOTIFY changed)
   Q_PROPERTY(QVariantMap status READ status NOTIFY changed)
   Q_PROPERTY(QString issue READ issue NOTIFY changed)
@@ -20,6 +25,26 @@ class QuickAccount final : public QObject {
 public:
   explicit QuickAccount(Workspace &home);
   bool begin();
+  bool startSaved(bool startup);
+  bool recover();
+  void suspend();
+  bool hasLogin() const { return loginUntil > 0; }
+  bool automatic() const { return hasLogin() && saved.automatic; }
+  bool reconnect() const { return hasLogin() && saved.retry; }
+  QVariantMap serviceProfile() const {
+    const auto &p = saved;
+    auto form = p.form();
+    if (!form.isEmpty())
+      form.insert("link", zeph::fields::share(p.origin, p.pin, p.mode, p.node));
+    return form;
+  }
+  Q_INVOKABLE QVariantMap importServer(QString text) const {
+    return zeph::fields::serverLink(text);
+  }
+  Q_INVOKABLE void signOut();
+  Q_INVOKABLE void forgetServer();
+  Q_INVOKABLE bool resumeLogin();
+  Q_INVOKABLE bool loginOption(QString key, bool enabled);
   bool resume(std::shared_ptr<zeph::ServiceClient> login);
   bool active() const { return editing; }
   QVariantMap status() const { return shown; }
@@ -28,7 +53,8 @@ public:
   bool reviewing() const { return checking; }
   bool waiting() const { return !submitted.isEmpty(); }
   Q_INVOKABLE void signIn(QString origin, QString pin, QString login,
-                          QString password, QString mode, QString node);
+                          QString password, QString mode, QString node,
+                          QVariantMap options = {});
   Q_INVOKABLE bool decide(const QString &action, const QString &ticket);
   Q_INVOKABLE void cancel();
 
@@ -40,7 +66,17 @@ private:
   friend class HostWorkspaceTest;
   Workspace &home;
   std::shared_ptr<zeph::ServiceClient> client;
-  QTimer poll;
+  QTimer poll, reconnectTimer;
+  zeph::ServiceProfile saved;
+  qint64 loginUntil{};
+  int failures{};
+  bool liveSaved{}, restoring{};
+  std::unique_ptr<zeph::ServiceLogin> attempt;
+  bool load(zeph::ServiceLogin &login) const;
+  bool store(const zeph::ServiceLogin &login);
+  bool removeLogin(bool eraseProfile);
+  bool authenticate(QString &password);
+  bool confirmed(const QJsonObject &status);
   QVariantMap shown;
   QString error, revision, submitted, pendingDevice, request;
   bool editing{}, checking{};

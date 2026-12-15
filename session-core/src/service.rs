@@ -228,6 +228,7 @@ impl Http {
                 409 => "busy",
                 404 => "gone",
                 429 => "limited",
+                502..=504 => "service-unavailable",
                 _ => "request",
             });
         }

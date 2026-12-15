@@ -12,6 +12,7 @@
 #include <future>
 class QQmlApplicationEngine;
 class HostTray;
+class SessionRecovery;
 
 class HostWorkspaceModel final : public QObject {
   Q_OBJECT
@@ -28,6 +29,7 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(bool idleStandby READ idleStandby NOTIFY activityChanged)
   Q_PROPERTY(bool idleAccess READ idleAccess NOTIFY activityChanged)
   Q_PROPERTY(bool resumable READ resumable NOTIFY activityChanged)
+  Q_PROPERTY(QString recoveryStatus READ recoveryStatus NOTIFY recoveryChanged)
   Q_PROPERTY(QObject *scope READ scope CONSTANT)
   Q_PROPERTY(QObject *server READ server CONSTANT)
   Q_PROPERTY(QString phase READ phase NOTIFY activityChanged)
@@ -81,6 +83,7 @@ public:
            stage != Workspace::Stage::Verify && stage != Workspace::Stage::Connecting;
   }
   bool resumable() const;
+  QString recoveryStatus() const;
   Q_INVOKABLE void cancelPairing();
   Q_INVOKABLE bool ready(bool enabled);
   Q_INVOKABLE bool toTray();
@@ -109,6 +112,7 @@ public:
   Q_INVOKABLE void refresh();
   Q_INVOKABLE void copyEndpoint(const QString &address);
 Q_SIGNALS:
+  void recoveryChanged();
   void settingsChanged();
   void requestChanged();
   void activityChanged();
@@ -123,10 +127,14 @@ private:
   std::future<int> task;
   Workspace::Stage stage{Workspace::Stage::Idle};
   ShareAccess access{ShareAccess::Idle};
-  QTimer poll, announceTimer, retry, expiryTimer;
+  QTimer poll, announceTimer, retry, expiryTimer, recoveryCheck;
   int64_t earliestExpiry{};
   QPointer<QWindow> window;
   std::unique_ptr<HostTray> tray;
+  std::unique_ptr<SessionRecovery> recovery;
+  bool recoveryDelayed{}, recoveryIssue{};
+  QString lastRecoveryStatus;
+  void updateRecovery();
   bool exiting{}, autoHidden{}, rebind{}, hold{}, launched{}, pairingNearby{};
   bool pairingOpen{};
   int failures{};

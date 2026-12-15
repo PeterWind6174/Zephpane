@@ -29,10 +29,12 @@ def cli(binary, directory, *args):
 
 
 @contextlib.contextmanager
-def instance(binary, directory, *, with_process=False):
+def instance(binary, directory, *, with_process=False, port=0):
+    if type(port) is not int or (port != 0 and not 1024 <= port <= 65535):
+        raise ValueError("Expected a loopback test port")
     proc = subprocess.Popen(
         [binary, "serve"],
-        env={**os.environ, "ZP_STATE": str(directory), "ZP_LISTEN": "127.0.0.1:0"},
+        env={**os.environ, "ZP_STATE": str(directory), "ZP_LISTEN": f"127.0.0.1:{port}"},
         stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True,
     )
     try:

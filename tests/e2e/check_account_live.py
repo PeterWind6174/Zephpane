@@ -93,17 +93,69 @@ def verify(mac, host, probe, relay, rounds=10, udp=False):
                 max_probe_gap_ms=max(gaps))
 
 
+def timings(mac, rounds):
+    """Summarize closed-loop stages without mixing the two monotonic clocks."""
+    values = re.findall(r"(?m)startup-ms (\d+) (\{[^\r\n]+\})\s*$", mac)
+    require([int(i) for i, _ in values] == list(range(rounds + 1)), "missing or stale timings")
+    data = [json.loads(raw) for _, raw in values[1:]]
+    # 'display' is the earliest useful track. first-layer in verify() waits
+    # for the particular test target. Neither implies glass-to-glass latency.
+    metrics = {}
+
+    def record(name, value):
+        require(type(value) is int and 0 <= value <= 120000, "invalid time for " + name)
+        metrics.setdefault(name, []).append(value)
+
+    for i, stamp in enumerate(data, 1):
+        require(isinstance(stamp, dict), "invalid timing document")
+        previous = 0
+        for stage in ("request", "pending", "authorized", "peer", "verified",
+                      "granted", "decoded", "display"):
+            value = stamp.get(stage)
+            record(stage, value)
+            record("step_" + stage, value - previous)
+            previous = value
+        record("route", stamp.get("route"))
+        for who in ("hostPeer", "viewerPeer"):
+            # Very short sessions may finish before the first host stats.
+            if who == "hostPeer" and who not in stamp:
+                continue
+            peer = stamp.get(who)
+            require(isinstance(peer, dict), "missing peer times")
+            for field in ("gather", "local", "remote", "channel", "verified"):
+                record(who + "_" + field, peer.get(field))
+            if who == "hostPeer" and "submit" in peer:
+                record("host_capture", peer.get("capture"))
+                record("host_submit", peer["submit"])
+                record("host_capture_to_submit", peer["submit"] - peer["capture"])
+        if i % 4 in (2, 3):
+            require("ack" not in stamp, "watch input accepted")
+            record("watch_rejected", stamp.get("rejected"))
+        elif not i % 2:
+            require("rejected" not in stamp, "office input rejected")
+            record("first_ack", stamp.get("ack"))
+            record("input", stamp.get("input"))
+            record("input_to_ack", stamp["ack"] - stamp["input"])
+    return {key: dict(n=len(v), median=statistics.median(v),
+                      p95=sorted(v)[math.ceil(len(v) * .95) - 1], maximum=max(v))
+            for key, v in metrics.items()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["direct", "relay", "relay-udp"])
     parser.add_argument("--rounds", type=int, default=10)
+    parser.add_argument("--timings", action="store_true", help="verify optional startup traces")
     parser.add_argument("logs", nargs=3, type=Path, metavar="LOG",
                         help="Mac log, Windows host log and Windows probe log")
     args = parser.parse_args()
     try:
-        texts = (file.read_text(encoding="utf-8-sig", errors="replace") for file in args.logs)
-        print(json.dumps(verify(*texts, relay=args.mode != "direct", rounds=args.rounds,
-                                udp=args.mode == "relay-udp"), sort_keys=True))
+        texts = [file.read_text(encoding="utf-8-sig", errors="replace") for file in args.logs]
+        result = verify(*texts, relay=args.mode != "direct", rounds=args.rounds,
+                        udp=args.mode == "relay-udp")
+        if args.timings:
+            result["timings_ms"] = timings(texts[0], args.rounds)
+        print(json.dumps(result, sort_keys=True))
     except (OSError, ValueError) as error:
         print("FAIL:", error, file=sys.stderr)
         return 1

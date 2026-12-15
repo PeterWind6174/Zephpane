@@ -5,8 +5,20 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QUuid>
+#include <QScopeGuard>
+#include <algorithm>
 
 QuickAccount::QuickAccount(Workspace &w) : home(w) {
+  zeph::ServiceLogin cached;
+  if (load(cached)) {
+    saved = cached.profile;
+    loginUntil = cached.until;
+  }
+  reconnectTimer.setSingleShot(true);
+  connect(&reconnectTimer, &QTimer::timeout, this, [this] {
+    if (editing && !client && !home.account && liveSaved)
+      resumeLogin();
+  });
   poll.setInterval(45);
   connect(&poll, &QTimer::timeout, this, &QuickAccount::tick);
 }
@@ -14,6 +26,8 @@ bool QuickAccount::begin() {
   if (editing || home.account)
     return false;
   editing = true;
+  failures = 0;
+  liveSaved = false;
   clear({});
   return true;
 }
@@ -41,6 +55,9 @@ void QuickAccount::renew() {
 }
 void QuickAccount::clear(const QString &problem) {
   poll.stop();
+  reconnectTimer.stop();
+  attempt.reset();
+  restoring = false;
   client.reset();
   checking = false;
   shown.clear();
@@ -56,34 +73,238 @@ void QuickAccount::cancel() {
   editing = false;
   clear({});
 }
+bool QuickAccount::load(zeph::ServiceLogin &login) const {
+  if (home.state.empty())
+    return false;
+  try {
+    auto bytes = readPrivate(home.state / L"account-login.dat");
+    auto wipe = qScopeGuard([&] { SecureZeroMemory(bytes.data(), bytes.size()); });
+    return login.unpack(QByteArray::fromRawData(bytes.data(), qsizetype(bytes.size())));
+  } catch (...) {
+    return false;
+  }
+}
+bool QuickAccount::store(const zeph::ServiceLogin &login) {
+  if (home.state.empty())
+    return false;
+  auto record = login.pack();
+  auto wipe = qScopeGuard([&] { record.fill(0); });
+  if (record.isEmpty() ||
+      !writePrivate(home.state / L"account-login.dat",
+                    std::string_view(record.constData(), size_t(record.size()))))
+    return false;
+  saved = login.profile;
+  loginUntil = login.until;
+  return true;
+}
+
+bool QuickAccount::removeLogin(bool eraseProfile) {
+  // Replace the protected record atomically. Keep the address and pin only
+  // for sign-out. Never delete device identities or unattended permissions.
+  zeph::ServiceLogin clean;
+  clean.profile = saved;
+  clean.profile.extended = clean.profile.automatic = false;
+  bool ok = true;
+  if (!eraseProfile && saved.valid())
+    ok = store(clean);
+  else if (!home.state.empty())
+    ok = writePrivate(home.state / L"account-login.dat", "signed-out");
+  if (eraseProfile)
+    saved = {};
+  loginUntil = 0;
+  liveSaved = false;
+  return ok;
+}
+
+void QuickAccount::forgetServer() {
+  if (client || home.account || !editing || reconnectTimer.isActive())
+    return;
+  error = removeLogin(true) ? QString{} : QStringLiteral("storage");
+  renew();
+}
+
+void QuickAccount::signOut() {
+  if (!editing)
+    return;
+  if (client)
+    client->forgetLogin();
+  const bool cleared = !hasLogin() || removeLogin(false);
+  editing = !cleared;
+  liveSaved = false;
+  clear(cleared ? QString{} : QStringLiteral("storage"));
+}
+
+bool QuickAccount::loginOption(QString key, bool enabled) {
+  if (!hasLogin() || home.account || (editing && !liveSaved) ||
+      (key == "automatic" && enabled && (home.prefs.standby || home.folder)))
+    return false;
+  zeph::ServiceLogin login;
+  if (!load(login) || !login.saved() || login.profile != saved)
+    return false;
+  if (key == "automatic")
+    login.profile.automatic = enabled;
+  else if (key == "retry")
+    login.profile.retry = enabled;
+  else
+    return false;
+  if (!store(login)) {
+    error = "storage";
+    renew();
+    return false;
+  }
+  if (key == "retry" && !enabled && reconnectTimer.isActive()) {
+    clear("network");
+    return true;
+  }
+  renew();
+  return true;
+}
+
+void QuickAccount::suspend() {
+  if (!automatic())
+    return;
+  // Can also be called while a media worker owns the account. Stopping
+  // access explicitly must survive a subsequent application restart.
+  zeph::ServiceLogin login;
+  if (load(login) && login.saved() && login.profile == saved) {
+    login.profile.automatic = false;
+    if (store(login)) {
+      renew();
+      return;
+    }
+  }
+  if (!removeLogin(false))
+    error = "storage";
+  renew();
+}
+
+bool QuickAccount::startSaved(bool startup) {
+  if (editing || home.account || !hasLogin() || home.folder ||
+      home.prefs.standby || (startup && !automatic()))
+    return false;
+  if (!begin())
+    return false;
+  resumeLogin();
+  return true;
+}
+bool QuickAccount::resumeLogin() {
+  if (!editing || client || home.account || !hasLogin() || home.folder ||
+      home.prefs.standby)
+    return false;
+  reconnectTimer.stop();
+  attempt = std::make_unique<zeph::ServiceLogin>();
+  if (!load(*attempt) || !attempt->saved() || attempt->profile != saved ||
+      attempt->until != loginUntil) {
+    clear("storage");
+    return false;
+  }
+  restoring = liveSaved = true;
+  QString empty;
+  return authenticate(empty);
+}
+
+bool QuickAccount::recover() {
+  if (!liveSaved || !reconnect() || home.folder || home.prefs.standby ||
+      home.account)
+    return false;
+  // Only reopen the authenticated lobby. No address, pending decision,
+  // session ID, temporary code or input is ever retried.
+  poll.stop();
+  client.reset();
+  attempt.reset();
+  pendingDevice.clear();
+  request.clear();
+  submitted.clear();
+  error.clear();
+  checking = restoring = false;
+  editing = true;
+  const auto delay = std::min(60, 1 << std::min(failures, 6));
+  ++failures;
+  shown = {{"state", "offline"}, {"retrySeconds", delay}};
+  reconnectTimer.start(delay * 1000);
+  renew();
+  return true;
+}
+
 void QuickAccount::signIn(QString origin, QString pin, QString login,
-                          QString password, QString mode, QString node) {
-  if (!editing || client) {
+                          QString password, QString mode, QString node,
+                          QVariantMap options) {
+  if (!editing || client || reconnectTimer.isActive() || home.account) {
     password.fill(QChar{});
     return;
   }
   origin = origin.trimmed();
   pin = pin.trimmed();
-  login = login.trimmed();
+  login = login.trimmed().toLower();
   node = mode == "direct" ? QString{} : node.trimmed();
   if (!zeph::fields::login(origin, pin, login, password, mode, node)) {
     password.fill(QChar{});
     clear("fields");
     return;
   }
+  liveSaved = restoring = false;
+  failures = 0;
+  attempt = std::make_unique<zeph::ServiceLogin>();
+  const bool keep = options.value("remember").toBool();
+  attempt->saveProfile = keep || options.value("saveProfile", true).toBool();
+  attempt->profile = {origin, pin, login, mode, node, false,
+                      options.value("retry", true).toBool(),
+                      keep && options.value("automatic").toBool() &&
+                          !home.prefs.standby && !home.folder};
+  if (keep) {
+    try {
+      attempt->generate();
+    } catch (...) {
+      password.fill(QChar{});
+      clear("storage");
+      return;
+    }
+  }
+  authenticate(password);
+}
+
+bool QuickAccount::authenticate(QString &password) {
+  auto erase = qScopeGuard([&] { password.fill(QChar{}); });
   try {
     auto secret = password.toStdWString();
-    password.fill(QChar{});
-    client = signInHost(home, origin.toStdWString(), pin.toStdWString(),
-                        login.toStdWString(), secret, mode.toStdWString(),
-                        node.toStdWString());
+    auto receipt = QString::fromLatin1(attempt->receipt).toStdWString();
+    auto wipe = qScopeGuard([&] {
+      SecureZeroMemory(secret.data(), secret.size() * sizeof(wchar_t));
+      SecureZeroMemory(receipt.data(), receipt.size() * sizeof(wchar_t));
+    });
+    const auto &profile = attempt->profile;
+    client = signInHost(home, profile.origin.toStdWString(), profile.pin.toStdWString(),
+                        profile.login.toStdWString(), secret, profile.mode.toStdWString(),
+                        profile.node.toStdWString(), receipt, attempt->device.toStdWString());
     error.clear();
     shown = {{"state", "signing"}};
     poll.start();
     renew();
+    return true;
   } catch (...) {
-    clear("failed");
+    clear(restoring ? "storage" : "failed");
+    return false;
   }
+}
+
+bool QuickAccount::confirmed(const QJsonObject &status) {
+  if (!attempt)
+    return true;
+  if (!attempt->verified(status))
+    return false;
+  if (!restoring) {
+    if (attempt->saveProfile) {
+      if (!store(*attempt))
+        return false;
+    } else if (saved.valid() && !removeLogin(true)) {
+      return false;
+    }
+  }
+  liveSaved = attempt->saved();
+  attempt.reset();
+  restoring = false;
+  failures = 0;
+  return true;
 }
 
 uint32_t QuickAccount::trustedLimit(const QJsonObject &incoming) const {
@@ -128,6 +349,14 @@ void QuickAccount::update(const QJsonObject &event) {
       clear("failed");
       return;
     }
+    if (state != "pending" && !confirmed(event)) {
+      if (client)
+        client->forgetLogin();
+      clear("storage");
+      return;
+    }
+    if (liveSaved)
+      view["loginUntil"] = loginUntil;
     view["key"] = key;
     view["device"] = device;
     if (state == "online") {
@@ -245,7 +474,17 @@ void QuickAccount::tick() {
     }
     const auto reason = client->error();
     if (!reason.empty()) {
-      if (reason == "pin" || reason == "invalid-proof")
+      if ((reason == "network" || reason == "service-unavailable" ||
+           reason == "limited" || reason == "unauthorized" ||
+           reason == "account-closed" || reason == "ended") && recover())
+        return;
+      if (reason == "login-expired") {
+        clear(removeLogin(false) ? "expired" : "storage");
+        return;
+      }
+      if (reason == "remember-unsupported")
+        clear("unsupported");
+      else if (reason == "pin" || reason == "invalid-proof")
         clear("pin");
       else if (reason == "network")
         clear("network");

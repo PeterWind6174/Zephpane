@@ -1,5 +1,6 @@
 #include "quick-workspace.h"
 #include "quick-tray.h"
+#include "session-recovery.h"
 #include "trust-store.h"
 #include <QClipboard>
 #include <QGuiApplication>
@@ -22,6 +23,10 @@ HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
     : home(w), appScope(w, std::move(provider)), account(w),
       run(std::move(start)), endpoint(std::move(address)) {
   home.unified = true;
+  connect(this, &HostWorkspaceModel::settingsChanged, this,
+          &HostWorkspaceModel::updateRecovery);
+  connect(this, &HostWorkspaceModel::activityChanged, this,
+          &HostWorkspaceModel::updateRecovery);
   connect(&account, &QuickAccount::changed, this, [this] {
     Q_EMIT activityChanged();
     if (account.active() && !account.waiting() &&
@@ -49,6 +54,8 @@ HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
     if (zeph::utcSeconds() >= earliestExpiry)
       loadDevices();
   });
+  recoveryCheck.setInterval(2000);
+  connect(&recoveryCheck, &QTimer::timeout, this, &HostWorkspaceModel::updateRecovery);
   poll.setInterval(90);
   announceTimer.setInterval(1300);
   retry.setSingleShot(true);
@@ -67,6 +74,7 @@ HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
   refresh();
 }
 HostWorkspaceModel::~HostWorkspaceModel() {
+  recovery.reset();
   retry.stop();
   announceTimer.stop();
   poll.stop();
@@ -79,6 +87,15 @@ void HostWorkspaceModel::initializeDesktop(bool fromLogin) {
   if (!window || !run || launched)
     return;
   launched = true;
+  if (home.recovered) {
+    // A repeating fault must never turn into a relaunch loop.
+    recoveryDelayed = true;
+    QTimer::singleShot(180000, this, [this] {
+      recoveryDelayed = false;
+      updateRecovery();
+    });
+    QTimer::singleShot(0, this, [this] { Q_EMIT notice("recovered"); });
+  }
   if (QGuiApplication::platformName() == "windows") {
     tray = std::make_unique<HostTray>(window, [this](HostTray::Command cmd) {
       switch (cmd) {
@@ -90,10 +107,51 @@ void HostWorkspaceModel::initializeDesktop(bool fromLogin) {
     });
     refresh();
     if (fromLogin && home.prefs.closeToTray && tray->available() &&
-        home.prefs.standby && resumable())
+        ((home.prefs.standby && resumable()) || account.automatic()))
       window->hide();
   }
+  if (account.automatic() && settingsCurrent() && account.startSaved(true))
+    return;
   arm();
+}
+QString HostWorkspaceModel::recoveryStatus() const {
+  if (!home.prefs.recoverCrash)
+    return "off";
+  if (recoveryDelayed)
+    return "cooldown";
+  if (recovery && recovery->active())
+    return "armed";
+  return recoveryIssue ? "failed" : "idle";
+}
+void HostWorkspaceModel::updateRecovery() {
+  // Only a visible, configured workspace can arm the local helper. It
+  // never signs in, requests pairing or carries a permission into a new run.
+  const bool enabled = !exiting && launched && tray && run && !home.folder &&
+                       home.prefs.recoverCrash && !recoveryDelayed &&
+                       ((home.prefs.standby && resumable()) || account.automatic());
+  if (!enabled) {
+    recoveryCheck.stop();
+    recovery.reset();
+    recoveryIssue = false;
+  } else if (!recoveryIssue) {
+    if (!recovery) {
+      recovery = std::make_unique<SessionRecovery>();
+      if (recovery->arm(home.isolated ? home.state : std::filesystem::path{}))
+        recoveryCheck.start();
+    }
+    // Surface an unexpected helper exit without trying to respawn it on
+    // every status change. Turning the option off and on allows a retry.
+    if (!recovery->active()) {
+      recoveryCheck.stop();
+      recoveryIssue = true;
+      Q_EMIT notice("recoveryError");
+    }
+  }
+  const auto current = recoveryStatus();
+  if (lastRecoveryStatus != current) {
+    lastRecoveryStatus = current;
+    Q_EMIT recoveryChanged();
+  }
 }
 bool HostWorkspaceModel::toTray() {
   if (!tray || !tray->available() || !window || !home.prefs.closeToTray ||
@@ -104,6 +162,7 @@ bool HostWorkspaceModel::toTray() {
 }
 void HostWorkspaceModel::quit() {
   exiting = true;
+  recovery.reset();
   retry.stop();
   if (busy())
     stop();
@@ -142,7 +201,7 @@ void HostWorkspaceModel::retryAfter(int ms) {
   Q_EMIT activityChanged();
 }
 void HostWorkspaceModel::arm() {
-  if (!run || exiting || hold || !home.prefs.standby || busy())
+  if (!run || exiting || hold || !home.prefs.standby || busy() || account.active())
     return;
   if (!editable()) {
     retryAfter(2000);
@@ -172,6 +231,8 @@ bool HostWorkspaceModel::ready(bool enabled) {
     return true;
   }
   if (!editable() || !run || (enabled && (!resumable() || home.folder)))
+    return false;
+  if (enabled && account.automatic() && !account.loginOption("automatic", false))
     return false;
   auto options = home.prefs;
   options.standby = enabled;
@@ -246,6 +307,7 @@ void HostWorkspaceModel::refresh() {
             {"hideOnShare", p.hideOnShare},
             {"tray", tray && tray->available()},
             {"standby", p.standby},
+            {"recoverCrash", p.recoverCrash},
             {"canLogin", !home.isolated && tray != nullptr},
             {"login", !home.isolated && tray && HostTray::atLogin()},
             {"address", QString::fromStdWString(endpoint())},
@@ -330,7 +392,7 @@ bool HostWorkspaceModel::setPreference(const QString &key,
                                        const QVariant &value) {
   // Only presentation options can change while waiting. The network
   // worker already took a copy of HostOptions before publishing Waiting.
-  const bool presentation = key == "login" || key == "hideOnShare" ||
+  const bool presentation = key == "login" || key == "recoverCrash" || key == "hideOnShare" ||
                             key == "closeToTray" || key == "theme" ||
                             key == "listMode" || key == "compact";
   if (!editable() && !(idleAccess() && presentation))
@@ -348,6 +410,8 @@ bool HostWorkspaceModel::setPreference(const QString &key,
     options.compact = value.toBool();
   else if (key == "listMode")
     options.dense = value.toBool();
+  else if (key == "recoverCrash")
+    options.recoverCrash = value.toBool();
   else if (key == "closeToTray")
     options.closeToTray = value.toBool();
   else if (key == "hideOnShare")
@@ -608,11 +672,16 @@ void HostWorkspaceModel::stop() {
   }
   if (account.active()) {
     hold = true;
-    account.cancel();
+    if (exiting)
+      account.cancel();
+    else
+      account.signOut();
   }
   if (!busy())
     return;
   if (!exiting) {
+    if (home.account)
+      account.suspend();
     rebind = false;
     hold = true;
   }
@@ -685,6 +754,8 @@ void HostWorkspaceModel::tick() {
     auto login = home.account;
     const bool returnAccount = login && home.returnAccount && !result &&
                                !home.cancel && !home.grantRevoked;
+    const bool recoverLogin = login && !home.cancel && !home.grantRevoked &&
+                              (returnAccount || result != 0);
     home.returnAccount = false;
     restore();
     if (exiting) {
@@ -695,6 +766,8 @@ void HostWorkspaceModel::tick() {
       // A signed service session never resumes as a LAN listener. Only a
       // trusted viewer ending its own session can leave this login waiting.
       if (returnAccount && account.resume(std::move(login)))
+        return;
+      if (recoverLogin && account.recover())
         return;
       Q_EMIT notice(result ? "failed" : "ended");
       return;

@@ -49,6 +49,7 @@ ColumnLayout {
                   "Device history is off. Turn on “Remember recent devices” in Settings for direct access to paired PCs.")
     }
     ServiceLogin { d: account.d; target: account.s; visible: !account.s.busy }
+    ServiceSummary { d: account.d; target: account.s; info: account.dataView; visible: account.online }
     ZText {
         d: account.d; visible: !!account.dataView.key; wrap: true; Layout.fillWidth: true; px: 12
         text: "Mac   ·   " + (account.dataView.key || ""); font.family: "Menlo"
@@ -187,5 +188,5 @@ ColumnLayout {
             }
         }
     }
-    ZButton { d: account.d; visible: account.s.busy; danger: true; text: account.online ? d.t("退出账号","登出帳號","Sign out") : d.stopTitle; onClicked: account.s.disconnectHost() }
+    ZButton { d: account.d; visible: account.s.busy; danger: true; text: account.online ? d.t("退出账号","登出帳號","Sign out") : d.stopTitle; onClicked: account.online || account.dataView.state === "offline" ? account.s.signOut() : account.s.disconnectHost() }
 }

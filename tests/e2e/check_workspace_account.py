@@ -28,13 +28,14 @@ def workspace(exe, qt_bin, config):
         raise ValueError("expected a home-relative Windows workspace test")
     if not re.fullmatch(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)+bin", qt_bin):
         raise ValueError("expected a home-relative Qt bin directory")
+    case = "savedSignIn" if config["scenario"] == "saved-login" else "isolatedServer"
     command = (
         "$ErrorActionPreference='Stop';$env:ZP_ACCOUNT_FIXTURE='1';"
         "$env:QTEST_FUNCTION_TIMEOUT='360000';"
         "$env:QT_QPA_PLATFORM='offscreen';$env:QT_QUICK_BACKEND='software';"
         "$env:QML_DISABLE_DISK_CACHE='1';$env:QT_QPA_FONTDIR=Join-Path $env:SystemRoot 'Fonts';"
         f"$env:PATH=(Resolve-Path -LiteralPath './{qt_bin}').Path+';'+$env:PATH;"
-        f"& './{exe}' isolatedServer -o -,txt;exit $LASTEXITCODE")
+        f"& './{exe}' {case} -o -,txt;exit $LASTEXITCODE")
     with loopback_forward(exe, config["origin"]), subprocess.Popen(
             [*SSH, "win", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             bufsize=0) as host:
@@ -165,7 +166,7 @@ def expect(proc, role, pattern, timeout=35):
                 if not select.select([proc.stdout], [], [], 0.8)[0]:
                     break
                 detail = proc.stdout.readline()
-                source = re.search(rb"(win_workspace_test\.cpp|AccountViewerFixture\.h)"
+                source = re.search(rb"(win_workspace_test\.cpp|ViewerTests\.cpp|AccountViewerFixture\.h)"
                                    rb"[:(](\d{1,6})\b", detail)
                 if source:
                     location = b":".join(source.groups()).decode("ascii")

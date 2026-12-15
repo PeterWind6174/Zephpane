@@ -7,7 +7,8 @@
 
 namespace fs = std::filesystem;
 std::unique_ptr<zeph::DeviceKey> loadHostKey(const fs::path &state,
-                                             const std::wstring &profile) {
+                                             const std::wstring &profile,
+                                             bool allowAdd) {
   auto device = std::make_unique<zeph::DeviceKey>();
   if (!profile.empty() &&
       (profile.size() != 64 ||
@@ -17,7 +18,7 @@ std::unique_ptr<zeph::DeviceKey> loadHostKey(const fs::path &state,
                                        : L"service-" + profile + L".dat");
   auto secret = readPrivate(file);
   if (secret.empty()) {
-    if (fs::exists(file) ||
+    if (!allowAdd || fs::exists(file) ||
         !writePrivate(file, std::string_view(reinterpret_cast<const char *>(
                                                  device->seed.data()),
                                              device->seed.size())))

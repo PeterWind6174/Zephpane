@@ -41,7 +41,7 @@ struct HostOptions {
   unsigned delay = 3000;
   std::wstring theme = L"system";
   bool compact{}, dense{};
-  bool standby{}, closeToTray{true}, hideOnShare{true};
+  bool standby{}, closeToTray{true}, hideOnShare{true}, recoverCrash{};
   std::wstring mac;
   std::set<std::wstring> hide, noLaunch, agentAllow, agentDeny, agentCapture;
   bool operator==(const HostOptions &) const = default;
@@ -106,7 +106,7 @@ struct Workspace {
   std::atomic<uint64_t> pairingUntil{};
   bool acceptingPair(uint64_t now) const { return pairingUntil.load() > now; }
   bool takePairing(uint64_t now) { return pairingUntil.exchange(0) > now; }
-  bool trustedOnly{}, isolated{};
+  bool trustedOnly{}, isolated{}, recovered{};
   bool unified{};
   std::filesystem::path state;
   HostOptions prefs;
@@ -142,4 +142,5 @@ std::shared_ptr<zeph::ServiceClient>
 signInHost(const Workspace &workspace, std::wstring_view origin,
            const std::wstring &pin, const std::wstring &login,
            std::wstring &password, std::wstring_view mode,
-           std::wstring_view node);
+           std::wstring_view node, std::wstring_view receipt = {},
+           std::wstring_view resumeDevice = {});

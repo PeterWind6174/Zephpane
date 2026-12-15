@@ -7,9 +7,13 @@
 #include <QJsonDocument>
 #include <QNetworkDatagram>
 #include <QThread>
+#include <QScopeGuard>
 #include <QUuid>
 #ifndef ZP_VIEWER_BINARY
 bool localDeviceKey(zeph::DeviceKey &, bool, const std::string & = {});
+bool readLoginReceipt(const std::string &, std::string &);
+bool writeLoginReceipt(const std::string &, const char *, size_t);
+bool deleteLoginReceipt(const std::string &);
 #endif
 
 void Viewer::connectHost(QString address) { loadConnection(address, {}); }
@@ -473,9 +477,54 @@ void Viewer::openDiscovery(bool manual) {
     });
 }
 
+namespace {
+constexpr auto serviceForm = "connection/verifiedServer";
+constexpr auto receiptKey = "security/currentLogin";
+#ifndef ZP_VIEWER_BINARY
+void removeRecord(QString previous) {
+  if (previous.isEmpty())
+    return;
+  auto *job = QThread::create([name = previous.toStdString()] {
+    deleteLoginReceipt(name);
+  });
+  QObject::connect(job, &QThread::finished, job, &QObject::deleteLater);
+  job->start();
+}
+#endif
+} // namespace
+
+void Viewer::loadServiceProfile() {
+  savedServer = zeph::ServiceProfile::from(settings.value(serviceForm).toMap());
+  auto id = settings.value(receiptKey).toString();
+  if (savedServer.valid() && !QUuid(id).isNull() &&
+      QUuid(id).toString(QUuid::WithoutBraces) == id)
+    loginRecord = id;
+  loginRetry.setSingleShot(true);
+  connect(&loginRetry, &QTimer::timeout, this, [this] {
+    loadingKey = false;
+    if (!resumeLogin())
+      disconnectHost();
+  });
+  if (hasLogin() && savedServer.automatic) {
+    QTimer::singleShot(0, this, [this, id] {
+      if (!busy() && loginRecord == id)
+        resumeLogin();
+    });
+  }
+}
+
+bool Viewer::resumeLogin() {
+  if (busy() || !hasLogin() || !savedServer.valid())
+    return false;
+  loginAttempt = std::make_shared<zeph::ServiceLogin>();
+  loginAttempt->profile = savedServer;
+  openLogin({}, true);
+  return true;
+}
+
 void Viewer::signIn(QString origin, QString pin, QString login,
                     QString password, QString mode, QString node,
-                    bool extended) {
+                    bool extended, QVariantMap options) {
   if (busy()) {
     password.fill(QChar(0));
     return;
@@ -490,49 +539,81 @@ void Viewer::signIn(QString origin, QString pin, QString login,
     emit changed();
     return;
   }
-  login = login.toLower();
+  loginFailures = 0;
+  const bool keep = options.value("remember").toBool();
+  loginAttempt = std::make_shared<zeph::ServiceLogin>();
+  loginAttempt->profile = {origin, pin, login.toLower(), mode, node, extended,
+                           options.value("retry", true).toBool(), keep};
+  loginAttempt->saveProfile = keep || options.value("saveProfile", true).toBool();
+  try {
+    if (keep)
+      loginAttempt->generate();
+  } catch (...) {
+    loginAttempt.reset();
+    password.fill(QChar(0));
+    note = "无法创建本机登录凭据";
+    emit changed();
+    return;
+  }
+  openLogin(std::move(password), false);
+}
+
+void Viewer::openLogin(QString password, bool restoring) {
   findHosts(false);
   sequence = revision = 0;
-  accountDomain = QCryptographicHash::hash((pin + ":" + login).toUtf8(),
-                                           QCryptographicHash::Sha256)
-                      .toHex();
+  usingRecord = restoring;
+  const auto &p = loginAttempt->profile;
+  accountDomain = QCryptographicHash::hash((p.pin + ":" + p.login).toUtf8(),
+                                           QCryptographicHash::Sha256).toHex();
   const auto profile = accountDomain.toStdString();
   const auto address = "security/accounts/" + accountDomain;
   auto ticket = ++keyRequest;
   loadingKey = true;
-  note = "正在打开本机钥匙串";
-  accountExtended = extended;
-  const uint32_t max = extended ? zeph::knownRights : zeph::standard;
-  // Pending Keychain operations may outlive the window. Wipe the buffer
-  // even when Qt discards the completion callback during shutdown.
-  auto data = std::shared_ptr<QByteArray>(
-      new QByteArray(
-          QJsonDocument(
-              QJsonObject{{"origin", origin},
-                          {"pin", pin},
-                          {"login", login},
-                          {"password", password},
-                          {"mode", mode},
-                          {"node", mode == "direct" ? QString() : node},
-                          {"rights", qint64(max)}})
-              .toJson(QJsonDocument::Compact)),
-      [](QByteArray *p) {
-        p->fill(0);
-        delete p;
-      });
-  password.fill(QChar(0));
+  note = restoring ? "正在恢复已验证的自建账号" : "正在打开本机钥匙串";
+  accountExtended = p.extended;
+  // Never use QSettings as authority for a resume. Compare the entire profile
+  // to the protected record before sending any request. An absent key fails.
   struct SignIn {
     std::unique_ptr<zeph::DeviceKey> key;
+    QString password;
     bool ok{};
+    ~SignIn() { password.fill(QChar(0)); }
   };
   auto result = std::make_shared<SignIn>();
-  bool newKey = !settings.value(address).toBool();
-  auto job = QThread::create([profile, result, newKey] {
+  result->password = std::move(password);
+  const bool newKey = !restoring && !settings.value(address).toBool();
+#ifdef ZP_VIEWER_BINARY
+  if (!restoring && !loginAttempt->receipt.isEmpty())
+    fixtureAccountKey = std::make_shared<zeph::DeviceKey>();
+  auto testKey = fixtureAccountKey;
+  auto testLogin = fixtureLogin;
+#endif
+  auto job = QThread::create([=, attempt = loginAttempt, id = loginRecord] {
     try {
       result->key = std::make_unique<zeph::DeviceKey>();
+      if (restoring) {
+        zeph::ServiceLogin secure;
+#ifdef ZP_VIEWER_BINARY
+        if (!testKey || !secure.unpack(testLogin))
+          return;
+#else
+        std::string bytes;
+        auto wipe = qScopeGuard([&] { std::fill(bytes.begin(), bytes.end(), 0); });
+        if (!readLoginReceipt(id.toStdString(), bytes) ||
+            !secure.unpack(QByteArray::fromRawData(bytes.data(), qsizetype(bytes.size()))))
+          return;
+#endif
+        if (!secure.saved() || secure.profile != attempt->profile)
+          return;
+        attempt->receipt = std::move(secure.receipt);
+        attempt->device = secure.device;
+        attempt->until = secure.until;
+      }
 #ifdef ZP_VIEWER_BINARY
       Q_UNUSED(newKey);
       (void)profile;
+      if (testKey && !attempt->receipt.isEmpty())
+        result->key->seed = testKey->seed;
       result->ok = true;
 #else
       result->ok = localDeviceKey(*result->key, newKey, profile);
@@ -540,22 +621,37 @@ void Viewer::signIn(QString origin, QString pin, QString login,
     } catch (...) {
     }
   });
-  connect(job, &QThread::finished, this, [this, address, ticket, data, result] {
-    if (ticket != keyRequest) {
-      data->fill(0);
+  connect(job, &QThread::finished, this, [this, address, ticket, result, restoring] {
+    if (ticket != keyRequest || !loginAttempt)
       return;
-    }
     loadingKey = false;
     if (!result->ok) {
-      data->fill(0);
       accountError("keychain");
       return;
     }
     settings.setValue(address, true);
     std::string json;
+    auto wipe = qScopeGuard([&] {
+      std::fill(json.begin(), json.end(), 0);
+      result->password.fill(QChar(0));
+    });
     try {
       keyHint = QString::fromStdString(result->key->publicId().substr(0, 16));
-      json = data->toStdString();
+      const auto &p = loginAttempt->profile;
+      QJsonObject cfg{{"origin", p.origin}, {"pin", p.pin}, {"login", p.login},
+                      {"mode", p.mode}, {"node", p.node},
+                      {"rights", qint64(p.extended ? zeph::knownRights : zeph::standard)}};
+      if (restoring) {
+        cfg["device"] = loginAttempt->device;
+        cfg["resume"] = QString::fromLatin1(loginAttempt->receipt);
+      } else {
+        cfg["password"] = result->password;
+        if (!loginAttempt->receipt.isEmpty())
+          cfg["remember"] = QString::fromLatin1(loginAttempt->receipt);
+      }
+      auto bytes = QJsonDocument(cfg).toJson(QJsonDocument::Compact);
+      json = bytes.toStdString();
+      bytes.fill(0);
 #ifdef ZP_VIEWER_BINARY
       const bool loopback = testLoopbackTurn;
 #else
@@ -567,15 +663,128 @@ void Viewer::signIn(QString origin, QString pin, QString login,
     } catch (...) {
       accountError("profile");
     }
-    std::fill(json.begin(), json.end(), 0);
-    data->fill(0);
     emit changed();
   });
   connect(job, &QThread::finished, job, &QObject::deleteLater);
   job->start();
   emit changed();
 }
+
+void Viewer::eraseLogin(bool clearServer) {
+  ++storageGeneration;
+  settings.remove(receiptKey);
+#ifdef ZP_VIEWER_BINARY
+  fixtureLogin.fill(0);
+  fixtureLogin.clear();
+#else
+  removeRecord(loginRecord);
+#endif
+  loginRecord.clear();
+  usingRecord = false;
+  if (clearServer) {
+    savedServer = {};
+    settings.remove(serviceForm);
+  } else if (savedServer.valid()) {
+    savedServer.automatic = savedServer.extended = false;
+    settings.setValue(serviceForm, savedServer.form());
+  }
+  settings.sync();
+  emit profileChanged();
+}
+void Viewer::forgetServer() {
+  if (!busy())
+    eraseLogin(true);
+}
+void Viewer::signOut() {
+  if (service)
+    service->forgetLogin();
+  eraseLogin(false);
+  disconnectHost();
+  note = "已退出自建账号";
+  emit changed();
+}
+
+void Viewer::saveLogin(const QJsonObject &status) {
+  auto attempt = std::move(loginAttempt);
+  if (!attempt)
+    return;
+  if (!attempt->verified(status)) {
+    accountError("invalid-proof");
+    return;
+  }
+  loginFailures = 0;
+  if (usingRecord)
+    return;
+  eraseLogin(true);
+  if (!attempt->saveProfile)
+    return;
+  savedServer = attempt->profile;
+  settings.setValue(serviceForm, savedServer.form());
+  emit profileChanged();
+  if (!attempt->saved())
+    return;
+  const auto generation = storageGeneration;
+  const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  auto finish = [this, generation, id](bool ok) {
+    if (!ok || generation != storageGeneration) {
+#ifndef ZP_VIEWER_BINARY
+      if (ok)
+        removeRecord(id);
+#endif
+      if (generation == storageGeneration) {
+        note = "无法在钥匙串中保存登录，本次退出后请重新登录";
+        emit changed();
+      }
+      return;
+    }
+    loginRecord = id;
+    settings.setValue(receiptKey, loginRecord);
+    settings.sync();
+    usingRecord = selfHosted();
+    emit profileChanged();
+  };
+#ifdef ZP_VIEWER_BINARY
+  fixtureLogin = attempt->pack();
+  finish(!fixtureLogin.isEmpty());
+#else
+  auto saved = std::make_shared<bool>(false);
+  auto *job = QThread::create([id, saved, attempt] {
+    auto bytes = attempt->pack();
+    *saved = writeLoginReceipt(id.toStdString(), bytes.constData(), size_t(bytes.size()));
+    bytes.fill(0);
+  });
+  connect(job, &QThread::finished, this, [saved, finish] { finish(*saved); });
+  connect(job, &QThread::finished, job, &QObject::deleteLater);
+  job->start();
+#endif
+}
+
+bool Viewer::retryLogin(const std::string &reason) {
+  if (!usingRecord || !savedServer.retry || !hasLogin() ||
+      (reason != "network" && reason != "service-unavailable" &&
+       reason != "unauthorized" && reason != "limited" &&
+       reason != "ended" && reason != "account-closed"))
+    return false;
+  // Restore only the lobby. New control always requires an explicit action.
+  auto domain = accountDomain;
+  disconnectHost();
+  accountDomain = domain;
+  const int delay = std::min(60, 1 << std::min(loginFailures, 6));
+  ++loginFailures;
+  accountInfo = {{"state", "offline"}, {"retrySeconds", delay}};
+  note = "服务暂时离线，正在重连";
+  loadingKey = true;
+  loginRetry.start(1000 * delay);
+  emit accountChanged();
+  emit changed();
+  return true;
+}
+
 void Viewer::accountError(const std::string &reason) {
+  if (retryLogin(reason))
+    return;
+  if (reason == "login-expired")
+    eraseLogin(false);
   disconnectHost();
   if (reason == "keychain")
     note = "自建账号需要钥匙串中的设备密钥。请允许 Zephpane 读取后再登录。";
@@ -583,7 +792,11 @@ void Viewer::accountError(const std::string &reason) {
     note = "自建服务地址或签名校验失败";
   else if (reason == "unauthorized" || reason == "denied")
     note = "登录或设备授权失败";
-  else if (reason == "network")
+  else if (reason == "login-expired")
+    note = "保持登录已到期或被撤销，请重新登录";
+  else if (reason == "remember-unsupported")
+    note = "服务器暂不支持保持登录，请关闭该选项或升级服务";
+  else if (reason == "network" || reason == "service-unavailable")
     note = "无法连接自建服务";
   else if (reason == "ended" || reason == "account-closed")
     note = "账号会话已结束或授权失效";
@@ -741,6 +954,11 @@ void Viewer::accountStatus(const std::string &json) {
     accountInfo = {{"state", state}};
     note = "授权服务离线";
   } else {
+    if (loginAttempt && (state == "online" || state == "request" || state == "bound")) {
+      saveLogin(status);
+      if (!service)
+        return;
+    }
     accountInfo = status.toVariantMap();
     accountExpiry = 0;
     if (!peer && state == "online")

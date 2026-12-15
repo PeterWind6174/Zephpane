@@ -18,6 +18,7 @@
 #include <QTcpServer>
 #include <QtEndian>
 #include <QtTest>
+#include <iostream>
 class ViewerTests : public QObject {
   Q_OBJECT
   enum class FileTest { Local, LiveRead, LocalEdit, LiveEdit };
@@ -33,6 +34,64 @@ private slots:
   void liveTrusted();
   void liveDevicePage();
   void accountSessions();
+  void savedSignIn() {
+    if (qEnvironmentVariable("ZP_ACCOUNT_FIXTURE") != "1")
+      QSKIP("Opt in with tests/e2e/check_saved_login.py");
+    QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
+    std::string input;
+    QVERIFY(std::getline(std::cin, input));
+    auto cfg = QJsonDocument::fromJson(QByteArray::fromStdString(input)).object();
+    const auto origin = cfg["origin"].toString();
+    QVERIFY(cfg["scenario"] == "saved-login" &&
+            QRegularExpression("^http://127[.]0[.]0[.]1:[0-9]{4,5}$")
+                .match(origin).hasMatch());
+    Viewer v;
+    v.signIn(origin, cfg["pin"].toString(), cfg["login"].toString(),
+             cfg["password"].toString(), "direct", {}, false, {{"remember", true}});
+    auto state = [&] { return v.accountInfo.value("state").toString(); };
+    QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || state() == "online", 15000);
+    QVERIFY2(v.hasLogin() && state() == "online", qPrintable(v.status()));
+    const auto original = v.accountInfo.value("device").toString();
+    const auto expiry = v.accountInfo.value("loginUntil").toLongLong();
+    QVERIFY(!original.isEmpty() && expiry > QDateTime::currentSecsSinceEpoch() + 29 * 86400);
+    const auto link = v.serviceProfile()["link"].toString();
+    QVERIFY(!link.isEmpty() && !link.contains(cfg["login"].toString()));
+    zeph::ServiceLogin cached;
+    QVERIFY(cached.unpack(v.fixtureLogin) && cached.saved());
+    QFile data(v.settings.fileName());
+    QVERIFY(data.open(QIODevice::ReadOnly));
+    const auto visible = data.readAll();
+    QVERIFY(!visible.contains(cached.receipt) &&
+            !visible.contains(cfg["password"].toString().toUtf8()));
+    cfg = {};
+    std::fill(input.begin(), input.end(), 0);
+    v.disconnectHost();
+    QVERIFY(!v.busy() && v.hasLogin());
+    v.savedServer.extended = true;
+    QVERIFY(v.resumeLogin());
+    QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 5000);
+    QVERIFY(v.hasLogin() && !v.peer && !v.service);
+    v.savedServer.extended = false;
+    QVERIFY(v.resumeLogin());
+    QTRY_VERIFY_WITH_TIMEOUT(state() == "online", 15000);
+    QCOMPARE(v.accountInfo.value("device").toString(), original);
+    std::cout << "fixture-saved" << std::endl;
+    QTRY_VERIFY_WITH_TIMEOUT(state() == "offline", 27000);
+    QVERIFY(!v.peer && !v.connected() && !v.rights);
+    std::cout << "fixture-offline" << std::endl;
+    QTRY_VERIFY_WITH_TIMEOUT(state() == "online", 29000);
+    QCOMPARE(v.accountInfo.value("device").toString(), original);
+    QCOMPARE(v.accountInfo.value("loginUntil").toLongLong(), expiry);
+    QVERIFY(!v.peer && !v.connected() && !v.rights && !v.accountExtended);
+    std::cout << "fixture-recovered" << std::endl;
+    v.signOut();
+    QVERIFY(!v.busy() && !v.hasLogin() && !v.resumeLogin() && v.fixtureLogin.isEmpty());
+    QCOMPARE(v.serviceProfile()["link"].toString(), link);
+    v.forgetServer();
+    QVERIFY(v.serviceProfile().isEmpty());
+    std::cout << "fixture-signed-out" << std::endl;
+    QVERIFY(std::getline(std::cin, input) && input == "done");
+  }
   void liveAccount();
   void localPresentation();
   void standbyDenial();

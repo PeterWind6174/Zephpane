@@ -102,6 +102,10 @@ Popup {
                     id: login
                     d: panel.d; target: panel.server; visible: panel.phase === "form"
                 }
+                ServiceSummary {
+                    d: panel.d; target: panel.server; info: panel.info
+                    visible: panel.online && !panel.server.reviewing && !panel.info.pendingKey
+                }
                 ZText {
                     d: panel.d; visible: panel.phase !== "form"; wrap: true; Layout.fillWidth: true
                     color: panel.phase === "offline" ? d.warning : d.quiet
@@ -168,6 +172,9 @@ Popup {
                     objectName: "serverIssue"; color: d.warning
                     text: {
                         switch (panel.server.issue) {
+                        case "storage": return d.t("无法更新本机加密配置，请检查当前 Windows 用户和磁盘空间。","無法更新本機加密設定，請檢查目前的 Windows 使用者及磁碟空間。","Cannot update encrypted settings. Check your Windows profile and disk space.")
+                        case "expired": return d.t("保持登录已失效，请重新登录。","保持登入已失效，請重新登入。","Your saved sign-in expired or was revoked. Sign in again.")
+                        case "unsupported": return d.t("请关闭保持登录，或升级服务器。","請關閉保持登入，或升級伺服器。","Turn off stay signed in, or update the server.")
                         case "fields": return d.t("请检查服务地址、签名公钥、账号和节点。","請檢查服務位址、簽章公鑰、帳號與節點。","Check the URL, signing key, account and node.")
                         case "pin": return d.t("服务签名公钥不匹配，请向管理员核实。","服務簽章公鑰不相符，請向管理員核實。","Signing key mismatch. Check with your administrator.")
                         case "clock": return d.t("请检查电脑和服务器的时间。","請檢查電腦和伺服器的時間。","Check the clock on this PC and the server.")
@@ -187,7 +194,10 @@ Popup {
             ZButton {
                 id: dismiss; d: panel.d; objectName: "leaveServer"
                 text: panel.phase === "form" ? d.t("关闭","關閉","Close") : d.t("退出账号","登出帳號","Sign out")
-                onClicked: panel.close()
+                onClicked: {
+                    if (panel.phase === "form") panel.close()
+                    else panel.server.signOut()
+                }
             }
             Item { Layout.fillWidth: true }
             ZButton {

@@ -29,6 +29,7 @@
 #include "workspace.h"
 #ifdef ZP_WINDOWS_QUICK
 #include "quick-entry.h"
+#include "session-recovery.h"
 #endif
 #include <appmodel.h>
 #include <chrono>
@@ -3263,7 +3264,12 @@ public:
 };
 int wmain(int argc, wchar_t **argv) {
   const bool login = argc == 2 && !wcscmp(argv[1], L"--login");
-  const bool gui = login || argc == 1 ||
+#ifdef ZP_WINDOWS_QUICK
+  const bool recovered = argc == 3 && !wcscmp(argv[1], L"--recovered");
+#else
+  constexpr bool recovered = false;
+#endif
+  const bool gui = login || recovered || argc == 1 ||
                    (argc == 3 && !wcscmp(argv[1], L"--workspace"));
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 #ifdef ZP_WINDOWS_QUICK
@@ -3275,6 +3281,8 @@ int wmain(int argc, wchar_t **argv) {
 #endif
   try {
 #ifdef ZP_WINDOWS_QUICK
+    if (argc == 5 && !wcscmp(argv[1], L"--crash-recovery"))
+      return SessionRecovery::monitor(argv[2], argv[3], argv[4]);
     if (smoke)
       return smokeQuickWorkspace();
 #endif
@@ -3336,7 +3344,7 @@ int wmain(int argc, wchar_t **argv) {
         CreateMutexW(nullptr, FALSE, L"Local\\ZephpanePhaseOneHost"));
     if (!exclusive || GetLastError() == ERROR_ALREADY_EXISTS) {
 #ifdef ZP_WINDOWS_QUICK
-      if (exclusive && gui && !login && revealQuickWorkspace())
+      if (exclusive && gui && !login && !recovered && revealQuickWorkspace())
         return 0;
 #endif
       std::cerr << "A host already owns this Windows session.\n";
@@ -3347,7 +3355,11 @@ int wmain(int argc, wchar_t **argv) {
       DWORD owners[2]{};
       if (GetConsoleProcessList(owners, 2) == 1)
         FreeConsole();
-      Workspace home(argc == 3 ? argv[2] : L"");
+      Workspace home(argc == 3 && !(recovered && !wcscmp(argv[2], L"-"))
+                         ? argv[2] : L"");
+      if (recovered && !home.prefs.recoverCrash)
+        return 0;
+      home.recovered = recovered;
 #ifdef ZP_WINDOWS_QUICK
       return runQuickWorkspace(home, [&home] {
         Host host(to_string(home.address), home.state / L"blacklist.txt", &home);

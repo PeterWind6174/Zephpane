@@ -1,6 +1,7 @@
 #include "WorkspaceNavChecks.h"
 #include "quick-workspace.h"
 #include "quick-tray.h"
+#include "session-recovery.h"
 #include "service.h"
 #include "trust-store.h"
 #include <QJsonArray>
@@ -73,6 +74,27 @@ private Q_SLOTS:
     winrt::init_apartment(winrt::apartment_type::single_threaded);
   }
   void cleanupTestCase() { winrt::uninit_apartment(); }
+  void crashPolicy() {
+    QVERIFY(SessionRecovery::crash(EXCEPTION_ACCESS_VIOLATION));
+    QVERIFY(SessionRecovery::crash(EXCEPTION_STACK_OVERFLOW));
+    QVERIFY(SessionRecovery::crash(0xe06d7363u));
+    for (DWORD code : {0u, 1u, 2u, 259u, 0xc000013au, 0xffffffffu})
+      QVERIFY(!SessionRecovery::crash(code));
+    QCOMPARE(SessionRecovery::monitor(L"0", L"bad", L"-"), 2);
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    HostWorkspaceModel model(home, {});
+    QSignalSpy changed(&model, &HostWorkspaceModel::recoveryChanged);
+    QVERIFY(!home.prefs.recoverCrash);
+    QVERIFY(model.setPreference("recoverCrash", true));
+    QVERIFY(HostOptions::load(home.state).recoverCrash);
+    QCOMPARE(model.recoveryStatus(), QString("idle"));
+    QVERIFY(model.setPreference("recoverCrash", false));
+    QVERIFY(!HostOptions::load(home.state).recoverCrash);
+    QCOMPARE(model.recoveryStatus(), QString("off"));
+    QCOMPARE(changed.count(), 2);
+  }
   void postedTrayEvents() {
     QWindow window;
     HostTray tray(&window, [](HostTray::Command) { QFAIL("unexpected command"); });
@@ -335,6 +357,84 @@ private Q_SLOTS:
   }
   // The test driver supplies random, single-use accounts over a private pipe.
   // No sharing routine is linked to this callback, even for a valid ticket.
+  void savedSignIn() {
+    if (qEnvironmentVariable("ZP_ACCOUNT_FIXTURE") != "1")
+      QSKIP("Opt in with tests/e2e/check_saved_login.py");
+    std::string input;
+    QVERIFY(std::getline(std::cin, input));
+    auto cfg = QJsonDocument::fromJson(QByteArray::fromStdString(input)).object();
+    const auto origin = cfg["origin"].toString();
+    QVERIFY(cfg["scenario"] == "saved-login" &&
+            QRegularExpression("^http://127[.]0[.]0[.]1:[0-9]{4,5}$")
+                .match(origin).hasMatch());
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    QString id;
+    qint64 expiry{};
+    {
+      Workspace home(folder.path().toStdWString());
+      QuickAccount first(home);
+      QVERIFY(first.begin());
+      first.signIn(origin, cfg["pin"].toString(), cfg["login"].toString(),
+                   cfg["password"].toString(), "direct", {},
+                   {{"remember", true}, {"automatic", true}});
+      QTRY_VERIFY_WITH_TIMEOUT(first.hasLogin() || !first.issue().isEmpty(), 15000);
+      QVERIFY2(first.hasLogin() && first.automatic(), qPrintable(first.issue()));
+      QCOMPARE(first.status()["state"].toString(), QString("online"));
+      id = first.status()["device"].toString();
+      expiry = first.status()["loginUntil"].toLongLong();
+      QVERIFY(!id.isEmpty() && expiry > QDateTime::currentSecsSinceEpoch() + 29 * 86400);
+      zeph::ServiceLogin cached;
+      QVERIFY(first.load(cached) && cached.saved());
+      QFile data(QString::fromStdWString((home.state / L"account-login.dat").wstring()));
+      QVERIFY(data.open(QIODevice::ReadOnly));
+      const auto protectedData = data.readAll();
+      data.close();
+      QVERIFY(!protectedData.contains(cached.receipt) &&
+              !protectedData.contains(cfg["password"].toString().toUtf8()) &&
+              !protectedData.contains(origin.toUtf8()));
+      cfg = {};
+      std::fill(input.begin(), input.end(), 0);
+      first.cancel();
+      QVERIFY(!first.active() && first.automatic());
+      first.suspend();
+      QVERIFY(!first.automatic() && first.hasLogin());
+    }
+    {
+      Workspace home(folder.path().toStdWString());
+      QuickAccount paused(home);
+      QVERIFY(!paused.startSaved(true) && paused.hasLogin());
+      QVERIFY(paused.loginOption("automatic", true));
+      QVERIFY(paused.loginOption("retry", false));
+      QVERIFY(!paused.reconnect());
+      QVERIFY(paused.loginOption("retry", true));
+    }
+    Workspace home(folder.path().toStdWString());
+    QuickAccount client(home);
+    QVERIFY(client.automatic() && client.reconnect() && client.startSaved(true));
+    auto state = [&] { return client.status()["state"].toString(); };
+    QTRY_VERIFY_WITH_TIMEOUT(state() == "online", 15000);
+    QCOMPARE(client.status()["device"].toString(), id);
+    std::cout << "fixture-saved" << std::endl;
+    QTRY_VERIFY_WITH_TIMEOUT(state() == "offline", 27000);
+    QVERIFY(!home.account && !client.waiting() && !client.reviewing());
+    std::cout << "fixture-offline" << std::endl;
+    QTRY_VERIFY_WITH_TIMEOUT(state() == "online", 29000);
+    QCOMPARE(client.status()["device"].toString(), id);
+    QCOMPARE(client.status()["loginUntil"].toLongLong(), expiry);
+    QVERIFY(!home.account && !client.reviewing() && client.automatic());
+    std::cout << "fixture-recovered" << std::endl;
+    client.signOut();
+    QVERIFY(!client.active() && !client.hasLogin() && !client.startSaved(true));
+    QuickAccount next(home);
+    QVERIFY(next.serviceProfile()["origin"].toString() == origin);
+    QVERIFY(!next.automatic() && !next.hasLogin() && next.begin());
+    QVERIFY(!next.resumeLogin());
+    next.forgetServer();
+    QVERIFY(next.serviceProfile().isEmpty());
+    std::cout << "fixture-signed-out" << std::endl;
+    QVERIFY(std::getline(std::cin, input) && input == "done");
+  }
   void isolatedServer() {
     if (qEnvironmentVariable("ZP_ACCOUNT_FIXTURE") != "1")
       QSKIP("Opt in with tests/e2e/check_workspace_account.py");

@@ -191,7 +191,11 @@ PageFlow {
         PanelTitle { d: access.ui; glyph: "shield"; text: d.t("无人值守","無人值守","Unattended access") }
         ZText {
             d: access.ui; Layout.fillWidth: true; muted: true; wrap: true
-            text: access.hosted
+            text: access.s.server.hasLogin
+                ? access.s.server.automatic
+                  ? d.t("已开启自建服务自动待命。退出账号会清除登录凭据。","已開啟自建服務自動待命。登出帳號會清除登入憑證。","Server standby is on. Signing out removes the saved sign-in.")
+                  : d.t("登录已加密保存。打开自建服务即可恢复登录。","登入已加密儲存。開啟自建服務即可恢復登入。","Your sign-in is encrypted. Open Server to resume it.")
+                : access.hosted
                 ? d.t("本次登录期间有效。退出账号或退出 Zephpane 后需重新登录。","本次登入期間有效。登出帳號或結束 Zephpane 後須重新登入。","Sign in again after quitting Zephpane or signing out of your server.")
                 : access.phase === "retrying"
                 ? d.t("正在尝试恢复待命，当前无法连接。","正在嘗試恢復待命，目前無法連線。","Trying to resume standby. Connections are unavailable.")
@@ -202,10 +206,38 @@ PageFlow {
                 : d.t("添加 Mac 后，核对代码并勾选「允许此 Mac 无人值守连接」。下次可直接从 Mac 连接。","新增 Mac 後，核對代碼並選擇「允許此 Mac 無人值守連線」。下次可直接從 Mac 連線。","Add a Mac, verify both codes and allow unattended access. Connect directly from that Mac next time.")
         }
         ZToggle {
+            d: access.ui; visible: access.s.server.hasLogin; Layout.fillWidth: true
+            enabled: (!access.occupied || access.s.idleAccess) && !access.s.standby && !access.s.local.folderSelected
+            text: d.t("启动后自动连接自建服务并待命","啟動後自動連線至自建服務並待命","Go online with my server at launch")
+            objectName: "accountAtLaunch"; on: access.s.server.automatic
+            onUpdateValue: value => access.s.server.loginOption("automatic", value)
+        }
+        ZToggle {
+            d: access.ui; visible: access.s.server.hasLogin; Layout.fillWidth: true
+            enabled: !access.occupied || access.s.idleAccess
+            text: d.t("网络恢复后重新登录","網路恢復後重新登入","Sign back in when the network recovers")
+            objectName: "accountRestore"; on: access.s.server.reconnect
+            onUpdateValue: value => access.s.server.loginOption("retry", value)
+        }
+        ZToggle {
             d: access.ui; Layout.fillWidth: true; enabled: !access.occupied || access.s.idleAccess; visible: !!access.s.local.canLogin
             text: d.t("登录 Windows 后自动启动","登入 Windows 後自動啟動","Launch when I sign in to Windows")
             on: !!access.s.local.login
             onUpdateValue: value => access.s.setPreference("login", value)
+        }
+        ZToggle {
+            d: access.ui; Layout.fillWidth: true; enabled: (!access.occupied || access.s.idleAccess) && !!access.s.local.tray
+            text: d.t("异常退出后重新启动","意外結束後重新啟動","Restart after a crash")
+            objectName: "recoverCrash"
+            on: !!access.s.local.recoverCrash
+            caption: access.s.recoveryStatus === "armed"
+                ? d.t("本次恢复进程正在运行。正常退出会一同关闭。","此次復原程序正在執行。正常結束會一同關閉。","Recovery helper running. Quitting closes both processes.")
+                : access.s.recoveryStatus === "cooldown"
+                ? d.t("已恢复，三分钟内不会重复重启。","已復原，三分鐘內不會重複啟動。","Recovered. Further restarts paused for three minutes.")
+                : access.s.recoveryStatus === "failed"
+                ? d.t("未启动恢复进程，请关闭后重新开启。","復原程序未啟動，請關閉後重新開啟。","Could not start recovery. Turn this option off and on to retry.")
+                : d.t("启用自动待命后，本机辅助进程会在崩溃时重启应用。","啟用自動待命後，本機輔助程序會在當機時重新啟動應用程式。","With automatic standby enabled, a local helper restarts the app after a crash.")
+            onUpdateValue: value => access.s.setPreference("recoverCrash", value)
         }
         ZToggle {
             d: access.ui; Layout.fillWidth: true; enabled: (!access.occupied || access.s.idleAccess) && !!access.s.local.tray

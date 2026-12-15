@@ -1,5 +1,6 @@
 #pragma once
 #include "AgentBridge.h"
+#include "../../ui/ServiceProfile.h"
 #include "DataControls.h"
 #include "DocumentCenter.h"
 #include "DropCenter.h"
@@ -42,6 +43,8 @@ class Viewer : public QObject {
   Q_PROPERTY(QString status READ status NOTIFY changed)
   Q_PROPERTY(bool selfHosted READ selfHosted NOTIFY changed)
   Q_PROPERTY(QVariantMap account READ account NOTIFY accountChanged)
+  Q_PROPERTY(QVariantMap serviceProfile READ serviceProfile NOTIFY profileChanged)
+  Q_PROPERTY(bool hasLogin READ hasLogin NOTIFY profileChanged)
   Q_PROPERTY(QString route READ route NOTIFY changed)
   Q_PROPERTY(QString routeKind READ routeKind NOTIFY changed)
   Q_PROPERTY(bool connected READ connected NOTIFY changed)
@@ -122,7 +125,21 @@ public:
   QVariantMap account() const { return accountInfo; }
   Q_INVOKABLE void signIn(QString origin, QString pin, QString login,
                           QString password, QString mode, QString node,
-                          bool extended);
+                          bool extended, QVariantMap options = {});
+  Q_INVOKABLE bool resumeLogin();
+  Q_INVOKABLE void signOut();
+  Q_INVOKABLE void forgetServer();
+  bool hasLogin() const { return !loginRecord.isEmpty(); }
+  QVariantMap serviceProfile() const {
+    const auto &p = savedServer;
+    auto form = p.form();
+    if (!form.isEmpty())
+      form.insert("link", zeph::fields::share(p.origin, p.pin, p.mode, p.node));
+    return form;
+  }
+  Q_INVOKABLE QVariantMap importServer(QString text) const {
+    return zeph::fields::serverLink(text);
+  }
   Q_INVOKABLE void accountCommand(QVariantMap args);
   bool checkCodes() const {
     return peer && !peerKey.isEmpty() && !confirmedPair;
@@ -201,6 +218,7 @@ public:
 signals:
   void changed();
   void accountChanged();
+  void profileChanged();
   void videoChanged();
   void startupChanged();
   void catalogChanged();
@@ -384,6 +402,22 @@ private:
   std::unique_ptr<zeph::ServiceClient> service;
   QString accountDomain, expectedBinding;
   bool accountExtended{};
+  zeph::ServiceProfile savedServer;
+  std::shared_ptr<zeph::ServiceLogin> loginAttempt;
+  QString loginRecord;
+  QTimer loginRetry;
+  quint64 storageGeneration{};
+  int loginFailures{};
+  bool usingRecord{};
+#ifdef ZP_VIEWER_BINARY
+  std::shared_ptr<zeph::DeviceKey> fixtureAccountKey;
+  QByteArray fixtureLogin;
+#endif
+  void loadServiceProfile();
+  void openLogin(QString password, bool restoring);
+  void saveLogin(const QJsonObject &status);
+  void eraseLogin(bool clearServer);
+  bool retryLogin(const std::string &reason);
   QString trustRecord() const;
   QVariantMap accountReceipt(const QString &binding, const QString &key) const;
   void refreshAccountTrust();

@@ -9,7 +9,7 @@ if(WIN32)
   # MSVC installations with only localized diagnostics can produce a
   # /showIncludes prefix Ninja cannot parse. Never link a stale project ABI.
   file(GLOB_RECURSE native_headers CONFIGURE_DEPENDS
-    "endpoints/windows/host/*.h" "session-core/native/*.h" "tests/e2e/*.h"
+    "endpoints/windows/host/*.h" "endpoints/ui/*.h" "session-core/native/*.h" "tests/e2e/*.h"
     "endpoints/macos/viewer/Viewport.h" "endpoints/macos/viewer/CaptionGesture.h"
     "endpoints/macos/viewer/AccessibilityRefresh.h")
   file(GLOB_RECURSE native_sources CONFIGURE_DEPENDS
@@ -184,6 +184,7 @@ if(WIN32)
     add_library(host_workspace OBJECT ${workspace_sources}
       endpoints/windows/host/quick-account.cpp endpoints/windows/host/quick-account.h
       endpoints/windows/host/quick-tray.cpp endpoints/windows/host/quick-tray.h
+      endpoints/windows/host/session-recovery.cpp endpoints/windows/host/session-recovery.h
       endpoints/windows/host/quick-workspace.cpp endpoints/windows/host/quick-workspace.h
       endpoints/windows/host/quick-scope.cpp endpoints/windows/host/quick-scope.h)
     set_target_properties(host_workspace PROPERTIES AUTOMOC ON)

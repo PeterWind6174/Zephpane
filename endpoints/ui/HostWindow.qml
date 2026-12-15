@@ -51,6 +51,8 @@ ApplicationWindow {
     }
     function explain(code: string): string {
         switch (code) {
+        case "recovered": return design.t("已从异常退出中重新启动。待命将重新核验，不会恢复上次操作。","已從意外結束中重新啟動。待命將重新驗證，不會重播上次操作。","Restarted after a crash. Standby requires fresh checks. Previous input was discarded.")
+        case "recoveryError": return design.t("未能启动本次异常恢复辅助进程。","無法啟動此次異常復原輔助程序。","Could not start crash recovery for this run.")
         case "saved": return design.t("设置已保存","設定已儲存","Settings saved")
         case "address": return design.t("请输入有效的局域网 IPv4 地址和端口。","請輸入有效的區域網路 IPv4 位址與連接埠。","Enter a valid LAN IPv4 address and port.")
         case "settings": return design.t("未能保存本机设置，请检查本地目录。","無法儲存本機設定，請檢查本機目錄。","Could not save settings. Check your local folder.")
