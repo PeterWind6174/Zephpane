@@ -1409,7 +1409,7 @@ void ViewerTests::livePreparation() {
                    "media",       "browserload",  "browserclose", "priority",
                    "readonly",    "agent",        "ax",           "layout",
                    "layout-drop", "layout-crash", "layout-return", "layout-group",
-                   "layout-start",
+                   "layout-start", "dock",
                    "clicks",       "windowload"})
           .contains(which));
   const auto title = "Zephpane QA " + token;
@@ -1436,7 +1436,9 @@ void ViewerTests::livePreparation() {
   }
   if (which == "media" || nativeLoad)
     v.setPreference("codec", videoCodec);
-  if (which == "clicks")
+  const bool dockFixture =
+      which == "dock" && qEnvironmentVariable("ZP_TEST_DOCK_MENU") == "1";
+  if (which == "clicks" || dockFixture)
     qputenv("ZP_AX_TEST", "1");
   QMap<quint64, QJsonObject> acks;
   connect(&v, &Viewer::operationFinished, this,
@@ -1896,6 +1898,83 @@ void ViewerTests::livePreparation() {
   if (which != "desktop") {
     v.switchMode();
     QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && !v.agents.contains(""), 15000);
+  }
+  if (which == "dock") {
+    QCOMPARE(v.grants(), int(zeph::standard));
+    auto probes = [&] {
+      QList<int> ids;
+      for (const auto &row : std::as_const(v.sources)) {
+        int id = row["id"].toInt();
+        if (ready(id) && row["title"] == title &&
+            row["app"].toString().endsWith("\\desktop_probe.exe", Qt::CaseInsensitive))
+          ids.append(id);
+      }
+      std::sort(ids.begin(), ids.end());
+      return ids;
+    };
+    QTRY_COMPARE_WITH_TIMEOUT(probes().size(), 2, 30000);
+    const auto ids = probes();
+    const int first = ids[0], second = ids[1];
+    const auto app = v.sources.value(first).value("app");
+    QCOMPARE(v.sources[second].value("app"), app);
+    QVERIFY(v.sources[first]["display"] != v.sources[second]["display"]);
+    const auto sample = qEnvironmentVariable("ZP_TEST_DOCK_SAMPLES");
+    if (!sample.isEmpty()) {
+      QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(sample).hasMatch());
+      int count = 0;
+      // Only activate QA samples. Send no clicks or keys to office apps.
+      for (const auto &p : {"ZPFolder", "ZPCode", "ZPWord", "ZPEdge", "ZPNote"}) {
+        const QString prefix = QString(p) + sample;
+        int id = find(prefix);
+        if (!id || !QTest::qWaitFor([&] { return ready(id) || !v.connected(); }, 12000))
+          continue;
+        QVERIFY(v.connected());
+        if (!ready(id) || !v.sources[id]["title"].toString().startsWith(prefix) ||
+            v.sources[id]["restricted"].toBool() ||
+            v.sources[id]["owner"].toInt())
+          continue;
+        QVERIFY(choose(id, id));
+        qInfo() << "dock-sample" << p << "id" << id;
+        ++count;
+      }
+      QVERIFY(count >= 2);
+    }
+    QVERIFY(choose(first, first));
+    QCOMPARE(probes(), ids);
+    qInfo() << "dock-qualified" << first << second;
+    // Keep real Dock selections distinct from the opt-in in-process menu test.
+    // Never use a timeout to fall back to a programmatic activation.
+    qInfo() << "dock-driver" << (dockFixture ? "appkit" : "operator");
+    for (int target : {second, first}) {
+      const auto after = acks.lastKey();
+      qInfo() << "dock-select" << (target == first ? "1/2" : "2/2") << "id" << target;
+      auto picked = [&] {
+        for (auto it = acks.upperBound(after); it != acks.end(); ++it)
+          if ((*it)["action"] == "activate" && (*it)["id"].toInt() == target &&
+              (*it)["target"].toInt() == target && (*it)["ok"].toBool())
+            return true;
+        return false;
+      };
+      if (dockFixture) {
+        auto row = v.sources.value(target);
+        QJsonObject command{{"type", "fixtureDock"}, {"index", target == first ? 2 : 3}};
+        for (auto key : {"id", "epoch", "title", "track"})
+          command[key] = row[key];
+        auto &instance = *v.agents.at(app.toString());
+        v.write(instance, QJsonDocument(command).toJson(QJsonDocument::Compact));
+      }
+      QVERIFY(QTest::qWaitFor([&] { return !v.connected() || picked(); },
+                              dockFixture ? 10000 : 150000));
+      QVERIFY(v.connected() && picked());
+      QCOMPARE(probes(), ids);
+      QVERIFY(v.sources[target]["app"] == app);
+      auto row = v.sources.value(target);
+      QVERIFY(mark(row, row["display"].toString() == mainDisplay ? "A2" : "B2"));
+      qInfo() << "dock-confirmed" << target;
+    }
+    v.disconnectHost();
+    QTRY_VERIFY_WITH_TIMEOUT(v.agents.empty(), 10000);
+    return;
   }
   if (which == "clicks") {
     // A signed fixture agent exercises the normal mouseDown/drag/up path.

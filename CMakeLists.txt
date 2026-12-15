@@ -307,6 +307,7 @@ if(APPLE)
   target_link_libraries(ZephpaneFixtureAgent PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Accelerate" "-framework IOSurface")
   add_test(NAME appkit_shortcuts COMMAND ZephpaneFixtureAgent --key-probe)
   add_test(NAME appkit_surface COMMAND ZephpaneFixtureAgent --surface-probe)
+  add_test(NAME appkit_dock COMMAND ZephpaneFixtureAgent --dock-probe)
   qt_add_executable(viewer_test tests/e2e/ViewerTests.cpp ${viewer_sources})
   # The dynamic Qt kit is deployed with scripts/deploy-qt.py, scanning
   # endpoints/ui only. A default scan here also visits every extracted QA app.
@@ -325,7 +326,7 @@ if(APPLE)
   set_tests_properties(viewer_model_and_signed_agents PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
   # Offscreen Qt also runs real AppKit helpers in the complete suite. Keep
   # desktop-free model tests separately selectable while the user is working.
-  set_tests_properties(viewer_model_and_signed_agents appkit_shortcuts appkit_surface
+  set_tests_properties(viewer_model_and_signed_agents appkit_shortcuts appkit_surface appkit_dock
       PROPERTIES LABELS interactive)
   add_test(NAME viewer_noninteractive COMMAND viewer_test
       navigation inputStatusAndPause viewerLinkRecovery cursorOwnership delaySampling lateIcon frameTurns framePipe:pipe clipboardImageCodec

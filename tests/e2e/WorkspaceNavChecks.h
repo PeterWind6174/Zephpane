@@ -314,6 +314,45 @@ inline void checkHoverTransition(QQuickWindow *window, QQuickItem *button,
             << middle << excursion;
   }
   QTRY_COMPARE(bg->property("color").value<QColor>().alpha(), 0);
+  if (pixels && button->objectName() == "nav5") {
+    // Enter from a sibling, traverse icon and text, and leave through the
+    // opposite edge. A fresh event over a child must not restart the fill.
+    const auto sibling = [&](int slot) {
+      return window->findChild<QQuickItem *>("nav" + QString::number(slot));
+    };
+    QVERIFY(sibling(0) && sibling(1));
+    for (int pass = 0; pass < 2; ++pass) {
+      auto *from = sibling(pass);
+      hover(from->mapToScene(from->boundingRect().center()));
+      QTRY_VERIFY(from->property("hoverActive").toBool());
+      QTRY_COMPARE(bg->property("color").value<QColor>().alpha(), 0);
+      int previous = 0;
+      for (int step = 0; step <= 16; ++step) {
+        const double fraction = (pass ? 16 - step : step) / 16.;
+        hover(button->mapToScene({5. + fraction * (button->width() - 10.),
+                                  2. + fraction * (button->height() - 4.)}));
+        QTest::qWait(10);
+        QVERIFY(button->property("hoverActive").toBool());
+        auto a = bg->property("color").value<QColor>().alpha();
+        QVERIFY(a >= previous);
+        previous = a;
+        auto fill = pixel();
+        QVERIFY(fill.isValid());
+        for (auto c : {&QColor::red, &QColor::green, &QColor::blue}) {
+          auto value = (fill.*c)();
+          QVERIFY(value >= qMin((idle.*c)(), (target.*c)()) - 2 &&
+                  value <= qMax((idle.*c)(), (target.*c)()) + 2);
+        }
+      }
+      QTRY_COMPARE(pixel(), target);
+      QTest::qWait(660);
+      QVERIFY(button->property("hoverActive").toBool());
+      QCOMPARE(pixel(), target);
+    }
+    hover(outside);
+    QTRY_COMPARE(pixel(), idle);
+    qInfo() << "hover sweep" << theme << window->width() << "samples" << 34;
+  }
   qInfo() << "hover transition" << theme << window->width()
           << button->objectName() << samples << "intermediate samples";
 }

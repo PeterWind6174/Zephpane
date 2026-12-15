@@ -373,6 +373,23 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
     require(all(f == "1" and s == "0" and m != "BAD" for _, m, f, s in markers),
             "inactive recipient, stale operation, or stuck Shift")
     require("destroyed=A" in probe, "probe did not exit")
+    if case == "dock":
+        require("grants=15\n" in host and "destroyed=B" in probe, "wrong grant or probe still open")
+        apps = re.findall(r"dock-sample (ZP\w+) id (\d+)", mac)
+        qualified = re.search(r"dock-qualified (\d+) (\d+)", mac)
+        require(qualified and int(qualified[1]) < int(qualified[2]), "two distinct targets required")
+        first, second = qualified.groups()
+        require(re.findall(r"dock-select (\d/2) id (\d+)", mac) == [("2/2", second), ("1/2", first)]
+                and re.findall(r"dock-confirmed (\d+)", mac) == [second, first], "wrong pick order")
+        require(all(id_ in activated.values() for _, id_ in apps), "missing application activation")
+        inputs = [e[1] for e in handled if e[2:4] == ("text", "1")]
+        require(inputs == [second, first] and sorted((w, m) for w, m, _, _ in markers) ==
+                [("A", "A2"), ("B", "B2")], "wrong activated window")
+        require("stop=viewer-quit" in host, "not disconnected")
+        driver = re.findall(r"dock-driver (operator|appkit)", mac)
+        require(len(driver) == 1, "missing dock driver")
+        result.update(samples=len(apps), dock_choices=2, driver=driver[0])
+        return result
     if case == "media":
         require([(m[0], m[1]) for m in markers] == [("A", "S")] + [("A", "L")] * 54,
                 "unexpected paint markers")
@@ -529,7 +546,7 @@ def main():
     p.add_argument("case", choices=("all views priority readonly edge button q drop expired denied "
                                     "abandoned ax agent clicks media browserload browserclose windowload "
                                     "cycles layout layout-drop layout-crash layout-return "
-                                    "layout-start layout-group").split())
+                                    "layout-start layout-group dock").split())
     p.add_argument("mac", type=Path)
     p.add_argument("host", type=Path)
     p.add_argument("probe", nargs="?", type=Path)

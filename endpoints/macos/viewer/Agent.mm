@@ -2498,8 +2498,17 @@ static zk::Chord chord(NSEvent *e) {
   }
   return NO;
 }
+// NSApp.keyWindow can be a local panel. A removed surface can also stay
+// alive while its Dock menu is tracking. Only act on a live proxy.
+- (RemoteWindow *)registeredWindow:(NSWindow *)candidate {
+  if (![candidate isKindOfClass:RemoteWindow.class] ||
+      ![candidate.contentView isKindOfClass:Surface.class])
+    return nil;
+  NSNumber *key = ((Surface *)candidate.contentView).meta[@"id"];
+  return key && self.windows[key] == candidate ? (RemoteWindow *)candidate : nil;
+}
 - (void)focus:(RemoteWindow *)w {
-  Surface *s = (Surface *)w.contentView;
+  Surface *s = (Surface *)[self registeredWindow:w].contentView;
   if (!s || [s isDesktop] || s.pointerHeld || s.localDrag ||
       [s.meta[@"restricted"] boolValue])
     return;
@@ -2530,7 +2539,8 @@ static zk::Chord chord(NSEvent *e) {
   self.confirmingActivation = NO;
 }
 - (void)closeRemote:(id)sender {
-  [(Surface *)NSApp.keyWindow.contentView windowShouldClose:NSApp.keyWindow];
+  RemoteWindow *w = [self registeredWindow:NSApp.keyWindow];
+  [(Surface *)w.contentView windowShouldClose:w];
 }
 - (RemoteWindow *)modalFor:(RemoteWindow *)w {
   for (NSUInteger depth = 0; depth < self.windows.count; ++depth) {
@@ -2572,11 +2582,14 @@ static zk::Chord chord(NSEvent *e) {
   [self closeNext];
 }
 - (void)minimizeRemote:(id)sender {
-  [NSApp.keyWindow miniaturize:nil];
+  [[self registeredWindow:NSApp.keyWindow] miniaturize:nil];
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)a
                     hasVisibleWindows:(BOOL)b {
-  NSWindow *w = [self modalFor:(RemoteWindow *)NSApp.keyWindow ?: self.recent ?: self.windows.allValues.firstObject];
+  RemoteWindow *current = [self registeredWindow:NSApp.keyWindow] ?:
+                          [self registeredWindow:self.recent] ?:
+                          self.windows.allValues.firstObject;
+  RemoteWindow *w = [self modalFor:current];
   [w deminiaturize:nil];
   [w makeKeyAndOrderFront:nil];
   [self focus:(RemoteWindow *)w];
@@ -2599,7 +2612,14 @@ static zk::Chord chord(NSEvent *e) {
   [NSApp terminate:nil];
 }
 - (void)pickWindow:(NSMenuItem *)item {
-  RemoteWindow *window = [self modalFor:self.windows[item.representedObject]];
+  // A selector may run after a source has closed and its numeric id has
+  // been reused. The represented window and session must still match.
+  NSDictionary *choice = item.representedObject;
+  RemoteWindow *candidate = [self registeredWindow:choice[@"window"]];
+  if (!candidate ||
+      ![choice[@"epoch"] isEqual:((Surface *)candidate.contentView).meta[@"epoch"] ?: @0])
+    return;
+  RemoteWindow *window = [self modalFor:candidate];
   if (window) {
     [window deminiaturize:nil];
     [window makeKeyAndOrderFront:nil];
@@ -2614,14 +2634,27 @@ static zk::Chord chord(NSEvent *e) {
                keyEquivalent:@""];
   caption.enabled = NO;
   [menu addItem:NSMenuItem.separatorItem];
-  for (NSNumber *k in
-       [self.windows.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+  NSArray *keys = [self.windows.allKeys sortedArrayUsingSelector:@selector(compare:)];
+  NSCountedSet *titles = [NSCountedSet set];
+  NSCountedSet *seen = [NSCountedSet set];
+  for (NSNumber *key in keys) {
+    auto w = self.windows[key];
+    [titles addObject:w.title.length ? w.title : @"Windows"];
+  }
+  for (NSNumber *k in keys) {
     auto w = self.windows[k];
+    NSString *title = w.title.length ? w.title : @"Windows";
+    NSUInteger count = [titles countForObject:title];
+    if (count > 1) {
+      [seen addObject:title];
+      title = [NSString stringWithFormat:@"%lu/%lu · %@",
+               (unsigned long)[seen countForObject:title], (unsigned long)count, title];
+    }
     NSMenuItem *item =
-        [menu addItemWithTitle:w.title.length ? w.title : @"Windows"
-                        action:@selector(pickWindow:)
-                 keyEquivalent:@""];
-    item.representedObject = k;
+        [menu addItemWithTitle:title action:@selector(pickWindow:) keyEquivalent:@""];
+    item.representedObject = @{
+      @"window" : w, @"epoch" : ((Surface *)w.contentView).meta[@"epoch"] ?: @0
+    };
     item.target = self;
     if (w == NSApp.keyWindow)
       item.state = NSControlStateValueOn;
@@ -2644,7 +2677,8 @@ static zk::Chord chord(NSEvent *e) {
       [self.windows.allKeys sortedArrayUsingSelector:@selector(compare:)];
   if (!keys.count)
     return;
-  NSNumber *key = ((Surface *)NSApp.keyWindow.contentView).meta[@"id"];
+  auto current = [self registeredWindow:NSApp.keyWindow];
+  NSNumber *key = ((Surface *)current.contentView).meta[@"id"];
   auto index = key ? [keys indexOfObject:key] : NSNotFound;
   auto next = index == NSNotFound ? 0 : (index + 1) % keys.count;
   auto target = [self modalFor:self.windows[keys[next]]];
@@ -2656,7 +2690,8 @@ static zk::Chord chord(NSEvent *e) {
   workspace(10);
 }
 - (void)maximizeRemote:(id)sender {
-  [(Surface *)NSApp.keyWindow.contentView action:@"maximize" extras:@{}];
+  RemoteWindow *w = [self registeredWindow:NSApp.keyWindow];
+  [(Surface *)w.contentView action:@"maximize" extras:@{}];
 }
 - (void)packet:(NSData *)data {
   if (!data.length)
@@ -2698,6 +2733,22 @@ static zk::Chord chord(NSEvent *e) {
   RemoteWindow *w = key ? self.windows[key] : nil;
   NSString *t = j[@"type"];
 #ifdef ZP_AX_FIXTURE
+  if ([t isEqual:@"fixtureDock"]) {
+    auto row = ((Surface *)w.contentView).meta;
+    const NSInteger index = [j[@"index"] integerValue];
+    if ((index == 2 || index == 3) && self.windows.count == 2 &&
+        [w.title hasPrefix:@"Zephpane QA "] && [w.title isEqual:j[@"title"]] &&
+        [[row[@"app"] lowercaseString] hasSuffix:@"\\desktop_probe.exe"] &&
+        [row[@"epoch"] isEqual:j[@"epoch"]] && [row[@"track"] isEqual:j[@"track"]]) {
+      auto menu = [self applicationDockMenu:NSApp];
+      auto entry = [menu itemAtIndex:index];
+      if (entry.action == @selector(pickWindow:) &&
+          [entry.representedObject objectForKey:@"window"] == w &&
+          [entry.title hasPrefix:index == 2 ? @"1/2 · " : @"2/2 · "])
+        [menu performActionForItemAtIndex:index];
+    }
+    return;
+  }
   if ([t isEqual:@"fixturePointer"]) {
     exerciseClickFixture(w, j);
     return;
@@ -3006,6 +3057,7 @@ static zk::Chord chord(NSEvent *e) {
 #ifdef ZP_AX_FIXTURE
 #include "../../../tests/e2e/KeyEventFixture.h"
 #include "../../../tests/e2e/SurfaceFixture.h"
+#include "../../../tests/e2e/DockFixture.h"
 #endif
 int main(int argc, char **argv) {
   @autoreleasepool {
@@ -3014,6 +3066,8 @@ int main(int argc, char **argv) {
       return 2;
     [NSApplication sharedApplication];
 #ifdef ZP_AX_FIXTURE
+    if (argc == 2 && !strcmp(argv[1], "--dock-probe"))
+      return dockProbe();
     if (argc == 2 && !strcmp(argv[1], "--key-probe"))
       return keyProbe();
     if (argc == 2 && !strcmp(argv[1], "--surface-probe"))
