@@ -34,6 +34,7 @@ class Viewer : public QObject {
   Q_PROPERTY(QVariantMap video READ video NOTIFY videoChanged)
   Q_PROPERTY(QString diagnostics READ diagnostics NOTIFY videoChanged)
   Q_PROPERTY(bool hasLastDiagnostics READ hasLastDiagnostics NOTIFY videoChanged)
+  Q_PROPERTY(QString lastRouteKind READ lastRouteKind NOTIFY videoChanged)
   Q_PROPERTY(QVariantMap startup READ startup NOTIFY startupChanged)
   Q_PROPERTY(bool opening READ opening NOTIFY startupChanged)
   Q_PROPERTY(QObject *sharing READ sharing CONSTANT)
@@ -107,6 +108,7 @@ public:
   Q_INVOKABLE void cancelOpening();
   Q_INVOKABLE bool exportStats();
   bool hasLastDiagnostics() const { return !lastDiagnostics.isEmpty(); }
+  QString lastRouteKind() const { return archivedRoute; }
   Q_INVOKABLE void forgetDiagnostics();
   QObject *sharing() { return &dataControls; }
   QObject *transfers() { return &fileCenter; }
@@ -339,6 +341,7 @@ private:
   QElapsedTimer connectionClock;
   QVariantMap milestones, remoteMilestones;
   QString lastDiagnostics; // One already-redacted in-memory snapshot.
+  QString archivedRoute; // Candidate types and protocol only.
   quint64 firstInput{};
   void startConnection();
   void stopConnection();

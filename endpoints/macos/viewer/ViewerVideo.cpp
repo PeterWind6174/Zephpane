@@ -39,6 +39,7 @@ void Viewer::startConnection() {
     recovery.reset();
   const bool hadDiagnostics = hasLastDiagnostics();
   lastDiagnostics.clear();
+  archivedRoute.clear();
   connectionClock.start();
   milestones.clear();
   remoteMilestones.clear();
@@ -61,8 +62,10 @@ void Viewer::stopConnection() {
   // Exclude cancelled requests and background-only tasks. A file session
   // which was promoted to a visible desktop can still have useful stats.
   if (!milestones.contains("cancelled") &&
-      (!milestones.contains("background") || milestones.contains("display")))
+      (!milestones.contains("background") || milestones.contains("display"))) {
     lastDiagnostics = diagnostics();
+    archivedRoute = routeKind();
+  }
   connectionClock.invalidate();
   emit startupChanged();
   emit videoChanged();
@@ -71,6 +74,7 @@ void Viewer::forgetDiagnostics() {
   if (connectionClock.isValid() || lastDiagnostics.isEmpty())
     return;
   lastDiagnostics.clear();
+  archivedRoute.clear();
   milestones.clear();
   remoteMilestones.clear();
   emit startupChanged();

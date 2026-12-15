@@ -1695,6 +1695,7 @@ void Viewer::tick() {
           QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
       if (confirmedPair && !peerKey.isEmpty() && j.size() == 1 &&
           j["type"] == "desktopUnavailable") {
+        recordStage("desktopUnavailable");
         endSession();
         note = "Windows 正在等待本机确认或解锁。返回桌面后请重新连接";
         emit changed();

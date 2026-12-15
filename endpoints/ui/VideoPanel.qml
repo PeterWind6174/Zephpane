@@ -91,7 +91,7 @@ Box {
         visible: panel.settings.codec !== "vp8"
         text: panel.settings.codec === "avc"
             ? d.t("最多两路。尺寸不兼容或解码失败时使用 VP8。","最多兩路。尺寸不相容或解碼失敗時使用 VP8。","Up to two streams. Incompatible sizes or decode failures use VP8.")
-            : d.t("局域网和 UDP 中继的大窗口优先使用硬件。切换编码会短暂刷新画面。","區域網路和 UDP 中繼的大視窗優先使用硬體。切換編碼會短暫重新整理畫面。","Large LAN and UDP relay streams favor hardware. Changing codecs briefly refreshes video.")
+            : d.t("在局域网、UDP 直连或 UDP 中继时，大画面优先使用硬件编码。切换编码会短暂刷新画面。","在區域網路、UDP 直連或 UDP 中繼時，大畫面優先使用硬體編碼。切換編碼會短暫重新整理畫面。","Large streams on LAN, direct UDP or relayed UDP prefer hardware encoding. Changing codecs briefly refreshes video.")
     }
     RowLayout {
         visible: panel.chosen === "custom"; spacing: 8
@@ -257,6 +257,29 @@ Box {
         objectName: "diagnosticActions"
         Layout.fillWidth: true; spacing: 8
         visible: panel.archived || (panel.live && panel.expanded)
+        ZText {
+            objectName: "lastSessionSummary"
+            d: panel.d; Layout.fillWidth: true; wrap: true; strong: true
+            visible: panel.archived && text.length > 0
+            text: {
+                if (!panel.archived) return ""
+                const times = d.session.startup || ({})
+                const route = d.session.lastRouteKind
+                const summary = []
+                if (route && route !== "unknown") summary.push(d.routeSummary(route))
+                if (times.display !== undefined && times.background === undefined)
+                    summary.push(d.t("首帧 ","首幀 ","First frame ") + panel.num(times.display, 0) + " ms")
+                if (times.ack !== undefined && times.input !== undefined && times.ack >= times.input)
+                    summary.push(d.t("首次操作确认 ","首次操作確認 ","First input ACK ") +
+                                 panel.num(times.ack - times.input, 0) + " ms")
+                if (times.desktopUnavailable !== undefined)
+                    summary.push(d.t("Windows 桌面暂不可用，共享已结束",
+                                     "Windows 桌面暫時無法使用，分享已結束",
+                                     "Sharing ended when the Windows desktop became unavailable"))
+                if (!summary.length) return ""
+                return d.t("上次连接    ","上次連線    ","Last connection    ") + summary.join("   ·   ")
+            }
+        }
         ZText {
             d: panel.d; visible: panel.archived; Layout.fillWidth: true; wrap: true; muted: true; px: 12
             text: d.t("上次连接的脱敏诊断仅保存在内存中。下次连接或退出时清除。",

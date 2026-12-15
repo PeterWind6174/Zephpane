@@ -451,6 +451,8 @@ void ViewerTests::savedAccess() {
       QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 4000);
       QVERIFY(!v.connected() && !v.confirmedPair && !v.rights && !v.epoch);
       QVERIFY(v.status().contains("本机确认"));
+      QVERIFY(v.startup().contains("desktopUnavailable"));
+      QVERIFY(v.diagnostics().contains("desktopUnavailable"));
       QCOMPARE(v.settings.value("devices/" + id), saved);
       continue;
     }

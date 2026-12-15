@@ -138,6 +138,7 @@ private slots:
     QVERIFY(v.startup().contains("display"));
     v.disconnectHost();
     QVERIFY(!v.opening() && v.hasLastDiagnostics() && v.video().isEmpty());
+    QCOMPARE(v.lastRouteKind(), QString("relay/udp"));
     const auto archived = v.diagnostics();
     QVERIFY(!archived.contains("Private") && !archived.contains("unrecognized"));
     QVERIFY(archived.contains("relay/udp") && archived.contains("video/VP8"));
@@ -150,7 +151,7 @@ private slots:
     QCOMPARE(v.diagnostics(), archived);
     v.forgetDiagnostics();
     QVERIFY(!v.hasLastDiagnostics() && !v.exportStats() && v.startup().isEmpty());
-    QVERIFY(!v.diagnostics().contains("relay/udp"));
+    QVERIFY(!v.diagnostics().contains("relay/udp") && v.lastRouteKind().isEmpty());
     v.startConnection();
     v.recordStage("request");
     v.disconnectHost();
@@ -412,6 +413,27 @@ private slots:
     QTRY_VERIFY(item("exportDiagnostics")->isEnabled());
     QVERIFY(QMetaObject::invokeMethod(item("forgetDiagnostics"), "click"));
     QTRY_VERIFY(!item("diagnosticActions")->isVisible() && !v.hasLastDiagnostics());
+    v.startConnection();
+    v.selectedRoute("relay/udp PrivateRoute");
+    v.recordStage("display");
+    v.milestones["input"] = 160;
+    v.milestones["ack"] = 201;
+    v.recordStage("desktopUnavailable");
+    v.disconnectHost();
+    QTRY_VERIFY(item("lastSessionSummary")->isVisible());
+    auto summaryText = [&] {
+      return item("lastSessionSummary")->property("text").toString();
+    };
+    QTRY_VERIFY(summaryText().contains("UDP") && summaryText().contains("41 ms"));
+    QVERIFY(summaryText().contains("Windows") && !summaryText().contains("Private"));
+    v.startConnection();
+    QTRY_VERIFY(!item("lastSessionSummary")->isVisible() && v.lastRouteKind().isEmpty());
+    v.recordStage("display");
+    v.disconnectHost();
+    QTRY_VERIFY(item("lastSessionSummary")->isVisible());
+    QTRY_VERIFY(!summaryText().contains("UDP") && !summaryText().contains("41 ms") &&
+                !summaryText().contains("Windows"));
+    v.forgetDiagnostics();
     w->setProperty("section", 0);
     QTRY_VERIFY(!item("failedStartup")->isVisible());
     v.startConnection();
