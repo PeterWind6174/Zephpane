@@ -15,9 +15,10 @@ use std::{
 };
 
 const APP_ID: i64 = 0x5A505331;
-const SCHEMA: [&str; 2] = [
+const SCHEMA: [&str; 3] = [
     include_str!("../migrations/001.sql"),
     include_str!("../migrations/002.sql"),
+    include_str!("../migrations/003.sql"),
 ];
 
 pub fn now() -> Result<i64> {

@@ -266,6 +266,119 @@ fn rolling_grant_cannot_extend_absolute_login_lifetime() {
     );
 }
 
+fn device_login(
+    s: &Service,
+    key: &DeviceKey,
+    token: &str,
+    at: i64,
+    digest: Option<String>,
+) -> Proof {
+    let public = encode(key.key.public_key().as_ref());
+    let command = if token.starts_with("r1.") {
+        json!({"op":"resume","public_key":public,"account":hash(token)})
+    } else {
+        json!({"op":"enroll","public_key":public,"account":hash(token),
+               "name":"Synthetic","remember_hash":digest})
+    };
+    signed(
+        &key.key,
+        json!({"v":1,"instance":s.store.issuer.id,"boot":s.boot,
+                           "at":at,"nonce":random::<18>().unwrap(),"command":command}),
+    )
+}
+
+fn remember(s: &mut Service, key: &DeviceKey, at: i64) -> String {
+    let account = Account {
+        id: crate::device::Device::by_id(&s.store.db, &key.id)
+            .unwrap()
+            .user,
+        login: "synthetic".into(),
+        admin: false,
+        expires: at + 900,
+    };
+    let token = random::<32>().unwrap();
+    let ticket = format!("r1.{}", random::<32>().unwrap());
+    let proof = device_login(s, key, &token, at, Some(hash(&ticket)));
+    let reply = s.enroll(&proof, &account, &token, at).unwrap();
+    assert_eq!(reply["renew_until"], at + service::REMEMBER_LIMIT);
+    assert_eq!(reply["expires"], at + GRANT_TTL);
+    assert!(!reply.to_string().contains(&ticket));
+    ticket
+}
+
+#[test]
+fn remembered_login_needs_the_enrolled_key_and_live_boot() {
+    let (scratch, mut s) = fixture();
+    let at = now().unwrap();
+    let (host, other) = pair(&mut s, at);
+    let ticket = remember(&mut s, &host, at);
+    host.run(&mut s, at, json!({"op":"logoff"})).unwrap();
+    assert!(!s.online(&host.id, at));
+    let old = device_login(&s, &host, &ticket, at, None);
+    let instance = s.store.issuer.id.clone();
+    drop(s);
+    let store = Store::open(scratch.0.clone(), false).unwrap();
+    let mut s = Service::new(store, "http://127.0.0.1:7474".into(), false, vec![]).unwrap();
+    assert_eq!(s.store.issuer.id, instance);
+    assert!(s.resume(&old, &ticket, at).is_err());
+    assert!(s.authorize(&ticket, false).is_err());
+    let stranger = device_login(&s, &other, &ticket, at, None);
+    assert!(s.resume(&stranger, &ticket, at).is_err());
+    assert!(s.grants.is_empty());
+    let proof = device_login(&s, &host, &ticket, at, None);
+    let body = serde_json::to_vec(&proof).unwrap();
+    let reply = s.route("enroll", &ticket, &body).unwrap();
+    assert_eq!(reply["device"], host.id);
+    assert!(s.route("enroll", &ticket, &body).is_err());
+    assert!(s.accounts.is_empty() && s.sessions.is_empty());
+    assert!(s.online(&host.id, at));
+    assert!(!s.online(&other.id, at));
+    host.run(&mut s, at, json!({"op":"logoff","forget_login":true}))
+        .unwrap();
+    let signed = device_login(&s, &host, &ticket, at, None);
+    assert!(s.resume(&signed, &ticket, at).is_err());
+}
+
+#[test]
+fn remembered_login_rotation_expiry_and_revocation() {
+    let (_scratch, mut s) = fixture();
+    let at = now().unwrap();
+    let (host, _) = pair(&mut s, at);
+    let first = remember(&mut s, &host, at);
+    let ticket = remember(&mut s, &host, at);
+    let resume = |s: &mut Service, secret: &str, when| {
+        let proof = device_login(s, &host, secret, when, None);
+        s.resume(&proof, secret, when)
+    };
+    assert!(resume(&mut s, &first, at).is_err());
+    let expiry = at + service::REMEMBER_LIMIT;
+    assert_eq!(
+        resume(&mut s, &ticket, expiry - 2).unwrap()["expires"],
+        expiry
+    );
+    assert!(resume(&mut s, &ticket, expiry).is_err());
+    let next = remember(&mut s, &host, expiry);
+    host.run(&mut s, expiry, json!({"op":"pause","paused":true}))
+        .unwrap();
+    assert!(resume(&mut s, &next, expiry).is_err());
+    host.run(&mut s, expiry, json!({"op":"pause","paused":false}))
+        .unwrap();
+    assert!(resume(&mut s, &next, expiry).is_err());
+    let next = remember(&mut s, &host, expiry);
+    s.store
+        .db
+        .execute("UPDATE users SET disabled=1", [])
+        .unwrap();
+    s.store
+        .db
+        .execute("UPDATE users SET disabled=0", [])
+        .unwrap();
+    assert!(resume(&mut s, &next, expiry).is_err());
+    let next = remember(&mut s, &host, expiry);
+    s.revoke(&host.id, None, expiry).unwrap();
+    assert!(resume(&mut s, &next, expiry).is_err());
+}
+
 #[test]
 fn paused_heartbeat_and_unanswered_admission_free_both_slots() {
     let (_scratch, mut service) = fixture();

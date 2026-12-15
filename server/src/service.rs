@@ -15,6 +15,7 @@ pub const HEARTBEAT_TTL: i64 = 25;
 pub const GRANT_TTL: i64 = 300;
 pub const LOGIN_TTL: i64 = 900;
 pub const RENEWAL_LIMIT: i64 = 86400;
+pub const REMEMBER_LIMIT: i64 = 30 * 86400;
 
 /// A single short critical section serializes the trust/occupancy checks with their mutations.
 /// All SQLite and KDF work runs on Tokio's blocking pool, never on a reactor thread.
@@ -126,7 +127,8 @@ impl Service {
         Ok(
             json!({"v":1,"instance":self.store.issuer.id,"public_key":self.store.issuer.public_key,
             "boot":self.boot,"server_time":at,"time_proof":true,"origin":self.origin,"setup":setup,
-            "oidc":self.oidc,"poll_seconds":POLL_INTERVAL,"grant_seconds":GRANT_TTL}),
+            "oidc":self.oidc,"poll_seconds":POLL_INTERVAL,"grant_seconds":GRANT_TTL,
+            "remember_seconds":REMEMBER_LIMIT}),
         )
     }
 
@@ -177,6 +179,10 @@ impl Service {
                 let account = self.authorize(bearer, true)?;
                 let cmd: AdminCommand = serde_json::from_slice(body)?;
                 self.admin(cmd, &account, at)
+            }
+            "enroll" if bearer.starts_with("r1.") => {
+                let proof: Proof = serde_json::from_slice(body)?;
+                self.resume(&proof, bearer, at)
             }
             "enroll" => {
                 let account = self.authorize(bearer, false)?;

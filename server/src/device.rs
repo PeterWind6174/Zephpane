@@ -2,7 +2,7 @@ use crate::{
     auth::Account,
     crypto::{Proof, decode, exact, hash, random},
     error::*,
-    service::{GRANT_TTL, RENEWAL_LIMIT, Service},
+    service::{GRANT_TTL, REMEMBER_LIMIT, RENEWAL_LIMIT, Service},
     session::{Request, Scopes},
     storage::audit,
 };
@@ -86,10 +86,19 @@ enum Command {
         account: String,
         public_key: String,
         name: String,
+        #[serde(default)]
+        remember_hash: Option<String>,
+    },
+    Resume {
+        account: String,
+        public_key: String,
     },
     Poll {},
     Renew {},
-    Logoff {},
+    Logoff {
+        #[serde(default)]
+        forget_login: bool,
+    },
     Approve {
         device: String,
     },
@@ -158,6 +167,10 @@ impl Service {
                     account,
                     public_key,
                     ..
+                }
+                | Command::Resume {
+                    account,
+                    public_key,
                 },
                 Some(bearer),
             ) => {
@@ -169,7 +182,9 @@ impl Service {
                 }
                 public_key.clone()
             }
-            (Command::Enroll { .. }, None) | (_, Some(_)) => return Err(BAD),
+            (Command::Enroll { .. } | Command::Resume { .. }, None) | (_, Some(_)) => {
+                return Err(BAD);
+            }
             (_, None) => {
                 let g = self.grants.get(&envelope.device).ok_or(AUTH)?;
                 if g.id != envelope.grant || g.expires <= at {
@@ -203,13 +218,19 @@ impl Service {
     ) -> Result<Value> {
         let cmd = self.verify(proof, Some(bearer), at)?.command;
         let Command::Enroll {
-            public_key, name, ..
+            public_key,
+            name,
+            remember_hash,
+            ..
         } = cmd
         else {
             return Err(BAD);
         };
         if name.trim().is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
             return Err(BAD);
+        }
+        if let Some(digest) = &remember_hash {
+            exact::<32>(digest)?;
         }
         let db = &mut self.store.db;
         let existing = db
@@ -250,8 +271,60 @@ impl Service {
         if device.state == "pending" {
             return Ok(json!({"state":"pending","device":device.id}));
         }
+        if remember_hash.is_some() && device.paused {
+            return Err(DENIED);
+        }
+        // A new password sign-in supersedes any previous remembered login
+        // for this key, even when persistence was not selected this time.
+        let tx = self.store.db.transaction()?;
+        tx.execute(
+            "DELETE FROM remembered_devices WHERE device=? OR expires<=?",
+            params![device.id, at],
+        )?;
+        let limit = if let Some(digest) = remember_hash {
+            tx.execute(
+                "INSERT INTO remembered_devices(device,digest,issued,expires) VALUES(?,?,?,?)",
+                params![device.id, digest, at, at + REMEMBER_LIMIT],
+            )?;
+            audit(&tx, at, "remembered", &device.id)?;
+            REMEMBER_LIMIT
+        } else {
+            RENEWAL_LIMIT
+        };
+        tx.commit()?;
         self.end_for(&device.id, at)?;
-        self.issue(&device, at, at + RENEWAL_LIMIT)
+        self.issue(&device, at, at + limit)
+    }
+
+    /// Refresh only an existing active device. No account login token,
+    /// enrollment, grant expansion, approval or automatic peer connection.
+    pub fn resume(&mut self, proof: &Proof, bearer: &str, at: i64) -> Result<Value> {
+        exact::<32>(bearer.strip_prefix("r1.").ok_or(AUTH)?).map_err(|_| AUTH)?;
+        let digest = hash(bearer);
+        let (id, expires): (String, i64) = self
+            .store
+            .db
+            .query_row(
+                "SELECT d.id,r.expires FROM remembered_devices r
+             JOIN devices d ON d.id=r.device JOIN users u ON u.id=d.user_id
+             WHERE r.digest=? AND r.issued<=? AND r.expires>? AND d.state='active'
+             AND d.paused=0 AND u.disabled=0",
+                params![digest, at, at],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(AUTH)?;
+        let device = Device::by_id(&self.store.db, &id)?;
+        let Command::Resume { public_key, .. } = self.verify(proof, Some(bearer), at)?.command
+        else {
+            return Err(AUTH);
+        };
+        if device.key != public_key {
+            return Err(AUTH);
+        }
+        self.end_for(&id, at)?;
+        audit(&self.store.db, at, "device_login", &id)?;
+        self.issue(&device, at, expires)
     }
 
     fn issue(&mut self, d: &Device, at: i64, renew_until: i64) -> Result<Value> {
@@ -262,7 +335,8 @@ impl Service {
         let expires = (at + GRANT_TTL).min(renew_until);
         let proof = self.store.issuer.sign(json!({
             "v":1,"kind":"device","instance":self.store.issuer.id,"user":d.user,
-            "device":d.id,"public_key":d.key,"grant":id,"issued":at,"expires":expires
+            "device":d.id,"public_key":d.key,"grant":id,"issued":at,"expires":expires,
+            "renew_until":renew_until
         }))?;
         let reply = json!({"state":"active","device":d.id,"grant":id,"expires":expires,
             "renew_until":renew_until,"authorization":proof});
@@ -310,10 +384,18 @@ impl Service {
         g.seen = at;
         let renew_until = g.renew_until;
         match env.command {
-            Command::Enroll { .. } => return Err(BAD),
+            Command::Enroll { .. } | Command::Resume { .. } => return Err(BAD),
             Command::Poll {} => return self.poll(&actor, at),
             Command::Renew {} => return self.issue(&actor, at, renew_until),
-            Command::Logoff {} => self.forget(&actor, at)?,
+            Command::Logoff { forget_login } => {
+                if forget_login {
+                    self.store
+                        .db
+                        .execute("DELETE FROM remembered_devices WHERE device=?", [&actor.id])?;
+                    audit(&self.store.db, at, "forgot_login", &actor.id)?;
+                }
+                self.forget(&actor, at)?;
+            }
             Command::Approve { device } => self.approve(&device, &actor, at)?,
             Command::Revoke { device } => self.revoke(&device, Some(&actor.user), at)?,
             Command::Pause { paused } => {

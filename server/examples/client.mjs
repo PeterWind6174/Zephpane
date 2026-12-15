@@ -90,7 +90,8 @@ export class Device {
   }
   sign(command, overrides = {}) {
     const header = {v: 1, instance: this.info.instance, boot: this.info.boot, at: this.clock(), nonce: random()};
-    if (command.op !== 'enroll') Object.assign(header, {device: this.id, grant: this.grant});
+    if (command.op !== 'enroll' && command.op !== 'resume')
+      Object.assign(header, {device: this.id, grant: this.grant});
     const payload = Buffer.from(JSON.stringify({...header, command, ...overrides}));
     return {payload: b64(payload), signature: b64(sign(null, signed('DEVICE', payload), this.pair.privateKey))};
   }

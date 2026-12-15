@@ -10,6 +10,7 @@ Service *zp_service_new(bool, const uint8_t *, const uint8_t *, const uint8_t *,
                         size_t);
 Service *zp_service_next(const Service *, const uint8_t *);
 void zp_service_free(Service *);
+void zp_service_forget_login(const Service *);
 bool zp_service_command(const Service *, bool, const uint8_t *, size_t);
 bool zp_service_valid(const Service *);
 int zp_service_poll(const Service *, uint8_t *, size_t);
@@ -107,6 +108,10 @@ public:
           reinterpret_cast<const uint8_t *>(json.data()), json.size()));
     if (!handle)
       throw std::invalid_argument("invalid account configuration");
+  }
+  void forgetLogin() {
+    if (handle)
+      zp_service_forget_login(handle.get());
   }
   bool command(const std::string &json) {
     return !attached && reason.empty() &&

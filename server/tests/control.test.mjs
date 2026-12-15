@@ -68,16 +68,55 @@ test('loopback only, instance isolation, administrator, headers, migration, reco
   await reject(clone.api('device', stale), 401);
   await clone.stop();
   const db = new DatabaseSync(join(restored, 'state.sqlite'));
-  db.exec('DROP TABLE leases; DROP TABLE nodes; PRAGMA user_version=1;');
+  db.exec('DROP TRIGGER forget_inactive_device; DROP TRIGGER forget_changed_account; ' +
+    'DROP TABLE remembered_devices; DROP TABLE leases; DROP TABLE nodes; PRAGMA user_version=1;');
   db.close();
   cli(restored, ['check'], false);
   cli(restored, ['upgrade']);
   cli(restored, ['check']);
   const newer = new DatabaseSync(join(restored, 'state.sqlite'));
-  assert.equal(newer.prepare('PRAGMA user_version').get().user_version, 2);
+  assert.equal(newer.prepare('PRAGMA user_version').get().user_version, 3);
   newer.exec('PRAGMA user_version=99');
   newer.close();
   cli(restored, ['upgrade'], false);
+});
+
+test('an opted-in device survives service restart, sign-out erases its receipt', async (t) => {
+  const {api, info, dir, account, stop, serve} = await initialize(t);
+  const host = new Device(info, 'Test host');
+  const secret = 'r1.' + random(32);
+  const cmd = {op: 'enroll', name: host.name, public_key: host.key,
+    account: hash(account.token), remember_hash: hash(secret)};
+  const signed = await api('enroll', host.sign(cmd), account.token);
+  host.setGrant(signed);
+  assert.equal(info.remember_seconds, 30 * 86400);
+  const proof = verifyGrant(host.authorization, info.public_key);
+  assert.equal(proof.renew_until, proof.issued + info.remember_seconds);
+  await api('logout', {}, account.token);
+  const resume = {op: 'resume', public_key: host.key, account: hash(secret)};
+  const stale = host.sign(resume);
+  await stop();
+  const next = await serve(dir);
+  assert.notEqual(next.info.boot, info.boot);
+  await reject(next.api('enroll', stale, secret), 401);
+  await reject(next.api('admin', {op: 'overview'}, secret), 401);
+  const same = new Device(next.info, host.name, host.pair);
+  const other = new Device(next.info, host.name);
+  await reject(next.api('enroll', other.sign({...resume, public_key: other.key}), secret), 401);
+  const once = same.sign(resume);
+  const grant = await next.api('enroll', once, secret);
+  same.setGrant(grant);
+  assert.equal(host.id, same.id);
+  assert.notEqual(host.grant, same.grant);
+  assert.equal(verifyGrant(same.authorization, info.public_key).renew_until, proof.renew_until);
+  await reject(next.api('enroll', once, secret), 401);
+  await same.command({op: 'poll'});
+  await same.command({op: 'logoff', forget_login: true});
+  await reject(next.api('enroll', same.sign(resume), secret), 401);
+  const db = new DatabaseSync(join(dir, 'state.sqlite'), {readOnly: true});
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM remembered_devices').get().n, 0);
+  db.close();
+  await next.stop();
 });
 
 test('key proof, trust, once-only admission, encrypted offer/answer, renewal, end and revocation', async (t) => {

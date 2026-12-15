@@ -339,6 +339,7 @@ struct Channels {
     out: mpsc::SyncSender<Message>,
     input: mpsc::Receiver<Message>,
     stop: Arc<AtomicBool>,
+    forget: Arc<AtomicBool>,
     valid: Arc<Lease>,
 }
 impl Channels {
@@ -397,6 +398,7 @@ struct ClientState {
     identity: SigningKey,
     fingerprint: String,
     device: J,
+    remembered: bool,
     session: Option<Exchange>,
     incoming: J,
     node: String,
@@ -404,6 +406,27 @@ struct ClientState {
     allowed: u32,
     public_status: J,
     previous: J,
+}
+// Each sign-in has its own secret, independent of the account password and
+// of the device signing key. Never copy it into events, ICE or session grants.
+fn login_receipt(args: &mut J) -> R<Option<Zeroizing<String>>> {
+    let resume = args.get("resume").is_some();
+    if !resume && args.get("remember").is_none() {
+        return Ok(None);
+    }
+    if resume {
+        guard(args.get("password").is_none() && args.get("remember").is_none())?;
+        exact::<18>(&args["device"])?;
+    }
+    let field = if resume { "resume" } else { "remember" };
+    let J::String(token) = args[field].take() else {
+        return Err(INVALID);
+    };
+    let token = Zeroizing::new(token);
+    let raw = token.strip_prefix("r1.").ok_or(INVALID)?;
+    let bytes = Zeroizing::new(B64.decode(raw).map_err(|_| INVALID)?);
+    guard(bytes.len() == 32 && bytes.iter().any(|b| *b != 0))?;
+    Ok(Some(token))
 }
 impl ClientState {
     fn clock(&self) -> R<i64> {
@@ -425,20 +448,32 @@ impl ClientState {
             .call("/v1/device", Some(self.sign(cmd)?), None)
             .await
     }
-    fn set_device(&mut self, reply: &J, user: &J) -> R<()> {
+    fn set_device(&mut self, reply: &J, user: Option<&J>) -> R<()> {
         let proof = grant(&reply["authorization"], &self.info, "device", self.clock()?)?;
         guard(
             proof["public_key"] == b64(self.identity.verifying_key().as_bytes())
-                && proof["user"] == *user
+                && user.is_none_or(|id| proof["user"] == *id)
                 && proof["device"] == reply["device"]
                 && proof["grant"] == reply["grant"]
                 && proof["expires"] == reply["expires"]
                 && (self.device.is_null() || self.device["device"] == proof["device"]),
         )?;
+        if self.remembered {
+            let until = integer(&proof["renew_until"])?;
+            guard(
+                reply["renew_until"] == until
+                    && until >= integer(&proof["expires"])?
+                    && until <= integer(&proof["issued"])? + 30 * 86400
+                    && (self.device.is_null() || self.device["renew_until"] == until),
+            )?;
+        }
         self.device = proof;
         Ok(())
     }
     async fn login(&mut self, mut args: J) -> R<()> {
+        let resume = args.get("resume").is_some();
+        let receipt = login_receipt(&mut args)?;
+        self.remembered = receipt.is_some();
         let pin = exact::<32>(&args["pin"]).map_err(|_| "pin")?;
         self.info = self.http.call("/v1/info", None, None).await?;
         if self.info["v"] != 1
@@ -448,7 +483,32 @@ impl ClientState {
         {
             return Err("pin");
         }
+        if self.remembered
+            && (self.info["remember_seconds"] != 30 * 86400 || self.info["time_proof"] != true)
+        {
+            return Err("remember-unsupported");
+        }
         self.io.valid.synchronize(&self.http, &self.info).await?;
+        let public = b64(self.identity.verifying_key().as_bytes());
+        if resume {
+            let secret = receipt.ok_or(INVALID)?;
+            let signed = self.sign(json!({"op":"resume","public_key":public,
+                "account":hash(secret.as_bytes())}))?;
+            let reg = self
+                .http
+                .call("/v1/enroll", Some(signed), Some(&secret))
+                .await
+                .map_err(|e| {
+                    if e == "unauthorized" {
+                        "login-expired"
+                    } else {
+                        e
+                    }
+                })?;
+            guard(reg["state"] == "active" && args["device"] == reg["device"])?;
+            return self.set_device(&reg, None);
+        }
+        let remember_hash = receipt.map(|secret| hash(secret.as_bytes()));
         let mut response = self
             .http
             .call(
@@ -466,11 +526,14 @@ impl ClientState {
             _ => return Err(INVALID),
         };
         exact::<18>(&login["user"])?;
-        let public = b64(self.identity.verifying_key().as_bytes());
         let name = if self.host { "Windows" } else { "Mac" };
         let mut pending = J::Null;
         while !self.io.stop.load(Ordering::Acquire) {
-            let signed=self.sign(json!({"op":"enroll","public_key":public,"account":hash(token.as_bytes()),"name":name}))?;
+            let mut command = json!({"op":"enroll","public_key":public,"account":hash(token.as_bytes()),"name":name});
+            if let Some(digest) = &remember_hash {
+                command["remember_hash"] = json!(digest);
+            }
+            let signed = self.sign(command)?;
             let reg = self
                 .http
                 .call("/v1/enroll", Some(signed), Some(&token))
@@ -478,7 +541,7 @@ impl ClientState {
             exact::<18>(&reg["device"])?;
             guard(pending.is_null() || pending == reg["device"])?;
             if reg["state"] == "active" {
-                self.set_device(&reg, &login["user"])?;
+                self.set_device(&reg, Some(&login["user"]))?;
                 let _ = self
                     .http
                     .call("/v1/logout", Some(json!({})), Some(&token))
@@ -814,9 +877,14 @@ impl ClientState {
     }
     async fn poll(&mut self) -> R<()> {
         let at = self.clock()?;
-        if integer(&self.device["expires"])? <= at + 60 {
+        if self.remembered && integer(&self.device["renew_until"])? <= at {
+            return Err("login-expired");
+        }
+        if integer(&self.device["expires"])? <= at + 60
+            && self.device["expires"] != self.device["renew_until"]
+        {
             let result = self.call(json!({"op":"renew"})).await?;
-            self.set_device(&result, &self.device["user"].clone())?;
+            self.set_device(&result, Some(&self.device["user"].clone()))?;
         }
         let state = self.read_status().await?;
         let at = self.clock()?;
@@ -886,8 +954,11 @@ impl ClientState {
         } else {
             "online"
         };
-        let status = json!({"state":phase,"device":self.device["device"],"key":self.device["public_key"],
+        let mut status = json!({"state":phase,"device":self.device["device"],"key":self.device["public_key"],
       "incoming":incoming,"devices":devices,"nodes":state["nodes"],"assist":self.public_status});
+        if self.remembered {
+            status["loginUntil"] = self.device["renew_until"].clone();
+        }
         if request_ended || self.previous != status {
             let mut event = status.clone();
             if request_ended {
@@ -968,6 +1039,7 @@ pub struct Service {
     resume: mpsc::SyncSender<Continuation>,
     valid: Arc<Lease>,
     stop: Arc<AtomicBool>,
+    forget: Arc<AtomicBool>,
     admitted: AtomicBool,
     displayed: AtomicU64,
     input: mpsc::SyncSender<Message>,
@@ -979,12 +1051,14 @@ impl Service {
         let (tx, input) = mpsc::sync_channel(16);
         let (resume, next) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
+        let forget = Arc::new(AtomicBool::new(false));
         let io = Channels {
             resume: next,
             generation: 0,
             out,
             input,
             stop: stop.clone(),
+            forget: forget.clone(),
             valid: valid.clone(),
         };
         (
@@ -992,6 +1066,7 @@ impl Service {
                 resume,
                 valid,
                 stop,
+                forget,
                 admitted: AtomicBool::new(false),
                 displayed: AtomicU64::new(0),
                 input: tx,
@@ -1042,6 +1117,7 @@ fn start(io: Channels, host: bool, secret: SigningKey, fp: [u8; 32], args: J) ->
             identity: secret,
             fingerprint: b64(fp),
             device: J::Null,
+            remembered: false,
             session: None,
             incoming: J::Null,
             mode,
@@ -1097,7 +1173,11 @@ fn start(io: Channels, host: bool, secret: SigningKey, fp: [u8; 32], args: J) ->
             .await;
         }
         if !actor.device.is_null() {
-            let _ = actor.call(json!({"op":"logoff"})).await;
+            let mut command = json!({"op":"logoff"});
+            if actor.remembered && actor.io.forget.load(Ordering::Acquire) {
+                command["forget_login"] = J::Bool(true);
+            }
+            let _ = actor.call(command).await;
         }
         Ok(())
     })
@@ -1168,6 +1248,14 @@ pub extern "C" fn zp_service_next(broker: &Service, fp: &[u8; 32]) -> *mut Servi
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn zp_service_free(_broker: Box<Service>) {}
+/// Explicit sign-out. Ordinary process exit leaves an opted-in receipt
+/// usable. Destroy the local receipt even when the server is unreachable.
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_service_forget_login(broker: &Service) {
+    broker.forget.store(true, Ordering::Release);
+    broker.stop.store(true, Ordering::Release);
+    broker.valid.close();
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn zp_service_valid(broker: &Service) -> bool {
     !broker.stop.load(Ordering::Acquire) && broker.valid.active()
@@ -1227,6 +1315,35 @@ pub unsafe extern "C" fn zp_service_poll(broker: &Service, ptr: *mut u8, capacit
 mod tests {
     use super::*;
     #[test]
+    fn saved_login_cannot_be_mixed_with_password_or_enrollment() {
+        let id = b64([3; 18]);
+        let token = format!("r1.{}", b64([7; 32]));
+        let mut args = json!({"resume":token,"device":id});
+        assert_eq!(login_receipt(&mut args).unwrap().unwrap().as_str(), token);
+        assert!(args["resume"].is_null());
+        for mut bad in [
+            json!({"resume":token,"device":id,"password":"pass"}),
+            json!({"resume":token,"device":id,"remember":token}),
+            json!({"resume":token}),
+            json!({"resume":token,"device":true}),
+            json!({"remember":b64([1;32])}),
+            json!({"remember":format!("r1.{}", b64([0;32]))}),
+            json!({"remember":format!("r1.{}", b64([1;31]))}),
+            json!({"remember":null}),
+        ] {
+            assert!(login_receipt(&mut bad).is_err());
+        }
+        assert!(
+            login_receipt(&mut json!({"password":"pass"}))
+                .unwrap()
+                .is_none()
+        );
+        let (handle, io) = Service::channels(Arc::new(Lease::new()));
+        zp_service_forget_login(&handle);
+        assert!(io.forget.load(Ordering::Acquire) && io.stop.load(Ordering::Acquire));
+        assert!(!zp_service_valid(&handle));
+    }
+    #[test]
     fn idle_actions_follow_observed_status_only() {
         let (out, output) = mpsc::sync_channel(3);
         let (input, received) = mpsc::sync_channel(3);
@@ -1234,6 +1351,7 @@ mod tests {
             resume: mpsc::sync_channel(1).0,
             valid: Arc::new(Lease::new()),
             stop: Arc::new(AtomicBool::new(false)),
+            forget: Arc::new(AtomicBool::new(false)),
             admitted: AtomicBool::new(false),
             displayed: AtomicU64::new(0),
             input,
