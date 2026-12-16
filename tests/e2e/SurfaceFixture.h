@@ -1002,6 +1002,30 @@ static int surfaceProbe() {
   if (!s.waiting.hidden)
     return 61;
   NSDictionary *regular = s.config;
+  // A local hold is visible only on the active fusion surface. It must
+  // distinguish manual pause, remain click-through and disappear on resume.
+  for (NSString *language in @[ @"zh-Hans", @"zh-Hant", @"en" ]) {
+    for (NSNumber *manual in @[ @NO, @YES ]) {
+      s.config = @{@"canControl" : @YES, @"paused" : @YES,
+                   @"manual" : manual, @"language" : language};
+      [s refreshNoticeForKey:NO];
+      if (!s.waiting.hidden)
+        return 171;
+      [s refreshNoticeForKey:YES];
+      [s layoutSubtreeIfNeeded];
+      NSString *expected = manual.boolValue
+          ? word(s.config, @"手动", @"手動", @"Control paused")
+          : word(s.config, @"本机优先", @"本機優先", @"Local control");
+      auto center = NSMakePoint(NSMidX(s.waiting.frame), NSMidY(s.waiting.frame));
+      if (s.waiting.hidden || ![s.waiting.stringValue containsString:expected] ||
+          [s hitTest:[s convertPoint:center toView:s.superview]] != s)
+        return 172;
+      s.config = @{@"canControl" : @YES, @"paused" : @NO};
+      [s refreshNoticeForKey:YES];
+      if (!s.waiting.hidden)
+        return 173;
+    }
+  }
   s.config = @{
     @"inputVersion" : @4,
     @"paused" : @YES,

@@ -128,10 +128,10 @@ public:
   bool tick(uint64_t now) {
     if (manual || linkHeld || now < until)
       return advance(true);
-    // A motionless drag or held modifier generates no repeats. Check only
-    // at handoff or after a quiet period, never during normal remote input.
-    // The local button/key release will start its own full quiet period.
-    if (until && heldAtHandoff && heldAtHandoff()) {
+    // A local drag may predate raw input delivery even when only a link or
+    // manual pause was observed. Recheck on the way out of any pause, never
+    // during remote input. A release starts its own full quiet period.
+    if (frozen && heldAtHandoff && heldAtHandoff()) {
       until = now + delay;
       return advance(true);
     }

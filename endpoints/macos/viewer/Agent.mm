@@ -959,12 +959,15 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     return;
   const BOOL restricted = [self.meta[@"restricted"] boolValue];
   const BOOL slow = [self.config[@"linkPaused"] boolValue];
-  const BOOL viewOnly =
-      ![self isDesktop] && ![self.config[@"canControl"] boolValue];
+  const BOOL canControl = [self.config[@"canControl"] boolValue];
+  const BOOL paused = [self.config[@"paused"] boolValue];
+  const BOOL viewOnly = ![self isDesktop] && !canControl;
+  // The desktop has a control bar. In fusion only annotate the key window,
+  // without covering every document when the Windows user takes over.
+  const BOOL held = key && ![self isDesktop] && canControl && paused;
   const BOOL reselect = key && [self.config[@"clickToResume"] boolValue] &&
-                        [self.config[@"canControl"] boolValue] &&
-                        ![self.config[@"paused"] boolValue];
-  self.waiting.hidden = !restricted && !slow && !viewOnly && !reselect;
+                        canControl && !paused;
+  self.waiting.hidden = !restricted && !slow && !viewOnly && !reselect && !held;
   self.waiting.drawsBackground = !self.waiting.hidden;
   if (!self.waiting.hidden) {
     if (restricted)
@@ -981,6 +984,15 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       self.waiting.stringValue =
           word(self.config, @" 网络延迟 · 输入已暂停 ",
                @" 網路延遲 · 輸入已暫停 ", @" Slow connection · Input paused ");
+    else if (held && [self.config[@"manual"] boolValue])
+      self.waiting.stringValue =
+          word(self.config, @" Windows 已手动暂停控制 ",
+               @" Windows 已手動暫停控制 ", @" Control paused on Windows ");
+    else if (held)
+      self.waiting.stringValue =
+          word(self.config, @" Windows 本机优先 · 远程输入已暂停 ",
+               @" Windows 本機優先 · 遠端輸入已暫停 ",
+               @" Local control on Windows · Remote input paused ");
     else if (reselect && [self.config[@"desktopReturned"] boolValue])
       self.waiting.stringValue =
           word(self.config, @" 桌面已恢复 · 点击目标后继续输入 ",
@@ -1452,12 +1464,12 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   [self reportInterest];
 }
 - (void)windowDidBecomeKey:(NSNotification *)n {
-  if ([self.config[@"clickToResume"] boolValue])
+  if ([self.config[@"clickToResume"] boolValue] || [self.config[@"paused"] boolValue])
     [self refreshNoticeForKey:YES];
   [self reportInterest];
 }
 - (void)windowDidResignKey:(NSNotification *)n {
-  if ([self.config[@"clickToResume"] boolValue])
+  if ([self.config[@"clickToResume"] boolValue] || [self.config[@"paused"] boolValue])
     [self refreshNoticeForKey:NO];
   if (self.edges && !self.issued.width && self.ready)
     [self recoverSize];

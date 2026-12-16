@@ -20,7 +20,7 @@ inline bool traceLocalPriority() {
          value[0] == L'1';
 }
 
-// Called only when handing control back after local activity. Look at
+// Called only before granting or returning control. Look at
 // the current down bit of drag buttons and modifiers, never the "pressed
 // since" bit, ordinary keys or text. No per-key data is saved or sent.
 inline bool localControlHeld() {

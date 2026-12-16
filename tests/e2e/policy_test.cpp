@@ -12,6 +12,53 @@
 #include <thread>
 #include <vector>
 
+// No raw input was observed before the link or manual pause ended. A local
+// button or modifier may still be down when the last blocker goes away.
+static bool heldOnResume() {
+  static bool held;
+  static int checks;
+  for (bool link : {false, true})
+    for (bool manual : {false, true}) {
+      if (!link && !manual)
+        continue;
+      held = false;
+      checks = 0;
+      zeph::ControlGate gate(3000, [] {
+        ++checks;
+        return held;
+      });
+      auto initial = gate.version();
+      if (manual)
+        gate.pause(true, 1000);
+      if (link)
+        gate.holdForLink(true, 1000);
+      if (!gate.paused() || checks)
+        return false;
+      auto blocked = gate.version();
+      held = true;
+      if (link)
+        gate.holdForLink(false, 2000);
+      if (manual && (checks || gate.pause(false, 2000)))
+        return false;
+      if (checks != 1 || !gate.paused() || gate.waitingForLink() ||
+          gate.explicitPause() || gate.agentMayWrite(2000) ||
+          gate.accepts(gate.version()) || gate.tick(4999) || checks != 1)
+        return false;
+      held = false;
+      if (!gate.tick(5000) || checks != 2 || gate.accepts(initial) ||
+          gate.accepts(blocked) || !gate.accepts(gate.version()))
+        return false;
+      // Resuming with free hands must not impose a fresh quiet period.
+      gate.pause(true, 5100);
+      if (!gate.pause(false, 5200) || checks != 3 || gate.paused())
+        return false;
+      held = true; // A subsequent remote drag must not pause itself.
+      if (gate.tick(5500) || checks != 3)
+        return false;
+    }
+  return true;
+}
+
 static bool heldDuringHandoff() {
   using zeph::ControlGate;
   {
@@ -205,6 +252,8 @@ static bool workerLimits() {
 }
 
 int main() {
+  if (!heldOnResume())
+    return 103;
   if (!heldDuringHandoff())
     return 102;
   if (!numberedSample())
