@@ -605,8 +605,8 @@ int main(int argc, char **argv) try {
     } else if (mode == "--office30" || mode == "--office60") {
       p = {20s, 4, 960, 540, mode == "--office30" ? 30u : 60u, 12, false};
       p.office = true;
-    } else if (mode == "--soak")
-      p = {120s, 360, 320, 180, 8, 2, true};
+    } else if (mode == "--soak" || mode == "--workday")
+      p = {120s, mode == "--workday" ? 240u : 360u, 320, 180, 8, 2, true};
     else if (mode == "--lose-host" || mode == "--lose-viewer")
       p = {60s,
            1,

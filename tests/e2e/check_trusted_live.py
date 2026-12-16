@@ -9,7 +9,7 @@ import sys
 
 from ice_evidence import trial_routes
 
-OBSERVE_SECONDS = range(10, 10801)
+OBSERVE_SECONDS = range(10, 28801)
 
 
 def require(ok, message):
@@ -292,7 +292,7 @@ def device_page(mac, host, probe):
                 host_restarted=restarted, foreground_recovered=fallback)
 
 
-def continuity(mac, host, probe, seconds, reselect=False):
+def continuity(mac, host, probe, seconds, reselect=False, *, strict=False):
     """Reconcile a steady one-operation-at-a-time run, including refusals."""
     require(seconds in OBSERVE_SECONDS, "invalid duration")
     require("FAIL!" not in mac and mac.count("PASS   : ViewerTests::liveTrusted()") == 1
@@ -327,11 +327,25 @@ def continuity(mac, host, probe, seconds, reselect=False):
                          r"ok=(\d+) target=\d+ epoch=(\d+)", pc)
     selected = re.findall(r"observe-reselect (\d+) before (\d+) at (\d+) op (\d+) "
                           r"ack (\d+) version (\d+)", viewer)
-    resumed = re.findall(r"observe-hold (\d+) false version (\d+) utc \d+", viewer)
+    transitions = re.findall(r"observe-(?:hold (\d+) false version (\d+) utc \d+"
+                             r"|blur (\d+) op (\d+) version (\d+))", viewer)
+    resumed = [(at or focus, gen or version) for at, gen, focus, _, version in transitions]
+    blur = [op for _, _, _, op, _ in transitions if op]
+    require(numbers and len(blur) == viewer.count("observe-blur") <= 1,
+            "missing input or unexpected injected blur")
+    if blur:
+        # A real operator's focus change must not be claimed as a scripted test.
+        require(reselect and
+                re.findall(r'op (\d+) "blur" true source (\d+)', viewer) ==
+                [(blur[0], str(source))] and
+                re.findall(r"(?m)^op=(\d+) source=(\d+) geom=(\d+) action=blur "
+                           r"ok=1 target=0 epoch=(\d+)", pc) ==
+                [(blur[0], str(source), numbers[0][2], numbers[0][5])],
+                "missing focus loss confirmation")
     require(len(selected) == viewer.count("observe-reselect") and
             (not selected or reselect), "unexpected re-selection")
     if reselect:
-        require(len(selected) == len(resumed) >= recovered,
+        require(len(selected) == len(resumed) >= recovered + len(blur),
                 "expected one selection after each observed recovery")
     require(len(marks) == viewer.count("observe-mark") == total and
             len(numbers) == len(actions) == total + 1 + len(selected) and actions[0] == ("activate", True) and
@@ -339,7 +353,7 @@ def continuity(mac, host, probe, seconds, reselect=False):
                 for n in numbers), "wrong source, epoch, geometry or count")
     previous, prior_version, delays, acks = -1000, version, [], []
     cursor, picked, previous_end = 1, 0, 0
-    recovery_delays = []
+    recovery_delays, focus_delays, visible_at = [], [], []
     for i, (index, at, op, allowed, ack, frame, gen) in enumerate(marks, 1):
         at, ack, frame, gen = map(int, (at, ack, frame, gen))
         accepted = allowed == "true"
@@ -354,7 +368,12 @@ def continuity(mac, host, probe, seconds, reselect=False):
                     previous_end <= when <= when + delay <= at and
                     stamp == gen == new_gen and accepted,
                     "invalid recovery or no visible input after re-selection")
-            recovery_delays.append(at + frame - resume)
+            if transitions[picked][3]:
+                require(int(numbers[cursor - 1][0]) < int(transitions[picked][3]) < activation,
+                        "wrong focus recovery order")
+                focus_delays.append(at + frame - resume)
+            else:
+                recovery_delays.append(at + frame - resume)
             picked += 1
             cursor += 1
         require(cursor < len(actions) and int(index) == i and
@@ -366,6 +385,7 @@ def continuity(mac, host, probe, seconds, reselect=False):
         if accepted:
             delays.append(frame)
             acks.append(ack)
+            visible_at.append(at + frame)
         previous, prior_version = at, gen
         previous_end = at + max(ack, frame)
         cursor += 1
@@ -376,9 +396,17 @@ def continuity(mac, host, probe, seconds, reselect=False):
             list(map(int, ticks)) == sorted(map(int, ticks)) and
             probe.count("destroyed=A") == probe.count("destroyed=B") == 1,
             "unexpected, out-of-order or missing visible input")
+    checkpoints = [0, *visible_at, elapsed]
+    longest = max(b - a for a, b in zip(checkpoints, checkpoints[1:]))
+    if strict:
+        require(total == done, "input refused during strict observation")
+        require(len(re.findall(r'\bop \d+ "blur" (?:true|false) source ' + str(source) + r'\b',
+                               viewer)) == len(blur), "unplanned focus loss on sample")
+        require(longest <= 15000, "long gap with no visible response")
     return dict(route="host/udp", duration_ms=elapsed, sent=total, completed=done,
                 refused=total - done, misses=lost, recoveries=recovered, selections=picked,
-                resumed_to_layer_ms=recovery_delays,
+                resumed_to_layer_ms=recovery_delays, blur_to_layer_ms=focus_delays,
+                max_visible_gap_ms=longest,
                 max_hold_ms=hold, max_gap_ms=gap, input_generation=[version, last],
                 layer_p50_ms=percentile(delays, 50), layer_p95_ms=percentile(delays, 95),
                 max_layer_ms=max(delays), max_ack_ms=max(acks))
@@ -391,12 +419,12 @@ def parse_args(argv=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--device-page", action="store_true")
     group.add_argument("--idle", type=int, default=0, choices=range(481), metavar="SECONDS")
-    group.add_argument("--observe", type=int, metavar="SECONDS", help="observe for 10 to 10800 seconds")
+    group.add_argument("--observe", type=int, metavar="SECONDS", help="observe for 10 to 28800 seconds")
     parser.add_argument("--reselect", action="store_true",
                         help="check new target selections after a pause in an observation")
     args = parser.parse_args(argv)
     if args.observe is not None and args.observe not in OBSERVE_SECONDS:
-        parser.error("--observe must be between 10 and 10800 seconds")
+        parser.error("--observe must be between 10 and 28800 seconds")
     if args.reselect and not args.observe:
         parser.error("--reselect requires --observe")
     return args
@@ -409,7 +437,7 @@ def main():
         if args.device_page:
             report = device_page(*texts)
         elif args.observe:
-            report = continuity(*texts, args.observe, args.reselect)
+            report = continuity(*texts, args.observe, args.reselect, strict=True)
         else:
             report = verify(*texts, idle=args.idle)
         print(json.dumps(report, sort_keys=True))

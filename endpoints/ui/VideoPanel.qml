@@ -276,6 +276,9 @@ Box {
                     summary.push(d.t("Windows 桌面暂不可用，共享已结束",
                                      "Windows 桌面暫時無法使用，分享已結束",
                                      "Sharing ended when the Windows desktop became unavailable"))
+                else if (times.desktopRestored !== undefined && times.desktopRequested !== undefined)
+                    summary.push(d.t("桌面重新核验 ","桌面重新核驗 ","Desktop recheck ") +
+                                 panel.num(times.desktopRestored - times.desktopRequested, 0) + " ms")
                 if (!summary.length) return ""
                 return d.t("上次连接    ","上次連線    ","Last connection    ") + summary.join("   ·   ")
             }

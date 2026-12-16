@@ -297,7 +297,8 @@ int wmain(int argc, wchar_t **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   layoutTrial = argc == 3 && !wcscmp(argv[2], L"--layout");
   const bool popup = argc == 3 && !wcscmp(argv[2], L"--owned");
-  const bool soak = argc == 3 && !wcscmp(argv[2], L"--compare-soak");
+  const bool workday = argc == 3 && !wcscmp(argv[2], L"--compare-workday");
+  const bool soak = workday || (argc == 3 && !wcscmp(argv[2], L"--compare-soak"));
   const bool longRun = soak || (argc == 3 && !wcscmp(argv[2], L"--compare-long"));
   comparison = longRun || (argc == 3 && !wcscmp(argv[2], L"--compare"));
   mediaTrial = comparison || (argc == 3 && !wcscmp(argv[2], L"--media"));
@@ -353,7 +354,7 @@ int wmain(int argc, wchar_t **argv) {
   bool covered = false;
   std::array<RECT, 3> previous{};
   // Long runs are opt-in and retain the stop file and Escape key.
-  const int minutes = popup ? 1 : soak ? 190 : longRun ? 35 : 15;
+  const int minutes = popup ? 1 : workday ? 495 : soak ? 190 : longRun ? 35 : 15;
   const auto deadline = GetTickCount64() + minutes * 60'000ULL;
   std::cout << "probe-minutes=" << minutes << "\n";
   while (GetTickCount64() < deadline &&

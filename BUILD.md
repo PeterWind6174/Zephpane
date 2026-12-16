@@ -94,6 +94,14 @@ python3 -B tests/e2e/check_trusted_live.py viewer.log host.log probe.log
 
 另可做连续性测试。换新编号、全新工作区，Windows 端使用 `--compare-long`，35 分钟后自动停止，普通 `--compare` 仍为 15 分钟。Mac 只保留上面的地址、对应编号、平台、软件渲染和 `ZP_TEST_PAIR_COMPARE=1`，将轮次改为 `ZP_TEST_PAIR_ROUNDS=0`，加 `ZP_TEST_PAIR_OBSERVE_SECONDS=1200 QTEST_FUNCTION_TIMEOUT=2100000`。使用同一 QtTest 入口。它在首次授权及一次主动重连后，对指定前台测试窗口每秒至多发一项操作，不重试，记录是否被拒绝及恢复时刻。停止测试窗口并检查完整日志时给检查器加 `--observe 1200`。加 `ZP_TEST_PAIR_RESELECT=1` 可在测试中模拟网络恢复后用户重新选择同一窗口。此时给检查器同时加 `--reselect`，要求每次新选择都在恢复后发生，下一次新输入必须落到同一前台窗口。短测可另加 `ZP_TEST_OBSERVE_STALL=1`，仅阻塞当前测试进程 1.9 秒，至少观察 15 秒。正式软件不会主动替用户选择窗口。网络对照需独立记录两端到网关的往返，跨设备时钟未校准时不能直接相减。
 
+长时前台输入使用 `--compare-workday`，测试窗 495 分钟后自动退出。控制端设置 `ZP_TEST_PAIR_OBSERVE_SECONDS=28800 QTEST_FUNCTION_TIMEOUT=29400000`，校验参数为 `--observe 28800`。每次测试都要核对终端回执和测试窗口实际收到的标记。发生意外失焦、输入被拒或超过 15 秒没有完成可见反馈时记录为失败。不要给正在使用的桌面安排前台长测。需要单独复查失焦时，在 15 秒以上的短测中加 `ZP_TEST_PAIR_RESELECT=1 ZP_TEST_OBSERVE_BLUR=1`，对指定窗口发一次失焦，再选择原窗口。人为注入与系统实际失焦分别记录。
+
+### 临时离开普通桌面
+
+使用新的隔离工作区和编号，在 Windows 开启 `--compare-long`。Mac 使用 `liveTrusted`、相同的地址和编号、`ZP_TEST_PAIR_ROUNDS=0 ZP_TEST_DESKTOP_WAIT=standard,desktop QTEST_FUNCTION_TIMEOUT=850000`。Windows 核对校验码后只给测试 Mac 保存日常办公授权。每次看到 `desk-await` 后，由操作者在 Windows 触发预先核对过的系统确认。看到 `desk-parked` 后在 Windows 处理提示。用例仅在普通桌面恢复且收到新的就绪通知后模拟一次「继续」，检查两端身份、原连接、新的输入版本、首个可见画面和重新选窗要求。要同时核对 Windows 日志中每轮的 `desktop=waiting`、`desktop=ready`、`desktop=resumed`。本项不验证远端操作安全桌面。清除本次测试设备的授权，结束主机与探针。不要记录系统提示的内容。
+
+两端均启用 `ZP_TRACE_TIMING=1`，用 `python3 -B tests/e2e/check_desktop_return.py VIEWER_LOG HOST_LOG` 核对最后一次完整局域网试验。顺序与默认的标准融合、整屏不同时需指定 `--views`。核对器逐连接比较两端实际 ICE 地址、授权与事件顺序，输出不含地址。`ZP_TEST_DESKTOP_SWITCH` 另测首次授权和已配对只看，两者须结束共享。
+
 ### 设备页的真实双机操作
 
 Mac 端还可从渲染后的工作区发起操作。准备与上文一致的 Windows 专用工作区和 `--compare` 窗口，重新选择一个编号。不要在个人工作区使用测试身份。
@@ -282,7 +290,7 @@ build/mac/stream_session_test listen@<Mac-IP>:48776 viewer --stall
 - `--matrix` 在 960 × 540 下依次运行 1、3、9 路和 9 路换轨，每组 20 秒。每 1.8 秒轮换活跃窗口，前后台目标分别为 30 和 12 帧。检查轨道标记、指令到首张对应画面的时间与每轨最低接收数。
 - `--office30`、`--office60` 沿用四阶段轮换，分别使用均衡和流畅的局域网帧率与码率上限。第一路为 1920 × 1080 的硬件 H.264，其余为 960 × 540 的 VP8，第四阶段替换第一路。Windows 必须有 Media Foundation 硬件编码器，Mac 必须能用 VideoToolbox 硬件解码。首次画面出现前仅确认心跳并计数，从首幅画面可用后才发送模拟指令。用 `python3 tests/e2e/check_stream.py office30 <Mac日志> <Windows日志>` 或 `office60` 核对每个阶段、每条轨道、两种编码的响应数和心跳总数。不含系统采集、静止图、真实输入与显示。
 - `--matrix-fifo` 用相同负载对照按窗口序号提交的旧策略。使用同一对二进制依次测 fifo、matrix、matrix、fifo。只有前台和至少一个后台在同一轮到期时才记录主机的 `queued`（本轮开始到前台合成帧开始处理）和 `submitted`（本轮开始到前台提交结束），单位均为毫秒。与接收端 `decoded` 单独报告。校验工具按实际模式传入 `matrix-fifo` 或 `matrix`，不要混用。
-- `--soak` 连续 12 小时，前两组为 1、3 路，之后为 9 路，每组 120 秒。第三组后每次替换一路，320 × 180，前后台目标为 8 和 2 帧。仅开头注入一次与 stall 相同的积压。保留日志，单独记录掉线、过期操作、画面损坏或未完成的试次。
+- `--soak` 连续 12 小时，`--workday` 连续 8 小时。前两组为 1、3 路，之后为 9 路，每组 120 秒。第三组后每次替换一路，320 × 180，前后台目标为 8 和 2 帧。仅开头注入一次与 stall 相同的积压。保留日志，单独记录掉线、过期操作、画面损坏或未完成的试次。8 小时按下方同一流程运行，两端用 `--workday`，检查器用 `workday`，要求 240 个完整阶段。两种都使用合成画面，不能替代前台输入长测。
 
 12 小时测试两端都用 `--soak`。记录两端独立的起止时间、构建号与退出码。结束后把两份原始日志放在同一台机器上，运行 `python3 -B tests/e2e/check_stream.py soak viewer.log host.log`。检查 360 个阶段的每轨最小帧数、累计收发、耗时、命令与解码标记、内存和帧间隔分布。两端分别验证暂停与恢复必须成对，查看端还核对本地计时和有效恢复探针。超时次数不要求两端相同。只剩单侧日志、缺阶段、缺结束记录或恢复未完成时，保留该轮数据并注明缺失项。用 `python3 -B -m unittest discover -s tests/e2e -p 'test_*.py'` 复核校验脚本的正反例。
 

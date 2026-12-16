@@ -195,6 +195,11 @@ void Viewer::confirmPeer() {
       {"view", requestedView.isEmpty() ? "desktop" : requestedView},
       {"codec", codecChoice()},    {"pointerVersion", 1}, {"inputHeartbeat", 1},
       {"remember", persistentKey}, {"quick", quickPair},  {"consentResult", 1}};
+  desktopWaitOffered = quickPair && !watchOnly && !newApproval && !agentLink &&
+                       !legacyScope && persistentKey && (trustScope & zeph::Input) &&
+                       !(trustScope & ~zeph::standard);
+  if (desktopWaitOffered)
+    confirm["desktopWait"] = 1;
   if (newApproval && !watchOnly && documentCenter.requestingFiles())
     confirm["documentRequest"] = true;
   if (agentLink) {
@@ -1129,8 +1134,8 @@ void Viewer::accountTick() {
   }
 }
 
-bool Viewer::sameGrant(const Reconnect &attempt, bool forAgent) const {
-  if (attempt.deadline.hasExpired() || (!forAgent && !prefs.value("recoverLink").toBool()) ||
+bool Viewer::sameGrant(const Reconnect &attempt, bool explicitRequest) const {
+  if (attempt.deadline.hasExpired() || (!explicitRequest && !prefs.value("recoverLink").toBool()) ||
       !prefs.value("rememberDevices").toBool() || attempt.key.isEmpty() ||
       attempt.hint.isEmpty() || attempt.domain != accountDomain ||
       (attempt.domain.isEmpty() && !prefs.value("lanKey").toBool()))
@@ -1148,7 +1153,7 @@ bool Viewer::sameGrant(const Reconnect &attempt, bool forAgent) const {
 bool Viewer::beginReconnect(const QString &failure) {
   // A stopped or expired share, account failure, lost consent, secure
   // desktop or closed data channel is not an invitation to control again.
-  if (failure != "ICE disconnected" || agentLink || !peer || !trusted() || !confirmedPair ||
+  if (failure != "ICE disconnected" || agentLink || desktopPause || !peer || !trusted() || !confirmedPair ||
       !quickPair || newApproval || legacyScope || !persistentKey ||
       (hostPaused && !linkPause) || manualPause || hiddenView ||
       !movedDisplay.isEmpty() || requestedView == "hd" || recovery ||

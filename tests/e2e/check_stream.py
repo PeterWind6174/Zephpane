@@ -163,7 +163,7 @@ def check_office(sides, mode, summary):
 
 
 def check_soak_phases(side, phases, end):
-    """Verify counters in every interval, not only the final 12-hour total."""
+    """Verify counters in every interval of a long run."""
     require(side in ("viewer", "host") and phases, "missing soak intervals")
     total = markers = 0
     previous = {}
@@ -274,9 +274,10 @@ def check(viewer, host, mode):
                 result.update(observer=side, terminal_ms=silent,
                               hold_ms=delay if item["held"] == "1" else None)
         return result
+    long_run = mode in ("soak", "workday")
     count, period = {"stall": (4, 2.4), "duplex": (3, 6), "matrix": (4, 20),
                      "matrix-fifo": (4, 20), "office30": (4, 20), "office60": (4, 20),
-                     "soak": (360, 120)}[mode]
+                     "soak": (360, 120), "workday": (240, 120)}[mode]
     endings = {}
     for side, rows in sides.items():
         end = endings[side] = one(rows, "done")
@@ -291,7 +292,7 @@ def check(viewer, host, mode):
                     "shorter than requested")
         require(sum(int(row["count"]) for row in phases) == int(end["total"]),
                 "missing or duplicate frames in totals")
-        if mode == "soak":
+        if long_run:
             check_soak_phases(side, phases, end)
             result[side + "_holds"] = check_soak_holds(side, rows)
         result[side] = dict(frames=int(end["total"]), seconds=float(phases[-1]["seconds"]),
@@ -330,7 +331,7 @@ def check(viewer, host, mode):
     transitions = records(sides["viewer"], "viewer_hold")
     holds = [r["viewer_hold"] for r in transitions]
     has_timing = bool(records(sides["viewer"], "timeouts"))
-    if has_timing or mode == "soak":
+    if has_timing or long_run:
         require(holds == ["1", "0"] * (len(holds) // 2) + ["1"] * (len(holds) % 2),
                 "input hold order")
         times = [int(row["elapsed_ms"]) for row in transitions]
@@ -355,7 +356,7 @@ def check(viewer, host, mode):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["stall", "duplex", "soak", "matrix", "matrix-fifo",
+    parser.add_argument("mode", choices=["stall", "duplex", "soak", "workday", "matrix", "matrix-fifo",
                                          "lose-host", "lose-viewer", "detail",
                                          "motion", "motion-avc", "office30", "office60"])
     parser.add_argument("viewer", type=Path)

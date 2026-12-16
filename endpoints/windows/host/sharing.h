@@ -364,6 +364,7 @@ class SharingPanel {
   zeph::ControlGate &gate;
   bool receiveActivity = false;
   bool stopped = false;
+  bool sessionChanged = false, desktopAway = false;
   const char *lastOrigin = "none";
   void activity(HRAWINPUT input) {
     if (!receiveActivity)
@@ -427,6 +428,11 @@ class SharingPanel {
         return reinterpret_cast<LRESULT>(fill);
     if (msg == WM_MOUSEACTIVATE)
       return MA_NOACTIVATE;
+    if (self && msg == WM_WTSSESSION_CHANGE) {
+      // A lock followed by an unlock between polls also ends continuity.
+      self->sessionChanged = true;
+      return 0;
+    }
     if (self && msg == WM_INPUT)
       self->activity(reinterpret_cast<HRAWINPUT>(l));
     if (self && msg == WM_COMMAND && HIWORD(w) == BN_CLICKED &&
@@ -516,6 +522,12 @@ public:
     arrange();
   }
   HWND clipboardOwner() const { return panel; }
+  bool sameSession() const { return !sessionChanged; }
+  void waitForDesktop(bool value) {
+    desktopAway = value;
+    EnableWindow(pauseButton, !value && access == ShareAccess::Control);
+    update();
+  }
   bool excluded() const { return privatePanel; }
   void status(const std::wstring &value) {
     if (value == moved)
@@ -528,7 +540,8 @@ public:
   void update() {
     SetWindowTextW(
         pauseButton,
-        access == ShareAccess::View
+        desktopAway ? tr(L"画面与输入已暂停", L"畫面與輸入已暫停", L"Screen and input paused")
+        : access == ShareAccess::View
             ? tr(L"仅观看 · 共享中", L"僅檢視 · 分享中", L"View only · Live")
         : access != ShareAccess::Control
             ? tr(L"自定义 · 键鼠关闭", L"自訂 · 鍵鼠關閉", L"Custom · No input")

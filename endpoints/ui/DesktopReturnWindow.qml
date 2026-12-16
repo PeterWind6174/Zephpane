@@ -1,0 +1,93 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+
+// This window only controls the return to an ordinary desktop. It never
+// represents a Windows consent prompt or asks for a password.
+Window {
+    id: sheet
+    required property Design d
+    readonly property var s: d.session
+    readonly property string phase: s.desktopState || ""
+    readonly property bool ready: phase === "ready"
+    readonly property bool returning: phase === "resuming"
+    objectName: "desktopReturnWindow"
+    transientParent: null
+    flags: Qt.Window | Qt.CustomizeWindowHint | Qt.WindowTitleHint | Qt.WindowCloseButtonHint
+    title: "Zephpane"
+    color: d.panel
+    width: 464
+    height: 248
+    minimumWidth: 464
+    maximumWidth: 464
+    minimumHeight: 248
+    maximumHeight: 248
+    visible: phase.length > 0
+    onClosing: event => {
+        if (phase.length > 0) {
+            event.accepted = false
+            s.endSession()
+        }
+    }
+    ColumnLayout {
+        id: layout
+        anchors { fill: parent; margins: 22 }
+        spacing: 14
+        RowLayout {
+            spacing: 14
+            Rectangle {
+                implicitWidth: 46; implicitHeight: 46; radius: 13
+                color: sheet.ready ? sheet.d.end : sheet.d.faint
+                Glyph {
+                    anchors.centerIn: parent; size: 24
+                    ink: sheet.ready ? sheet.d.success : sheet.d.accent
+                    name: sheet.ready ? "shield" : "pause"
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 3
+                ZText {
+                    d: sheet.d; muted: true; px: 12; Layout.fillWidth: true
+                    text: sheet.s.deviceName || "Windows"
+                }
+                ZText {
+                    d: sheet.d; px: 18; strong: true; Layout.fillWidth: true; wrap: true
+                    text: sheet.ready ? d.t("Windows 桌面已恢复","Windows 桌面已恢復","Windows is back")
+                        : sheet.returning ? d.t("正在核对设备权限","正在核對裝置權限","Verifying device access")
+                        : d.t("共享已暂停","分享已暫停","Sharing paused")
+                }
+            }
+        }
+        ZText {
+            d: sheet.d; Layout.fillWidth: true; Layout.fillHeight: true; wrap: true; muted: true; px: 14
+            text: sheet.ready
+                ? d.t("之前的输入已清除。画面恢复后，请重新选择窗口。",
+                      "之前的輸入已清除。畫面恢復後，請重新選擇視窗。",
+                      "Continue to load a fresh view, then select a window. Earlier input has been discarded.")
+                : sheet.returning
+                ? d.t("正在等待 Windows 重新确认当前桌面和连接。","正在等候 Windows 重新確認目前桌面和連線。","Waiting for Windows to confirm the desktop and connection.")
+                : d.t("Windows 已切换桌面，画面与操作已停止。请处理 Windows 上的提示。连接最多保留两分钟。",
+                      "Windows 已切換桌面，畫面與操作已停止。請處理 Windows 上的提示。連線最多保留兩分鐘。",
+                      "Windows switched desktops. Video and input have stopped. Respond to any prompt on Windows. This connection can wait for up to two minutes.")
+        }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: sheet.d.line }
+        RowLayout {
+            Layout.fillWidth: true; spacing: 10
+            ZButton {
+                objectName: "endDesktopWait"; d: sheet.d; danger: true
+                text: d.t("结束连接","結束連線","Disconnect")
+                onClicked: sheet.s.endSession()
+            }
+            Item { Layout.fillWidth: true }
+            ZButton {
+                objectName: "resumeDesktop"; d: sheet.d; primary: true; enabled: sheet.ready
+                glyph: sheet.ready ? "play" : ""
+                text: sheet.returning ? d.t("正在恢复…","正在恢復…","Resuming…")
+                    : !sheet.ready ? d.t("等待桌面恢复","等候桌面恢復","Waiting for desktop")
+                    : sheet.s.fusion ? d.t("继续窗口融合","繼續視窗融合","Resume fusion")
+                    : d.t("继续整屏控制","繼續整個桌面控制","Resume desktop")
+                onClicked: sheet.s.resumeDesktop()
+            }
+        }
+    }
+}

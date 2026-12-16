@@ -45,6 +45,7 @@ class Viewer : public QObject {
   Q_PROPERTY(QStringList nearby READ nearby NOTIFY changed)
   Q_PROPERTY(bool finding READ finding NOTIFY changed)
   Q_PROPERTY(QString status READ status NOTIFY changed)
+  Q_PROPERTY(QString desktopState READ desktopState NOTIFY changed)
   Q_PROPERTY(bool selfHosted READ selfHosted NOTIFY changed)
   Q_PROPERTY(QVariantMap account READ account NOTIFY accountChanged)
   Q_PROPERTY(QVariantMap serviceProfile READ serviceProfile NOTIFY profileChanged)
@@ -128,6 +129,8 @@ public:
                             const QList<QNetworkAddressEntry> &local);
   static bool activeTrust(const QVariantMap &item, qint64 now);
   QString status() const {
+    if (desktopPause)
+      return QStringLiteral("Windows 已切换桌面，共享已暂停");
     if (linkPaused())
       return QStringLiteral("网络延迟，已暂停远程操作");
     if (suspended)
@@ -228,6 +231,8 @@ public:
   Q_INVOKABLE void connectHost(QString address);
   Q_INVOKABLE void disconnectHost();
   Q_INVOKABLE void endSession();
+  Q_INVOKABLE void resumeDesktop();
+  QString desktopState() const;
   Q_INVOKABLE void switchMode();
   Q_INVOKABLE void planFusion(bool enter);
   Q_INVOKABLE bool chooseFusion(QString screen);
@@ -529,7 +534,21 @@ private:
   };
   std::optional<Reconnect> recovery;
   QDeadlineTimer retryCooldown{0};
-  bool sameGrant(const Reconnect &pending, bool forAgent = false) const;
+  bool sameGrant(const Reconnect &pending, bool explicitRequest = false) const;
+  struct DesktopPause {
+    Reconnect grant;
+    QString ticket;
+    bool submitted{};
+    uint32_t priorVersion{};
+    QDeadlineTimer review{500};
+  };
+  std::optional<DesktopPause> desktopPause;
+  bool desktopWaitOffered{};
+  bool canResumeDesktop() const;
+  bool validDesktopReturn(const QJsonObject &packet) const;
+  bool desktopTransition(const QJsonObject &packet);
+  enum class DesktopStop { Unavailable, Timeout, Changed, Disconnected };
+  void stopDesktopWait(DesktopStop reason = DesktopStop::Changed);
   struct AgentLink {
     Reconnect grant;
     QString client, nonce, label;

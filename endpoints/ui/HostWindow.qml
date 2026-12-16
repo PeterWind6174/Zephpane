@@ -16,8 +16,8 @@ ApplicationWindow {
     readonly property bool signedIn: session.server.active && !!session.server.status.state
     readonly property bool occupied: session.busy || signedIn
     readonly property bool serverOffline: signedIn && session.server.status.state === "offline"
-    readonly property bool sharing: ["sharing", "local", "link", "paused"].includes(phase)
-    readonly property bool held: phase === "paused" || phase === "local" || phase === "link"
+    readonly property bool sharing: ["sharing", "local", "link", "paused", "desktopAway"].includes(phase)
+    readonly property bool held: phase === "paused" || phase === "local" || phase === "link" || phase === "desktopAway"
     readonly property string stateText: {
         if (sharing && session.viewOnly) return design.t("仅观看","僅檢視","View only")
         if (sharing && session.customAccess) return design.t("自定义共享","自訂分享","Custom sharing")
@@ -41,6 +41,7 @@ ApplicationWindow {
         case "local": return design.t("本机操作中","本機操作中","Local control")
         case "link": return design.t("网络延迟","網路延遲","Slow connection")
         case "paused": return design.t("操作已暂停","操作已暫停","Input paused")
+        case "desktopAway": return design.t("共享已暂停","分享已暫停","Sharing paused")
         case "stopping": return design.t("正在结束","正在結束","Stopping")
         default: return design.t("未连接","未連線","Disconnected")
         }

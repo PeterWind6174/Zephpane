@@ -117,6 +117,65 @@ void ViewerTests::deviceHome() {
   QVERIFY(!v.peer && !v.trusted() && !v.rights);
 }
 
+void ViewerTests::desktopReturnGuards() {
+  const auto alias = QUuid::createUuid().toString().toUpper();
+  const auto ticket = QUuid::createUuid().toString().toUpper();
+  const QJsonObject ready{{"type", "desktopReady"}, {"epoch", 2},
+                          {"revision", 3}, {"ticket", ticket}};
+  QJsonObject reset{{"type", "reset"}, {"revision", 4}, {"epoch", 3},
+                    {"device", alias}, {"desktopReturn", ticket},
+                    {"mode", "desktop"}, {"rights", 7}, {"inputVersion", 8},
+                    {"trustScope", 7}, {"trustDays", 7}};
+  for (auto field : {"remembered", "quickEntry", "paused", "linkPaused"})
+    reset[field] = true;
+  for (auto field : {"background", "viewOnly", "manual", "preview", "layout",
+                     "transferView"})
+    reset[field] = false;
+  Viewer v;
+  v.epoch = 2;
+  v.revision = 3;
+  QVERIFY(!v.validDesktopReturn(reset));
+  auto &pending = v.desktopPause.emplace();
+  pending.grant.alias = alias;
+  pending.grant.scope = pending.grant.rights = pending.grant.days = 7;
+  pending.ticket = ticket;
+  pending.priorVersion = 6;
+  QVERIFY(!v.validDesktopReturn(reset));
+  pending.submitted = true;
+  QVERIFY(v.validDesktopReturn(reset));
+  for (const auto &field : reset.keys()) {
+    auto bad = reset;
+    const auto value = bad.take(field);
+    QVERIFY2(!v.validDesktopReturn(bad), qPrintable(field));
+    bad[field] = value.isBool() ? QJsonValue(!value.toBool()) : QJsonValue("other");
+    QVERIFY2(!v.validDesktopReturn(bad), qPrintable(field));
+  }
+  const QJsonObject invalid{{"epoch", 4}, {"revision", 3}, {"rights", 15},
+                            {"inputVersion", qint64{1} << 32}, {"trustDays", 30},
+                            {"trustScope", 15}, {"agentSession", true}};
+  for (auto it = invalid.begin(); it != invalid.end(); ++it) {
+    auto bad = reset;
+    bad.insert(it.key(), it.value());
+    QVERIFY2(!v.validDesktopReturn(bad), qPrintable(it.key()));
+  }
+  reset["inputVersion"] = 6;
+  QVERIFY(!v.validDesktopReturn(reset));
+  reset["inputVersion"] = 8;
+  // No timer or control message may grant access without the original peer.
+  pending.review = QDeadlineTimer(0);
+  v.tick();
+  QVERIFY(!v.connected() && !v.desktopPause && !v.rights && v.status().contains("核对"));
+  v.epoch = 2;
+  v.desktopPause.emplace().grant.deadline = QDeadlineTimer(0);
+  v.tick();
+  QVERIFY(!v.connected() && !v.desktopPause && !v.rights && v.status().contains("超时"));
+  for (const auto &message : {ready, reset}) {
+    v.epoch = 1;
+    v.receive(message);
+    QVERIFY(!v.connected() && !v.desktopPause && !v.inputVersion && !v.rights);
+  }
+}
+
 // A real loopback Peer with synthetic IDs. No keychain, remote desktop, camera
 // or physical device credentials are touched by this test.
 void ViewerTests::lanPairing() {
@@ -238,6 +297,64 @@ void ViewerTests::lanPairing() {
     if (phase == 1) {
       const auto record = v.trustRecord();
       const auto saved = v.settings.value(record).toMap();
+      QCOMPARE(control.first()["desktopWait"].toInt(), 1);
+      const auto signedKey = v.peerKey;
+      const auto token = QUuid::createUuid().toString().toUpper();
+      auto sendTransition = [&](QJsonObject event) {
+        return host.send(QJsonDocument(event).toJson(QJsonDocument::Compact).toStdString());
+      };
+      QVERIFY(sendTransition({{"type","desktopWait"},{"epoch",2},{"revision",2}}));
+      QTRY_COMPARE_WITH_TIMEOUT(v.desktopState(), "waiting", 4000);
+      QVERIFY(v.connected() && v.paused() && v.agents.empty() && !v.rights &&
+              v.sources.isEmpty() && v.canResumeDesktop());
+      QVERIFY(!v.send({{"action","text"},{"text",""}}));
+      v.resumeDesktop(); // Not ready, no message.
+      QVERIFY(sendTransition({{"type","access"},{"epoch",2},{"revision",3},
+                              {"paused",false},{"rights",int(zeph::standard)}}));
+      QVERIFY(sendTransition({{"type","desktopReady"},{"epoch",2},{"revision",4},
+                              {"ticket",token}}));
+      QTRY_COMPARE_WITH_TIMEOUT(v.desktopState(), "ready", 4000);
+      QVERIFY(!v.rights && !v.send({{"action","launch"}}));
+      for (auto field : {"trusted", "trustSince", "trustDays", "trustScope",
+                         "publicKey", "keyHint"}) {
+        auto changed = saved;
+        changed.remove(field);
+        v.settings.setValue(record, changed);
+        QVERIFY(!v.canResumeDesktop());
+      }
+      v.settings.setValue(record, saved);
+      QVERIFY(v.canResumeDesktop());
+      v.resumeDesktop();
+      v.resumeDesktop();
+      QCOMPARE(v.desktopState(), "resuming");
+      QTRY_VERIFY_WITH_TIMEOUT((poll(), control.last()["action"] == "desktopResume"), 4000);
+      const QJsonObject expected{{"action","desktopResume"},{"epoch",2},{"ticket",token}};
+      QCOMPARE(control.last(), expected);
+      packet["epoch"] = 3;
+      packet["revision"] = 5;
+      packet["inputVersion"] = 4;
+      packet["desktopReturn"] = token;
+      packet["trustScope"] = int(v.trustScope);
+      packet["trustDays"] = v.trustDays;
+      for (auto field : {"manual", "viewOnly", "background", "transferView",
+                         "preview", "layout"})
+        packet[field] = false;
+      packet["paused"] = packet["linkPaused"] = true;
+      QVERIFY(v.validDesktopReturn(packet));
+      QVERIFY(sendTransition(packet));
+      QTRY_VERIFY_WITH_TIMEOUT(v.desktopState().isEmpty(), 4000);
+      QVERIFY(v.connected() && v.paused() && v.reselectAfterLink);
+      QCOMPARE(v.peerKey, signedKey);
+      QCOMPARE(v.rights, 7u);
+      QVERIFY(sendTransition({{"type","access"},{"epoch",3},{"revision",6},
+                              {"rights",7},{"inputVersion",5},{"paused",false}}));
+      QTRY_VERIFY_WITH_TIMEOUT(!v.paused(), 4000);
+      QVERIFY(v.reselectAfterLink && v.startup().contains("desktopRestored"));
+      poll();
+      QCOMPARE(std::count(control.begin(), control.end(), expected), 1);
+      for (auto &command : control)
+        QVERIFY(command == expected || command["action"] == "confirm" ||
+                (command["epoch"] == 1 && command["action"] == "mode"));
       QVERIFY(!v.beginReconnect("ICE disconnected"));
       v.setPreference("recoverLink", true);
       QVERIFY(!v.beginReconnect("peer closed"));

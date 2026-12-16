@@ -1,4 +1,5 @@
 #include "agent-invitation.h"
+#include "desktop-return.h"
 #include "input-pulse.h"
 #include "policy.h"
 #include "route-selection.h"
@@ -8,6 +9,36 @@
 #include <barrier>
 #include <iostream>
 #include <thread>
+
+static bool desktopReturn() {
+  using namespace zeph;
+  using State = DesktopReturn::State;
+  if (!canWaitForDesktop(standard, standard, true) ||
+      !canWaitForDesktop(Input | Desktop, Input | Desktop, false) ||
+      canWaitForDesktop(Input | Desktop, Input | Desktop, true) ||
+      canWaitForDesktop(Desktop | Fusion, Desktop | Fusion, false) ||
+      canWaitForDesktop(standard, standard | Layout, false))
+    return false;
+  for (uint32_t bit = Inspect; bit; bit <<= 1)
+    if (canWaitForDesktop(standard | bit, standard | bit, true))
+      return false;
+  DesktopReturn t(10);
+  if (t.update(10, true, false) != State::Waiting ||
+      t.update(11, true, true) != State::Waiting ||
+      t.update(510, true, true) != State::Waiting ||
+      t.update(512, true, false) != State::Waiting ||
+      t.update(520, true, true) != State::Waiting ||
+      t.update(1019, true, true) != State::Waiting ||
+      t.update(1020, true, true) != State::Ready ||
+      t.update(1030, true, false) != State::End ||
+      t.update(1630, true, true) != State::End)
+    return false;
+  DesktopReturn invalid(42), expired(42), rolledBack(42);
+  return invalid.update(43, false, true) == State::End &&
+         invalid.update(999, true, true) == State::End &&
+         expired.update(42 + DesktopReturn::timeoutMs, true, true) == State::End &&
+         rolledBack.update(41, true, true) == State::End;
+}
 
 static bool workerLimits() {
   using zeph::Vp8Workers;
@@ -49,6 +80,8 @@ static bool workerLimits() {
 }
 
 int main() {
+  if (!desktopReturn())
+    return 100;
   using namespace zeph;
   {
     const std::string id(64, 'A'), nonce(64, 'B'), other(64, 'C');

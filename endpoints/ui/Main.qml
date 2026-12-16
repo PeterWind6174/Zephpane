@@ -38,6 +38,7 @@ ApplicationWindow {
     readonly property bool compact: design.pref.compact || width < 920
     readonly property var pages: design.pages
     Design { id: design; session: root.session; shell: root.shell }
+    DesktopReturnWindow { d: design }
     function navigate(page: int) {
         if (page === 10) { commands.open(); return }
         if (page < 0 || page >= pages.length) return

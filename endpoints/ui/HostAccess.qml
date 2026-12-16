@@ -83,6 +83,7 @@ PageFlow {
                    "Find this PC on the Mac. For direct access next time, turn on “Remember pairings on this Mac” before pairing.")
         case "connecting": return ui.t("请保持 Mac 上的 Zephpane 打开，等待连接。","請保持 Mac 上的 Zephpane 開啟，等候連線。","Keep Zephpane open on the Mac while connecting.")
         case "verify": return ui.t("请核对两端显示的代码，在本机的连接请求中选择本次权限。","請核對兩端顯示的代碼，在本機連線要求中選擇本次權限。","Check both codes, then choose permissions in the connection request on this PC.")
+        case "desktopAway": return ui.t("画面与输入已暂停。回到原桌面并在 Mac 确认后才能继续。","畫面與輸入已暫停。回到原桌面並在 Mac 確認後才能繼續。","Video and input are paused. Return to the same desktop and confirm on the Mac to continue.")
         case "paused": return ui.t("远程输入已暂停，画面仍在共享。结束共享可断开连接。","遠端輸入已暫停，畫面仍在共享。結束共享可中斷連線。","Remote input is paused. The screen is still shared. End sharing to disconnect.")
         case "local": return ui.t("本机键鼠优先。停止操作后会自动交还远程控制。","本機鍵鼠優先。停止操作後將自動交回遠端控制。","Local input takes priority. Remote control resumes after you stop.")
         case "link": return ui.t("连接不稳定，已暂停远程输入。连接恢复后会丢弃之前的操作。","連線不穩定，已暫停遠端輸入。連線恢復後會捨棄之前的操作。","Remote input is on hold while the connection recovers. Older actions will be discarded.")
@@ -117,7 +118,7 @@ PageFlow {
         summary: access.guidance
         ZButton {
             d: access.ui; objectName: "pauseRemote"
-            visible: access.sharing && !access.s.viewOnly && !access.s.customAccess; glyph: access.paused ? "play" : "pause"
+            visible: access.sharing && access.phase !== "desktopAway" && !access.s.viewOnly && !access.s.customAccess; glyph: access.paused ? "play" : "pause"
             text: access.paused ? d.t("恢复操作","恢復操作","Resume input") : d.t("暂停操作","暫停操作","Pause input")
             onClicked: access.s.pause(!access.paused)
         }

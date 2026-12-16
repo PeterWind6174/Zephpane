@@ -91,11 +91,11 @@ def example(idle):
 class TrustedLiveTest(unittest.TestCase):
     def test_observation_command_limits_match_live_session(self):
         names = ["viewer", "host", "probe"]
-        for duration in (10, 1801, 9000, 10800):
+        for duration in (10, 1801, 9000, 10800, 28800):
             options = parse_args(names + ["--observe", str(duration), "--reselect"])
             self.assertEqual(options.observe, duration)
             self.assertTrue(options.reselect)
-        for args in (["--observe", "0"], ["--observe", "9"], ["--observe", "10801"],
+        for args in (["--observe", "0"], ["--observe", "9"], ["--observe", "28801"],
                      ["--reselect"], ["--observe", "100", "--device-page"]):
             with self.subTest(args=args), redirect_stderr(StringIO()):
                 with self.assertRaises(SystemExit) as exit_code:
@@ -117,7 +117,8 @@ class TrustedLiveTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare_block(invalid, "single", 2, 3, "relay/udp", "VP8")
 
-    def test_continuity(self):
+    @staticmethod
+    def continuity_fixture(refuse=True, blur=False):
         mac, pc, probe = [], [], []
         for n in range(2):
             mac.append(f'ICE "host/udp A:40{n} -> B:50{n}"')
@@ -131,25 +132,71 @@ class TrustedLiveTest(unittest.TestCase):
                 'open-ms 100 first-layer-ms 600 connected true displayed true',
                 'compare-start "single" "host/udp" canvas 2560 1440 active 1 expected 1',
                 "observe-start 10 utc 3000 source 9 version 1"]
+        seq = 0
         for i in range(11):
-            accepted = i != 6
+            if blur and i == 7:
+                seq += 1
+                mac.extend([f'op {seq} "blur" true source 9',
+                            f'observe-blur 5600 op {seq} version 3'])
+                pc.append(f"op={seq} source=9 geom=2 action=blur ok=1 target=0 epoch=17")
+                seq += 1
+                mac.extend([f'op {seq} "activate" true source 9',
+                            f'observe-reselect 1 before 7 at 5678 op {seq} ack 12 version 3'])
+                pc.append(f"op={seq} source=9 geom=2 action=activate ok=1 target=9 epoch=17")
+            seq += 1
+            accepted = not refuse or i != 6
             key = "text" if i else "activate"
-            mac.append(f'op {i+1} "{key}" {str(accepted).lower()} source 9')
-            pc.append(f"op={i+1} source=9 geom=2 action={key} ok={int(accepted)} "
+            mac.append(f'op {seq} "{key}" {str(accepted).lower()} source 9')
+            pc.append(f"op={seq} source=9 geom=2 action={key} ok={int(accepted)} "
                       f"target={9 if accepted else 0} epoch=17")
             if i:
-                mac.append(f"observe-mark {i} at {1000*i-999} op {i+1} "
+                mac.append(f"observe-mark {i} at {1000*i-999} op {seq} "
                            f"accepted {str(accepted).lower()} ack 10 layer {54 if accepted else -1} "
                            f"version {1 if i <= 6 else 3}")
                 if accepted:
                     probe.append(f"window=A marker=L foreground=1 shift=0 tick={i*1000}")
-        mac += ["observe-end 10004 utc 13004 sent 10 completed 9 version 3 misses 1 "
-                "recoveries 1 max-hold-ms 42 gap-ms 1700", "PASS   : ViewerTests::liveTrusted()"]
+        failures = int(refuse)
+        mac += [f"observe-end 10004 utc 13004 sent 10 completed {10-failures} version 3 "
+                f"misses {failures} recoveries {failures} max-hold-ms 42 gap-ms 1700",
+                "PASS   : ViewerTests::liveTrusted()"]
         pc.append("stop=viewer-quit")
         probe += ["destroyed=A", "destroyed=B"]
-        logs = ["\n".join(lines) for lines in (mac, pc, probe)]
+        return ["\n".join(lines) for lines in (mac, pc, probe)]
+
+    def test_explicit_focus_selection(self):
+        logs = self.continuity_fixture(False, True)
+        report = continuity(*logs, 10, True, strict=True)
+        self.assertEqual(report["blur_to_layer_ms"], [455])
+        self.assertEqual(report["resumed_to_layer_ms"], [])
+        self.assertEqual(report["completed"], 10)
+        for index, before, after in [
+            (0, "op 8 \"blur\"", "op 8 \"blur\" false source 9\nop 8 \"blur\""),
+            (0, "observe-blur 5600 op 8", "observe-blur 5600 op 7"),
+            (1, "op=8 source=9", "op=8 source=7"),
+            (1, "action=blur ok=1", "action=blur ok=0"),
+            (0, "before 7", "before 8"),
+            (0, "observe-blur 5600", "observe-blur 7400"),
+        ]:
+            broken = logs.copy()
+            self.assertIn(before, broken[index])
+            broken[index] = broken[index].replace(before, after, 1)
+            with self.subTest(change=after), self.assertRaises(ValueError):
+                continuity(*broken, 10, True, strict=True)
+
+    def test_missing_continuous_progress(self):
+        mac, host, probe = self.continuity_fixture(False)
+        mac = mac.replace("observe-start 10 ", "observe-start 32 ").replace(
+            "observe-end 10004 utc 13004", "observe-end 32004 utc 35004")
+        with self.assertRaisesRegex(ValueError, "long gap"):
+            continuity(mac, host, probe, 32, strict=True)
+
+    def test_continuity(self):
+        logs = self.continuity_fixture()
         result = continuity(*logs, 10)
         self.assertEqual(result["refused"], 1)
+        self.assertEqual(result["max_visible_gap_ms"], 2000)
+        with self.assertRaisesRegex(ValueError, "input refused"):
+            continuity(*logs, 10, strict=True)
         self.assertEqual(result["layer_p95_ms"], 54)
         for index, before, after in [
             (0, "recoveries 1", "recoveries 0"), (1, "epoch=17", "epoch=19"),

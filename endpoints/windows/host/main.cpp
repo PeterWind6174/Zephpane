@@ -3,6 +3,8 @@
 #include "catalog-budget.h"
 #include "catalog.h"
 #include "cursor.h"
+#include "desktop-return.h"
+#include "desktop-session.h"
 #include "detail.h"
 #include "documents.h"
 #include "exchange.h"
@@ -192,6 +194,7 @@ class Host {
   uint64_t serial = 0, epoch = 0, lastControl = 0, revision = 0;
   bool approved = false, fusion = false, dirty = true;
   bool separatePointer = false;
+  std::wstring returningToDesktop;
   zeph::PointerState lastPointer;
   Clock::time_point pollPointer{}, repeatPointer{};
   bool linked = false, fastEntry = false, watch = false, retained = false;
@@ -903,6 +906,10 @@ class Host {
       auto j = message(L"reset");
       num(j, L"epoch", epoch);
       str(j, L"device", device);
+      if (!returningToDesktop.empty()) {
+        str(j, L"desktopReturn", returningToDesktop);
+        returningToDesktop.clear();
+      }
       j.Insert(L"remembered", JsonValue::CreateBooleanValue(linked));
       j.Insert(L"retained", JsonValue::CreateBooleanValue(retained));
       j.Insert(L"quickEntry", JsonValue::CreateBooleanValue(fastEntry));
@@ -2953,6 +2960,8 @@ public:
     LocalApproval approval;
     bool confirmed = false, rememberMac = false, supportsPulse = false;
     bool supportsConsentResult = false;
+    bool supportsDesktopWait = false;
+    DesktopSession desktopSession;
     uint64_t fileVersion = 0;
     bool quickRequested = false, preferFusion = false, pairingInvited = false;
     auto checkTrust = Clock::now();
@@ -2985,10 +2994,8 @@ public:
       std::cout << "stop=trust-invalid\n";
       return 0;
     };
-    auto desktopUnavailable = [&] {
-      // OpenInputDesktop cannot tell us that this is *only* a UAC prompt.
-      // End this peer even for a transient switch. Do not send key-ups to
-      // another desktop, queue old input, or reuse a pending confirmation.
+    auto discardDesktop = [&] {
+      // Do not deliver releases or retain a selection across desktops.
       gate.invalidate();
       keys.clear();
       pointerKeys = {};
@@ -2996,6 +3003,9 @@ public:
       release("desktop-unavailable");
       automation.cancel();
       endData();
+    };
+    auto desktopUnavailable = [&] {
+      discardDesktop();
       if (layout.active())
         layout.onTransportLoss(restoreDelay);
       if (confirmed && supportsConsentResult)
@@ -3008,6 +3018,155 @@ public:
         workspace->desktopInterrupted = true;
       std::cout << "stop=desktop-unavailable\n";
       return 0;
+    };
+    // Keep local cancellation, expired trust and a viewer ending the
+    // session distinct from a desktop that is still unavailable.
+    enum class DesktopEnd { Unavailable, Timeout, Peer, Trust };
+    DesktopEnd desktopEnd = DesktopEnd::Unavailable;
+    auto finishDesktopWait = [&] {
+      if (workspace && workspace->grantRevoked)
+        return invalidated();
+      if ((workspace && workspace->cancel) || panel.requested()) {
+        std::cout << "stop=local-button\n";
+        return 0;
+      }
+      if (desktopEnd == DesktopEnd::Trust)
+        return invalidated();
+      if (desktopEnd == DesktopEnd::Peer || desktopEnd == DesktopEnd::Timeout) {
+        if (desktopEnd == DesktopEnd::Timeout) {
+          peer.finish(R"({"type":"desktopTimeout"})");
+          std::cout << "stop=desktop-timeout\n";
+        } else {
+          std::cout << "stop=viewer-quit\n";
+        }
+        returnToAccount();
+        return 0;
+      }
+      return desktopUnavailable();
+    };
+    // This loop has no capture, catalog, input, automation or data path.
+    // Hold the authenticated control channel only. A disconnection, lock,
+    // local stop, lost grant or timeout always ends this attempt.
+    auto waitForDesktop = [&]() -> bool {
+      if (!supportsDesktopWait || !approved || !fastEntry || !linked ||
+          !supportsPulse || !supportsConsentResult || !workspace ||
+          !workspace->unified || watch || agentSession || background ||
+          transferView || layout.active() || preview || gate.explicitPause() ||
+          gate.waitingForLink() ||
+          !zeph::canWaitForDesktop(rights, linkedGrant.rights, fusion))
+        return false;
+      discardDesktop();
+      reset();
+      live.clear();
+      const auto valid = [&] {
+        if (panel.requested() || !panel.sameSession() || workspace->cancel ||
+            workspace->grantRevoked || workspace->pauseRequest == 1 ||
+            gate.explicitPause() || !desktopSession.unlocked())
+          return false;
+        if (permission() != linkedGrant ||
+            (account && (account->temporary() ||
+                         account->peerIdentity() != peer.remoteKey() ||
+                         (rights & ~account->ceiling())))) {
+          desktopEnd = DesktopEnd::Trust;
+          return false;
+        }
+        return true;
+      };
+      if (!valid())
+        return false;
+      workspace->stage = Workspace::Stage::DesktopAway;
+      panel.waitForDesktop(true);
+      send(message(L"desktopWait"));
+      std::cout << "desktop=waiting\n";
+      const auto began = GetTickCount64();
+      zeph::DesktopReturn wait(began);
+      using State = zeph::DesktopReturn::State;
+      std::wstring ticket;
+      auto review = Clock::now();
+      while (true) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+          if (msg.message == WM_QUIT)
+            return false;
+          if (!workspace->dispatch(msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+          }
+        }
+        if (panel.requested())
+          workspace->cancel = true;
+        if (workspace->cancel || workspace->grantRevoked ||
+            workspace->pauseRequest == 1 || gate.explicitPause() ||
+            !panel.sameSession())
+          return false;
+        if (Clock::now() >= review) {
+          if (!valid())
+            return false;
+          review = Clock::now() + 500ms;
+        }
+        const auto now = GetTickCount64();
+        const auto stage = wait.update(now, true, interactiveDesktop());
+        if (stage == State::End) {
+          if (now >= began && now - began >= zeph::DesktopReturn::timeoutMs)
+            desktopEnd = DesktopEnd::Timeout;
+          return false;
+        }
+        if (stage == State::Ready && ticket.empty()) {
+          GUID id{};
+          wchar_t text[39]{};
+          if (!valid() || FAILED(CoCreateGuid(&id)) ||
+              !StringFromGUID2(id, text, 39))
+            return false;
+          ticket = text;
+          auto ready = message(L"desktopReady");
+          str(ready, L"ticket", ticket);
+          send(ready);
+          std::cout << "desktop=ready\n";
+        }
+        bool resume = false;
+        for (auto &e : account ? account->pump(peer) : peer.poll()) {
+          if (e.kind == zeph::Event::Fault || e.kind == zeph::Event::Interrupted ||
+              e.kind == zeph::Event::Rejoined || e.kind == zeph::Event::Pair)
+            return false;
+          if (e.kind != zeph::Event::Control || e.text.size() > 512)
+            continue;
+          J packet{nullptr};
+          if (!J::TryParse(to_hstring(e.text), packet))
+            return false;
+          const auto action = packet.GetNamedString(L"action", L"");
+          if (action == L"goodbye") {
+            desktopEnd = DesktopEnd::Peer;
+            return false;
+          }
+          if (action != L"desktopResume")
+            continue;
+          // Only the new, single-use ticket is accepted. Never put an old
+          // command back in the input queue, even after a successful return.
+          if (resume || ticket.empty() || packet.Size() != 3 ||
+              number(packet, L"epoch") != epoch ||
+              packet.GetNamedString(L"ticket", L"") != std::wstring_view(ticket))
+            return false;
+          resume = true;
+        }
+        if (resume) {
+          if (wait.update(GetTickCount64(), valid(), interactiveDesktop()) != State::Ready)
+            return false;
+          gate.holdForLink(true, GetTickCount64());
+          gate.invalidate();
+          reset();
+          if (!valid() || !interactiveDesktop())
+            return false;
+          returningToDesktop = ticket;
+          lastVersion = gate.version();
+          panel.waitForDesktop(false);
+          pulse.begin(peer.localNetwork(), GetTickCount64());
+          refresh();
+          pollLink();
+          std::cout << "desktop=resumed\n";
+          return true;
+        }
+        std::this_thread::sleep_for(35ms);
+      }
     };
     if (workspace && !account)
       workspace->waitForPair();
@@ -3050,8 +3209,13 @@ public:
         std::cout << "stop=console-q\n";
         return 0;
       }
-      if ((approved || approval.pending()) && !interactiveDesktop())
+      if (approved && !panel.sameSession())
         return desktopUnavailable();
+      if ((approved || approval.pending()) && !interactiveDesktop()) {
+        if (waitForDesktop())
+          continue;
+        return finishDesktopWait();
+      }
       if (approved && agentSession &&
           !agentLease.live(GetTickCount64(), zeph::utcSeconds())) {
         automation.cancel();
@@ -3173,6 +3337,7 @@ public:
           separatePointer = number(confirm, L"pointerVersion") == 1;
           supportsPulse = number(confirm, L"inputHeartbeat") == 1;
           supportsConsentResult = number(confirm, L"consentResult") == 1;
+          supportsDesktopWait = number(confirm, L"desktopWait") == 1;
           selectCodec(confirm);
           rememberMac = canRemember && confirm.GetNamedBoolean(L"remember", false);
           quickRequested = rememberMac && !workspace->folder &&
@@ -3314,6 +3479,8 @@ public:
           if (!agentSession)
             layout.prepareShare();
           panel.show(options.theme, shareAccess(rights));
+          if (supportsDesktopWait && fastEntry)
+            desktopSession.observe(panel.clipboardOwner());
           beginData(std::move(targets));
           approved = true;
           peer.startup().mark(acceptedAt);
@@ -3336,8 +3503,11 @@ public:
         }
       }
       if (approved) {
-        if (!interactiveDesktop())
-          return desktopUnavailable();
+        if (!interactiveDesktop()) {
+          if (waitForDesktop())
+            continue;
+          return finishDesktopWait();
+        }
         pollLink();
         tickDocument();
         tickSound();

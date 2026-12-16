@@ -37,7 +37,7 @@ void ViewerTests::liveTrusted() {
   v.setPreference("codec", codec);
   QMap<quint64, QJsonObject> acks;
   QMap<qint64, int> paints;
-  connect(&v, &Viewer::operationFinished, this, [&](const QJsonObject &ack) {
+  const auto joinReceipts = connect(&v, &Viewer::operationFinished, this, [&](const QJsonObject &ack) {
     acks[ack["op"].toInteger()] = ack;
   });
   v.layerProbe = [&](qint64 track, int state) { paints[track] = state; };
@@ -114,6 +114,53 @@ void ViewerTests::liveTrusted() {
             << "connected" << v.connected() << "displayed" << displayed();
     return shown && v.connected() && displayed();
   };
+  // Opt-in operator test. A second client on Windows handles the system
+  // prompt. This fixture only requests a return after Windows has already
+  // announced the ordinary desktop. No privileged action is requested.
+  const auto holds = qEnvironmentVariable("ZP_TEST_DESKTOP_WAIT");
+  if (!holds.isEmpty()) {
+    const auto views = holds.split(',');
+    QVERIFY(views.size() <= 8);
+    for (qsizetype index = 0; index < views.size(); ++index) {
+      const auto view = views.at(index);
+      QVERIFY(view == "standard" || view == "desktop");
+      QVERIFY2(join(int(index) + 1, false, view), qPrintable(v.status()));
+      QVERIFY(v.desktopWaitOffered && v.isFusion == (view == "standard"));
+      QTRY_VERIFY_WITH_TIMEOUT(!v.suspended && displayed(), 8000);
+      const auto oldEpoch = v.epoch;
+      const auto oldInput = v.inputVersion;
+      auto *const original = v.peer.get();
+      const auto identity = v.peerKey;
+      qInfo() << "desk-await" << index << view << "epoch" << oldEpoch;
+      QVERIFY(QTest::qWaitFor([&] { return v.desktopPause || !v.connected(); }, 180000));
+      QVERIFY2(v.desktopPause && v.connected(), qPrintable(v.status()));
+      QVERIFY(!v.rights && !v.inputVersion && v.epoch > oldEpoch &&
+              v.agents.empty() && v.sources.isEmpty() && v.paused() &&
+              v.broker.clients().isEmpty() && !v.send({{"action","text"},{"text",""}}));
+      qInfo() << "desk-parked" << index << v.epoch;
+      QVERIFY(QTest::qWaitFor([&] {
+        return !v.connected() || v.desktopState() == "ready";
+      }, 122000));
+      QVERIFY2(v.connected() && v.canResumeDesktop(), qPrintable(v.status()));
+      const auto holdEpoch = v.epoch;
+      QElapsedTimer recovery;
+      recovery.start();
+      v.resumeDesktop();
+      QCOMPARE(v.desktopState(), "resuming");
+      QVERIFY(QTest::qWaitFor([&] {
+        return !v.connected() || (!v.desktopPause && !v.suspended && displayed());
+      }, 20000));
+      QVERIFY2(v.connected() && v.trusted() && v.peer.get() == original &&
+               v.epoch > holdEpoch && v.inputVersion > oldInput &&
+               v.trustSince == since && v.peerKey == identity && v.quickPair &&
+               v.isFusion == (view == "standard") && v.rights == zeph::standard &&
+               v.reselectAfterLink, qPrintable(v.status()));
+      qInfo() << "desk-resumed" << index << "new-layer-ms" << recovery.elapsed()
+              << "versions" << oldInput << v.inputVersion << "route" << v.routeKind();
+      QTest::qWait(500);
+    }
+    return;
+  }
   // The operator triggers a real desktop transition and dismisses it on
   // Windows. Do not try to reconnect until the operator signals that the
   // ordinary desktop is back. No input or elevation is generated here.
@@ -125,8 +172,11 @@ void ViewerTests::liveTrusted() {
     // variant runs in livePreparation/layout-return with one-off consent.
     const QStringList views{"standard", "desktop"};
     for (int index = 0; index < views.size(); ++index) {
+      // Fresh consent and a saved view-only session must both close. The
+      // separate DESKTOP_WAIT case covers a saved interactive connection.
       if (index)
-        QVERIFY2(join(index, false, views[index]), qPrintable(v.status()));
+        QVERIFY2(join(index, true, views[index]), qPrintable(v.status()));
+      QVERIFY(!v.desktopWaitOffered);
       const auto resume = dir.filePath(QString("resume-%1").arg(index));
       QVERIFY(!QFile::exists(resume));
       qInfo() << "await-desktop-switch" << index << views[index];
@@ -170,6 +220,7 @@ void ViewerTests::liveTrusted() {
   // One ICE connection, a full-size borderless probe on the primary display,
   // and the same color marker in both views. No screenshots leave memory.
   QVERIFY2(join(rounds + 1, false, "standard"), qPrintable(v.status()));
+  disconnect(joinReceipts); // compareOffice maintains its own receipt window.
   compareOffice(v, token, rounds, paints);
   if (QTest::currentTestFailed())
     return;
@@ -408,7 +459,7 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
     if (!run && observe) {
       // Optional continuity run on a named synthetic window. At most one
       // outstanding operation. A delayed or rejected one is never retried.
-      QVERIFY(observe >= 10 && observe <= 10800 && !idleSeconds && fusion);
+      QVERIFY(observe >= 10 && observe <= 28800 && !idleSeconds && fusion);
       QVERIFY(v.viewerPulse.enabled() && path == "host/udp" && rounds == 0);
       auto baseline = v.viewerPulse.stats();
       auto generation = v.inputVersion;
@@ -418,11 +469,24 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
               << "source" << row["id"].toInt() << "version" << generation;
       const bool reselect = qEnvironmentVariableIntValue("ZP_TEST_PAIR_RESELECT") == 1;
       const bool inject = qEnvironmentVariableIntValue("ZP_TEST_OBSERVE_STALL") == 1;
+      const bool injectBlur = qEnvironmentVariableIntValue("ZP_TEST_OBSERVE_BLUR") == 1;
       QVERIFY(!inject || (reselect && observe >= 15));
+      QVERIFY(!injectBlur || (reselect && observe >= 15));
       int sent = 0, completed = 0, selections = 0;
       qint64 due = 0;
       bool stalled = false;
       bool blocked = false;
+      bool blurred = false, externalBlur = false;
+      quint64 testBlur = 0;
+      // Only a blur deliberately issued by this fixture may be followed by
+      // its simulated selection. Never take focus back from a real user.
+      QObject focusObserver;
+      connect(&v, &Viewer::operationFinished, &focusObserver,
+              [&](const QJsonObject &ack) {
+                if (ack["action"] == "blur" && ack["id"] == row["id"] &&
+                    ack["op"].toInteger() != qint64(testBlur))
+                  externalBlur = true;
+              });
       auto changed = [&] {
         if (v.suspended != blocked || v.inputVersion != generation) {
           blocked = v.suspended;
@@ -435,6 +499,7 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
         QTest::qWait(10);
         changed();
         QVERIFY(v.connected() && v.trusted() && v.trustSince == since);
+        QVERIFY2(!externalBlur, "Target lost focus outside the fixture. Input stopped.");
         QCOMPARE(v.rights, zeph::standard);
         QCOMPARE(v.routeKind(), path);
         if (blocked || monitor.elapsed() < due)
@@ -461,14 +526,28 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
           qInfo() << "observe-injected" << sent << "stale-input-blocked" << true;
           continue;
         }
-        if (reselect && v.reselectAfterLink) {
+        const bool testSelection =
+            injectBlur && !blurred && sent >= 6 && !v.reselectAfterLink;
+        if (testSelection) {
+          testBlur = post(current, "blur");
+          QVERIFY(accepted(testBlur));
+          QVERIFY(!externalBlur && !v.suspended && !v.reselectAfterLink &&
+                  v.inputVersion == generation && ready(find()) &&
+                  find()["id"] == row["id"] && find()["track"] == row["track"] &&
+                  find()["geometry"] == row["geometry"] && find()["app"] == app);
+          qInfo() << "observe-blur" << monitor.elapsed() << "op" << testBlur
+                  << "version" << generation;
+          blurred = true;
+        }
+        if (reselect && (testSelection || v.reselectAfterLink)) {
           // Simulate a *new* selection in this opt-in test only. The app must
           // never pick the user's target or replay an interrupted action.
           const auto selectedAt = monitor.elapsed();
           v.selectEntry({{"id", current["id"].toInt()}, {"app", app}});
           const auto activation = v.activationOp;
           QVERIFY(accepted(activation));
-          QVERIFY(!v.reselectAfterLink && !v.suspended && v.inputVersion == generation);
+          QVERIFY(!externalBlur && !v.reselectAfterLink && !v.suspended &&
+                  v.inputVersion == generation);
           qInfo() << "observe-reselect" << ++selections << "before" << sent + 1
                   << "at" << selectedAt << "op" << activation
                   << "ack" << monitor.elapsed() - selectedAt << "version" << generation;
@@ -499,6 +578,10 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
                 << "version" << version;
         QVERIFY(ack >= 0 && ok == (layer >= 0));
         completed += ok;
+        QVERIFY2(ok || blocked || version != v.inputVersion,
+                 "Unexpected input refusal. Stop before submitting another marker.");
+        // Bound test-only bookkeeping during multi-hour observations.
+        acks.clear();
         due = std::max(start + 1000, monitor.elapsed() + 75);
       }
       QTRY_VERIFY_WITH_TIMEOUT(!v.suspended && v.connected(), 12000);
@@ -509,7 +592,10 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
               << "misses" << summary.timeouts - baseline.timeouts
               << "recoveries" << summary.recovered - baseline.recovered
               << "max-hold-ms" << summary.longestHoldMs << "gap-ms" << summary.maxGapMs;
-      QVERIFY(completed > 0 && ready(find()) && v.connected() && v.trusted());
+      QVERIFY(!externalBlur && completed > 0 && ready(find()) && v.connected() && v.trusted());
+      QCOMPARE(completed, sent);
+      if (injectBlur)
+        QVERIFY(blurred && selections > 0);
       if (inject)
         QVERIFY(stalled && selections > 0);
       if (reselect)

@@ -210,7 +210,8 @@ void HostWorkspaceModel::updateTray() {
     return QString::fromWCharArray(tr(a, b, c));
   };
   const bool sharing = stage == Stage::Sharing || stage == Stage::Local ||
-                       stage == Stage::Link || stage == Stage::Paused;
+                       stage == Stage::Link || stage == Stage::Paused ||
+                       stage == Stage::DesktopAway;
   tray->update(window->property("stateText").toString(),
                {label(L"打开 Zephpane", L"開啟 Zephpane", L"Open Zephpane"),
                 stage == Stage::Paused
@@ -220,7 +221,8 @@ void HostWorkspaceModel::updateTray() {
                                 L"End and suspend access")
                         : label(L"停止接入", L"停止接入", L"Stop accepting"),
                 label(L"退出", L"結束", L"Quit")},
-               busy() || account.active(), sharing && access == ShareAccess::Control);
+               busy() || account.active(), sharing && stage != Stage::DesktopAway &&
+                                               access == ShareAccess::Control);
 }
 QVariantMap HostWorkspaceModel::standbyGrants() const {
   // Count local, unexpired grants for this listener only. A receipt from
@@ -330,6 +332,8 @@ QString HostWorkspaceModel::phase() const {
     return "link";
   case Stage::Paused:
     return "paused";
+  case Stage::DesktopAway:
+    return "desktopAway";
   default:
     return "idle";
   }

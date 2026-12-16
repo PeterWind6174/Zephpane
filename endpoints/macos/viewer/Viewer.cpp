@@ -1,5 +1,6 @@
 #include "Viewer.h"
 #include "Viewport.h"
+#include "desktop-return.h"
 #include "pointer-trace.h"
 #include "pointer.h"
 #include "policy.h"
@@ -15,10 +16,12 @@
 #include <QJsonDocument>
 #include <QLoggingCategory>
 #include <QNetworkInterface>
+#include <QUuid>
 #include <QXmlStreamWriter>
 #include <QtEndian>
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <utility>
 bool yieldToAgent(int pid);
 std::shared_ptr<void> presentationActivity();
@@ -188,6 +191,8 @@ void Viewer::closeSession(bool staySignedIn) {
   dataControls.close();
   fileCenter.close();
   finishConnection();
+  desktopPause.reset();
+  desktopWaitOffered = false;
   agentLink.reset();
   broker.revoke();
   cancelAutomation("disconnected", false);
@@ -260,7 +265,7 @@ QString Viewer::localAddress() const {
 }
 
 quint64 Viewer::send(QJsonObject j) {
-  if (!peer || !epoch)
+  if (!peer || !epoch || desktopPause)
     return 0;
   // A queued IPC event may be delivered before the next timer tick. Never
   // enqueue a new operation while the previous image could be frozen.
@@ -473,6 +478,9 @@ void Viewer::setPreference(QString key, QVariant value) {
       pending.key.startsWith("AX:"))
     cancelAutomation("ax-disabled");
   settings.setValue(key, value);
+  if (desktopPause && !value.toBool() &&
+      (key == "rememberDevices" || (key == "lanKey" && !selfHosted())))
+    stopDesktopWait();
   if (recovery && !value.toBool() &&
       (key == "recoverLink" || key == "rememberDevices" ||
        (key == "lanKey" && recovery->domain.isEmpty())))
@@ -1344,8 +1352,167 @@ void Viewer::pointerUpdate(const QJsonObject &j) {
   pointerTarget = id;
   write(*it->second, wire(j));
 }
+QString Viewer::desktopState() const {
+  if (!desktopPause)
+    return {};
+  if (desktopPause->submitted)
+    return QStringLiteral("resuming");
+  return desktopPause->ticket.isEmpty() ? QStringLiteral("waiting")
+                                        : QStringLiteral("ready");
+}
+
+bool Viewer::canResumeDesktop() const {
+  if (!desktopPause || !desktopWaitOffered || !peer || !confirmedPair ||
+      !trusted() || !quickPair || agentLink || recovery || watchOnly ||
+      hiddenView || fileView || isPreview || !movedDisplay.isEmpty())
+    return false;
+  const auto &original = desktopPause->grant;
+  return sameGrant(original, true) && peerKey == original.key &&
+         QString::fromStdString(peer->remoteKey()) == original.key &&
+         keyHint == original.hint && pairAlias == original.alias &&
+         trustSince == original.since && trustDays == original.days &&
+         trustScope == original.scope &&
+         trustRecord() == original.record && expectedBinding == original.binding &&
+         (original.view == "standard") == isFusion &&
+         zeph::canWaitForDesktop(original.rights, trustScope, isFusion) &&
+         (!selfHosted() || (service && !service->temporary() &&
+                             service->binding() == original.binding.toStdString() &&
+                             !(original.rights & ~service->ceiling())));
+}
+void Viewer::stopDesktopWait(DesktopStop reason) {
+  recordStage("desktopUnavailable");
+  endSession();
+  switch (reason) {
+  case DesktopStop::Unavailable:
+    note = "Windows 正在等待本机确认或解锁。返回桌面后请重新连接";
+    break;
+  case DesktopStop::Timeout:
+    note = "等待桌面恢复超时。请重新连接";
+    break;
+  case DesktopStop::Changed:
+    note = "未能核对原设备和权限。请重新连接";
+    break;
+  case DesktopStop::Disconnected:
+    note = "等待期间连接中断。请重新连接";
+    break;
+  }
+  emit changed();
+}
+void Viewer::resumeDesktop() {
+  if (!desktopPause || desktopPause->submitted || desktopPause->ticket.isEmpty())
+    return;
+  if (!canResumeDesktop())
+    return stopDesktopWait();
+  // No input API or MCP command can carry this token. A new click on the
+  // local resume control is required after the host announces readiness.
+  const QJsonObject request{{"action", "desktopResume"}, {"epoch", qint64(epoch)},
+                            {"ticket", desktopPause->ticket}};
+  if (!peer->send(wire(request).toStdString()))
+    return stopDesktopWait(DesktopStop::Disconnected);
+  desktopPause->submitted = true;
+  if (desktopPause->grant.deadline.remainingTime() > 10000)
+    desktopPause->grant.deadline = QDeadlineTimer(10000);
+  recordStage("desktopRequested");
+  emit changed();
+}
+
+// A return is a new input generation on the same verified connection. Test
+// the wire values before narrowing them in applyAccess. Do not accept the
+// backward-compatible defaults used by older hosts for a normal mode switch.
+bool Viewer::validDesktopReturn(const QJsonObject &j) const {
+  if (!desktopPause || !desktopPause->submitted || desktopPause->ticket.isEmpty())
+    return false;
+  const auto version = j["inputVersion"].toInteger();
+  const auto &grant = desktopPause->grant;
+  return j["type"] == "reset" && j["desktopReturn"] == desktopPause->ticket &&
+         j["epoch"].toInteger() == qint64(epoch + 1) &&
+         j["revision"].toInteger() > qint64(revision) &&
+         version > desktopPause->priorVersion &&
+         version <= std::numeric_limits<uint32_t>::max() &&
+         j["mode"] == (isFusion ? "fusion" : "desktop") &&
+         j["device"] == grant.alias && j["rights"].toInteger() == grant.rights &&
+         j["trustScope"].toInteger() == grant.scope && j["trustDays"].toInt() == grant.days &&
+         j["remembered"] == true && j["quickEntry"] == true &&
+         j["paused"] == true && j["linkPaused"] == true &&
+         j["manual"] == false && j["viewOnly"] == false &&
+         j["background"] == false && j["transferView"] == false &&
+         j["preview"] == false && j["layout"] == false && !j.contains("agentSession");
+}
+
+// Consume the entire transition here. While parked, the ordinary catalog,
+// access updates, pointer, capture and input acknowledgements are all inert.
+bool Viewer::desktopTransition(const QJsonObject &j) {
+  const auto kind = j["type"].toString();
+  const auto next = j["revision"].toInteger();
+  const auto incoming = j["epoch"].toInteger();
+  auto reject = [&] {
+    stopDesktopWait();
+    return true;
+  };
+  constexpr qint64 maxWireInteger = (qint64{1} << 53) - 1;
+  if (incoming > maxWireInteger || next > maxWireInteger ||
+      (kind != "reset" && j.contains("desktopReturn")))
+    return reject();
+  if (kind == "desktopWait") {
+    if (desktopPause || !desktopWaitOffered || !connected() || j.size() != 3 ||
+        incoming != qint64(epoch + 1) || next <= qint64(revision) || manualPause ||
+        !zeph::canWaitForDesktop(rights, trustScope, isFusion))
+      return reject();
+    Reconnect saved{trustRecord(), peerKey, keyHint, pairAlias, accountDomain,
+                    expectedBinding, isFusion ? "standard" : "desktop",
+                    trustScope, rights, trustSince, trustDays, false};
+    saved.deadline = QDeadlineTimer(zeph::DesktopReturn::timeoutMs);
+    desktopPause = DesktopPause{std::move(saved), {}, false, inputVersion};
+    if (!canResumeDesktop())
+      return reject();
+    epoch = incoming;
+    revision = next;
+    suspended = hostPaused = true;
+    linkPause = manualPause = false;
+    ++viewerGeneration;
+    ignoreInputThrough = sequence;
+    viewerPulse = {};
+    rights = inputVersion = 0;
+    clearVideo(false);
+    cancelAutomation("desktop-changed", false);
+    broker.revoke();
+    soundCenter.close();
+    fileCenter.close();
+    dataControls.close();
+    clear();
+    recordStage("desktopWait");
+    emit catalogChanged();
+    emit changed();
+    return true;
+  }
+  if (!desktopPause || kind.isEmpty())
+    return reject();
+  if (kind != "desktopReady" && kind != "reset")
+    return true;
+  if (!canResumeDesktop())
+    return reject();
+  if (kind == "desktopReady") {
+    const auto ticket = j["ticket"].toString();
+    if (incoming != qint64(epoch) || next <= qint64(revision) || j.size() != 4 ||
+        !desktopPause->ticket.isEmpty() || QUuid(ticket).isNull() ||
+        QUuid(ticket).toString().toUpper() != ticket)
+      return reject();
+    revision = next;
+    desktopPause->ticket = ticket;
+    recordStage("desktopReady");
+    emit changed();
+    return true;
+  }
+  if (!validDesktopReturn(j))
+    return reject();
+  return false;
+}
+
 void Viewer::receive(QJsonObject j) {
   auto t = j["type"].toString();
+  if ((desktopPause || t == "desktopWait" || t == "desktopReady" ||
+       j.contains("desktopReturn")) && desktopTransition(j))
+    return;
   auto next = j["revision"].toInteger();
   if (next <= qint64(revision) ||
       (t == "reset" ? j["epoch"].toInteger() <= qint64(epoch)
@@ -1369,7 +1536,11 @@ void Viewer::receive(QJsonObject j) {
       return;
     }
     epoch = j["epoch"].toInteger();
-    const bool restored = first && recovery.has_value();
+    const bool restored = (first && recovery.has_value()) || desktopPause.has_value();
+    if (desktopPause) {
+      desktopPause.reset();
+      recordStage("desktopRestored");
+    }
     if (first) {
       recovery.reset();
       recordStage("granted");
@@ -1631,7 +1802,17 @@ void Viewer::receive(QJsonObject j) {
 void Viewer::tick() {
   if (lobby.client && !busy())
     restoreLobby();
-  checkPulse(inputClock());
+  if (desktopPause) {
+    if (desktopPause->grant.deadline.hasExpired())
+      return stopDesktopWait(DesktopStop::Timeout);
+    if (desktopPause->review.hasExpired()) {
+      if (!canResumeDesktop())
+        return stopDesktopWait();
+      desktopPause->review = QDeadlineTimer(500);
+    }
+  }
+  if (!desktopPause)
+    checkPulse(inputClock());
   const bool realtime = peer && supportsMedia && !hiddenView && !suspended &&
                         std::any_of(interest.cbegin(), interest.cend(),
                                     [](int level) { return level >= 2; });
@@ -1646,7 +1827,8 @@ void Viewer::tick() {
     accountTick();
   if (recovery)
     reconnectTick();
-  automationTick();
+  if (!desktopPause)
+    automationTick();
   if (!peer)
     return;
   if (!peerKey.isEmpty() && !connected() && pairTimeout.hasExpired()) {
@@ -1662,6 +1844,8 @@ void Viewer::tick() {
     if (e.kind != zeph::Event::Control)
       update = true;
     if (e.kind == zeph::Event::Fault) {
+      if (desktopPause)
+        return stopDesktopWait(DesktopStop::Disconnected);
       auto error = QString::fromStdString(e.text);
       if (!connected() && !peerKey.isEmpty() && error == "peer closed")
         error = "配对已结束，尚未开始共享";
@@ -1682,6 +1866,8 @@ void Viewer::tick() {
     if (e.kind == zeph::Event::ServiceStatus)
       accountStatus(e.text);
     if (e.kind == zeph::Event::Interrupted || e.kind == zeph::Event::Rejoined) {
+      if (desktopPause)
+        return stopDesktopWait(DesktopStop::Disconnected);
       checkPulse(inputClock(), 0, 0, 0, e.kind == zeph::Event::Interrupted);
       continue;
     }
@@ -1695,12 +1881,10 @@ void Viewer::tick() {
           QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
       if (confirmedPair && !peerKey.isEmpty() && j.size() == 1 &&
           j["type"] == "desktopUnavailable") {
-        recordStage("desktopUnavailable");
-        endSession();
-        note = "Windows 正在等待本机确认或解锁。返回桌面后请重新连接";
-        emit changed();
-        return;
+        return stopDesktopWait(DesktopStop::Unavailable);
       }
+      if (desktopPause && j.size() == 1 && j["type"] == "desktopTimeout")
+        return stopDesktopWait(DesktopStop::Timeout);
       if (!peerKey.isEmpty() && j.size() == 1 &&
           ((!connected() && j["type"] == "pairRequired") ||
            (trusted() && j["type"] == "trustInvalid"))) {
@@ -1729,6 +1913,10 @@ void Viewer::tick() {
   }
   if (!peer)
     return;
+  if (desktopPause) {
+    (void)peer->frames(); // Discard decoded frames still in flight.
+    return;
+  }
   receiveFrames(peer->frames());
   mediaTick();
   if (catalogDirty) {

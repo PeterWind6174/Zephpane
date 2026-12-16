@@ -5,12 +5,12 @@ import unittest
 from check_stream import check
 
 
-def fixture(side):
+def fixture(side, phases=360):
     viewer = side == "viewer"
     a, b = ("a" * 64, "b" * 64) if viewer else ("b" * 64, "a" * 64)
     lines = [f"local={a} accepted={b}", "ice=host/udp"]
     total = 0
-    for i in range(360):
+    for i in range(phases):
         n = (1, 3, 9)[min(i, 2)]
         total += 10 * n
         data = ("decoded_n=2 decoded_p50=11 decoded_p95=22 decoded_peak=33 "
@@ -25,8 +25,9 @@ def fixture(side):
                               "viewer_hold=0 elapsed_ms=603250 utc_ms=903250 remote_token=13"])
             else:
                 lines.extend(["host_hold=1 utc_ms=1001000", "host_hold=0 utc_ms=1003000"])
-    lines.append(f"done=1 side={side} phases=360 total={total} fresh=1080 discarded=5 "
-                 f"decoded={720 if viewer else 0} after_recovery={719 if viewer else 0}")
+    decoded = phases * 2 if viewer else 0
+    lines.append(f"done=1 side={side} phases={phases} total={total} fresh={phases * 3} discarded=5 "
+                 f"decoded={decoded} after_recovery={max(0, decoded - 1)}")
     return lines
 
 
@@ -51,6 +52,18 @@ class SoakEvidenceTest(unittest.TestCase):
                          (1080, 720, 5))
         self.assertEqual((result["viewer_holds"], result["host_holds"], result["hold_ms"]),
                          (1, 1, [2250]))
+
+    def test_workday_requires_its_own_complete_eight_hours(self):
+        viewer, host = ("\n".join(fixture(side, 240)) for side in ("viewer", "host"))
+        result = check(viewer, host, "workday")
+        self.assertEqual((result["fresh"], result["viewer"]["seconds"]), (720, 28800))
+        with self.assertRaises(ValueError):
+            check(viewer, host, "soak")
+        for partial in (viewer.replace("seconds=28800", "seconds=28799"),
+                        viewer.replace("phase=239 ", "phase=234 "),
+                        viewer.replace("gap_n=81 ", "gap_n=0 ")):
+            with self.assertRaises(ValueError):
+                check(partial, host, "workday")
 
     def test_missing_recovery_evidence(self):
         for i in (0, 1):

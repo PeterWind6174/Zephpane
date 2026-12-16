@@ -209,7 +209,7 @@ if(WIN32)
   else()
     target_sources(ZephpaneHost PRIVATE ${workspace_sources})
   endif()
-  target_link_libraries(ZephpaneHost PRIVATE iphlpapi ws2_32 comctl32 crypt32)
+  target_link_libraries(ZephpaneHost PRIVATE iphlpapi ws2_32 comctl32 crypt32 wtsapi32)
   target_include_directories(ZephpaneHost PRIVATE endpoints/windows/host)
   set_property(SOURCE endpoints/windows/host/approval.rc APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/endpoints/windows/host/Zephpane.ico")
   target_link_libraries(ZephpaneHost PRIVATE uiautomationcore bcrypt oleaut32)
@@ -331,7 +331,8 @@ if(APPLE)
       PROPERTIES LABELS interactive)
   add_test(NAME viewer_noninteractive COMMAND viewer_test
       navigation diagnosticRetention inputStatusAndPause viewerLinkRecovery cursorOwnership delaySampling lateIcon frameTurns framePipe:pipe clipboardImageCodec
-      mcpScopeAndRevocation repeatedWaitAndRealCollision lanPairing discovery savedAccess deviceHome scopedWriteback agentInput)
+      mcpScopeAndRevocation repeatedWaitAndRealCollision lanPairing desktopReturnGuards
+      discovery savedAccess deviceHome scopedWriteback agentInput)
   set_tests_properties(viewer_noninteractive PROPERTIES
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
   add_test(NAME viewer_transfer_isolated COMMAND viewer_test transferCenter)

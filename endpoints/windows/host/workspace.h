@@ -88,7 +88,8 @@ struct Workspace {
     Sharing,
     Local,
     Link,
-    Paused
+    Paused,
+    DesktopAway
   };
   std::atomic<Stage> stage{Stage::Idle};
   std::atomic<int> pauseRequest{-1};

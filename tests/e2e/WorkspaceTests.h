@@ -30,6 +30,46 @@ void ViewerTests::workspace() {
       QVERIFY(image.save(directory + "/" + name + ".png"));
   };
   capture("start");
+  {
+    auto *sheet = w->findChild<QQuickWindow *>("desktopReturnWindow");
+    QVERIFY(sheet && !sheet->isVisible());
+    v.desktopPause.emplace(Viewer::DesktopPause{});
+    emit v.changed();
+    QTRY_VERIFY(sheet->isExposed());
+    auto *go = sheet->findChild<QQuickItem *>("resumeDesktop");
+    auto *end = sheet->findChild<QQuickItem *>("endDesktopWait");
+    QVERIFY(go && !go->isEnabled() && end && end->isEnabled());
+    for (const auto &lang : {"zh-Hans", "zh-Hant", "en"}) {
+      v.setPreference("language", lang);
+      for (const auto &theme : {"light", "dark"}) {
+        v.setPreference("theme", theme);
+        for (int i = 0; i != 3; ++i) {
+          v.desktopPause->ticket = i ? "fixture" : "";
+          v.desktopPause->submitted = i == 2;
+          emit v.changed();
+          QTest::qWait(25);
+          QCOMPARE(go->isEnabled(), i == 1);
+          const auto pos = go->mapToScene(QPointF(0, 0));
+          const auto other = end->mapToScene(QPointF(0, 0));
+          if (!directory.isEmpty())
+            QVERIFY(sheet->grabWindow().save(
+                directory + QString("/pause-%1-%2-%3.png").arg(lang).arg(theme).arg(i)));
+          QVERIFY(pos.x() > other.x() + end->width() &&
+                  pos.x() + go->width() < sheet->width() &&
+                  pos.y() + go->height() < sheet->height());
+        }
+      }
+    }
+    v.desktopPause.reset();
+    emit v.changed();
+    QTRY_VERIFY(!sheet->isVisible());
+    // The offscreen shell has no Cocoa attachment. Mirror the explicit
+    // workspace activation that DesktopShell::show performs on a real Mac.
+    w->requestActivate();
+    QTRY_VERIFY(w->isActive());
+    v.setPreference("language", "zh-Hans");
+    v.setPreference("theme", "light");
+  }
   const QString mock(64, 'B');
   v.peerKey = mock;
   const auto labKey = v.deviceKey();
