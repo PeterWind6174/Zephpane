@@ -2070,7 +2070,9 @@ void ViewerTests::livePreparation() {
     const auto view = qEnvironmentVariable("ZP_TEST_PRIORITY_VIEW", "desktop");
     QVERIFY(view == "desktop" || view == "fusion");
     const bool scroll = qEnvironmentVariable("ZP_TEST_PRIORITY_SCROLL") == "1";
+    const bool keys = qEnvironmentVariable("ZP_TEST_PRIORITY_KEYS") == "1";
     QVERIFY(!scroll || which == "priority");
+    QVERIFY(!keys || scroll);
     if (view == "fusion") {
       // Use only the decoded, uniquely named primary probe. A generic
       // foreground window, dialog or secondary probe is never a fallback.
@@ -2153,6 +2155,28 @@ void ViewerTests::livePreparation() {
       return accepted(op, expected) &&
              (expected || acks[op]["reason"] == "select-after-return");
     };
+    auto tryShiftPair = [&](bool expected) {
+      if (!visible(a, true) || v.suspended || v.inputVersion != pausedGeneration + 1 ||
+          v.needsTarget() == expected)
+        return false;
+      // Always finish the pair, even if the first acknowledgement is wrong.
+      // The host releases the old inputs if the version changes in between.
+      auto sendShift = [&](bool down) {
+        return post(a, "key", {{"vk", 16}, {"down", down}});
+      };
+      const auto press = sendShift(true);
+      const bool pressed = accepted(press, expected);
+      if (expected && pressed)
+        QTest::qWait(200);
+      if (v.suspended || v.inputVersion != pausedGeneration + 1)
+        return false;
+      const auto release = sendShift(false);
+      const bool released = accepted(release, expected);
+      qInfo() << "local-shift-pair" << press << release << "selected" << expected;
+      return pressed && released && (expected ||
+          (acks[press]["reason"] == "select-after-return" &&
+           acks[release]["reason"] == "select-after-return"));
+    };
     if (scroll) {
       qInfo() << "local-scroll-check" << v.inputVersion;
       QVERIFY(tryPointer("wheel", -120, false, false));
@@ -2163,6 +2187,8 @@ void ViewerTests::livePreparation() {
         const auto op = post(a, "followFocus");
         QVERIFY(accepted(op, false) && acks[op]["reason"] == "select-after-return");
       }
+      if (keys)
+        QVERIFY(tryShiftPair(false));
       QVERIFY(needsClick());
     }
     QVERIFY(click(a, true, "RET", 0));
@@ -2175,6 +2201,11 @@ void ViewerTests::livePreparation() {
       QTest::qWait(250);
       QVERIFY(!v.suspended && !v.needsTarget() && v.sources.value(source) == a);
       qInfo() << "local-wheel-after-selection" << v.inputVersion;
+      if (keys) {
+        QVERIFY(tryShiftPair(true));
+        QTest::qWait(200);
+        QVERIFY(!v.suspended && !v.needsTarget() && v.sources.value(source) == a);
+      }
     }
     v.disconnectHost();
     return;

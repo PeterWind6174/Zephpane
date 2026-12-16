@@ -38,7 +38,7 @@ destroyed=A
 
 class LocalPriority(unittest.TestCase):
     def test_scroll_requires_a_new_click_and_exactly_one_real_wheel(self):
-        def fixture(view):
+        def fixture(view, keys=False):
             a, b, sample = evidence()
             before = "local-view " + view + " source 5\n"
             trace = "catalog_start=desktop\nsource=5 track=1\n"
@@ -52,11 +52,15 @@ class LocalPriority(unittest.TestCase):
             rejected = ["wheel", "wheel", "zoom", "move"]
             if view == "fusion":
                 rejected.append("followFocus")
+            if keys:
+                rejected.extend(["key", "key"])
             for n, action in enumerate(rejected, 71):
                 mac.append(f'op {n} "{action}" false source 5 target 0 gesture 0 '
                            'reason "select-after-return"')
                 host.append(f"op={n} source=5 geom=2 action={action} ok=0 target=0 "
                             "epoch=8 reason=select-after-return")
+            if keys:
+                mac.append(f"local-shift-pair {n-1} {n} selected false")
             a = before + a.replace("op 80 ", "local-scroll-check 3\n" + "\n".join(mac) + "\nop 80 ")
             b = trace + b.replace("op=80 ", "\n".join(host) + "\nop=80 ")
             a = a.replace("PASS   :", "local-selection 3 requested true after-rejection true cleared true\n"
@@ -65,6 +69,17 @@ class LocalPriority(unittest.TestCase):
             sample = re.sub(r"down=A tick=(\d+)", lambda m: m[0] + f"\nup=A tick={int(m[1])+10}",
                             sample)
             wheel = "priority-wheel=A horizontal=0 delta=120 ctrl=0 foreground=1 tick=5130"
+            if keys:
+                a = a.replace("PASS   :", 'op 120 "key" true source 5 target 0\n'
+                              'op 130 "key" true source 5 target 0\n'
+                              'local-shift-pair 120 130 selected true\nPASS   :')
+                b = b.replace("stop=", "op=120 source=5 geom=2 action=key ok=1 target=5\n"
+                              "op=130 source=5 geom=2 action=key ok=1 target=5\nstop=")
+                sample = sample.replace("shift-state=1\nshift-state=0",
+                                        "shift-state=1\nmodifier=A held=1 tick=600\n"
+                                        "modifier=A held=0 tick=1990\nshift-state=0")
+                wheel += ("\nmodifier=A held=1 tick=5200\nshift-state=1\n"
+                          "modifier=A held=0 tick=5400\nshift-state=0")
             return (a, b, "priority-scroll=armed\n" +
                     sample.replace("destroyed=A", wheel + "\ndestroyed=A"))
 
@@ -91,6 +106,35 @@ class LocalPriority(unittest.TestCase):
                 invalid[i] = invalid[i].replace(previous, change, 1)
                 with self.subTest(view=view, change=change), self.assertRaises(ValueError):
                     verify(invalid)
+            def verify_pairs(rows):
+                return check(*rows, "priority-auto", priority_view=view, handback=True,
+                             priority_scroll=True, priority_keys=True)
+            paired = fixture(view, keys=True)
+            result = verify_pairs(paired)
+            self.assertEqual((result["blocked_key_ops"], result["restored_key_edges"]), (2, 2))
+            self.assertEqual(result["rejected"], 9 + int(view == "fusion"))
+            with self.assertRaises(ValueError):
+                verify(paired)
+            with self.assertRaises(ValueError):
+                verify_pairs(logs)
+            for i, previous, change in (
+                    (0, "selected false", "selected true"),
+                    (0, "120 130 selected", "130 120 selected"),
+                    (1, "action=key ok=0", "action=key ok=1"),
+                    (1, "action=key ok=0 target=0 epoch=8 reason=select-after-return",
+                     "action=key ok=0 target=0 epoch=8 reason=other"),
+                    (2, "modifier=A held=0 tick=5400", ""),
+                    (2, "modifier=A held=1 tick=5200", "modifier=B held=1 tick=5200"),
+                    (2, "tick=1990", "tick=5080"),
+                    (2, "tick=5200", "tick=5120"),
+                    (2, "tick=5400", "tick=5000"),
+                    (2, "shift-state=1", "shift-state=1\nshift-state=0\nshift-state=1"),
+                    (2, "down=A tick=5072", "modifier=A held=1 tick=5050\ndown=A tick=5072")):
+                invalid = list(paired)
+                self.assertIn(previous, invalid[i])
+                invalid[i] = invalid[i].replace(previous, change, 1)
+                with self.subTest(view=view, change=change), self.assertRaises(ValueError):
+                    verify_pairs(invalid)
 
     def test_priority_view_is_bound_to_the_sole_input_recipient(self):
         mac, host, probe = evidence()

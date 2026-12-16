@@ -305,7 +305,8 @@ def priority_inputs(mac, host, events, expected):
     return view, setup, inputs
 
 
-def local_handoff(mac, host, probe, events, held=False, keyboard=False, setup=(), scroll_view=None):
+def local_handoff(mac, host, probe, events, held=False, keyboard=False, setup=(), scroll_view=None,
+                  keys=False):
     """One independent input on the desktop probe, with the default quiet period."""
     rows = re.findall(r"local-handoff (\d+) (\d+) (\d+) blocked-ms (\d+)", mac)
     require(len(rows) == 1, "expected one observed local takeover")
@@ -331,10 +332,16 @@ def local_handoff(mac, host, probe, events, held=False, keyboard=False, setup=()
     denied = ["wheel", "wheel", "zoom", "move"] if scroll_view else []
     if scroll_view == "fusion":
         denied.append("followFocus")
+    pointer_count = len(denied)
+    if keys:
+        denied += ["key", "key"]
+    restored = ["down", "up", "text"] + (["wheel"] if scroll_view else [])
+    if keys:
+        restored += ["key", "key"]
     require([(action, ok) for _, _, action, ok, _ in events] ==
             [(a, "1") for a in initial] +
             [("text", "0")] * 3 + [(a, "0") for a in denied] +
-            [(a, "1") for a in ("down", "up", "text")] + ([("wheel", "1")] if denied else []),
+            [(a, "1") for a in restored],
             "unexpected action before or after the priority hold")
     source = events[0][1]
     require(int(source) > 0 and all(src == source and target == (src if ok == "1" else "0")
@@ -373,9 +380,12 @@ def local_handoff(mac, host, probe, events, held=False, keyboard=False, setup=()
               "rejected": 3, "origin": versions[0][2]}
     if denied:
         refused = events[n+3:n+3+len(denied)]
-        verify_scroll(mac, host, probe, refused, events[-1][0])
-        result.update(rejected=3 + len(denied), blocked_pointer_ops=len(denied),
+        verify_scroll(mac, host, probe, refused, events[-3 if keys else -1][0])
+        result.update(rejected=3 + len(denied), blocked_pointer_ops=pointer_count,
                       received_after_selection=1)
+        if keys:
+            verify_shift_pairs(mac, probe, refused[-2:], events[-2:])
+            result.update(blocked_key_ops=2, restored_key_edges=2)
     # Older click traces predate button-up logging. Never infer a release
     # time from them, or accept incomplete edges in a current trace.
     if held or re.search(r"^up=", probe, re.M):
@@ -405,7 +415,7 @@ def verify_scroll(mac, host, probe, rejected, final_op):
                           r'epoch=\d+ reason=select-after-return$', host, re.M) and
                 re.search(rf'op {op} "{action}" false source {src} target 0 [^\n]*'
                           r'reason "select-after-return"$', mac[mac.index(start):mac.index("local-selection")],
-                          re.M), "pointer operation not rejected for missing selection")
+                          re.M), "operation not rejected for missing selection")
     received = re.findall(r'^priority-wheel=A horizontal=0 delta=120 ctrl=0 foreground=1 tick=(\d+)$',
                           probe, re.M)
     clicks = re.findall(r"^up=A tick=(\d+)$", probe, re.M)
@@ -415,6 +425,33 @@ def verify_scroll(mac, host, probe, rejected, final_op):
             probe.index("priority-scroll=armed") < probe.index("window=A marker=RET") <
             probe.index("priority-wheel=") < probe.index("destroyed=A"),
             "unexpected wheel in the fixture or missing positive control")
+
+
+def verify_shift_pairs(mac, probe, refused, restored):
+    """Relate both acknowledgements to the Shift edges on the foreground probe."""
+    pairs = list(re.finditer(r"local-shift-pair (\d+) (\d+) selected (false|true)$", mac, re.M))
+    require(len(pairs) == mac.count("local-shift-pair") == 2 and
+            [pair.groups() for pair in pairs] == [(refused[0][0], refused[1][0], "false"),
+                                                 (restored[0][0], restored[1][0], "true")],
+            "missing or mismatched Shift operations")
+    require(mac.index(f'op {refused[1][0]} "key" false source ') < pairs[0].start() <
+            mac.index("local-selection") < mac.index("local-wheel-after-selection") <
+            mac.index(f'op {restored[0][0]} "key" true source ') <
+            mac.index(f'op {restored[1][0]} "key" true source ') < pairs[1].start() <
+            mac.index("PASS   : ViewerTests::livePreparation()"), "misplaced Shift operations")
+    edges = list(re.finditer(r"^modifier=A held=([01]) tick=(\d+)$", probe, re.M))
+    require(len(edges) == probe.count("modifier=") == 4 and
+            [e[1] for e in edges] == list("1010") and
+            probe.index("window=A marker=A0") < edges[0].start() < edges[1].start() <
+            probe.index("window=A marker=RET") < probe.index("priority-wheel=A") <
+            edges[2].start() < edges[3].start() < probe.index("destroyed=A"),
+            "unexpected Shift at the probe or missing release")
+    ticks = [int(e[2]) for e in edges]
+    clicks = [int(t) for t in re.findall(r"^down=A tick=(\d+)$", probe, re.M)]
+    wheel = re.search(r"^priority-wheel=A .* tick=(\d+)$", probe, re.M)
+    require(len(clicks) == 3 and wheel and
+            clicks[0] <= ticks[0] <= ticks[1] < clicks[-1] <=
+            int(wheel[1]) <= ticks[2] < ticks[3], "invalid Shift times")
 
 
 def check_extension(result, host, during, ticks, held):
@@ -433,7 +470,7 @@ def check_extension(result, host, during, ticks, held):
 
 def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, restarted="",
           desktop_switch=False, reapprove=False, handback=False, priority_view=None,
-          priority_scroll=False):
+          priority_scroll=False, priority_keys=False):
     require(bool(restarted) == (case == "layout-start"), "layout-start requires a separate --restarted log")
     require(not desktop_switch or case == "layout-return", "desktop switch requires layout-return")
     require(not reapprove or desktop_switch, "single-use approvals require a desktop switch")
@@ -443,6 +480,8 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
     require(not priority_scroll or (case in ("priority-auto", "priority-hold") and
                                     handback and priority_view in ("desktop", "fusion")),
             "scroll recovery requires handback and a pointer priority view")
+    require(not priority_keys or priority_scroll, "Shift pairs require pointer recovery")
+    require(priority_keys or "local-shift-pair" not in mac, "use --priority-keys for Shift pairs")
     require(priority_scroll or not ("priority-scroll=" in probe or "priority-wheel=" in probe or
                                     "local-scroll-check" in mac or "local-wheel-after-selection" in mac),
             "use --priority-scroll to verify pointer recovery")
@@ -744,7 +783,9 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
         return result
     if case in ("priority", "priority-auto", "priority-hold", "priority-key", "priority-key-hold",
                 "views"):
-        require(re.findall(r"shift-state=(\d)", probe) == list("010"), "wrong Shift sequence")
+        expected_shift = "01010" if priority_keys else "010"
+        require(re.findall(r"^shift-state=(\d)$", probe, re.M) == list(expected_shift) and
+                probe.count("shift-state=") == len(expected_shift), "wrong Shift sequence")
         require(sum(e[2:4] == ("text", "0") for e in handled) == 3, "missing rejections")
         values = [a + ":" + b for a, b, _, _ in markers]
         if case != "views":
@@ -759,8 +800,9 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
                 require(len(prompts) == mac.count("local-selection") == 1 and
                         re.findall(r"local-handoff \d+ \d+ (\d+) blocked-ms \d+", mac) == prompts,
                         "missing selection after handoff or wrong input version")
-                require(len(handled) >= (2 if priority_scroll else 1), "missing final action")
-                last = handled[-2 if priority_scroll else -1]
+                offset = 1 + int(priority_scroll) + 2 * int(priority_keys)
+                require(len(handled) >= offset, "missing final action")
+                last = handled[-offset]
                 mark = mac.index("local-selection")
                 require(last[2:4] == ("text", "1") and
                         f'op {last[0]} "text" true source ' in mac[:mark] and
@@ -771,7 +813,8 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
                 result.update(local_handoff(mac, host, probe, handled,
                                             held=case.endswith("-hold"),
                                             keyboard=case.startswith("priority-key"), setup=setup,
-                                            scroll_view=priority_view if priority_scroll else None))
+                                            scroll_view=priority_view if priority_scroll else None,
+                                            keys=priority_keys))
             else:
                 require(re.search(r"paused=1 manual=1.*paused=0 manual=0", host, re.S),
                         "manual pause and resume not observed")
@@ -845,6 +888,8 @@ def main():
                    help="verify the takeover stayed on the expected view and source")
     p.add_argument("--priority-scroll", action="store_true",
                    help="verify rejection of gestures until an explicit selection and a fresh wheel")
+    p.add_argument("--priority-keys", action="store_true",
+                   help="also verify a blocked Shift pair and both fresh edges after selection")
     p.add_argument("--desktop-switch", action="store_true",
                    help="require interruption of a one-off HD grant before the ordinary rejoin")
     p.add_argument("--reapprove", action="store_true",
@@ -858,7 +903,7 @@ def main():
         print(json.dumps(check(*texts, args.case, masked, args.ax_refresh, args.backlog, restarted,
                                desktop_switch=args.desktop_switch, reapprove=args.reapprove,
                                handback=args.handback, priority_view=args.priority_view,
-                               priority_scroll=args.priority_scroll),
+                               priority_scroll=args.priority_scroll, priority_keys=args.priority_keys),
                          sort_keys=True))
     except (ValueError, OSError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
