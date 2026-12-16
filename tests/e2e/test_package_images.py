@@ -12,6 +12,8 @@ class ReleaseImageTests(unittest.TestCase):
         for marker in ("fixtureAX", "ZP_TEST_DOCK_MENU", "ZP_TEST_HOVER_NATIVE",
                        "ZP_ACCOUNT_FIXTURE", "ZP_TEST_AGENT_APPS", "qa-sign-in.once",
                        "ZP_TEST_DESKTOP_WAIT", "ZP_TEST_DESKTOP_FEEDBACK", "--compare-return",
+                       "ZP_TEST_DESKTOP_SWITCH", "ZP_TEST_PAIR_WHEEL_STEP_MS",
+                       "ZP_TEST_FINDER", "ZP_TEST_FUTURE_FIXTURE",
                        "ZP_TEST_PAIR_RESELECT", "ZP_TEST_OBSERVE_BLUR", "ZP_TEST_OBSERVE_STALL",
                        "qa-exit-", "qa=fields-ready"):
             for encoding in ("ascii", "utf-16le"):

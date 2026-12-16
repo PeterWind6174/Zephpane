@@ -21,11 +21,9 @@ def require(check, message):
 # the app name and embedded build ID are correct. These markers are compiled
 # as C strings, Qt literals or Windows wide strings, depending on the target.
 TEST_MARKERS = (
-    "fixturePointer", "fixtureAX", "ZP_AX_TEST", "ZP_TEST_BITMAP_FALLBACK",
-    "ZP_TEST_MEMORY_BOARD", "ZP_TEST_DOCK_MENU", "ZP_TEST_AGENT_APPS",
-    "ZP_TEST_HOVER_NATIVE", "ZP_TEST_OFFICE_SAMPLES", "ZP_TEST_ACCOUNT_LIVE",
-    "ZP_TEST_DESKTOP_WAIT", "ZP_TEST_DESKTOP_FEEDBACK", "--compare-return",
-    "ZP_TEST_PAIR_RESELECT", "ZP_TEST_OBSERVE_BLUR", "ZP_TEST_OBSERVE_STALL",
+    # This namespace belongs exclusively to fixture binaries. Include
+    # future tests without a separate list for each new environment flag.
+    "fixturePointer", "fixtureAX", "ZP_AX_TEST", "ZP_TEST_", "--compare-return",
     "ZP_ACCOUNT_FIXTURE",
     "qa-sign-in.once", "qa-exit-", "qa=fields-ready",
 )
