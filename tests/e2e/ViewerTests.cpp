@@ -2180,20 +2180,63 @@ void ViewerTests::livePreparation() {
       }
       QVERIFY(count >= 2);
     }
-    QVERIFY(choose(first, first));
+    // Successful Windows activation does not prove that the matching
+    // AppKit window became key. Wait for the actual surface to report
+    // visible + key, and its same-title sibling to relinquish that state.
+    const auto left = v.sources.value(first), right = v.sources.value(second);
+    const auto leftTrack = left["track"].toInteger();
+    const auto rightTrack = right["track"].toInteger();
+    QVERIFY(leftTrack > 0 && rightTrack > 0 && leftTrack != rightTrack);
+    QVERIFY((left["display"] == mainDisplay) != (right["display"] == mainDisplay));
+    auto keySelected = [&](int id, quint64 op) {
+      auto track = id == first ? leftTrack : rightTrack;
+      auto sibling = id == first ? rightTrack : leftTrack;
+      auto current = [&] {
+        if (probes() != ids)
+          return false;
+        for (const auto &saved : {left, right}) {
+          const auto row = v.sources.value(saved["id"].toInt());
+          for (auto k : {"app", "track", "geometry", "epoch", "display"})
+            if (row[k] != saved[k])
+              return false;
+        }
+        return true;
+      };
+      auto selected = [&] {
+        return v.interest.value(track, -1) == 3 &&
+               v.interest.contains(sibling) && v.interest.value(sibling) != 3;
+      };
+      if (!QTest::qWaitFor([&] { return !current() || selected(); }, 3500) ||
+          !current() || !selected()) {
+        qInfo() << "dock-not-key" << id << v.interest.value(track, -1)
+                << v.interest.value(sibling, -1);
+        return false;
+      }
+      qInfo() << "dock-key" << id << "op" << op << "track" << track
+              << "other" << sibling << "levels" << v.interest.value(track)
+              << v.interest.value(sibling);
+      return true;
+    };
+    quint64 initial = 0;
+    QVERIFY(choose(first, first, &initial));
     QCOMPARE(probes(), ids);
     qInfo() << "dock-qualified" << first << second;
+    qInfo() << "dock-primary" << (left["display"] == mainDisplay ? first : second);
+    QVERIFY(keySelected(first, initial));
     // Keep real Dock selections distinct from the opt-in in-process menu test.
     // Never use a timeout to fall back to a programmatic activation.
     qInfo() << "dock-driver" << (dockFixture ? "appkit" : "operator");
     for (int target : {second, first}) {
       const auto after = acks.lastKey();
       qInfo() << "dock-select" << (target == first ? "1/2" : "2/2") << "id" << target;
+      quint64 selectedOp = 0;
       auto picked = [&] {
         for (auto it = acks.upperBound(after); it != acks.end(); ++it)
           if ((*it)["action"] == "activate" && (*it)["id"].toInt() == target &&
-              (*it)["target"].toInt() == target && (*it)["ok"].toBool())
+              (*it)["target"].toInt() == target && (*it)["ok"].toBool()) {
+            selectedOp = it.key();
             return true;
+          }
         return false;
       };
       if (dockFixture) {
@@ -2209,6 +2252,7 @@ void ViewerTests::livePreparation() {
       QVERIFY(v.connected() && picked());
       QCOMPARE(probes(), ids);
       QVERIFY(v.sources[target]["app"] == app);
+      QVERIFY(keySelected(target, selectedOp));
       auto row = v.sources.value(target);
       QVERIFY(mark(row, row["display"].toString() == mainDisplay ? "A2" : "B2"));
       qInfo() << "dock-confirmed" << target;

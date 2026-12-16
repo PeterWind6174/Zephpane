@@ -222,8 +222,57 @@ def check_operations(mac, host, probe, case, result):
     for op, window, _ in local:
         require(activated.get(op) == window, f"wrong proxy op {op}")
     result["host_activations"] = len(activated)
-    result["mac_key_observed"] = sum(key == "1" for _, _, key in local)
+    result["mac_key_observed"] = len({op for op, _, key in local if key == "1"})
     return handled, activated
+
+
+def dock_keys(mac, host, events, markers, first, second):
+    """Bind each AppKit key transition to a track, activation and Windows marker."""
+    primary = re.findall(r"\bdock-primary (\d+)\b", mac)
+    require(len(primary) == 1 and primary[0] in (first, second), "wrong primary")
+    keys = list(re.finditer(
+        r"\bdock-key (\d+) op (\d+) track ([1-9]\d*) other ([1-9]\d*) levels 3 [012]$", mac, re.M))
+    require(len(keys) == mac.count("dock-key ") == 3 and "dock-not-key" not in mac and
+            [key[1] for key in keys] == [first, second, first], "missing key-window transition")
+    tracks = {first: keys[0][3], second: keys[0][4]}
+    require(tracks[first] != tracks[second], "reused Dock track")
+    published = re.findall(r"^source=(\d+) track=(\d+) geometry=\d+ ", host, re.M)
+    for window, track in tracks.items():
+        require({t for w, t in published if w == window} == {track} and
+                {w for w, t in published if t == track} == {window} and
+                re.search(rf"\bdecoded {track} \d+ \d+ mapped true\b", mac),
+                "mismatched or unpresented Dock track")
+    # The first activation is the precondition. Each later menu selection
+    # must change both the key window and the independent input recipient.
+    targets = [first, second, first]
+    chosen = [i for i, e in enumerate(events) if e[2] == "activate" and e[1] in tracks]
+    require(len(chosen) == 3, "unexpected Dock activation count")
+    expected = []
+    for n, (key, pos, target) in enumerate(zip(keys, chosen, targets)):
+        op = key[2]
+        sibling = second if target == first else first
+        require(events[pos] == (op, target, "activate", "1", target) and
+                (key[3], key[4]) == (tracks[target], tracks[sibling]),
+                "key window and activation differ")
+        ack = mac.find(f'op {op} "activate" true source {target} target {target} ')
+        require(0 <= ack < key.start(), "key reported without activation")
+        if not n:
+            continue
+        entry = "2/2" if n == 1 else "1/2"
+        select = mac.find(f"dock-select {entry} id {target}")
+        require(keys[n-1].end() < select < ack, "selection order")
+        window = "A" if target == primary[0] else "B"
+        mark = window + "2"
+        expected.append((window, mark))
+        texts = [e for e in events[pos + 1:chosen[n+1] if n == 1 else None] if e[2] == "text"]
+        require(len(texts) == 1 and texts[0][1:] == (target, "text", "1", target),
+                "wrong text recipient")
+        report = mac.find(f'marker "{mark}" op {texts[0][0]} expect true')
+        confirm = mac.find(f"dock-confirmed {target}", key.end())
+        end = mac.find("dock-select", select + 1) if n == 1 else len(mac)
+        require(key.end() < report < confirm < end, "input without observed key window")
+    require([(w, m) for w, m, _, _ in markers] == expected, "wrong probe order")
+    return {key[2] for key in keys}
 
 
 def local_click(mac, host, probe, events):
@@ -416,7 +465,7 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
     require(all(f == "1" and s == "0" and m != "BAD" for _, m, f, s in markers),
             "inactive recipient, stale operation, or stuck Shift")
     require("destroyed=A" in probe, "probe did not exit")
-    if case == "dock":
+    if case in ("dock", "dock-keys"):
         require("grants=15\n" in host and "destroyed=B" in probe, "wrong grant or probe still open")
         apps = re.findall(r"dock-sample (ZP\w+) id (\d+)", mac)
         qualified = re.search(r"dock-qualified (\d+) (\d+)", mac)
@@ -431,7 +480,13 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
         require("stop=viewer-quit" in host, "not disconnected")
         driver = re.findall(r"dock-driver (operator|appkit)", mac)
         require(len(driver) == 1, "missing dock driver")
-        result.update(samples=len(apps), dock_choices=2, driver=driver[0])
+        observed = case == "dock-keys" or "dock-key " in mac or "dock-primary " in mac
+        if observed:
+            transitions = dock_keys(mac, host, handled, markers, first, second)
+            local = set(re.findall(r"confirmed_activation op=(\d+) id=\d+ key=1\b", mac))
+            result["mac_key_observed"] = len(local | transitions)
+        result.update(samples=len(apps), dock_choices=2, driver=driver[0],
+                      dock_key_transitions=3 if observed else 0)
         return result
     if case == "media":
         require([(m[0], m[1]) for m in markers] == [("A", "S")] + [("A", "L")] * 54,
@@ -592,7 +647,7 @@ def main():
     p.add_argument("case", choices=("all views priority priority-auto readonly edge button q drop expired denied "
                                     "abandoned ax agent clicks media browserload browserclose windowload "
                                     "cycles layout layout-drop layout-crash layout-return "
-                                    "layout-start layout-group dock").split())
+                                    "layout-start layout-group dock dock-keys").split())
     p.add_argument("mac", type=Path)
     p.add_argument("host", type=Path)
     p.add_argument("probe", nargs="?", type=Path)

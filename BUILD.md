@@ -253,6 +253,8 @@ python3 -B tests/e2e/check_trial.py clicks viewer.log host.log click-probe.log
 
 测试专用 Mac 代理只在指定的 `click_probe.exe` 和匹配的标题、轨道、代际上生成固定手势。经实际输入链路送达 Windows 原生按钮，依次验证刚输入后的关闭及取消、切窗后的关闭及保存、拖动 Mac 标题后的关闭及不保存。成功需六组按下、抬起和按钮通知各一次，标题拖动仅改变 Mac 位置，Windows 原窗口的矩形与视频轨保持不变。用 `check_trial.py clicks` 另查同次 ICE、会话代际、前台激活、发布轨道、几何、点击编号、目标与三弹窗的进入和返回。主窗口在对话框中不可用，三次向它发起的焦点请求均须失败且焦点保持在当前对话框。查看端不打印成功的移动回执，单独核对标题按下和松开之间的主机移动记录。探针仅写原生按钮事件和本机毫秒，必须保留同一次的三份日志，不能仅凭探针中的按钮次序区分两场成功测试。这个用例不能代替真实记事本或资源管理器操作。测试代理和测试窗口程序不进发行包。
 
+验证程序坞同名窗口时，Windows 使用 `desktop_probe.exe <本次串>` 的两扇窗口，分别放在主屏和扩展屏。双端开启 `ZP_TRACE_TIMING=1`，只授权本次日常办公。在上面的命令里改用 `ZP_TEST_CASE=dock`。Mac 第一次选窗后，按日志提示在系统 Dock 的应用菜单依次选第 2 项和第 1 项。设 `ZP_TEST_DOCK_MENU=1` 可在测试代理内通过 AppKit 触发同样的菜单项，结果标为 `appkit`。这两种操作方式分开验收。测试期间别切换前台。退出探针后执行 `python3 -B tests/e2e/check_trial.py dock-keys viewer.log host.log desktop-probe.log`。核验三次 AppKit 可见焦点、Windows 的目标激活和两次实际标记。历史日志使用 `dock`，缺少焦点证据时单列为 0。
+
 单窗延迟与积压反馈专项沿用上述地址和单次办公权限。Windows 只开本轮的 `desktop_probe.exe <本次串> --media` 探针，分别记录它与 Host 的输出。Mac 在 `clicks` 命令中改用 `ZP_TEST_CASE=media ZP_TEST_BACKLOG=1`。在 50 次图层计时、静止和唤回测试之后，Mac 向刚恢复的新轨道连续提供两次模拟的 220 毫秒积压读数。查看端应只发一次，Windows 的报告数应增加一次。用 `python3 -B tests/e2e/check_trial.py media viewer.log host.log desktop-probe.log --backlog` 验证。此项要求两端在同一局域网选中 `host/udp`，省略测试变量和检查开关可只做原始计时。指定软件编码用 `ZP_TEST_VIDEO=vp8`。
 
 双端桌面可用于测试时，可将上面的 `clicks` 换成 `windowload`。Windows 另开控制台，运行 `window_load_probe.exe <本次串> > load-probe.log`，等日志显示 9 个窗口就绪再连接。测试仅使用本次串命名的 9 个 Win32 窗口，独立绘制三份持续滚动的表格与六份静态表格。窗口数量从九减至三、一，测完关闭自己的窗口。中途可用相同的停止文件或等待 10 分钟上限。测独立订阅时先用专用的测试状态目录把其他已打开的应用加入排除列表，不要关闭用户应用。整屏本身仍显示完整桌面，应在无敏感内容的已登录环境运行。
