@@ -37,6 +37,11 @@ Box {
     function num(n, precision: int): string {
         return typeof n === "number" && n >= 0 ? n.toFixed(precision) : "—"
     }
+    function packetLoss(fraction): string {
+        // WebRTC reports a fraction for the most recent RTCP interval.
+        return typeof fraction === "number" && fraction >= 0 && fraction <= 1
+                ? (fraction * 100).toFixed(1) + "%" : "—"
+    }
     function frames(row): string {
         return [row.capturedRate,row.encodedRate,row.receivedRate,row.decodedRate,row.shownRate].map(n => num(n,1)).join("   /   ")
     }
@@ -239,10 +244,12 @@ Box {
                             (stream.row.encoder || "—") + "  " + panel.num(stream.row.encodeMs,2) + " ms    →    " +
                             (stream.row.decoder || "—") + "  " + panel.num(stream.row.decodeMs,2) + " ms     RTP RTT  " + panel.num(stream.row.rtt,1) + " ms" }
                     ZText { d: panel.d; Layout.fillWidth: true; px: 12; muted: true; wrap: true
+                        objectName: "streamTiming" + stream.index
                         text: d.t("输入后下次采集 ","輸入後下次擷取 ","Next capture after input ") +
                            panel.num(stream.row.inputToFrame,1) + " ms  ·  " +
                            d.t("平均缓冲 ","平均緩衝 ","Avg. jitter buffer ") + panel.num(stream.row.bufferMs,1) + " ms  ·  " +
-                           d.t("累计丢包 ","累計遺失 ","Lost packets ") + panel.num(stream.row.lost,0) }
+                           d.t("最近报告丢包率 ","最近回報封包遺失率 ","Last reported packet loss ") +
+                           panel.packetLoss(stream.row.lost) }
                     ZText { d: panel.d; Layout.fillWidth: true; px: 12; muted: true; wrap: true
                         visible: stream.row.excessPeakMs !== undefined
                         text: d.t("本次采样积压峰值 ","本次取樣積壓峰值 ","Peak excess delay this interval ") +

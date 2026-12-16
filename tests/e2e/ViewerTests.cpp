@@ -557,6 +557,24 @@ private slots:
     QVERIFY(!holds->isVisible());
     QTRY_VERIFY(tcp->isVisible() && history->isVisible());
     QCOMPARE(v.video()["routeHistory"].toList().size(), 2);
+    auto lossText = [&]() {
+      auto *label = visual(visual, w->contentItem(), "streamTiming0");
+      return label ? label->property("text").toString() : QString{};
+    };
+    auto checkLoss = [&](QVariant value, const QString &expected) {
+      v.videoView["rows"] = QVariantList{QVariantMap{{"lost", value}}};
+      Q_EMIT v.videoChanged();
+      QTRY_VERIFY(lossText().endsWith(expected));
+    };
+    checkLoss(0.28515625, "28.5%");
+    checkLoss(-1, "—");
+    checkLoss(0, "0.0%");
+    checkLoss(1, "100.0%");
+    checkLoss(2, "—");
+    checkLoss(1. / 256, "0.4%");
+    checkLoss(QVariant{}, "—");
+    v.videoView.remove("rows");
+    Q_EMIT v.videoChanged();
     const auto report = v.diagnostics();
     QVERIFY(!report.contains("PrivateRoute") && !report.contains("10.0.1.") &&
             !report.contains("redacted-ip.invalid"));
