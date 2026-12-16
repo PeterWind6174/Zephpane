@@ -162,7 +162,7 @@ def check_office(sides, mode, summary):
                 first_command_ms=float(ready["first_command_ms"]))
 
 
-def check_soak_phases(side, phases, end):
+def soak_counters(side, phases):
     """Verify counters in every interval of a long run."""
     require(side in ("viewer", "host") and phases, "missing soak intervals")
     total = markers = 0
@@ -196,6 +196,11 @@ def check_soak_phases(side, phases, end):
                 require(n <= count, "more matching markers than frames")
                 markers += n
                 require(markers <= previous["accepted"], "unconfirmed markers")
+    return previous, markers
+
+
+def check_soak_phases(side, phases, end):
+    previous, markers = soak_counters(side, phases)
     require(int(end["decoded"]) == markers and
             0 <= int(end["after_recovery"]) <= markers and
             int(end["discarded"]) == previous["obsolete"] and
@@ -239,7 +244,7 @@ def check_soak_holds(side, lines):
     return count
 
 
-def check(viewer, host, mode):
+def paired_logs(viewer, host):
     sides = {"host": host.splitlines(), "viewer": viewer.splitlines()}
     require("stream check failed" not in host + viewer, "fixture failed")
     identities = {side: one(rows, "local") for side, rows in sides.items()}
@@ -250,7 +255,54 @@ def check(viewer, host, mode):
     routes = [[r["ice"] for r in records(rows, "ice")] for rows in sides.values()]
     require(all(routes) and all(valid_route(route) for path in routes for route in path),
             "missing or invalid ICE route")
-    result = {"mode": mode, "routes": dict(zip(sides, routes))}
+    return sides, dict(zip(sides, routes))
+
+
+def interval_order(phases, period):
+    for n, phase in enumerate(phases):
+        require(int(phase["phase"]) == n and
+                int(phase["windows"]) == (1, 3, 9)[min(n, 2)], "phase order")
+        require(int(phase["min"]) > 0, "track received no frames")
+        require(float(phase["seconds"]) + .1 >= period * (n + 1),
+                "shorter than requested")
+
+
+def progress(viewer, host, mode):
+    """Describe partial observations only. Never substitutes for check()."""
+    require(mode in ("workday", "soak"), "progress requires a long run")
+    sides, routes = paired_logs(viewer, host)
+    expected = 240 if mode == "workday" else 360
+    result = {"status": "incomplete", "mode": mode, "routes": routes,
+              "planned_intervals": expected}
+    count = expected
+    for side, lines in sides.items():
+        phases = records(lines, "phase")
+        require(0 < len(phases) <= expected, "invalid partial interval count")
+        interval_order(phases, 120)
+        counters, markers = soak_counters(side, phases)
+        count = min(count, len(phases))
+        memory = [int(p["rss_kib"]) for p in phases]
+        metric = "decoded" if side == "viewer" else "echo"
+        result[side] = dict(intervals=len(phases), seconds=counters["seconds"],
+                            frames=int(phases[-1]["total"]), rss_kib=memory[-1],
+                            peak_rss_kib=max(memory), cpu_s=counters["cpu_s"],
+                            discarded_frames=counters["stale"], accepted=counters["accepted"],
+                            rejected=counters["rejected"], obsolete=counters["obsolete"],
+                            metric=metric, worst_interval_p95_ms=max(
+                                float(p[metric + "_p95"]) for p in phases))
+        if side == "viewer":
+            result[side]["decoded_markers"] = markers
+        if len(memory) > 2:
+            result[side]["rss_change_since_nine_kib"] = memory[-1] - memory[2]
+    require(not all(records(rows, "done") for rows in sides.values()),
+            "both endpoints stopped, run the complete check")
+    result["common_intervals"] = count
+    return result
+
+
+def check(viewer, host, mode):
+    sides, routes = paired_logs(viewer, host)
+    result = {"mode": mode, "routes": routes}
     if mode == "detail":
         result.update(check_detail(sides))
         return result
@@ -284,12 +336,7 @@ def check(viewer, host, mode):
         phases = records(rows, "phase")
         require(end["side"] == side and end["done"] == "1" and
                 int(end["phases"]) == len(phases) == count, "incomplete session")
-        for n, phase in enumerate(phases):
-            require(int(phase["phase"]) == n and
-                    int(phase["windows"]) == (1, 3, 9)[min(n, 2)], "phase order")
-            require(int(phase["min"]) > 0, "track received no frames")
-            require(float(phase["seconds"]) + .1 >= period * (n + 1),
-                    "shorter than requested")
+        interval_order(phases, period)
         require(sum(int(row["count"]) for row in phases) == int(end["total"]),
                 "missing or duplicate frames in totals")
         if long_run:
@@ -361,10 +408,13 @@ if __name__ == "__main__":
                                          "motion", "motion-avc", "office30", "office60"])
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", type=Path)
+    parser.add_argument("--progress", action="store_true",
+                        help="only inspect an incomplete workday or soak run")
     args = parser.parse_args()
     try:
-        print(json.dumps(check(args.viewer.read_text(encoding="utf-8-sig"),
-                               args.host.read_text(encoding="utf-8-sig"), args.mode)))
+        inspect = progress if args.progress else check
+        print(json.dumps(inspect(args.viewer.read_text(encoding="utf-8-sig"),
+                                 args.host.read_text(encoding="utf-8-sig"), args.mode)))
     except (KeyError, ValueError, OverflowError, OSError) as exc:
         print("Incomplete or invalid stream run:", exc, file=sys.stderr)
         sys.exit(1)

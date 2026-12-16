@@ -2,7 +2,7 @@
 
 import unittest
 
-from check_stream import check
+from check_stream import check, progress
 
 
 def fixture(side, phases=360):
@@ -52,6 +52,30 @@ class SoakEvidenceTest(unittest.TestCase):
                          (1080, 720, 5))
         self.assertEqual((result["viewer_holds"], result["host_holds"], result["hold_ms"]),
                          (1, 1, [2250]))
+
+    def test_in_progress_never_passes_final_check(self):
+        viewer = "\n".join(fixture("viewer", 7)[:-1])
+        host = "\n".join(fixture("host", 6)[:-1])
+        for mode, count in (("workday", 240), ("soak", 360)):
+            result = progress(viewer, host, mode)
+            self.assertEqual((result["status"], result["common_intervals"],
+                              result["planned_intervals"]), ("incomplete", 6, count))
+            self.assertEqual(result["viewer"]["decoded_markers"], 14)
+            self.assertEqual(result["host"]["worst_interval_p95_ms"], 2)
+            self.assertNotIn("a" * 64, str(result))
+            with self.assertRaises(ValueError):
+                check(viewer, host, mode)
+        with self.assertRaises(ValueError):
+            progress(viewer, host, "matrix")
+        with self.assertRaises(ValueError):
+            progress(*("\n".join(log) for log in self.pair), "soak")
+        for old, new in (("phase=6", "phase=5"), ("decoded_n=2", "decoded_n=100"),
+                         ("seconds=120 ", "seconds=30 "), ("min=10", "min=0"),
+                         ("rss_kib=", "rss_kib=-"), ("decoded_p95=22", "decoded_p95=inf"),
+                         ("a" * 64, "b" * 64)):
+            self.assertIn(old, viewer)
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                progress(viewer.replace(old, new), host, "workday")
 
     def test_workday_requires_its_own_complete_eight_hours(self):
         viewer, host = ("\n".join(fixture(side, 240)) for side in ("viewer", "host"))
