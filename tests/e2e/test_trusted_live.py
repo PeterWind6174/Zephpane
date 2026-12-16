@@ -43,8 +43,10 @@ class PassiveObserver(unittest.TestCase):
         args = ["mac", "host", "probe", "--single-use", "--passive", "12"]
         self.assertTrue(parse_args(args + ["--require-gap"]).require_gap)
         self.assertTrue(parse_args(args + ["--require-gap", "--after-gap"]).after_gap)
+        self.assertTrue(parse_args(args + ["--require-gap", "--after-gap",
+                                          "--after-gap-keys"]).after_gap_keys)
         for invalid in (args + ["--reselect"], args + ["--progress"], args + ["--observe", "12"],
-                        args + ["--after-gap"],
+                        args + ["--after-gap"], args + ["--require-gap", "--after-gap-keys"],
                         args[:-1] + ["1801"], args[:3] + ["--require-gap"],
                         args[:3] + ["--passive", "12"]):
             with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
@@ -78,6 +80,46 @@ class PassiveObserver(unittest.TestCase):
         for log in (self.logs(), self.logs(False)):
             with self.assertRaises(ValueError):
                 passive_session(*log, 12, require_gap=True, after_gap=True)
+
+    def test_post_gap_keys_require_exact_refusals_and_no_modifiers_at_probe(self):
+        option = dict(require_gap=True, after_gap=True, after_gap_keys=True)
+        mac, pc, probe = self.after_gap_logs()
+        with self.assertRaises(ValueError):
+            passive_session(mac, pc, probe, 12, **option)
+        mac = mac.replace("op 34 ", "op 38 ").replace("op 36 ", "op 40 ").replace(
+            "selected 34 feedback 36", "selected 38 feedback 40")
+        pc = pc.replace("op=34 ", "op=38 ").replace("op=36 ", "op=40 ")
+        for op, action in [(33, "text"), (34, "key"), (36, "key")]:
+            mac = mac.replace("op 38 ", f'op {op} "{action}" false source 1 target 0 '
+                              'gesture 0 reason "select-after-return"\nop 38 ')
+            pc = pc.replace("op=38 ", f"op={op} source=1 geom=2 action={action} ok=0 target=0 "
+                            "epoch=77 reason=select-after-return\nop=38 ")
+        record = "gap-key-check 1 text 33 shift-down 34 shift-up 36\n"
+        mac = mac.replace("op 38 ", record + "op 38 ")
+        passed = passive_session(mac, pc, probe, 12, **option)
+        self.assertEqual(passed["commands_after_start"], 6)
+        self.assertEqual(passed["commands_during_observation"], 0)
+        self.assertEqual(passed["post_gap"], dict(blocked=32, blocked_text=33, blocked_shift_down=34,
+                                                   blocked_shift_up=36, selected=38, feedback=40,
+                                                   layer_ms=75))
+        with self.assertRaises(ValueError):
+            passive_session(mac, pc, probe, 12, require_gap=True, after_gap=True)
+        for index, old, new in [(0, record, ""), (0, record, record * 2),
+                                (0, "gap-key-check 1", "gap-key-check 2"),
+                                (0, "text 33", "text 31"), (0, "shift-up 36", "shift-up 34"),
+                                (0, 'op 34 "key" false', 'op 34 "key" true'),
+                                (0, 'op 36 "key" false', 'op 36 "text" false'),
+                                (1, "op=33 source=1", "op=33 source=2"),
+                                (1, "action=key ok=0", "action=key ok=1"),
+                                (1, "epoch=77 reason=select-after-return\nop=36",
+                                 "epoch=77 reason=busy\nop=36"),
+                                (2, "window=A", "modifier=A held=1 tick=27900\nwindow=A"),
+                                (2, "shift=0", "shift=1")]:
+            pair = [mac, pc, probe]
+            self.assertIn(old, pair[index])
+            pair[index] = pair[index].replace(old, new, 1)
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                passive_session(*pair, 12, **option)
 
     def test_post_gap_rejects_wrong_refusal_wrong_target_and_extra_input(self):
         logs = self.after_gap_logs()
@@ -269,7 +311,8 @@ class TrustedLiveTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare_block(broken, "single", 2, 30)
 
-    def test_single_use_motion_cannot_report_trusted_reconnects(self):
+    @staticmethod
+    def single_logs():
         mac, pc, probe = example(0)
         mac = ('ICE "host/udp A:111 -> B:211"\ntest PAIR example\nlan-single-use approved\n' +
                mac[mac.index("compare-profile "):].replace(
@@ -278,6 +321,10 @@ class TrustedLiveTest(unittest.TestCase):
         pc = ("ICE host/udp B:211 -> A:111\nconsent=pending\npeer=verified\n"
               "grants=15\nconsent=approved\n" +
               pc.split("paused=0 manual=0 link=0\n")[-1])
+        return mac, pc, probe
+
+    def test_single_use_motion_cannot_report_trusted_reconnects(self):
+        mac, pc, probe = self.single_logs()
         result = single_use(mac, pc, probe, 2, 3)
         self.assertEqual(result["reconnects"], 0)
         self.assertEqual(len(result["groups"]), 12)
@@ -291,6 +338,47 @@ class TrustedLiveTest(unittest.TestCase):
                            (mac, pc + "\ninput-version=2 paused=1 manual=0 link=1")]:
             with self.assertRaises(ValueError):
                 single_use(bad, wrong, probe, 2, 3)
+
+    def test_sender_counters_require_scroll_workload(self):
+        args = ["mac", "pc", "probe", "--sender"]
+        self.assertTrue(parse_args(args).sender)
+        self.assertTrue(parse_args(args + ["--single-use"]).sender)
+        for invalid in (["--device-page"], ["--observe", "20"],
+                        ["--single-use", "--passive", "10"]):
+            with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                parse_args(args + invalid)
+
+    def test_sender_intervals_are_specific_to_the_selected_lan_track(self):
+        for checker, logs in ((single_use, self.single_logs()), (verify, example(0))):
+            mac, pc, probe = logs
+            with self.assertRaises(ValueError):
+                checker(mac, pc, probe, samples=2, wheels=3, sender=True)
+            lines, wheels = [], 0
+            for line in pc.splitlines():
+                if "action=wheel " in line:
+                    track = wheels // 3 + 1
+                    if wheels % 3 == 0:
+                        lines += [f"source=9 track={track} geometry=1",
+                                  f"video_sender={track} avc=1 packets=1 queue_us=0 "
+                                  "target_kbps=1300 tick_ms=1000"]
+                    wheels += 1
+                lines.append(line)
+                if "action=wheel " in line and wheels % 3 == 0:
+                    lines += [f"video_sender={track} avc=1 packets=3 queue_us={2000*track} "
+                              "target_kbps=1200 tick_ms=2000"]
+            self.assertEqual(wheels, 36)
+            traced = "\n".join(lines)
+            actual = checker(mac, traced, probe, samples=2, wheels=3, sender=True)
+            delays = [r.pop("sender")["peak_interval_mean_after_ms"] for r in actual["groups"]]
+            self.assertEqual(delays, list(range(1, 13)))
+            self.assertEqual(actual, checker(mac, pc, probe, samples=2, wheels=3))
+            for old, new in [("track=7 ", "track=4 "), ("track=8 geometry=1", "track=8 geometry=2"),
+                             ("video_sender=9 avc=1", "video_sender=9 avc=0"),
+                             ("video_sender=11 avc=1", "video_sender=91 avc=1")]:
+                self.assertIn(old, traced)
+                with self.subTest(old=old), self.assertRaises(ValueError):
+                    checker(mac, traced.replace(old, new, 1), probe, samples=2, wheels=3,
+                            sender=True)
 
     @staticmethod
     def slow_motion():

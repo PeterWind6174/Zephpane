@@ -98,6 +98,8 @@ python3 -B tests/e2e/check_trusted_live.py viewer.log host.log probe.log
 python3 -B tests/e2e/check_trusted_live.py --single-use viewer.log host.log probe.log
 ```
 
+检查发送端排队时，在 Windows 主机进程启用 `ZP_TRACE_TIMING=1`，在上述滚动命令后追加 `--sender`。局域网的十次重连与仅本次授权均可使用，静置、连续前台输入和设备页测试不适用。按输入对应的来源、几何版本与视频轨道分别检查发送计数。首次滚动前后分别报告每个采样区间内累计排队时间增量除以发包增量所得均值的最大值。计数异步返回，不能把一个区间的均值当作某一帧的延迟，也不能将同一区间提交数与编码数之差当作丢帧数。
+
 可先运行 `viewer_test scrollSampleTags` 核对两排互补编号。实机每组的 `wheel-quality` 按最先失败的检查统计尺寸无效、颜色不明确、上下不互补、前缀错误与其他不可读图层，同时记录最长连续不可读数。四个相邻采样点都能读出同一个编号时只加到 `nearby`，不补帧、不替换中心采样、不改变延迟分位数。日志只保留这些计数，不写图像或像素。局域网与中继的检查都要求各组完整且分类合计等于 `unreadable`。旧版整场没有该记录时按旧格式核对。
 
 只观察前台、无需保存设备时，可以在以上单次配置中加 `ZP_TEST_PAIR_OBSERVE_SECONDS=3600 QTEST_FUNCTION_TIMEOUT=4500000`。Windows 使用 `desktop_probe.exe 15ac01 --compare-soak`，会在 190 分钟后自动退出。三份日志用 `check_trusted_live.py --single-use --observe 3600` 核对。仅操作这一个样本，按秒记录 Windows 前台标记与 Mac 图层。外部失焦、暂停或操作版本改变立即停止，不与模拟失焦、模拟停顿、重新选窗混用。用户正在使用桌面时不要启动此测试。
@@ -117,6 +119,10 @@ python3 -B tests/e2e/check_trusted_live.py --single-use --passive 600 --require-
 ```sh
 python3 -B tests/e2e/check_trusted_live.py --single-use --passive 600 --require-gap --after-gap VIEWER_LOG HOST_LOG PROBE_LOG
 ```
+
+若同时核对交还后的键盘保护，在上述仅限专用窗口的配置中额外设置 `ZP_TEST_PAIR_AFTER_GAP_KEYS=1`，解析时追加 `--after-gap-keys`。静置阶段仍只有最初一次选窗。恢复并结束静置后，先确认滚轮被拒，再依次检查固定文字、Shift 按下和抬起是否均被主机明确拒绝。每次只发一个请求，收到对应的 `select-after-return` 才继续。Windows 探针不得收到任何修饰键或滚动消息，唯一文字标记必须来自重新点选后的操作，且当时 Shift 已松开。没有观察到中断、出现额外输入或缺少拒绝记录时，均不能判定键盘保护通过。
+
+新测试账号必须先由 Windows 登录，确认主机已上线，再启 Mac 端的 `liveAccount` 或 `accountSessions`。Mac 应显示待核验的公钥。若 Mac 已直接上线，测试将退出并提示检查登录顺序，不会自动批准另一端。可以用 `python3 -B tests/e2e/check_enrollment_order.py build/server-qa/dist-target/release/zephpane-server build/mac/viewer_test` 在 Mac 单机回环检查两种误序，使用独立临时账号与内存密钥，不接触日常登录。
 
 中继滚动可在隔离的自建测试账号中使用 `viewer_test liveAccount`。保持登录与无人值守均关闭，核对设备、公钥与双方代码。使用 `ZP_TEST_ACCOUNT_ONCE=1 ZP_TEST_ACCOUNT_ROUNDS=0 ZP_TEST_ACCOUNT_COMPARE=1`，在两端启用 `ZP_TRACE_TIMING=1`，只保存本地测试日志。示例取样参数为 `ZP_TEST_PAIR_PROFILES=balanced:auto:30,balanced:vp8:30 ZP_TEST_PAIR_SAMPLES=16 ZP_TEST_PAIR_WHEELS=120`。单步对照改为 30 格并设置 `ZP_TEST_PAIR_WHEEL_STEP_MS` 为 500～2000，每个滚动值都须在原尺寸图层上出现。核对实际传输路径、帧率上限和前台标记，结束后清理测试设备与隔离账号。检查命令中最后三个数字对应总段数、每段样本数、每段滚动格数。
 

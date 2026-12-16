@@ -8,6 +8,7 @@ import re
 import sys
 
 from ice_evidence import trial_routes
+from sender_evidence import sender_intervals
 
 OBSERVE_SECONDS = range(10, 28801)
 PASSIVE_SECONDS = range(10, 1801)
@@ -29,7 +30,7 @@ def percentile(rows, p):
 
 def operations(mac, host, *, snapshot=False):
     """Match op numbers, targets and acceptance. Op numbers restart per session."""
-    names = "text|wheel|mode|down|up|activate"
+    names = "text|wheel|mode|down|up|activate|key"
     seen = re.findall(rf'op (\d+) "({names})" (true|false) source (\d+)', mac)
     sent = re.findall(rf'^op=(\d+) source=(\d+) geom=\d+ action=({names}) '
                       r'ok=(\d+) target=(\d+) epoch=(\d+)', host, re.M)
@@ -353,14 +354,15 @@ def single_body(mac, host, *, progress=False, passive=False):
     body, closed, after = workload.partition("lan-single-use closed")
     require(" PAIR " in before and
             (progress or (closed and "PASS   : ViewerTests::liveTrusted()" in after)) and
-            not re.search(r'\bop \d+ "|compare-start|observe-|passive-|post-gap', before + after) and
+            not re.search(r'\bop \d+ "|compare-start|observe-|passive-|post-gap|gap-key-check',
+                          before + after) and
             not re.search(r"^(?:op|source)=", host.split("consent=approved")[0], re.M) and
             not re.search(r"^(?:op|source)=", host.partition("stop=viewer-quit")[2], re.M),
             "activity outside single-use session")
     return body
 
 
-def check_post_gap(body, host, source, track):
+def check_post_gap(body, host, source, track, *, keys=False):
     """No automatic retry. Check the separate probe after the idle observation."""
     summary = re.findall(r"post-gap (\d+) blocked (\d+) selected (\d+) feedback (\d+) "
                          r"layer-ms (\d+) version 3 paint ([01]) ([01])$", body, re.M)
@@ -369,31 +371,50 @@ def check_post_gap(body, host, source, track):
     require(source == target and 0 < denied < select < mark and 0 <= delay <= 9000 and old != new,
             "wrong post-gap target, order or feedback")
     _, _, after = body.partition("passive-end ")
+    refused = [(denied, "wheel")]
+    result = dict(blocked=denied, selected=select, feedback=mark, layer_ms=delay)
+    if keys:
+        check = re.findall(r"gap-key-check (\d+) text (\d+) shift-down (\d+) shift-up (\d+)$",
+                           after, re.M)
+        require(len(check) == body.count("gap-key-check") == 1, "missing keyboard refusal summary")
+        window, text, down, up = map(int, check[0])
+        require(window == source and denied < text < down < up < select,
+                "incorrect keyboard target or sequence")
+        refused.extend([(text, "text"), (down, "key"), (up, "key")])
+        result.update(blocked_text=text, blocked_shift_down=down, blocked_shift_up=up)
     n = re.findall(r'\bop (\d+) "', after)
-    require(n == list(map(str, (denied, select, mark))) and
+    require(n == [str(op) for op, _ in refused] + [str(select), str(mark)] and
             after.index(f'op {mark} "') < after.index("post-gap") and
-            re.search(rf'op {denied} "wheel" false source {source} target 0 '
-                      r'gesture 0 reason "select-after-return"$', after, re.M) and
+            all(re.search(rf'op {op} "{kind}" false source {source} target 0 '
+                          r'gesture 0 reason "select-after-return"$', after, re.M)
+                for op, kind in refused) and
             re.search(rf'op {select} "activate" true source {source} target {source}\b', after),
             "unsolicited operation or missing refusal")
+    if keys:
+        require(after.index(f'op {up} "') < after.index("gap-key-check") <
+                after.index(f'op {select} "'), "keyboard results outside the refusal interval")
     rows = re.findall(r"^op=(\d+) source=(\d+) geom=(\d+) action=\w+ ok=\d+ target=\d+ "
                       r"epoch=(\d+)(.*)$", host, re.M)
-    require(len(rows) == 4 and int(rows[0][0]) < denied and
+    require(len(rows) == len(refused) + 3 and int(rows[0][0]) < denied and
             len({r[1:4] for r in rows}) == 1 and int(rows[0][1]) == source and
-            int(rows[0][3]) > 0 and rows[1][4] == " reason=select-after-return" and
-            all(not rows[i][4] for i in (0, 2, 3)) and
+            int(rows[0][3]) > 0 and
+            all(row[4] == " reason=select-after-return" for row in rows[1:-2]) and
+            all(not rows[i][4] for i in (0, -2, -1)) and
             re.search(rf"^source={source} track={track} geometry={rows[0][2]}\b", host, re.M) and
             host.index("input-version=3 ") < host.index(f"op={denied} ") <
             host.index(f"op={mark} ") < host.index("release=viewer-quit "),
             "changed source, geometry or session after the gap")
-    return dict(blocked=denied, selected=select, feedback=mark, layer_ms=delay)
+    return result
 
 
-def passive_session(mac, host, probe, seconds, *, require_gap=False, after_gap=False):
+def passive_session(mac, host, probe, seconds, *, require_gap=False, after_gap=False,
+                    after_gap_keys=False):
     """Only initial selection is allowed during the idle observation."""
     body = single_body(mac, host, passive=True)
     require((not after_gap and "post-gap" not in body) or (after_gap and require_gap),
             "post-gap operations require a separate interruption test")
+    require((not after_gap_keys and "gap-key-check" not in body) or (after_gap_keys and after_gap),
+            "keyboard refusals require a post-gap test")
     require(seconds in PASSIVE_SECONDS and body.count("compare-start ") == 1 and
             re.search(r'compare-start "single" "host/udp"[^\n]* active 1 expected 1\b', body) and
             not re.search(r"observe-|wheel-|heartbeat-recovery", body),
@@ -414,7 +435,10 @@ def passive_session(mac, host, probe, seconds, *, require_gap=False, after_gap=F
     initial = body.split("passive-start")[0]
     actions = [("activate", True)]
     if after_gap:
-        actions += [("wheel", False), ("activate", True), ("text", True)]
+        actions.append(("wheel", False))
+        if after_gap_keys:
+            actions += [("text", False), ("key", False), ("key", False)]
+        actions += [("activate", True), ("text", True)]
     require(len(re.findall(r"\bop \d+ ", body)) == len(re.findall(r"^op=", host, re.M)) ==
             len(actions) and operations(body, host) == actions and
             re.search(rf'op \d+ "activate" true source {source} target {source}\b', initial) and
@@ -476,16 +500,18 @@ def passive_session(mac, host, probe, seconds, *, require_gap=False, after_gap=F
     result.update(held_ms=last, hold_to_return_ms=t1-t0, return_to_layer_ms=t2-t1,
                   waiting_for_selection_ms=elapsed-t2, click_required=True)
     if after_gap:
-        result["post_gap"] = check_post_gap(body, host, source, track)
-        result["commands_after_start"] = 3
+        result["post_gap"] = check_post_gap(body, host, source, track, keys=after_gap_keys)
+        result["commands_after_start"] = len(actions) - 1
         result["commands_during_observation"] = 0
     return result
 
 
-def single_use(mac, host, probe, samples=50, wheels=240, *, observe=None, progress=False):
+def single_use(mac, host, probe, samples=50, wheels=240, *, observe=None, progress=False,
+               sender=False):
     """A LAN comparison without enrollment, reconnects, or heartbeat injection."""
     require(0 < samples <= 300 and 1 < wheels <= 255, "invalid test sizes")
     require(not progress or observe is not None, "progress requires an observation")
+    require(not sender or observe is None, "sender counters require a scroll comparison")
     body = single_body(mac, host, progress=progress)
     if observe is not None:
         require(observe in OBSERVE_SECONDS and body.count("compare-start ") == 1 and
@@ -503,10 +529,11 @@ def single_use(mac, host, probe, samples=50, wheels=240, *, observe=None, progre
         return dict(result, reconnects=0, single_use=True)
     require("observe-" not in body, "specify the observation duration")
     return verify_motion(body, probe, 0, samples, wheels, operations(body, host),
-                         dict(route="host/udp", reconnects=0, single_use=True))
+                         dict(route="host/udp", reconnects=0, single_use=True),
+                         sender_host=host if sender else None)
 
 
-def verify(mac, host, probe, idle=0, samples=50, wheels=240):
+def verify(mac, host, probe, idle=0, samples=50, wheels=240, *, sender=False):
     require(0 <= idle <= 480 and 0 < samples <= 300 and 1 < wheels <= 255, "invalid test sizes")
     require("FAIL!" not in mac and "PASS   : ViewerTests::liveTrusted()" in mac
             and mac.count(" PAIR ") == 1 and mac.count("quick-complete 10") == 1
@@ -523,10 +550,11 @@ def verify(mac, host, probe, idle=0, samples=50, wheels=240):
     result = dict(route="host/udp", first_layer_ms=[row["first_layer_ms"] for row in startup],
                   startup=startup_stats(startup), recovery_ms=int(recovery[0][1]),
                   reconnects=10, watch_denied=5)
-    return verify_motion(viewer, probe, idle, samples, wheels, acks, result)
+    return verify_motion(viewer, probe, idle, samples, wheels, acks, result,
+                         sender_host=pc if sender else None)
 
 
-def verify_motion(viewer, probe, idle, samples, wheels, acks, result):
+def verify_motion(viewer, probe, idle, samples, wheels, acks, result, *, sender_host=None):
     if idle:
         start = re.findall(r"idle-still-start (\d+) track \d+", viewer)
         finish = re.findall(r"idle-still-finish (\d+) max-probe-gap (\d+) timeouts (\d+)", viewer)
@@ -566,6 +594,12 @@ def verify_motion(viewer, probe, idle, samples, wheels, acks, result):
             "incomplete scroll quality records")
     require(acks == [(action, True) for action in actions], "wrong input sequence")
     messages = check_probe(probe, len(rows), samples, wheels, idle, rendered)
+    if sender_host is not None:
+        # compare_block above checks the H.264 encoder and decoder on every
+        # group. Keep the legacy output schema when tracing was not requested.
+        media = [dict(row, codec="H264") for row in rows]
+        for row, counters in zip(rows, sender_intervals(sender_host, media, wheels)):
+            row["sender"] = counters
     result.update(groups=rows, samples=samples * len(rows), wheels=wheels * len(rows),
                   wheel_notifications=messages,
                   markers=actions.count("text"))
@@ -792,6 +826,8 @@ def parse_args(argv=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--device-page", action="store_true")
     parser.add_argument("--single-use", action="store_true")
+    parser.add_argument("--sender", action="store_true",
+                        help="require matching ZP_TRACE_TIMING counters for each scroll group")
     parser.add_argument("--progress", action="store_true",
                         help="check an unfinished --single-use --observe snapshot, viewer copied first")
     group.add_argument("--idle", type=int, default=0, choices=range(481), metavar="SECONDS")
@@ -802,9 +838,13 @@ def parse_args(argv=None):
                         help="require a measured interruption and a new layer without automatic input")
     parser.add_argument("--after-gap", action="store_true",
                         help="after --require-gap verify a refusal, a new selection and one marker")
+    parser.add_argument("--after-gap-keys", action="store_true",
+                        help="also require text and both Shift events to be refused before selection")
     parser.add_argument("--reselect", action="store_true",
                         help="check new target selections after a pause in an observation")
     args = parser.parse_args(argv)
+    if args.sender and (args.observe is not None or args.passive is not None or args.device_page):
+        parser.error("--sender requires a scroll comparison")
     if args.observe is not None and args.observe not in OBSERVE_SECONDS:
         parser.error("--observe must be between 10 and 28800 seconds")
     if args.passive is not None and (not args.single_use or args.passive not in PASSIVE_SECONDS):
@@ -813,6 +853,8 @@ def parse_args(argv=None):
         parser.error("--require-gap requires --passive")
     if args.after_gap and not args.require_gap:
         parser.error("--after-gap requires --require-gap")
+    if args.after_gap_keys and not args.after_gap:
+        parser.error("--after-gap-keys requires --after-gap")
     if args.reselect and not args.observe:
         parser.error("--reselect requires --observe")
     if args.single_use and (args.reselect or args.device_page or args.idle):
@@ -830,13 +872,14 @@ def main():
             report = device_page(*texts)
         elif args.passive is not None:
             report = passive_session(*texts, args.passive, require_gap=args.require_gap,
-                                     after_gap=args.after_gap)
+                                     after_gap=args.after_gap, after_gap_keys=args.after_gap_keys)
         elif args.single_use:
-            report = single_use(*texts, observe=args.observe, progress=args.progress)
+            report = single_use(*texts, observe=args.observe, progress=args.progress,
+                                sender=args.sender)
         elif args.observe:
             report = continuity(*texts, args.observe, args.reselect, strict=True)
         else:
-            report = verify(*texts, idle=args.idle)
+            report = verify(*texts, idle=args.idle, sender=args.sender)
         print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError) as error:
         print("FAIL:", error, file=sys.stderr)

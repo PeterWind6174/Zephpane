@@ -89,6 +89,8 @@ video_sender=4 avc=1 packets=11 queue_us=90000 target_kbps=300 tick_ms=4002"""
         self.assertEqual(second["peak_interval_mean_after_ms"], 40)
         for old, new in [("packets=25", "packets=20"), ("avc=0", "avc=1"),
                          ("geom=7", "geom=6"), ("track=4", "track=3"),
+                         ("target=1", "target=2"), ("track=3", "track=0"),
+                         ("op=7", "source=1 track=0 geometry=7\nop=7"),
                          ("packets=21", "packets=19"), ("queue_us=18000", "queue_us=-1000"),
                          ("tick_ms=3002", "tick_ms=1"), ("packets=11", "packets=11 packets=4"),
                          ("queue_us=90000", "queue_us=500")]:

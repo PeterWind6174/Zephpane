@@ -206,6 +206,9 @@ void ViewerTests::liveTrusted() {
   if (qEnvironmentVariableIsSet("ZP_TEST_PAIR_AFTER_GAP"))
     QVERIFY(qEnvironmentVariable("ZP_TEST_PAIR_AFTER_GAP") == "1" &&
             qEnvironmentVariableIsSet("ZP_TEST_PAIR_PASSIVE_SECONDS"));
+  if (qEnvironmentVariableIsSet("ZP_TEST_PAIR_AFTER_GAP_KEYS"))
+    QVERIFY(qEnvironmentVariable("ZP_TEST_PAIR_AFTER_GAP_KEYS") == "1" &&
+            qEnvironmentVariable("ZP_TEST_PAIR_AFTER_GAP") == "1");
   if (qEnvironmentVariableIsSet("ZP_TEST_PAIR_PASSIVE_SECONDS")) {
     const int seconds = qEnvironmentVariableIntValue("ZP_TEST_PAIR_PASSIVE_SECONDS");
     QVERIFY(singleUse && seconds >= 10 && seconds <= 1800 &&
@@ -763,22 +766,49 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
                  current["title"] == title && current["display"] == display;
         };
         QVERIFY(unchanged() && v.reselectAfterLink && acks.size() == 1);
-        const auto blocked = post(row, "wheel", {{"x", 0.25}, {"y", 0.5}, {"delta", -120}});
+        // Exercise host checks independently of the Mac input filter. Each
+        // request must be rejected before trying the next one. Only use the
+        // fixed probe surface, one modifier and a synthetic marker.
+        qsizetype expected = 1;
+        const auto deny = [&](const QString &action, const QJsonObject &request) -> quint64 {
+          if (!unchanged() || !v.reselectAfterLink || !v.needsTarget() ||
+              acks.size() != expected || paints.value(track, -1) != paint)
+            return 0;
+          const auto op = post(row, action, request);
+          if (!op || !QTest::qWaitFor([&] { return acks.contains(op); }, 3500))
+            return 0;
+          const auto reply = acks.value(op);
+          ++expected;
+          return !reply["ok"].toBool(true) && reply["reason"] == "select-after-return" &&
+                         reply["id"].toInt() == source && v.reselectAfterLink && unchanged() &&
+                         acks.size() == expected && paints.value(track, -1) == paint
+                     ? op : 0;
+        };
+        const auto blocked = deny("wheel", {{"x", 0.25}, {"y", 0.5}, {"delta", -120}});
         QVERIFY(blocked);
-        QTRY_VERIFY_WITH_TIMEOUT(acks.contains(blocked), 3500);
-        QVERIFY(!acks[blocked]["ok"].toBool() && acks[blocked]["reason"] == "select-after-return" &&
-                acks[blocked]["id"].toInt() == source && v.reselectAfterLink && unchanged() &&
-                acks.size() == 2 && paints.value(track, -1) == paint);
+        auto lastDenied = blocked;
+        if (qEnvironmentVariable("ZP_TEST_PAIR_AFTER_GAP_KEYS") == "1") {
+          const auto text = deny("text", {{"text", "L;"}});
+          QVERIFY(text > blocked);
+          const auto down = deny("key", {{"vk", 16}, {"down", true}});
+          QVERIFY(down > text);
+          const auto up = deny("key", {{"vk", 16}, {"down", false}});
+          QVERIFY(up > down);
+          lastDenied = up;
+          qInfo() << "gap-key-check" << source << "text" << text << "shift-down" << down
+                  << "shift-up" << up;
+        }
         QElapsedTimer click;
         click.start();
         v.selectEntry({{"id", source}, {"app", app}});
         const auto selected = v.activationOp;
-        QVERIFY(selected > blocked && accepted(selected) && acks[selected]["target"] == row["id"] &&
-                !v.needsTarget() && unchanged() && acks.size() == 3 && paints.value(track, -1) == paint);
+        QVERIFY(selected > lastDenied && accepted(selected) && acks[selected]["target"] == row["id"] &&
+                !v.needsTarget() && unchanged() && acks.size() == expected + 1 &&
+                paints.value(track, -1) == paint);
         const auto response = post(row, "text", {{"text", "L;"}});
         QVERIFY(response > selected && accepted(response));
         QTRY_COMPARE_WITH_TIMEOUT(paints.value(track, -1), 1 - paint, 4500);
-        QVERIFY(unchanged() && !v.needsTarget() && acks.size() == 4 &&
+        QVERIFY(unchanged() && !v.needsTarget() && acks.size() == expected + 2 &&
                 acks[response]["id"].toInt() == source);
         qInfo() << "post-gap" << source << "blocked" << blocked << "selected" << selected
                 << "feedback" << response << "layer-ms" << click.elapsed()
