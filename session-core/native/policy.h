@@ -70,7 +70,11 @@ constexpr bool granted(uint32_t have, uint32_t need) {
 // input generation on both sides of a pause so no queued action can replay.
 class ControlGate {
   uint64_t until = 0, lastHuman = 0;
-  uint64_t motionStart = 0;
+  static constexpr unsigned threshold = 8;
+  static constexpr uint64_t motionWindowMs = 160;
+  // One local timestamp per unconsumed unit of relative movement. At most
+  // seven can remain, even with a high polling rate. No pointer coordinates.
+  std::array<uint64_t, threshold - 1> motionAt{};
   unsigned motion = 0, delay = 3000;
   bool (*heldAtHandoff)() = nullptr;
   bool manual = false, linkHeld = false, frozen = false;
@@ -94,14 +98,20 @@ public:
       activity(now, true);
   }
   bool activity(uint64_t now, bool definite, unsigned distance = 0) {
-    if (!definite) {
-      if (now - motionStart > 160) {
-        motion = 0;
-        motionStart = now;
-      }
-      motion += std::min(distance, 64u);
-      if (motion < 8)
+    if (!definite && distance < threshold) {
+      if (!distance)
         return false;
+      // Expire only the old prefix. A single earlier nudge must not split
+      // a deliberate movement across an arbitrary interval boundary.
+      unsigned kept = 0;
+      for (unsigned i = 0; i < motion; ++i)
+        if (now - motionAt[i] <= motionWindowMs)
+          motionAt[kept++] = motionAt[i];
+      if (kept + distance < threshold) {
+        std::fill_n(motionAt.begin() + kept, distance, now);
+        motion = kept + distance;
+        return false;
+      }
     }
     motion = 0;
     until = now + delay;

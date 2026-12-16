@@ -57,6 +57,49 @@ static bool pointerPriority() {
   return true;
 }
 
+// A report just before a real movement must not split it across two fixed
+// time buckets. Conversely, the expired prefix must not count toward a
+// sub-threshold movement. The samples carry distances, not coordinates.
+static bool slidingMotion() {
+  using zeph::ControlGate;
+  constexpr uint64_t start = (uint64_t{1} << 32) - 160;
+  for (unsigned lead = 0; lead < 7; ++lead) {
+    for (unsigned split = 1; lead + split < 8; ++split) {
+      for (unsigned first = 1; first <= 160; ++first) {
+        for (unsigned gap = 1; gap <= 161; ++gap) {
+          ControlGate g;
+          const auto old = g.version();
+          const auto end = start + first + gap;
+          const bool crossed = gap <= 160;
+          if (g.activity(start, false, lead) ||
+              g.activity(start + first, false, split) ||
+              g.activity(end, false, 8 - split) != crossed ||
+              g.paused() != crossed || g.accepts(old) == crossed)
+            return false;
+        }
+      }
+    }
+  }
+  ControlGate jitter;
+  for (unsigned i = 0; i < 10000; ++i)
+    if (jitter.activity(start + 23 * i, false, 1))
+      return false; // Eight consecutive steps require 161 ms.
+  if (!jitter.activity(start + 23 * 9999, false, 1))
+    return false;
+  // A click consumes the old jitter. A subsequent real movement extends
+  // the quiet period, without advancing the generation while already held.
+  ControlGate held(500);
+  if (held.activity(1000, false, 7) || !held.activity(1001, true) ||
+      held.activity(1002, false, 1) || !held.tick(1501) ||
+      !held.activity(2000, true))
+    return false;
+  const auto paused = held.version();
+  return !held.activity(2300, false, 1) &&
+         !held.activity(2459, false, 4) && !held.activity(2461, false, 4) &&
+         !held.tick(2500) && !held.tick(2960) && held.version() == paused &&
+         held.tick(2961) && !held.accepts(paused);
+}
+
 // No raw input was observed before the link or manual pause ended. A local
 // button or modifier may still be down when the last blocker goes away.
 static bool heldOnResume() {
@@ -315,6 +358,8 @@ static bool workerLimits() {
 }
 
 int main() {
+  if (!slidingMotion())
+    return 105;
   if (!pointerPriority())
     return 104;
   if (!heldOnResume())
