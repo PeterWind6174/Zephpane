@@ -142,8 +142,60 @@ def wheel_resolution(block, mode, wheels, canvas, motion):
                 motion_sizes=sorted(set(sizes)))
 
 
+def wheel_timeline(block, mode, wheels, motion):
+    """Count every input up to the first layer showing that position or later."""
+    if "wheel-timeline" not in block:
+        return {}  # Earlier fixtures did not retain coalesced inputs' send times.
+    chunks = re.findall(r"wheel-timeline (\w+) (\d+) ([0-9/,]+)[ \t]*\r?$", block, re.M)
+    require(len(chunks) == block.count("wheel-timeline") == (wheels + 29) // 30,
+            "incomplete scroll timeline")
+    sent, received, dispatches = [], [], []
+    for label, first, data in chunks:
+        entries = data.split(",")
+        require(label == mode and int(first) == len(sent) + 1 and
+                len(entries) == min(30, wheels - len(sent)), "wrong scroll chunk")
+        for pair in entries:
+            require(re.fullmatch(r"\d{1,12}/\d{1,12}/\d{1,12}", pair), "invalid timing tuple")
+            start, ack, dispatch = map(int, pair.split("/"))
+            require(0 <= start <= ack and (not sent or start > sent[-1]) and
+                    (not received or ack >= received[-1]), "misordered scroll timeline")
+            sent.append(start)
+            received.append(ack)
+            dispatches.append(dispatch)
+    rates = re.findall(r'wheel-summary "\w+" events \d+ hz ([\d.]+) ', block)
+    require(len(rates) == 1 and len(sent) == wheels > 1 and
+            abs((wheels - 1) * 1e9 / (sent[-1] - sent[0]) - float(rates[0])) < .01,
+            "inconsistent scroll input rate")
+    waits, before_layer, display = [], [], []
+    require(len(motion) == sum(n > 0 for n in dispatches), "unexpected scroll dispatches")
+    for _, n, _, start, layer, *_ in motion:
+        stop = int(n)
+        staged = dispatches[stop - 1]
+        require(abs(sent[stop - 1] / 1e6 - float(start)) < .00001,
+                "scroll timestamp does not match visible marker")
+        require(staged > 0 and sent[stop - 1] <= staged and
+                staged / 1e6 <= float(layer) + .00001, "invalid scroll dispatch")
+        display.append(max(0., float(layer) - staged / 1e6))
+        before_layer.extend((staged - stamp) / 1e6 for stamp in sent[len(waits):stop])
+        waits.extend(float(layer) - stamp / 1e6 for stamp in sent[len(waits):stop])
+    require(len(waits) == wheels and min(waits) >= 0, "missing visible scroll progress")
+    acks = [(b - a) / 1e6 for a, b in zip(sent, received)]
+    return {"wheel_inputs": dict(events=wheels, unique_layers=len(motion),
+                                 first_ms=round(waits[0], 3),
+                                 p50_ms=round(percentile(waits, 50), 3),
+                                 p95_ms=round(percentile(waits, 95), 3),
+                                 max_ms=round(max(waits), 3),
+                                 over_200_ms=sum(delay > 200 for delay in waits),
+                                 dispatch_p95_ms=round(percentile(before_layer, 95), 3),
+                                 layer_after_dispatch_p95_ms=round(percentile(display, 95), 3),
+                                 ack_p95_ms=round(percentile(acks, 95), 3),
+                                 max_ack_ms=round(max(acks), 3))}
+
+
 def compare_block(block, mode, count, wheels, route="host/udp", codec="H264"):
     header = block.splitlines()[0]
+    if " profile " in header:
+        require("wheel-timeline " in block, "missing scroll input timeline")
     active = 2 if mode == "multi" else 1
     require(route in ("host/udp", "relay/udp", "relay/tcp") and
             header.startswith(f'compare-start "{mode}" "{route}" ')
@@ -205,6 +257,7 @@ def compare_block(block, mode, count, wheels, route="host/udp", codec="H264"):
             "inconsistent motion statistics")
     gaps = [b - a for a, b in zip(shown, shown[1:])]
     resolution = wheel_resolution(block, mode, wheels, (int(size[1]), int(size[2])), motion)
+    resolution.update(wheel_timeline(block, mode, wheels, motion))
     if steps:
         require(resolution.get("reduced_dispatches") == 0 and
                 resolution.get("reduced_updates") == 0, "single step lost native resolution")
@@ -361,6 +414,8 @@ def verify_motion(viewer, probe, idle, samples, wheels, acks, result):
             if idle and len(rows) == 1:
                 actions.append("text")
             actions.extend(["text"] * (samples + 5) + ["wheel"] * wheels + ["text"])
+    require(len({"wheel_inputs" in row for row in rows}) == 1,
+            "mixed presence of scroll timelines")
     require(acks == [(action, True) for action in actions], "wrong input sequence")
     messages = check_probe(probe, len(rows), samples, wheels, idle, rendered)
     result.update(groups=rows, samples=samples * len(rows), wheels=wheels * len(rows),

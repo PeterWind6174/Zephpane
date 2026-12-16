@@ -502,11 +502,14 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
     const auto mode = QStringList{"single", "desktop", "multi", "desktop"}[run % 4];
     const auto trial = profiles[run / 4].split(':');
     const auto profile = trial.first();
+    const int testKbps = trial.size() == 4 ? trial[3].toInt() : 0;
     if (run % 4 == 0) {
       const QStringList choices{"balanced", "office", "smooth", "original", "auto", "custom"};
       QVERIFY(choices.contains(profile));
-      QVERIFY(trial.size() == 1 || trial.size() == 3);
-      if (trial.size() == 3) {
+      QVERIFY(trial.size() == 1 || trial.size() == 3 ||
+              (trial.size() == 4 && profile == "custom" &&
+               testKbps >= 256 && testKbps <= 12000));
+      if (trial.size() >= 3) {
         const auto codec = trial[1];
         const int cap = trial[2].toInt();
         QVERIFY(codec == "auto" || codec == "avc" || codec == "vp8");
@@ -522,6 +525,8 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
           QTRY_VERIFY_WITH_TIMEOUT(!v.isFusion && ready(probe()), 18000);
         }
         v.setPreference("frameLimit", cap);
+        if (testKbps)
+          v.setPreference("bitrate", testKbps);
         v.setPreference("codec", codec);
         qInfo() << "compare-settings" << codec << "cap" << cap;
       }
@@ -591,6 +596,7 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
     const auto settled = QTest::qWaitFor([&] {
       const auto info = stats();
       return (trial.size() == 1 || v.video()["fps"].toInt() == trial[2].toInt()) &&
+             (!testKbps || v.video()["kbps"].toInt() == testKbps) &&
              info.value("decoded").toInt() > 0 && paints.value(track, -1) >= 0 &&
              info.value("width").toInt() == width && info.value("height").toInt() == height &&
              !info.value("codec").toString().isEmpty() &&
@@ -603,7 +609,8 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
             << "tracks" << v.video()["rows"].toList().size()
             << "active" << running() << "expected" << expectedActive
             << "target" << stats()["target"].toInt()
-            << "kbps" << v.video()["kbps"].toInt();
+            << "kbps" << v.video()["kbps"].toInt() << "profile" << profile
+            << "cap" << v.video()["fps"].toInt();
     QVERIFY(settled);
     const int observe = qEnvironmentVariableIntValue("ZP_TEST_PAIR_OBSERVE_SECONDS");
     if (!run && observe) {
@@ -931,6 +938,7 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       };
       int observed = -1, stale = 0, rejected = 0, repeats = 0;
       QVector<qint64> sent{0}, replies{0};
+      QVector<qint64> dispatches(wheels + 1, 0);
       QVector<double> motion;
       QVector<quint64> events;
       v.layerProbe = [&](qint64 frame, int code) {
@@ -960,6 +968,7 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
         }
         observed = seq;
         if (seq > 0) {
+          dispatches[seq] = stagedAt;
           motion << (now - sent[seq]) / 1e6;
           qInfo() << "wheel-layer" << mode << seq << "latency" << motion.last()
                   << qSetRealNumberPrecision(10) << "sent" << sent[seq] / 1e6
@@ -975,7 +984,12 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       QVERIFY(accepted(post(row, "text", {{"text", "W;"}})));
       QTRY_COMPARE_WITH_TIMEOUT(observed, 0, 3600);
       continuous.restart();
+      QMap<quint64, qint64> wheelReceipts;
       QTimer next;
+      connect(&v, &Viewer::operationFinished, &next, [&](const QJsonObject &reply) {
+        if (reply["action"] == "wheel")
+          wheelReceipts.insert(reply["op"].toInteger(), continuous.nsecsElapsed());
+      });
       connect(&v, &Viewer::videoChanged, &next, [&] {
         const auto current = stats();
         QVariantMap trace;
@@ -1037,6 +1051,20 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       for (auto event : events)
         QVERIFY(accepted(event));
       QTRY_COMPARE_WITH_TIMEOUT(observed, wheels, 5000);
+      // Log only synthetic scroll timings, after the visible run. A displayed
+      // counter can cover several inputs. Keep the start and acknowledgement
+      // of each, including inputs with no individually presented frame.
+      QCOMPARE(wheelReceipts.size(), events.size());
+      for (int first = 1; first <= wheels; first += 30) {
+        QStringList times;
+        for (int i = first; i <= std::min(first + 29, wheels); ++i) {
+          auto received = wheelReceipts.value(events[i - 1]);
+          QVERIFY(received >= sent[i]);
+          times << QString::number(sent[i]) + "/" + QString::number(received) +
+                       "/" + QString::number(dispatches[i]);
+        }
+        qInfo().noquote() << "wheel-timeline" << mode << first << times.join(',');
+      }
       if (step)
         QCOMPARE(motion.size(), wheels);
       QCOMPARE(running(), expectedActive);

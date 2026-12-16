@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from check_account_live import sender_intervals, switch_timings, timings, verify
+from check_account_live import scroll_policy, sender_intervals, switch_timings, timings, verify
 
 
 def example(relay, rounds=10, desktop_return=False):
@@ -53,6 +53,23 @@ def example(relay, rounds=10, desktop_return=False):
 
 
 class LiveEvidenceTest(unittest.TestCase):
+    def test_scroll_policy_requires_negotiated_limits(self):
+        header = 'compare-start "desktop" "relay/udp" kbps 4200 profile "custom" cap 30'
+        row = 'wheel-update custom desktop 1000 {"fps":30,"kbps":4200}'
+        sample = {"fps": 30, "kbps": 4200}
+        text = header + "\n" + row + "\n" + row
+        self.assertEqual(scroll_policy(text, "desktop", [sample, sample]),
+                         {"profile": "custom", "kbps_cap": 4200})
+        for wrong in (text.replace("kbps 4200", "kbps 8000"),
+                      text.replace("cap 30", "cap 60"), text.replace("cap 30", ""),
+                      text.replace("custom", "balanced", 1),
+                      text.replace("custom desktop", "custom multi", 1),
+                      text.replace("wheel-update", "invalid", 1)):
+            with self.assertRaises(ValueError):
+                scroll_policy(wrong, "desktop", [sample, sample])
+        with self.assertRaises(ValueError):
+            scroll_policy(text, "desktop", [sample, dict(sample, kbps=8000)])
+
     def test_sender_queue_tracks_publications_and_packet_deltas(self):
         host = """source=1 track=3 geometry=7 rect=0,0,1000,1000
 video_sender=3 avc=0 packets=19 queue_us=18000 target_kbps=-1 tick_ms=1

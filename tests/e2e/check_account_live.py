@@ -110,6 +110,21 @@ def sender_intervals(host, groups, wheels):
     return result
 
 
+def scroll_policy(block, mode, updates):
+    """Do not label a profile until its negotiated cap and update samples agree."""
+    settings = re.search(r' kbps (\d+) profile "(\w+)" cap (30|60)\s*$', block.splitlines()[0])
+    require(settings and settings[2] in ("balanced", "office", "smooth", "custom", "original", "auto"),
+            "missing video profile")
+    kbps, profile, fps = int(settings[1]), settings[2], int(settings[3])
+    labels = re.findall(r'wheel-update (\w+) (\w+) \d+ ', block)
+    require(0 < kbps <= 64000 and updates and
+            labels == [(profile, mode)] * len(updates) and
+            len(labels) == block.count("wheel-update ") and
+            all(item.get("kbps") == kbps and item.get("fps") == fps for item in updates),
+            "inconsistent scroll profile or negotiated limits")
+    return dict(profile=profile, kbps_cap=kbps)
+
+
 def office_motion(viewer, host, route, settings, before, switches=0):
     from check_trusted_live import compare_block, cuts, operations
 
@@ -137,8 +152,12 @@ def office_motion(viewer, host, route, settings, before, switches=0):
                                 for u in updates), "missing frame-rate samples")
         row.update(codec=codec[1], fps_cap=updates[0]["fps"])
         require(all(u["fps"] == row["fps_cap"] for u in updates), "changed frame cap")
+        if "wheel_inputs" in row:
+            row.update(scroll_policy(block, mode, updates))
         rows.append(row)
         rendered.append({int(n) for n in re.findall(r'wheel-layer "\w+" (\d+)', block)})
+    require(len({"wheel_inputs" in row for row in rows}) == 1,
+            "mixed presence of scroll timelines")
     return rows, rendered
 
 

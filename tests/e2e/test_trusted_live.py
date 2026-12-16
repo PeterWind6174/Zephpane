@@ -514,6 +514,47 @@ class TrustedLiveTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(mac, trace.replace("ready=1", "ready=0"), probe, samples=2, wheels=3)
 
+    def test_wheel_waits_include_positions_between_visible_markers(self):
+        mac, host, probe = example(0)
+        legacy = verify(mac, host, probe, samples=2, wheels=3)
+        self.assertNotIn("wheel_inputs", legacy["groups"][0])
+        data = "10000000/23000000/50000000,20000000/27000000/0,30000000/41000000/67000000"
+        extra = ""
+        for line in mac.splitlines():
+            if line.startswith("wheel-summary "):
+                mode = line.split()[1].strip('"')
+                extra += f"wheel-timeline {mode} 1 {data}\n"
+            extra += line + "\n"
+        result = verify(extra, host, probe, samples=2, wheels=3)
+        for row in result["groups"]:
+            self.assertEqual(row["wheel_p95"], 44)
+            # The second input only shows up with the third input's frame.
+            self.assertEqual(row["wheel_inputs"],
+                             dict(events=3, unique_layers=2, first_ms=44, p50_ms=44,
+                                  p95_ms=54, max_ms=54, over_200_ms=0,
+                                  dispatch_p95_ms=47, layer_after_dispatch_p95_ms=7,
+                                  ack_p95_ms=13, max_ack_ms=13))
+        old = cuts(mac, "compare-start ")[0]
+        header, rest = old.split("\n", 1)
+        with self.assertRaisesRegex(ValueError, "missing scroll input timeline"):
+            compare_block(header + ' profile "balanced" cap 30\n' + rest, "single", 2, 3)
+        chunk = "wheel-timeline single 1 " + data
+        self.assertIn(chunk, extra)
+        for old, new in [(chunk, ""), (chunk, chunk + "\n" + chunk),
+                         ("single 1 10000000", "single 2 10000000"),
+                         ("single 1 10000000", "desktop 1 10000000"),
+                         ("10000000/23000000", "11000000/23000000"),
+                         (",20000000/27000000/0", ""), ("hz 100", "hz 101"),
+                         ("23000000/50000000", "23000000/60000000"),
+                         ("27000000/0", "27000000/48000000"),
+                         ("41000000/67000000", "41000000/0"),
+                         ("20000000/27000000", "20000000/19000000"),
+                         ("20000000/27000000", "20000000/42000000"),
+                         ("20000000/27000000", "10000000/27000000")]:
+            self.assertIn(old, extra)
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                verify(extra.replace(old, new, 1), host, probe, samples=2, wheels=3)
+
     def test_wheel_displacement(self):
         mac, host, probe = example(0)
 
