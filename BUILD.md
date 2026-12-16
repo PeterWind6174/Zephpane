@@ -340,6 +340,8 @@ build/mac/stream_session_test listen@<Mac-IP>:48776 viewer --stall
 
 长测途中可对两端日志快照运行 `python3 -B tests/e2e/check_stream.py --progress workday VIEWER_LOG HOST_LOG`。12 小时用 `soak`。仅核对已写出的分段、会话身份与路由。以 `common_intervals` 为双方已记录阶段数，`worst_interval_p95_ms` 为各阶段 P95 中的最大值。显示 `incomplete` 的结果不能用于验收。结束后取完整日志，去掉 `--progress` 重新检查。
 
+长测的 `markers` 只比较双方都写完的阶段。每段的有效、拒绝和过期控制计数应当逐项相同。`unmatched_at_boundary` 是该段结束时累计有效命令数减去已解码的不同标记数。`returns_to_zero` 记录差额归零的次数，`intervals_since_alignment` 记录连续未归零的段数。视频与回执分别传输，图案可跨段解码，也可能在采集前被下一次更新覆盖。差额不能直接用作丢包数或操作拒绝数。
+
 12 小时测试两端都用 `--soak`。记录两端独立的起止时间、构建号与退出码。结束后把两份原始日志放在同一台机器上，运行 `python3 -B tests/e2e/check_stream.py soak viewer.log host.log`。检查 360 个阶段的每轨最小帧数、累计收发、耗时、命令与解码标记、内存和帧间隔分布。两端分别验证暂停与恢复必须成对，查看端还核对本地计时和有效恢复探针。超时次数不要求两端相同。只剩单侧日志、缺阶段、缺结束记录或恢复未完成时，保留该轮数据并注明缺失项。用 `python3 -B -m unittest discover -s tests/e2e -p 'test_*.py'` 复核校验脚本的正反例。
 
 双机日志各自在运行测试的设备上保存，避免 SSH 输出中断导致缺行。用 `python3 tests/e2e/check_stream.py duplex viewer.log host.log` 交叉核对临时公钥、阶段计数和恢复结果。其他双机模式用对应参数去掉前导的两道短横线。脚本输出摘要，不打印临时公钥。另核对两端退出码。日志中的 `gap` 按事件循环、视频提交、解码、探针接收和确认分开。各端采用单调时钟测时，UTC 仅用于对齐外部观察。

@@ -207,6 +207,32 @@ def check_soak_phases(side, phases, end):
             int(end["fresh"]) == previous["accepted"], "inconsistent soak summary")
 
 
+def marker_balance(viewer, host):
+    """Only compare paired interval boundaries, even for staggered snapshots."""
+    # Acknowledgements and the next phase notification share ordered control.
+    # The image is independently paced. One marker may be seen in a later
+    # phase or overwritten before capture. Neither implies a rejected action.
+    common = min(len(viewer), len(host))
+    require(common > 0, "no common intervals")
+    decoded = peak = aligned = last_aligned = restored = 0
+    for number, (local, remote) in enumerate(zip(viewer, host), 1):
+        for field in ("accepted", "rejected", "obsolete"):
+            require(int(local[field]) == int(remote[field]),
+                    f"interval {number} mismatched {field} count")
+        accepted = int(local["accepted"])
+        decoded += int(local["decoded_n"])
+        unmatched = accepted - decoded
+        peak = max(peak, unmatched)
+        if not unmatched:
+            aligned += 1
+            restored += number > last_aligned + 1
+            last_aligned = number
+    return dict(intervals=common, accepted=accepted, decoded=decoded,
+                unmatched_at_boundary=unmatched, peak_unmatched=peak,
+                aligned_boundaries=aligned, returns_to_zero=restored,
+                intervals_since_alignment=common - last_aligned)
+
+
 def check_soak_holds(side, lines):
     """Even old --soak logs without a timer summary must prove recovery."""
     name = side + "_hold"
@@ -274,13 +300,12 @@ def progress(viewer, host, mode):
     expected = 240 if mode == "workday" else 360
     result = {"status": "incomplete", "mode": mode, "routes": routes,
               "planned_intervals": expected}
-    count = expected
+    history = {}
     for side, lines in sides.items():
-        phases = records(lines, "phase")
+        phases = history[side] = records(lines, "phase")
         require(0 < len(phases) <= expected, "invalid partial interval count")
         interval_order(phases, 120)
         counters, markers = soak_counters(side, phases)
-        count = min(count, len(phases))
         memory = [int(p["rss_kib"]) for p in phases]
         metric = "decoded" if side == "viewer" else "echo"
         result[side] = dict(intervals=len(phases), seconds=counters["seconds"],
@@ -296,7 +321,8 @@ def progress(viewer, host, mode):
             result[side]["rss_change_since_nine_kib"] = memory[-1] - memory[2]
     require(not all(records(rows, "done") for rows in sides.values()),
             "both endpoints stopped, run the complete check")
-    result["common_intervals"] = count
+    result["markers"] = marker_balance(history["viewer"], history["host"])
+    result["common_intervals"] = result["markers"]["intervals"]
     return result
 
 
@@ -331,6 +357,7 @@ def check(viewer, host, mode):
                      "matrix-fifo": (4, 20), "office30": (4, 20), "office60": (4, 20),
                      "soak": (360, 120), "workday": (240, 120)}[mode]
     endings = {}
+    history = {}
     for side, rows in sides.items():
         end = endings[side] = one(rows, "done")
         phases = records(rows, "phase")
@@ -341,9 +368,12 @@ def check(viewer, host, mode):
                 "missing or duplicate frames in totals")
         if long_run:
             check_soak_phases(side, phases, end)
+            history[side] = phases
             result[side + "_holds"] = check_soak_holds(side, rows)
         result[side] = dict(frames=int(end["total"]), seconds=float(phases[-1]["seconds"]),
                             rejected=int(phases[-1]["rejected"]), stale=int(phases[-1]["stale"]))
+    if long_run:
+        result["markers"] = marker_balance(history["viewer"], history["host"])
     local = endings["viewer"]
     require(int(local["decoded"]) > 0 and int(local["fresh"]) > 0, "no confirmed changes")
     for field in ("discarded", "fresh"):

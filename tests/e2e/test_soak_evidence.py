@@ -2,7 +2,7 @@
 
 import unittest
 
-from check_stream import check, progress
+from check_stream import check, marker_balance, progress
 
 
 def fixture(side, phases=360):
@@ -61,6 +61,8 @@ class SoakEvidenceTest(unittest.TestCase):
             self.assertEqual((result["status"], result["common_intervals"],
                               result["planned_intervals"]), ("incomplete", 6, count))
             self.assertEqual(result["viewer"]["decoded_markers"], 14)
+            self.assertEqual(result["markers"]["accepted"], 18)
+            self.assertEqual(result["markers"]["decoded"], 12)
             self.assertEqual(result["host"]["worst_interval_p95_ms"], 2)
             self.assertNotIn("a" * 64, str(result))
             with self.assertRaises(ValueError):
@@ -76,6 +78,47 @@ class SoakEvidenceTest(unittest.TestCase):
             self.assertIn(old, viewer)
             with self.subTest(old=old), self.assertRaises(ValueError):
                 progress(viewer.replace(old, new), host, "workday")
+
+    def test_later_frame_and_persistent_boundary_differences(self):
+        viewer, host = (fixture(side, 7)[:-1] for side in ("viewer", "host"))
+        # Carry a marker across two boundaries, catch up twice, then end
+        # with two successive nonzero balances. Also check a shorter host log.
+        for i, n in enumerate((2, 3, 4, 2, 4, 2, 2)):
+            index = next(k for k, row in enumerate(viewer) if row.startswith(f"phase={i} "))
+            viewer[index] = viewer[index].replace("decoded_n=2", f"decoded_n={n}")
+        result = progress("\n".join(viewer), "\n".join(host), "workday")
+        self.assertEqual(result["markers"],
+                         dict(intervals=7, accepted=21, decoded=19, unmatched_at_boundary=2,
+                              peak_unmatched=2, aligned_boundaries=2, returns_to_zero=2,
+                              intervals_since_alignment=2))
+        earlier = progress("\n".join(viewer), "\n".join(host[:-1]), "workday")
+        self.assertEqual(earlier["markers"]["unmatched_at_boundary"], 1)
+
+    def test_wrong_intermediate_acks_do_not_pass_with_matching_final_totals(self):
+        for name in ("accepted", "rejected", "obsolete"):
+            viewer, host = (list(rows) for rows in self.pair)
+            # Change only the boundary, keep both sequences nondecreasing.
+            if name == "accepted":
+                host[5] = host[5].replace("accepted=12 ", "accepted=11 ")
+            elif name == "rejected":
+                viewer[2] = viewer[2].replace("rejected=5 obsolete=5", "rejected=4 obsolete=4")
+                host[2] = host[2].replace("obsolete=5", "obsolete=4")
+            else:
+                host[2] = host[2].replace("obsolete=5", "obsolete=4")
+            for fn, cut in ((progress, -1), (check, None)):
+                with self.subTest(field=name, fn=fn.__name__), self.assertRaisesRegex(
+                        ValueError, f"mismatched {name} count"):
+                    fn("\n".join(viewer[:cut]), "\n".join(host[:cut]), "soak")
+
+    def test_cumulative_counts_do_not_wrap_at_the_16_bit_image_tag(self):
+        rows = [dict(accepted=396 * (i + 1), rejected=5, obsolete=5, decoded_n=396)
+                for i in range(240)]
+        rows[165]["decoded_n"] -= 1
+        rows[166]["decoded_n"] += 1
+        result = marker_balance(rows, rows)
+        self.assertEqual((result["accepted"], result["decoded"], result["peak_unmatched"],
+                          result["aligned_boundaries"], result["returns_to_zero"]),
+                         (95040, 95040, 1, 239, 1))
 
     def test_workday_requires_its_own_complete_eight_hours(self):
         viewer, host = ("\n".join(fixture(side, 240)) for side in ("viewer", "host"))
