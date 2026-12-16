@@ -8,6 +8,51 @@
 #include <windowsx.h>
 
 namespace {
+// Sweep the raw axes independently of the conversion used for remote drags.
+// A stationary cursor is insufficient when the report belongs to a different
+// pixel, including at a secondary monitor's negative edge.
+bool stationaryGrid() {
+  constexpr LONG grid = 65536;
+  constexpr std::array<RECT, 7> desktops{{
+      {0, 0, 1, 1}, {0, 0, 2560, 1440}, {-1920, -481, 2560, 1440},
+      {-1365, 0, 2732, 2161}, {-32768, -1, 0, 32768},
+      {-128, -1024, 32641, 31744}, {-32768, -32768, 32768, 32768}}};
+  unsigned checked = 0;
+  for (const auto &area : desktops) {
+    for (LONG index = 0; index < grid; ++index) {
+      const LONG reverse = grid - 1 - index;
+      const POINT at{area.left + LONG(uint64_t(index) * (area.right - area.left) / grid),
+                     area.top + LONG(uint64_t(reverse) * (area.bottom - area.top) / grid)};
+      RAWMOUSE m{};
+      m.usFlags = MOUSE_MOVE_ABSOLUTE;
+      if (area.left || area.top)
+        m.usFlags |= MOUSE_VIRTUAL_DESKTOP;
+      if (index % 2)
+        m.usFlags |= MOUSE_MOVE_NOCOALESCE;
+      m.lLastX = index;
+      m.lLastY = reverse;
+      if (!zeph::stationaryReport(m, false, at, at, area) ||
+          zeph::stationaryReport(m, true, at, at, area))
+        return false;
+      for (const POINT next : {POINT{at.x - 1, at.y}, POINT{at.x, at.y + 1}})
+        if (zeph::stationaryReport(m, false, next, next, area) ||
+            zeph::stationaryReport(m, false, at, next, area) ||
+            zeph::stationaryReport(m, false, next, at, area))
+          return false;
+      INPUT move{};
+      if (!zeph::dragMove(at, area, move))
+        return false;
+      m.lLastX = move.mi.dx;
+      m.lLastY = move.mi.dy;
+      if (!zeph::stationaryReport(m, false, at, at, area))
+        return false;
+      ++checked;
+    }
+  }
+  std::cout << "stationary grid=" << checked << " positions\n";
+  return true;
+}
+
 bool stationaryReports() {
   const RECT area{-2560, -480, 2560, 1440};
   for (POINT point : {POINT{-2560, -480}, POINT{-15, 1}, POINT{0, 0},
@@ -30,6 +75,10 @@ bool stationaryReports() {
         zeph::stationaryReport(m, false, point, point, {}))
       return false;
     for (auto flag : {RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP,
+                      RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP,
+                      RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP,
+                      RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP,
+                      RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP,
                       RI_MOUSE_WHEEL, RI_MOUSE_HWHEEL}) {
       auto changed = m;
       changed.usButtonFlags = USHORT(flag);
@@ -54,6 +103,26 @@ bool stationaryReports() {
     changed = m;
     changed.ulRawButtons = 1;
     if (same(changed))
+      return false;
+    changed = m;
+    changed.usButtonData = WHEEL_DELTA;
+    if (same(changed))
+      return false;
+    changed = m;
+    changed.lLastY = -1;
+    if (same(changed))
+      return false;
+    changed.lLastY = 65536;
+    if (same(changed))
+      return false;
+  }
+  for (const RECT invalid : {RECT{0, 0, 65537, 1}, RECT{0, 0, 1, 65537},
+                             RECT{0, 0, -1, 1}, RECT{0, 0, 1, 0}}) {
+    RAWMOUSE raw{};
+    raw.usFlags = MOUSE_MOVE_ABSOLUTE;
+    INPUT move{};
+    if (zeph::stationaryReport(raw, false, {}, {}, invalid) ||
+        zeph::dragMove({}, invalid, move))
       return false;
   }
   return true;
@@ -260,7 +329,7 @@ int verify() {
 }
 } // namespace
 int main() {
-  if (!stationaryReports())
+  if (!stationaryReports() || !stationaryGrid())
     return 17;
   WNDCLASSW wc{};
   wc.hInstance = GetModuleHandleW(nullptr);

@@ -12,6 +12,51 @@
 #include <thread>
 #include <vector>
 
+// Relative motion is intentionally cumulative within a short interval.
+// Synthetic timestamps also cover machines past the low 32-bit tick wrap.
+static bool pointerPriority() {
+  using zeph::ControlGate;
+  constexpr uint64_t wrap = uint64_t{1} << 32;
+  ControlGate idle;
+  const auto initial = idle.version();
+  for (unsigned i = 0; i < 100000; ++i) {
+    const auto t = wrap - 1000 + 200ULL * i;
+    if (idle.activity(t, false, 3) || idle.activity(t + 20, false, 4) ||
+        idle.activity(t + 160, false) || idle.tick(t + 160) ||
+        !idle.accepts(initial) || idle.paused())
+      return false;
+  }
+  // A real click or key is never debounced even amid ignored jitter.
+  if (!idle.activity(wrap + 20000000, true) || idle.accepts(initial))
+    return false;
+  for (const auto start : {uint64_t{1000}, wrap - 80, wrap + 1000}) {
+    for (unsigned split = 1; split < 8; ++split) {
+      for (unsigned wait : {0u, 500u, 3000u, 30000u, 60000u}) {
+        const auto delay = wait < 500 ? 500u : wait > 30000 ? 30000u : wait;
+        ControlGate moving(wait);
+        const auto old = moving.version();
+        if (moving.activity(start, false, split) ||
+            !moving.activity(start + 160, false, 8 - split) ||
+            moving.accepts(old) || !moving.paused())
+          return false;
+        const auto held = moving.version();
+        const auto last = start + 160 + delay - 1;
+        if (moving.activity(last, true) || moving.version() != held ||
+            moving.tick(last + delay - 1) || !moving.tick(last + delay) ||
+            moving.accepts(held) || moving.accepts(old) ||
+            !moving.accepts(moving.version()))
+          return false;
+        ControlGate outside(wait);
+        if (outside.activity(start, false, split) ||
+            outside.activity(start + 161, false, 8 - split) ||
+            !outside.activity(start + 162, false, split))
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
 // No raw input was observed before the link or manual pause ended. A local
 // button or modifier may still be down when the last blocker goes away.
 static bool heldOnResume() {
@@ -252,6 +297,8 @@ static bool workerLimits() {
 }
 
 int main() {
+  if (!pointerPriority())
+    return 104;
   if (!heldOnResume())
     return 103;
   if (!heldDuringHandoff())
@@ -360,12 +407,13 @@ int main() {
   static_assert(avcGopFrames(15, 1920, 1080, true, true) == 30);
   static_assert(avcGopFrames(120, 1920, 1080, true, true) == 240);
   ControlGate g;
-  auto v = g.version();
-  if (!g.accepts(v) || g.activity(30, false, 4) || g.activity(300, false, 4) ||
-      !g.activity(321, false, 4) || g.accepts(v) || g.tick(3320))
+  const auto initialVersion = g.version();
+  if (!g.accepts(initialVersion) || g.activity(30, false, 4) ||
+      g.activity(300, false, 4) || !g.activity(321, false, 4) ||
+      g.accepts(initialVersion) || g.tick(3320))
     return 2;
   auto paused = g.version();
-  if (!g.tick(3321) || g.accepts(v) || g.accepts(paused) ||
+  if (!g.tick(3321) || g.accepts(initialVersion) || g.accepts(paused) ||
       !g.accepts(g.version()))
     return 3;
   if (!g.activity(3400, true) || g.activity(5000, true) || g.tick(6400) ||
@@ -386,9 +434,6 @@ int main() {
       !recent.agentMayWrite(901))
     return 59;
   for (bool lan : {true, false}) {
-    ControlGate gate;
-    InputPulse pulse;
-    ViewerPulse viewer;
     const uint64_t step = lan ? 300 : 500, start = 5000;
     {
       InputPulse p;
@@ -425,6 +470,9 @@ int main() {
         return 126;
     }
     // Old hosts do not acknowledge the echo. They must remain usable.
+    ControlGate gate;
+    InputPulse pulse;
+    ViewerPulse viewer;
     viewer.observe(start, 1, 0, 0);
     viewer.poll(start + 20000);
     if (viewer.waiting() || viewer.overdue(start + 30000) || viewer.enabled() ||
