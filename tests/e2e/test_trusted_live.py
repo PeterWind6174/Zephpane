@@ -2,7 +2,103 @@ from contextlib import redirect_stderr
 from io import StringIO
 import unittest
 
-from check_trusted_live import compare_block, continuity, cuts, device_page, parse_args, single_use, verify
+from check_trusted_live import (compare_block, continuity, cuts, device_page, parse_args,
+                                passive_session, single_use, verify)
+
+
+class PassiveObserver(unittest.TestCase):
+    def logs(self, gap=True):
+        mac = ['ICE "host/udp A:401 -> B:501"', "trial PAIR test", "lan-single-use approved",
+               'op 11 "activate" true source 1 target 1',
+               'compare-start "single" "host/udp" active 1 expected 1',
+               "passive-start 12 source 1 track 8 version 1 shown 10 utc 100000"]
+        host = ["ICE host/udp B:501 -> A:401", "consent=pending", "peer=verified", "grants=15",
+                "consent=approved", "catalog_start=fusion required=1", "source=1 track=8 geometry=2",
+                "op=11 source=1 geom=2 action=activate ok=1 target=1 epoch=77"]
+        if gap:
+            mac += ["viewer input waiting for link true", "passive-hold 4020 shown 22 utc 104020",
+                    "viewer input waiting for link false",
+                    "passive-return 5890 version 3 shown 23 click-required true",
+                    "passive-layer 6000 shown 24",
+                    "passive-end 12010 source 1 version 3 shown 52 holds 1 recoveries 1 "
+                    "last-ms 1850 gap-ms 3200 click-required true"]
+            host += ["release=link-stalled source=1 keys=0 buttons=0",
+                     "input-version=2 paused=1 manual=0 link=1 activity=none",
+                     "input-version=3 paused=0 manual=0 link=0 activity=none"]
+        else:
+            mac += ["passive-end 12008 source 1 version 1 shown 58 holds 0 recoveries 0 "
+                    "last-ms 0 gap-ms 246 click-required false"]
+            host += ["release=viewer-quit source=1 keys=0 buttons=0"]
+        mac += ["lan-single-use closed", "PASS   : ViewerTests::liveTrusted()",
+                "Totals: 3 passed, 0 failed, 0 skipped"]
+        host += ["stop=viewer-quit"]
+        probe = ["opened=B rect=0", "opened=A rect=1", "shift-state=0", "destroyed=A", "destroyed=B"]
+        return tuple("\n".join(rows) for rows in (mac, host, probe))
+
+    def test_quiet_period_is_not_a_recovery(self):
+        logs = self.logs(False)
+        self.assertEqual(passive_session(*logs, 12)["holds"], 0)
+        with self.assertRaises(ValueError):
+            passive_session(*logs, 12, require_gap=True)
+        args = ["mac", "host", "probe", "--single-use", "--passive", "12"]
+        self.assertTrue(parse_args(args + ["--require-gap"]).require_gap)
+        for invalid in (args + ["--reselect"], args + ["--progress"], args + ["--observe", "12"],
+                        args[:-1] + ["1801"], args[:3] + ["--require-gap"],
+                        args[:3] + ["--passive", "12"]):
+            with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                parse_args(invalid)
+
+    def test_recovery_requires_a_new_layer_and_no_input(self):
+        mac, pc, probe = self.logs()
+        result = passive_session(mac, pc, probe, 12, require_gap=True)
+        self.assertEqual((result["holds"], result["return_to_layer_ms"],
+                          result["waiting_for_selection_ms"]), (1, 110, 6010))
+        with self.assertRaises(ValueError):
+            single_use(mac, pc, probe, observe=12)
+        for index, old, new in (
+            (0, "shown 24", "shown 23"), (0, "layer 6000", "layer 4000"),
+            (0, "layer 6000", "layer 10200"), (0, "recoveries 1", "recoveries 0"),
+            (0, "click-required true", "click-required false"),
+            (0, "start 12", "start 10"), (0, "end 12010", "end 11010"),
+            (0, "source 1 track 8", "source 2 track 8"),
+            (0, "op 11", "op 10"), (0, "hold 4020", "hold 6001"),
+            (0, "waiting for link true", "waiting for link false"),
+            (1, "track=8", "track=3"), (1, "link-stalled", "local-priority"),
+            (1, "activity=none", "activity=pointer"), (1, "grants=15", "grants=31"),
+            (1, "manual=0", "manual=1"), (1, "version=3", "version=2"),
+            (1, "source=1 keys=0", "source=1 keys=1"),
+            (2, "destroyed=B", "down=A tick=12500\ndestroyed=B"),
+            (2, "shift-state=0", "shift-state=1"),
+        ):
+            rows = [mac, pc, probe]
+            self.assertIn(old, rows[index])
+            rows[index] = rows[index].replace(old, new, 1)
+            with self.subTest(change=(index, old, new)), self.assertRaises(ValueError):
+                passive_session(*rows, 12, require_gap=True)
+        extra = mac.replace("passive-layer", 'op 18 "activate" true source 1 target 1\npassive-layer')
+        other = pc.replace("stop=", "op=18 source=1 geom=2 action=activate ok=1 target=1 epoch=77\nstop=")
+        with self.assertRaises(ValueError):
+            passive_session(extra, other, probe, 12)
+
+    def test_passive_control_events_must_be_inside_trial(self):
+        mac, pc, probe = self.logs()
+        up = "viewer input waiting for link false"
+        outside = mac.replace(up + "\n", "").replace("lan-single-use closed",
+                                                   up + "\nlan-single-use closed")
+        for bad in (outside, mac.replace("gap-ms 3200", "gap-ms 0"),
+                    mac.replace("active 1 expected 1", "inactive 1 expected 1"),
+                    mac.replace("active 1 expected 1", "active 1 expected 10")):
+            with self.assertRaises(ValueError):
+                passive_session(bad, pc, probe, 12, require_gap=True)
+        with self.assertRaises(ValueError):
+            passive_session(mac, pc, probe + "\nunexpected-wheel window=A", 12)
+        mac, pc, probe = self.logs(False)
+        release = "release=viewer-quit source=1 keys=0 buttons=0"
+        for invalid in (pc.replace(release + "\n", "") + "\n" + release,
+                        release + "\n" + pc.replace(release + "\n", ""),
+                        pc.replace("stop=", "input-version=2 paused=1 manual=1 link=0\nstop=")):
+            with self.assertRaises(ValueError):
+                passive_session(mac, invalid, probe, 12)
 
 
 def example(idle):

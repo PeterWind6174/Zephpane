@@ -102,6 +102,14 @@ python3 -B tests/e2e/check_trusted_live.py --single-use viewer.log host.log prob
 
 运行中先复制 Mac 的日志，再复制 Windows 主机和测试窗口的日志。执行 `python3 -B tests/e2e/check_trusted_live.py --single-use --observe 3600 --progress VIEWER_LOG HOST_LOG PROBE_LOG`，以 `checked` 查看已收到回执、确认前台标记并且更新图层的次数。结果只标为 `incomplete`。退出后另取三份完整日志，去掉 `--progress` 核验结束记录。
 
+若只想确认网络自然停顿时的表现，另用一套全新的单次工作区，保持上面的 `--compare-soak` 探针。Mac 使用默认均衡档，设置 `ZP_TEST_PAIR_COMPARE=1 ZP_TEST_PAIR_ONCE=1 ZP_TEST_PAIR_ROUNDS=0 ZP_TEST_PAIR_PASSIVE_SECONDS=600 QTEST_FUNCTION_TIMEOUT=900000`，不同时设置 `ZP_TEST_PAIR_OBSERVE_SECONDS`、选窗、切换视图或停顿注入选项。测试先选中一次指定的融合窗口，此后只核对心跳、图层和点选提示。不会再发键盘、鼠标或选窗操作。若有人接管则结束，不要在使用中的工作区进行测试。
+
+```sh
+python3 -B tests/e2e/check_trusted_live.py --single-use --passive 600 --require-gap VIEWER_LOG HOST_LOG PROBE_LOG
+```
+
+允许观察 10 至 1,800 秒。带 `--require-gap` 时必须实测到一次链路暂停。恢复后主机和查看端应确认新输入版本，在同一目标收到新图层，并继续保持等待点选至少 2.5 秒。去掉此参数可核对未发生停顿的空闲对照。两种情况都只验证恢复前后的显示和保护状态，不验证重新输入。
+
 中继滚动可在隔离的自建测试账号中使用 `viewer_test liveAccount`。保持登录与无人值守均关闭，核对设备、公钥与双方代码。使用 `ZP_TEST_ACCOUNT_ONCE=1 ZP_TEST_ACCOUNT_ROUNDS=0 ZP_TEST_ACCOUNT_COMPARE=1`，在两端启用 `ZP_TRACE_TIMING=1`，只保存本地测试日志。示例取样参数为 `ZP_TEST_PAIR_PROFILES=balanced:auto:30,balanced:vp8:30 ZP_TEST_PAIR_SAMPLES=16 ZP_TEST_PAIR_WHEELS=120`。单步对照改为 30 格并设置 `ZP_TEST_PAIR_WHEEL_STEP_MS` 为 500～2000，每个滚动值都须在原尺寸图层上出现。核对实际传输路径、帧率上限和前台标记，结束后清理测试设备与隔离账号。检查命令中最后三个数字对应总段数、每段样本数、每段滚动格数。
 
 ```sh
@@ -251,7 +259,9 @@ python3 -B -m unittest discover -s tests/e2e -p 'test_*.py'
 
 每次需见到同一手势按下抬起、菜单获焦、一对按键和原窗复焦。日志不记录键值，实际按了什么和画面变化须另外观察。焦点离开时 Windows 可能抢先释放按键或鼠标，之后的网络抬起仍为 `ok=0`，只有完全匹配已清理动作时才另标 `released=1`。校验器要求对应的清理记录存在。它不替代一般单击的双端校验。
 
-Windows 的 `win_hittest_test.exe` 只建消息窗口，自测嵌套标题、标签、负坐标、越界、目标变化、命中错误和无响应。不会显示窗口或移动指针。
+运行 `ctest --test-dir BUILD_DIR -R permissions_and_local_priority --output-on-failure`，将 `BUILD_DIR` 换成对应系统的 CMake 构建目录。用合成时间序列检查 100,000 组微小位移、160 和 161 毫秒的累计边界、点击接管、安静时长和旧指令拒绝。
+
+Windows 另运行 `ctest --test-dir BUILD_DIR -R windows_caption_hit_testing --output-on-failure`。`win_hittest_test.exe` 在七种布局逐轴遍历归一化坐标，检查静止上报、相邻像素、实体设备标识、按钮和滚轮。消息窗口自测嵌套标题、标签、负坐标、越界、目标变化、命中错误和无响应。不会显示窗口或移动指针。真实鼠标和触控板仍须分开测试。
 
 另有双机辅助功能专项，仅在专门测试目录和已交接的桌面上运行。Windows 在同一个已登录会话分别启动本轮的 `uia_test.exe --fixture-clear` 和 `uia_test.exe --fixture`，各重定向输出。两种测试窗口分别是公开样本和带模拟密码栏的样本，三分钟自行退出。保持测试目录默认的 3 秒人工优先。仅在测试目录把实际 `uia_test.exe` 的完整路径写入 UTF-8 的 `agent-allow.txt` 和 `agent-capture.txt`，每个文件只写这一行。不要修改日常使用目录。Windows 用 `ZephpaneHost.exe dial@<Mac局域网IP>:48732 <测试目录>\blacklist.txt` 连接。确认两端代码后，本次只选默认四项及 Agent 查询、窗口截图和 Agent 操作。
 

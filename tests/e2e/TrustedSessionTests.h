@@ -161,6 +161,14 @@ void ViewerTests::liveTrusted() {
   const int rounds = qEnvironmentVariable("ZP_TEST_PAIR_ROUNDS", "10").toInt();
   const bool compare = qEnvironmentVariableIntValue("ZP_TEST_PAIR_COMPARE") == 1;
   const bool singleUse = qEnvironmentVariable("ZP_TEST_PAIR_ONCE") == "1";
+  if (qEnvironmentVariableIsSet("ZP_TEST_PAIR_PASSIVE_SECONDS")) {
+    const int seconds = qEnvironmentVariableIntValue("ZP_TEST_PAIR_PASSIVE_SECONDS");
+    QVERIFY(singleUse && seconds >= 10 && seconds <= 1800 &&
+            qEnvironmentVariable("ZP_TEST_PAIR_ROUNDS") == "0" &&
+            qEnvironmentVariable("ZP_TEST_PAIR_PROFILES", "balanced") == "balanced" &&
+            qEnvironmentVariableIsEmpty("ZP_TEST_PAIR_OBSERVE_SECONDS") &&
+            qEnvironmentVariableIsEmpty("ZP_TEST_PAIR_SWITCHES"));
+  }
   if (singleUse) {
     QVERIFY(compare && !rounds && qEnvironmentVariableIsEmpty("ZP_TEST_PAIR_RESTART") &&
             !qEnvironmentVariableIntValue("ZP_TEST_PAIR_RESELECT") &&
@@ -612,6 +620,87 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
             << "kbps" << v.video()["kbps"].toInt() << "profile" << profile
             << "cap" << v.video()["fps"].toInt();
     QVERIFY(settled);
+    if (!run && qEnvironmentVariableIsSet("ZP_TEST_PAIR_PASSIVE_SECONDS")) {
+      // Select this named test window once before the observation. During
+      // the interval never submit an operation or re-activate it. This
+      // measures the idle control channel independently of typing trials.
+      const int seconds = qEnvironmentVariableIntValue("ZP_TEST_PAIR_PASSIVE_SECONDS");
+      QVERIFY(singleUse && seconds >= 10 && seconds <= 1800 && !rounds && fusion &&
+              path == "host/udp" && v.viewerPulse.enabled() && !v.suspended &&
+              !v.needsTarget() && !v.localControlHolds && !v.manualControlHolds);
+      const auto start = v.viewerPulse.stats();
+      const auto original = v.inputVersion;
+      const auto session = v.epoch;
+      const auto source = row["id"].toInt();
+      const auto frames = v.shown.value(track);
+      QVERIFY(session && original == 1 && !start.timeouts && !start.recovered && frames > 0);
+      // Only acknowledgements for the initial activation may exist.
+      QVERIFY(acks.size() == 1 && acks.first()["action"] == "activate" &&
+              acks.first()["ok"].toBool() && acks.first()["id"].toInt() == source);
+      QElapsedTimer watch;
+      watch.start();
+      qInfo() << "passive-start" << seconds << "source" << source << "track" << track
+              << "version" << original << "shown" << frames
+              << "utc" << QDateTime::currentMSecsSinceEpoch();
+      qint64 heldAt = -1, backAt = -1, freshAt = -1;
+      quint64 atReturn = 0;
+      while (watch.elapsed() < seconds * 1000) {
+        QTest::qWait(25);
+        QVERIFY2(validGrant() && v.epoch == session && v.routeKind() == path && v.isFusion &&
+                     !v.hiddenView && !v.desktopPause && !v.manualPause && !v.localControlHolds &&
+                     !v.manualControlHolds && !v.reselectAfterLocal && acks.size() == 1,
+                 "Unexpected activity or access change. End the passive observation.");
+        const auto current = v.sources.value(source);
+        QVERIFY(ready(current) && current["track"] == row["track"] &&
+                current["geometry"] == row["geometry"] && current["title"] == title &&
+                current["app"] == app && current["display"] == display);
+        const auto pulse = v.viewerPulse.stats();
+        QVERIFY(pulse.timeouts <= 1 && pulse.recovered <= pulse.timeouts);
+        if (v.suspended) {
+          QVERIFY(v.linkPaused() && backAt < 0);
+          const auto config = v.agentConfiguration(app);
+          QVERIFY(config["paused"].toBool() && config["linkPaused"].toBool() &&
+                  !config["manual"].toBool() && !config["clickToResume"].toBool());
+          if (heldAt < 0) {
+            heldAt = watch.elapsed();
+            qInfo() << "passive-hold" << heldAt << "shown" << v.shown.value(track)
+                    << "utc" << QDateTime::currentMSecsSinceEpoch();
+          }
+        } else if (heldAt >= 0) {
+          const auto config = v.agentConfiguration(app);
+          QVERIFY(!config["paused"].toBool() && !config["linkPaused"].toBool() &&
+                  v.reselectAfterLink && config["clickToResume"].toBool() &&
+                  !config["localHandoff"].toBool() && !config["desktopReturned"].toBool());
+          // Both endpoints may observe transport recovery at different
+          // times. Wait for the host's new input generation as well.
+          if (backAt < 0 && v.inputVersion > original && pulse.recovered == 1) {
+            backAt = watch.elapsed();
+            atReturn = v.shown.value(track);
+            qInfo() << "passive-return" << backAt << "version" << v.inputVersion
+                    << "shown" << atReturn << "click-required" << true;
+          }
+          if (backAt >= 0 && freshAt < 0 && v.shown.value(track) > atReturn) {
+            freshAt = watch.elapsed();
+            qInfo() << "passive-layer" << freshAt << "shown" << v.shown.value(track);
+          }
+        } else {
+          QVERIFY(!v.needsTarget() && v.inputVersion == original);
+        }
+      }
+      const auto summary = v.viewerPulse.stats();
+      const bool interrupted = heldAt >= 0;
+      QVERIFY(!v.suspended && v.shown.value(track) > frames &&
+              summary.timeouts == uint64_t(interrupted) && summary.recovered == summary.timeouts);
+      if (interrupted)
+        QVERIFY(backAt >= heldAt && freshAt >= backAt && watch.elapsed() - freshAt >= 2500 &&
+                v.inputVersion == original + 2 && v.needsTarget());
+      qInfo() << "passive-end" << watch.elapsed() << "source" << source
+              << "version" << v.inputVersion << "shown" << v.shown.value(track)
+              << "holds" << summary.timeouts << "recoveries" << summary.recovered
+              << "last-ms" << summary.lastHoldMs << "gap-ms" << summary.maxGapMs
+              << "click-required" << v.needsTarget();
+      return;
+    }
     const int observe = qEnvironmentVariableIntValue("ZP_TEST_PAIR_OBSERVE_SECONDS");
     if (!run && observe) {
       // Optional continuity run on a named synthetic window. At most one

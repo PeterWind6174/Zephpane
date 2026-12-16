@@ -10,6 +10,7 @@ import sys
 from ice_evidence import trial_routes
 
 OBSERVE_SECONDS = range(10, 28801)
+PASSIVE_SECONDS = range(10, 1801)
 
 
 def require(ok, message):
@@ -311,30 +312,106 @@ def check_probe(probe, groups, samples, wheels, idle, rendered, before=0, after=
     return notifications
 
 
-def single_body(mac, host, *, progress=False):
+def single_body(mac, host, *, progress=False, passive=False):
     """Verify the bounds and identity of one unremembered LAN session."""
     require(mac.count(" PAIR ") == mac.count("lan-single-use approved") == 1 and
             mac.count("lan-single-use closed") == mac.count("PASS   : ViewerTests::liveTrusted()") ==
             mac.count("Totals: 3 passed, 0 failed, 0 skipped") == int(not progress)
             and "FAIL!" not in mac and "quick-" not in mac and "live-pair " not in mac
-            and "heartbeat-recovery" not in mac and "waiting for link true" not in mac,
+            and "heartbeat-recovery" not in mac and (passive or "waiting for link true" not in mac),
             "incomplete single-use session")
     grants = ["consent=pending", "peer=verified", "grants=15", "consent=approved"]
     if not progress:
         grants.append("stop=viewer-quit")
     require(trial_routes(mac, host) == ["host/udp"] and
             re.findall(r"^(?:consent|peer|grants|stop)=\S+", host, re.M) ==
-            grants and not re.search(r"^input-version=.* paused=1", host, re.M),
+            grants and (passive or not re.search(r"^input-version=.* paused=1", host, re.M)),
             "unexpected single-use route, grant or interruption")
     before, workload = mac.split("lan-single-use approved")
     body, closed, after = workload.partition("lan-single-use closed")
     require(" PAIR " in before and
             (progress or (closed and "PASS   : ViewerTests::liveTrusted()" in after)) and
-            not re.search(r'\bop \d+ "|compare-start|observe-', before + after) and
+            not re.search(r'\bop \d+ "|compare-start|observe-|passive-', before + after) and
             not re.search(r"^(?:op|source)=", host.split("consent=approved")[0], re.M) and
             not re.search(r"^(?:op|source)=", host.partition("stop=viewer-quit")[2], re.M),
             "activity outside single-use session")
     return body
+
+
+def passive_session(mac, host, probe, seconds, *, require_gap=False):
+    """Only initial selection is allowed, including after control recovery."""
+    body = single_body(mac, host, passive=True)
+    require(seconds in PASSIVE_SECONDS and body.count("compare-start ") == 1 and
+            re.search(r'compare-start "single" "host/udp"[^\n]* active 1 expected 1\b', body) and
+            not re.search(r"observe-|wheel-|heartbeat-recovery", body),
+            "expected one passive primary window")
+    start = re.findall(r"passive-start (\d+) source (\d+) track (\d+) version 1 "
+                       r"shown (\d+) utc (\d+)$", body, re.M)
+    end = re.findall(r"passive-end (\d+) source (\d+) version (\d+) shown (\d+) "
+                     r"holds (\d+) recoveries (\d+) last-ms (\d+) gap-ms (\d+) "
+                     r"click-required (true|false)$", body, re.M)
+    require(len(start) == len(end) == 1, "missing start or end of passive trial")
+    planned, source, track, shown, utc = map(int, start[0])
+    elapsed, target, version, final, holds, recovered, last, gap = map(int, end[0][:-1])
+    require(planned == seconds and 1000 * seconds <= elapsed <= 1000 * seconds + 2000 and
+            source == target > 0 and track > 0 and final > shown > 0 and utc > 0 and
+            holds == recovered and holds in (0, 1) and version == 1 + 2 * holds and
+            0 < gap <= elapsed + 2000 and
+            end[0][-1] == str(bool(holds)).lower(), "unexpected duration, target or recovery")
+    initial = body.split("passive-start")[0]
+    require(len(re.findall(r"\bop \d+ ", body)) == len(re.findall(r"^op=", host, re.M)) == 1 and
+            operations(initial, host) == [("activate", True)] and
+            re.search(rf'op \d+ "activate" true source {source} target {source}\b', initial) and
+            initial.index('"activate"') < body.index("compare-start ") < len(initial) and
+            re.search(rf"^source={source} track={track} geometry=\d+", host, re.M) and
+            re.findall(r"^catalog_start=(\S+)", host, re.M) == ["fusion"],
+            "expected only the initial activation of the recorded source")
+    require("unexpected-wheel" not in probe and
+            re.findall(r"^(?:down|up|window|modifier|wheel|shift-state|destroyed)=.*$", probe, re.M)
+            == ["shift-state=0", "destroyed=A", "destroyed=B"] and
+            re.findall(r"^opened=([AB]) ", probe, re.M).count("A") == 1 and
+            re.findall(r"^opened=([AB]) ", probe, re.M).count("B") == 1,
+            "missing test windows or unexpected foreground activity")
+    expected = ["start", "hold", "return", "layer", "end"] if holds else ["start", "end"]
+    require(re.findall(r"\bpassive-(\w+)", body) == expected and
+            re.findall(r"viewer input waiting for link (\S+)", mac) ==
+            (["true", "false"] if holds else []), "unexpected hold sequence")
+    # Both clocks can release at different times. Require each side to
+    # change state inside this trial, without imposing cross-host order.
+    require("viewer input waiting for link" not in mac.partition("passive-start")[0] and
+            "viewer input waiting for link" not in mac.partition("passive-end")[2] and
+            not re.search(r"^(?:release|input-version)=", host.partition("consent=approved")[0] +
+                          "\n" + host.partition("stop=viewer-quit")[2], re.M),
+            "control boundary outside passive trial")
+    versions = re.findall(r"^input-version=.*$", host, re.M)
+    release = re.findall(r"^release=.*$", host, re.M)
+    result = dict(route="host/udp", single_use=True, passive_ms=elapsed, holds=holds,
+                  recoveries=recovered, max_gap_ms=gap, shown=final-shown, commands_after_start=0)
+    if not holds:
+        require(not require_gap and not versions and not last and
+                release == [f"release=viewer-quit source={source} keys=0 buttons=0"] and
+                host.index("action=activate") < host.index(release[0]) < host.index("stop=viewer-quit"),
+                "no measured interruption or unexpected release")
+        return result
+    require(versions == ["input-version=2 paused=1 manual=0 link=1 activity=none",
+                         "input-version=3 paused=0 manual=0 link=0 activity=none"] and
+            release == [f"release=link-stalled source={source} keys=0 buttons=0"] and
+            host.index("action=activate") < host.index(release[0]) < host.index(versions[0]) <
+            host.index(versions[1]) < host.index("stop=viewer-quit"),
+            "not an isolated network pause with a clean release")
+    held = re.search(r"passive-hold (\d+) shown (\d+) utc (\d+)$", body, re.M)
+    back = re.search(r"passive-return (\d+) version 3 shown (\d+) click-required true$", body, re.M)
+    layer = re.search(r"passive-layer (\d+) shown (\d+)$", body, re.M)
+    require(held and back and layer, "missing hold, reselect notice or new layer")
+    t0, f0, when = map(int, held.groups())
+    t1, f1 = map(int, back.groups())
+    t2, f2 = map(int, layer.groups())
+    require(0 <= t0 < t1 <= t2 <= elapsed-2500 and shown <= f0 <= f1 < f2 <= final and
+            when >= utc and 0 < last <= min(elapsed, t1-t0+250),
+            "inconsistent return or missing fresh frame")
+    result.update(held_ms=last, hold_to_return_ms=t1-t0, return_to_layer_ms=t2-t1,
+                  waiting_for_selection_ms=elapsed-t2, click_required=True)
+    return result
 
 
 def single_use(mac, host, probe, samples=50, wheels=240, *, observe=None, progress=False):
@@ -648,15 +725,23 @@ def parse_args(argv=None):
                         help="check an unfinished --single-use --observe snapshot, viewer copied first")
     group.add_argument("--idle", type=int, default=0, choices=range(481), metavar="SECONDS")
     group.add_argument("--observe", type=int, metavar="SECONDS", help="observe for 10 to 28800 seconds")
+    group.add_argument("--passive", type=int, metavar="SECONDS",
+                       help="one initial selection, then observe without input for 10 to 1800 seconds")
+    parser.add_argument("--require-gap", action="store_true",
+                        help="require a measured interruption and a new layer without automatic input")
     parser.add_argument("--reselect", action="store_true",
                         help="check new target selections after a pause in an observation")
     args = parser.parse_args(argv)
     if args.observe is not None and args.observe not in OBSERVE_SECONDS:
         parser.error("--observe must be between 10 and 28800 seconds")
+    if args.passive is not None and (not args.single_use or args.passive not in PASSIVE_SECONDS):
+        parser.error("--passive needs --single-use and 10 to 1800 seconds")
+    if args.require_gap and args.passive is None:
+        parser.error("--require-gap requires --passive")
     if args.reselect and not args.observe:
         parser.error("--reselect requires --observe")
     if args.single_use and (args.reselect or args.device_page or args.idle):
-        parser.error("--single-use supports only motion or uninterrupted --observe")
+        parser.error("--single-use supports motion, uninterrupted --observe, or --passive")
     if args.progress and not (args.single_use and args.observe):
         parser.error("--progress requires --single-use --observe")
     return args
@@ -668,6 +753,8 @@ def main():
         texts = (path.read_text(encoding="utf-8-sig", errors="replace") for path in args.logs)
         if args.device_page:
             report = device_page(*texts)
+        elif args.passive is not None:
+            report = passive_session(*texts, args.passive, require_gap=args.require_gap)
         elif args.single_use:
             report = single_use(*texts, observe=args.observe, progress=args.progress)
         elif args.observe:
