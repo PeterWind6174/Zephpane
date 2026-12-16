@@ -38,6 +38,8 @@ void ViewerTests::workspace() {
     QTRY_VERIFY(sheet->isExposed());
     auto *go = sheet->findChild<QQuickItem *>("resumeDesktop");
     auto *end = sheet->findChild<QQuickItem *>("endDesktopWait");
+    auto *time = sheet->findChild<QQuickItem *>("desktopCountdown");
+    QVERIFY(time && time->isVisible());
     QVERIFY(go && !go->isEnabled() && end && end->isEnabled());
     for (const auto &lang : {"zh-Hans", "zh-Hant", "en"}) {
       v.setPreference("language", lang);
@@ -46,9 +48,16 @@ void ViewerTests::workspace() {
         for (int i = 0; i != 3; ++i) {
           v.desktopPause->ticket = i ? "fixture" : "";
           v.desktopPause->submitted = i == 2;
+          v.desktopPause->grant.deadline = QDeadlineTimer(i ? 12000 : 120000);
           emit v.changed();
           QTest::qWait(25);
           QCOMPARE(go->isEnabled(), i == 1);
+          QCOMPARE(time->isVisible(), i != 2);
+          if (i != 2) {
+            QCOMPARE(time->property("seconds").toInt(), i ? 12 : 120);
+            QVERIFY(!time->property("truncated").toBool());
+            QVERIFY(time->mapToScene(QPointF(time->width(), 0)).x() < sheet->width());
+          }
           const auto pos = go->mapToScene(QPointF(0, 0));
           const auto other = end->mapToScene(QPointF(0, 0));
           if (!directory.isEmpty())
@@ -62,6 +71,7 @@ void ViewerTests::workspace() {
     }
     v.desktopPause.reset();
     emit v.changed();
+    QCOMPARE(v.desktopSeconds(), 0);
     QTRY_VERIFY(!sheet->isVisible());
     // The offscreen shell has no Cocoa attachment. Mirror the explicit
     // workspace activation that DesktopShell::show performs on a real Mac.

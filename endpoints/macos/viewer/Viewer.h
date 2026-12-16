@@ -46,6 +46,7 @@ class Viewer : public QObject {
   Q_PROPERTY(bool finding READ finding NOTIFY changed)
   Q_PROPERTY(QString status READ status NOTIFY changed)
   Q_PROPERTY(QString desktopState READ desktopState NOTIFY changed)
+  Q_PROPERTY(int desktopSeconds READ desktopSeconds NOTIFY desktopSecondsChanged)
   Q_PROPERTY(bool selfHosted READ selfHosted NOTIFY changed)
   Q_PROPERTY(QVariantMap account READ account NOTIFY accountChanged)
   Q_PROPERTY(QVariantMap serviceProfile READ serviceProfile NOTIFY profileChanged)
@@ -233,6 +234,7 @@ public:
   Q_INVOKABLE void endSession();
   Q_INVOKABLE void resumeDesktop();
   QString desktopState() const;
+  int desktopSeconds() const { return remainingDesktopSeconds; }
   Q_INVOKABLE void switchMode();
   Q_INVOKABLE void planFusion(bool enter);
   Q_INVOKABLE bool chooseFusion(QString screen);
@@ -249,6 +251,7 @@ public:
   Q_INVOKABLE void selectEntry(QVariantMap entry);
 signals:
   void changed();
+  void desktopSecondsChanged();
   void accountChanged();
   void profileChanged();
   void videoChanged();
@@ -545,6 +548,8 @@ private:
   };
   std::optional<DesktopPause> desktopPause;
   bool desktopWaitOffered{};
+  int remainingDesktopSeconds{};
+  void updateDesktopSeconds();
   bool canResumeDesktop() const;
   bool validDesktopReturn(const QJsonObject &packet) const;
   bool desktopTransition(const QJsonObject &packet);

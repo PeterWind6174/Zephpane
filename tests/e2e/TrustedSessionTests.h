@@ -38,16 +38,20 @@ void ViewerTests::checkDesktopReturn(Viewer &v, int index, const QString &view,
   QVERIFY(!v.rights && !v.inputVersion && v.epoch > oldEpoch &&
           v.agents.empty() && v.sources.isEmpty() && v.paused() &&
           v.broker.clients().isEmpty() && !v.send({{"action","text"},{"text",""}}));
+  const int pausedSeconds = v.desktopSeconds();
+  QVERIFY(pausedSeconds > 0 && pausedSeconds <= 120);
   qInfo() << "desk-parked" << index << v.epoch;
   QVERIFY(QTest::qWaitFor([&] {
     return !v.connected() || v.desktopState() == "ready";
   }, 122000));
   QVERIFY2(v.connected() && v.canResumeDesktop(), qPrintable(v.status()));
+  QVERIFY(v.desktopSeconds() > 0 && v.desktopSeconds() <= pausedSeconds);
   const auto holdEpoch = v.epoch;
   QElapsedTimer recovery;
   recovery.start();
   v.resumeDesktop();
   QCOMPARE(v.desktopState(), "resuming");
+  QCOMPARE(v.desktopSeconds(), 0);
   QVERIFY(QTest::qWaitFor([&] {
     return !v.connected() || (!v.desktopPause && !v.suspended && displayed());
   }, 20000));

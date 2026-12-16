@@ -58,6 +58,7 @@ Viewer::Viewer() {
   soundCenter.command = [this](QJsonObject request) { return send(request); };
   connect(this, &Viewer::devicesChanged, this, &Viewer::homeChanged);
   connect(this, &Viewer::accountChanged, this, &Viewer::homeChanged);
+  connect(this, &Viewer::changed, this, &Viewer::updateDesktopSeconds);
   setupAutomation();
   const QVariantMap defaults{{"desktopIme", "windows"},
                              {"fusionIme", "mac"},
@@ -1364,6 +1365,21 @@ QString Viewer::desktopState() const {
                                         : QStringLiteral("ready");
 }
 
+void Viewer::updateDesktopSeconds() {
+  // Use the original monotonic deadline. Reaching "ready", redrawing the
+  // sheet or waking the Mac must not grant another two minutes.
+  int seconds = 0;
+  if (desktopPause && !desktopPause->submitted) {
+    const auto ms = desktopPause->grant.deadline.remainingTime();
+    if (ms > 0)
+      seconds = int((ms + 999) / 1000);
+  }
+  if (seconds != remainingDesktopSeconds) {
+    remainingDesktopSeconds = seconds;
+    emit desktopSecondsChanged();
+  }
+}
+
 bool Viewer::canResumeDesktop() const {
   if (!desktopPause || !desktopWaitOffered || !peer || !confirmedPair ||
       !trusted() || !quickPair || agentLink || recovery || watchOnly ||
@@ -1816,6 +1832,7 @@ void Viewer::tick() {
       if (!canResumeDesktop())
         return stopDesktopWait();
       desktopPause->review = QDeadlineTimer(500);
+      updateDesktopSeconds();
     }
   }
   if (!desktopPause)

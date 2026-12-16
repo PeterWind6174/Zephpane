@@ -336,8 +336,13 @@ void ViewerTests::lanPairing() {
       auto sendTransition = [&](QJsonObject event) {
         return host.send(QJsonDocument(event).toJson(QJsonDocument::Compact).toStdString());
       };
+      QCOMPARE(v.desktopSeconds(), 0);
       QVERIFY(sendTransition({{"type","desktopWait"},{"epoch",2},{"revision",2}}));
       QTRY_COMPARE_WITH_TIMEOUT(v.desktopState(), "waiting", 4000);
+      const int initialSeconds = v.desktopSeconds();
+      QVERIFY(initialSeconds > 110 && initialSeconds <= 120);
+      const auto originalDeadline = v.desktopPause->grant.deadline.deadline();
+      QTRY_VERIFY_WITH_TIMEOUT(v.desktopSeconds() < initialSeconds, 3500);
       QVERIFY(v.connected() && v.paused() && v.agents.empty() && !v.rights &&
               v.sources.isEmpty() && v.canResumeDesktop());
       QVERIFY(!v.send({{"action","text"},{"text",""}}));
@@ -347,6 +352,8 @@ void ViewerTests::lanPairing() {
       QVERIFY(sendTransition({{"type","desktopReady"},{"epoch",2},{"revision",4},
                               {"ticket",token}}));
       QTRY_COMPARE_WITH_TIMEOUT(v.desktopState(), "ready", 4000);
+      QVERIFY(v.desktopSeconds() > 0 && v.desktopSeconds() < initialSeconds);
+      QCOMPARE(v.desktopPause->grant.deadline.deadline(), originalDeadline);
       QVERIFY(!v.rights && !v.send({{"action","launch"}}));
       for (auto field : {"trusted", "trustSince", "trustDays", "trustScope",
                          "publicKey", "keyHint"}) {
@@ -360,6 +367,7 @@ void ViewerTests::lanPairing() {
       v.resumeDesktop();
       v.resumeDesktop();
       QCOMPARE(v.desktopState(), "resuming");
+      QCOMPARE(v.desktopSeconds(), 0);
       QTRY_VERIFY_WITH_TIMEOUT((poll(), control.last()["action"] == "desktopResume"), 4000);
       const QJsonObject expected{{"action","desktopResume"},{"epoch",2},{"ticket",token}};
       QCOMPARE(control.last(), expected);
@@ -376,6 +384,7 @@ void ViewerTests::lanPairing() {
       QVERIFY(v.validDesktopReturn(packet));
       QVERIFY(sendTransition(packet));
       QTRY_VERIFY_WITH_TIMEOUT(v.desktopState().isEmpty(), 4000);
+      QCOMPARE(v.desktopSeconds(), 0);
       QVERIFY(v.connected() && v.paused() && v.reselectAfterLink);
       QCOMPARE(v.peerKey, signedKey);
       QCOMPARE(v.rights, 7u);

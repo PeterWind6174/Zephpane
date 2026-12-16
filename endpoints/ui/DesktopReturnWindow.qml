@@ -46,9 +46,21 @@ Window {
             }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 3
-                ZText {
-                    d: sheet.d; muted: true; px: 12; Layout.fillWidth: true
-                    text: sheet.s.deviceName || "Windows"
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    ZText {
+                        d: sheet.d; muted: true; px: 12; Layout.fillWidth: true
+                        text: sheet.s.deviceName || "Windows"
+                    }
+                    ZText {
+                        objectName: "desktopCountdown"
+                        readonly property int seconds: sheet.s.desktopSeconds || 0
+                        visible: seconds > 0 && !sheet.returning
+                        d: sheet.d; px: 12; strong: true
+                        color: seconds <= 15 ? d.warning : d.quiet
+                        text: d.t("剩余 %1 秒","剩餘 %1 秒","%1 s left").arg(seconds)
+                    }
                 }
                 ZText {
                     d: sheet.d; px: 18; strong: true; Layout.fillWidth: true; wrap: true
