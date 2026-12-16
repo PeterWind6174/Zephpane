@@ -23,6 +23,7 @@ Popup {
     readonly property int maximum: Number(offer.maximum || 0)
     readonly property bool watch: !!offer.watch
     readonly property bool canRemember: !!offer.remember
+    readonly property bool canOfferHandoff: canRemember && !watch && !offer.folder && !!(maximum & 256)
     readonly property int stored: remember && canRemember ? extra & scope : 0
     readonly property int persistentMask: 32768 | 512 | 1024 | (offer.folder ? 0 : 2048 | 4096 | 8192)
     readonly property int office: clean(15 & maximum)
@@ -41,7 +42,7 @@ Popup {
         if (!(bits & 2) || !(bits & 4)) bits &= ~(8 | 65536)
         if (!(bits & 4)) bits &= ~64
         if (!(bits & 16)) bits &= ~(32 | 64 | 128)
-        if ((bits & 146) !== 146 || !(remember || offer.returning)) bits &= ~256
+        if (!canOfferHandoff || (bits & 146) !== 146 || !(remember || offer.returning)) bits &= ~256
         if ((bits & 12288) !== 12288) bits &= ~2048
         return bits
     }
@@ -53,6 +54,7 @@ Popup {
             if (option instanceof ZToggle && option.on)
                 labels.push(option.text)
         }
+        if (handoff.on) labels.push(handoff.text)
         return labels.join(" · ")
     }
     function select(bits: int) {
@@ -78,7 +80,7 @@ Popup {
             scroll.contentY = 0
             select(office)
             open()
-        } else if (scope & ~maximum) {
+        } else if (scope & ~maximum || ((scope & 256) && !canOfferHandoff)) {
             select(scope)
         }
         if (!canRemember) remember = false
@@ -255,12 +257,6 @@ Popup {
                     Permission { bit: 32; text: d.t("窗口截图","視窗截圖","Window screenshots") }
                     Permission { bit: 64; text: d.t("Agent 操作","Agent 操作","Agent actions") }
                     Permission { bit: 128; text: d.t("后台 Agent","背景 Agent","Background agent") }
-                    Permission {
-                        bit: 256
-                        visible: !!(gate.maximum & bit) && gate.canRemember && !gate.offer.folder
-                        text: d.t("Agent 单次接入","Agent 單次接入","One agent connection")
-                        caption: d.t("已信任的 Mac 可在交接后 15 分钟内后台接入一次。需融合、查询与后台授权。","已信任的 Mac 可在交接後 15 分鐘內背景接入一次。需融合、查詢與背景授權。","One background connection for 15 minutes after handoff. Requires trust, Fusion, queries and background access.")
-                    }
                     Permission { bit: 16384; text: d.t("指定端口转发","指定連接埠轉送","Specific TCP ports") }
                     ZInput {
                         id: ports
@@ -321,6 +317,22 @@ Popup {
                     Retain { bit: 2048; text: d.t("剪贴板文件","剪貼簿檔案","Clipboard files") }
                 }
             }
+        }
+        // Keep the separate, expiring handoff visible at decision time. The
+        // background permission alone never enables a later connection.
+        Permission {
+            id: handoff
+            bit: 256
+            visible: gate.canOfferHandoff && !!(gate.scope & 128)
+            text: d.t("Agent 单次接入","Agent 單次接入","One agent connection")
+            caption: !(gate.scope & 2)
+                ? d.t("需先开启窗口融合。","需先開啟視窗融合。","Enable window fusion first.")
+                : !(gate.remember || gate.offer.returning)
+                ? d.t("需先允许此 Mac 无人值守连接。","需先允許此 Mac 無人值守連線。","First allow unattended access from this Mac.")
+                : on ? d.t("交接后 15 分钟内，此 Mac 可后台接入一次。","交接後 15 分鐘內，此 Mac 可背景接入一次。","This Mac can connect once in the background within 15 minutes of handoff.")
+                     : d.t("当前只允许本次会话。开启后，此 Mac 可在交接后 15 分钟内后台接入一次。",
+                           "目前只允許本次連線。開啟後，此 Mac 可在交接後 15 分鐘內背景接入一次。",
+                           "Background access ends with this session. Enable to allow one connection within 15 minutes of handoff.")
         }
         RowLayout {
             Layout.fillWidth: true; spacing: 10

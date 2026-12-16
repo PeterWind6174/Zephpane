@@ -1486,11 +1486,11 @@ private Q_SLOTS:
     auto *dialog = form.w->findChild<QObject *>("consentDialog");
     QVERIFY(dialog);
     QString oldTicket;
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 9; ++i) {
       confirmed = false;
       mode = i;
       QVERIFY(session.setPreference(
-          "language", i == 5 ? "en" : i == 3 ? "zh-Hant" : "zh-Hans"));
+          "language", i == 5 || i == 7 ? "en" : i == 3 ? "zh-Hant" : "zh-Hans"));
       form.w->resize(i % 2 ? 812 : 1036, i % 2 ? 555 : 706);
       QVERIFY(session.setPreference("theme", i % 2 ? "dark" : "light"));
       QVERIFY(session.share(true, "127.0.0.1"));
@@ -1524,7 +1524,7 @@ private Q_SLOTS:
         auto *hint = form.item("consentScopeHint");
         QVERIFY(hint && hint->isVisible());
         QVERIFY(hint->property("text").toString().contains(
-            i == 5 ? QStringLiteral("Office + HD") : QStringLiteral("办公与高清融合")));
+            i == 5 || i == 7 ? QStringLiteral("Office + HD") : QStringLiteral("办公与高清融合")));
         if (i == 5) {
           form.settle();
           auto point = choice->mapToScene(
@@ -1532,6 +1532,50 @@ private Q_SLOTS:
           QTest::mouseClick(form.w, Qt::LeftButton, {}, point);
           QTRY_COMPARE(choice->property("current").toInt(), 2);
         }
+      }
+      auto *handoff = form.item("permission256");
+      QVERIFY(handoff && !handoff->isVisible() && !handoff->property("on").toBool());
+      if (i == 7 || i == 8) {
+        auto *scroll = form.item("consentScroll");
+        QVERIFY(scroll);
+        auto reveal = [&](const QString &id) {
+          form.settle();
+          auto *control = form.item(id);
+          QVERIFY(control && control->isVisible());
+          auto center = control->mapToItem(scroll, control->boundingRect().center());
+          const double y = scroll->property("contentY").toDouble() + center.y();
+          const double limit = scroll->property("contentHeight").toDouble() - scroll->height();
+          scroll->setProperty("contentY", std::clamp(y - scroll->height() / 2,
+                                                    0., std::max(0., limit)));
+          form.click(id);
+        };
+        form.click("consentDetails");
+        reveal("permission16");
+        QVERIFY(!handoff->isVisible());
+        reveal("permission128");
+        QTRY_VERIFY(handoff->isVisible());
+        QVERIFY(!handoff->isEnabled());
+        reveal("consentRemember");
+        QTRY_VERIFY(handoff->isEnabled());
+        QVERIFY(!handoff->property("on").toBool());
+        scroll->setProperty("contentY", 0.);
+        form.settle();
+        auto top = handoff->mapToScene(QPointF()).y();
+        QVERIFY(top >= scroll->mapToScene(QPointF(0, scroll->height())).y());
+        QVERIFY(top + handoff->height() < form.w->height());
+        form.click("permission256");
+        QVERIFY(handoff->property("on").toBool());
+        if (i == 8) {
+          reveal("permission16");
+          QVERIFY(!handoff->isVisible() && !handoff->property("on").toBool());
+          reveal("permission16");
+          reveal("permission128");
+          QVERIFY(handoff->isVisible() && !handoff->property("on").toBool());
+        }
+        reveal("consentDetails");
+        QVERIFY(form.item("consentScopeHint")->property("text").toString().contains(
+                    i == 7 ? QStringLiteral("One agent connection")
+                           : QStringLiteral("Agent 单次接入")) == (i == 7));
       }
       if (i == 6) {
         form.click("consentDetails");
@@ -1568,13 +1612,15 @@ private Q_SLOTS:
       form.click("consentAllow");
       QTRY_VERIFY(!session.busy());
       QCOMPARE(result.writeback, i == 6);
-      const uint32_t expected = i == 6   ? zeph::Desktop | zeph::fileRights
+      const uint32_t expected = i >= 7   ? zeph::standard | zeph::Inspect |
+                                             zeph::Background | (i == 7 ? zeph::AgentConnect : 0u)
+                                : i == 6   ? zeph::Desktop | zeph::fileRights
                                 : i == 2 ? zeph::viewingRights
                                 : i == 5 ? zeph::standard | zeph::Layout
                                          : zeph::standard;
       QCOMPARE(result.scope, expected);
-      QCOMPARE(result.remember, i == 3);
-      QCOMPARE(result.days, i == 3 ? 30 : 0);
+      QCOMPARE(result.remember, i == 3 || i >= 7);
+      QCOMPARE(result.days, i == 3 || i >= 7 ? 30 : 0);
       QCOMPARE(result.persist, 0u);
       QVERIFY(!session.respond(oldTicket, {}));
       QVERIFY(!session.announcing());
