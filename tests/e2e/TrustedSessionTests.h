@@ -1,5 +1,132 @@
 #pragma once
 #include "DesktopMarker.h"
+
+// Both direct and signed account trials exercise the same ordinary-desktop
+// contract. The operator handles any system dialog outside this connection.
+void ViewerTests::checkDesktopReturn(Viewer &v, int index, const QString &view,
+                                     const QString &token, const QMap<qint64, int> &paints,
+                                     const QMap<quint64, QJsonObject> &acks) {
+  const auto since = v.trustSince;
+  auto ready = [&](const QJsonObject &row) {
+    auto it = v.agents.find(row["app"].toString());
+    return !row.isEmpty() && it != v.agents.end() &&
+           it->second->displayed.contains(row["track"].toInteger());
+  };
+  auto displayed = [&] {
+    for (const auto &row : std::as_const(v.sources))
+      if (ready(row))
+        return true;
+    return false;
+  };
+  auto post = [&](const QJsonObject &row, QString action,
+                  QJsonObject request = {}) {
+    for (auto k : {"id", "track", "geometry"})
+      request[k] = row[k];
+    request["action"] = action;
+    return v.send(request);
+  };
+  QVERIFY(v.desktopWaitOffered && v.isFusion == (view == "standard"));
+  QTRY_VERIFY_WITH_TIMEOUT(!v.suspended && displayed(), 8000);
+  const auto oldEpoch = v.epoch;
+  const auto oldInput = v.inputVersion;
+  const auto previousTracks = paints.keys();
+  auto *const original = v.peer.get();
+  const auto identity = v.peerKey;
+  qInfo() << "desk-await" << index << view << "epoch" << oldEpoch;
+  QVERIFY(QTest::qWaitFor([&] { return v.desktopPause || !v.connected(); }, 180000));
+  QVERIFY2(v.desktopPause && v.connected(), qPrintable(v.status()));
+  QVERIFY(!v.rights && !v.inputVersion && v.epoch > oldEpoch &&
+          v.agents.empty() && v.sources.isEmpty() && v.paused() &&
+          v.broker.clients().isEmpty() && !v.send({{"action","text"},{"text",""}}));
+  qInfo() << "desk-parked" << index << v.epoch;
+  QVERIFY(QTest::qWaitFor([&] {
+    return !v.connected() || v.desktopState() == "ready";
+  }, 122000));
+  QVERIFY2(v.connected() && v.canResumeDesktop(), qPrintable(v.status()));
+  const auto holdEpoch = v.epoch;
+  QElapsedTimer recovery;
+  recovery.start();
+  v.resumeDesktop();
+  QCOMPARE(v.desktopState(), "resuming");
+  QVERIFY(QTest::qWaitFor([&] {
+    return !v.connected() || (!v.desktopPause && !v.suspended && displayed());
+  }, 20000));
+  QVERIFY2(v.connected() && v.trusted() && v.peer.get() == original &&
+           v.epoch > holdEpoch && v.inputVersion > oldInput &&
+           v.trustSince == since && v.peerKey == identity && v.quickPair &&
+           v.isFusion == (view == "standard") && v.rights == zeph::standard &&
+           v.reselectAfterLink && v.reselectAfterDesktop, qPrintable(v.status()));
+  qInfo() << "desk-resumed" << index << "new-layer-ms" << recovery.elapsed()
+          << "versions" << oldInput << v.inputVersion << "route" << v.routeKind();
+  if (!token.isEmpty()) {
+    auto find = [&]() -> QJsonObject {
+      QJsonObject target;
+      for (const auto &row : std::as_const(v.sources)) {
+        const auto track = row["track"].toInteger();
+        if (!ready(row) || previousTracks.contains(track) || paints.value(track, -1) < 0)
+          continue;
+        if (v.isFusion) {
+          if (row["title"].toString() != "Zephpane QA " + token ||
+              !row["app"].toString().endsWith("\\desktop_probe.exe", Qt::CaseInsensitive))
+            continue;
+        } else if (!row["app"].toString().isEmpty() || v.sources.size() != 1) {
+          continue;
+        }
+        if (!target.isEmpty())
+          return {};
+        target = row;
+      }
+      return target;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(!find().isEmpty() && !v.suspended, 30000);
+    const auto row = find();
+    const auto track = row["track"].toInteger();
+    const auto version = v.inputVersion;
+    const auto paint = paints.value(track, -1);
+    const auto rejected = post(row, "text", {{"text", ""}});
+    QVERIFY(rejected);
+    QTRY_VERIFY_WITH_TIMEOUT(acks.contains(rejected), 3500);
+    QVERIFY(!acks[rejected]["ok"].toBool() &&
+            acks[rejected]["reason"] == "select-after-return" &&
+            v.reselectAfterDesktop && v.inputVersion == version);
+    const auto current = [&] {
+      auto now = find();
+      return v.connected() && v.trusted() && !v.suspended &&
+             v.inputVersion == version && now["id"] == row["id"] &&
+             now["track"] == row["track"] && now["geometry"] == row["geometry"] &&
+             paints.value(track, -1) == paint;
+    };
+    QVERIFY(current());
+    quint64 select{}, response{};
+    QElapsedTimer click;
+    click.start();
+    if (v.isFusion) {
+      v.selectEntry({{"id", row["id"].toInt()}, {"app", row["app"].toString()}});
+      select = v.activationOp;
+      QVERIFY(select);
+      QTRY_VERIFY_WITH_TIMEOUT(acks.contains(select), 3500);
+      QVERIFY(acks[select]["ok"].toBool() && acks[select]["target"] == row["id"] &&
+              current() && !v.reselectAfterDesktop);
+      response = post(row, "text", {{"text", "L;"}});
+    } else {
+      // Never type into a desktop. Only the numbered marker is clicked.
+      const QJsonObject point{{"x", deskMarker::x}, {"y", deskMarker::y}};
+      select = post(row, "down", point);
+      response = post(row, "up", point);
+    }
+    QVERIFY(select > rejected && response > select);
+    QTRY_VERIFY_WITH_TIMEOUT(acks.contains(response) &&
+                                 paints.value(track, -1) == 1 - paint, 4500);
+    QVERIFY(acks[select]["ok"].toBool() && acks[response]["ok"].toBool() &&
+            !v.reselectAfterDesktop && !v.reselectAfterLink && !v.suspended &&
+            v.inputVersion == version && find()["track"] == row["track"]);
+    qInfo() << "desk-feedback" << index << "blocked" << rejected << "selected"
+            << select << "feedback" << response << "layer-ms" << click.elapsed()
+            << "track" << track << "paint" << paint << 1 - paint;
+  }
+  QTest::qWait(500);
+}
+
 // Unknown devices must get a terminal denial without permissions or frames.
 // Each request uses a newly generated identity.
 void ViewerTests::standbyDenial() {
@@ -136,106 +263,9 @@ void ViewerTests::liveTrusted() {
       const auto view = views.at(index);
       QVERIFY(view == "standard" || view == "desktop");
       QVERIFY2(join(int(index) + 1, false, view), qPrintable(v.status()));
-      QVERIFY(v.desktopWaitOffered && v.isFusion == (view == "standard"));
-      QTRY_VERIFY_WITH_TIMEOUT(!v.suspended && displayed(), 8000);
-      const auto oldEpoch = v.epoch;
-      const auto oldInput = v.inputVersion;
-      const auto previousTracks = paints.keys();
-      auto *const original = v.peer.get();
-      const auto identity = v.peerKey;
-      qInfo() << "desk-await" << index << view << "epoch" << oldEpoch;
-      QVERIFY(QTest::qWaitFor([&] { return v.desktopPause || !v.connected(); }, 180000));
-      QVERIFY2(v.desktopPause && v.connected(), qPrintable(v.status()));
-      QVERIFY(!v.rights && !v.inputVersion && v.epoch > oldEpoch &&
-              v.agents.empty() && v.sources.isEmpty() && v.paused() &&
-              v.broker.clients().isEmpty() && !v.send({{"action","text"},{"text",""}}));
-      qInfo() << "desk-parked" << index << v.epoch;
-      QVERIFY(QTest::qWaitFor([&] {
-        return !v.connected() || v.desktopState() == "ready";
-      }, 122000));
-      QVERIFY2(v.connected() && v.canResumeDesktop(), qPrintable(v.status()));
-      const auto holdEpoch = v.epoch;
-      QElapsedTimer recovery;
-      recovery.start();
-      v.resumeDesktop();
-      QCOMPARE(v.desktopState(), "resuming");
-      QVERIFY(QTest::qWaitFor([&] {
-        return !v.connected() || (!v.desktopPause && !v.suspended && displayed());
-      }, 20000));
-      QVERIFY2(v.connected() && v.trusted() && v.peer.get() == original &&
-               v.epoch > holdEpoch && v.inputVersion > oldInput &&
-               v.trustSince == since && v.peerKey == identity && v.quickPair &&
-               v.isFusion == (view == "standard") && v.rights == zeph::standard &&
-               v.reselectAfterLink && v.reselectAfterDesktop, qPrintable(v.status()));
-      qInfo() << "desk-resumed" << index << "new-layer-ms" << recovery.elapsed()
-              << "versions" << oldInput << v.inputVersion << "route" << v.routeKind();
-      if (feedback) {
-        auto find = [&]() -> QJsonObject {
-          QJsonObject target;
-          for (const auto &row : std::as_const(v.sources)) {
-            const auto track = row["track"].toInteger();
-            if (!ready(row) || previousTracks.contains(track) || paints.value(track, -1) < 0)
-              continue;
-            if (v.isFusion) {
-              if (row["title"].toString() != "Zephpane QA " + token ||
-                  !row["app"].toString().endsWith("\\desktop_probe.exe", Qt::CaseInsensitive))
-                continue;
-            } else if (!row["app"].toString().isEmpty() || v.sources.size() != 1) {
-              continue;
-            }
-            if (!target.isEmpty())
-              return {};
-            target = row;
-          }
-          return target;
-        };
-        QTRY_VERIFY_WITH_TIMEOUT(!find().isEmpty() && !v.suspended, 30000);
-        const auto row = find();
-        const auto track = row["track"].toInteger();
-        const auto version = v.inputVersion;
-        const auto paint = paints.value(track, -1);
-        const auto rejected = post(row, "text", {{"text", ""}});
-        QVERIFY(rejected);
-        QTRY_VERIFY_WITH_TIMEOUT(acks.contains(rejected), 3500);
-        QVERIFY(!acks[rejected]["ok"].toBool() &&
-                acks[rejected]["reason"] == "select-after-return" &&
-                v.reselectAfterDesktop && v.inputVersion == version);
-        const auto current = [&] {
-          auto now = find();
-          return v.connected() && v.trusted() && !v.suspended &&
-                 v.inputVersion == version && now["id"] == row["id"] &&
-                 now["track"] == row["track"] && now["geometry"] == row["geometry"] &&
-                 paints.value(track, -1) == paint;
-        };
-        QVERIFY(current());
-        quint64 select{}, response{};
-        QElapsedTimer click;
-        click.start();
-        if (v.isFusion) {
-          v.selectEntry({{"id", row["id"].toInt()}, {"app", row["app"].toString()}});
-          select = v.activationOp;
-          QVERIFY(select);
-          QTRY_VERIFY_WITH_TIMEOUT(acks.contains(select), 3500);
-          QVERIFY(acks[select]["ok"].toBool() && acks[select]["target"] == row["id"] &&
-                  current() && !v.reselectAfterDesktop);
-          response = post(row, "text", {{"text", "L;"}});
-        } else {
-          // Never type into a desktop. Only the numbered marker is clicked.
-          const QJsonObject point{{"x", deskMarker::x}, {"y", deskMarker::y}};
-          select = post(row, "down", point);
-          response = post(row, "up", point);
-        }
-        QVERIFY(select > rejected && response > select);
-        QTRY_VERIFY_WITH_TIMEOUT(acks.contains(response) &&
-                                     paints.value(track, -1) == 1 - paint, 4500);
-        QVERIFY(acks[select]["ok"].toBool() && acks[response]["ok"].toBool() &&
-                !v.reselectAfterDesktop && !v.reselectAfterLink && !v.suspended &&
-                v.inputVersion == version && find()["track"] == row["track"]);
-        qInfo() << "desk-feedback" << index << "blocked" << rejected << "selected"
-                << select << "feedback" << response << "layer-ms" << click.elapsed()
-                << "track" << track << "paint" << paint << 1 - paint;
-      }
-      QTest::qWait(500);
+      checkDesktopReturn(v, int(index), view, feedback ? token : QString{}, paints, acks);
+      if (QTest::currentTestFailed())
+        return;
     }
     return;
   }

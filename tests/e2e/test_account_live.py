@@ -4,9 +4,13 @@ import unittest
 from check_account_live import switch_timings, timings, verify
 
 
-def example(relay, rounds=10):
+def example(relay, rounds=10, desktop_return=False):
     route = "relay/tcp" if relay else "host/udp"
     mac, host, marks = ["test PAIR fixture"], [], []
+    if desktop_return:
+        from test_desktop_return import interactive
+        mac.append("return-sample 1234567")
+        marks.extend(["return-sample=1234567", "opened=A rect=0,0,2560,1440 dpi=96"])
     for i in range(rounds + 1):
         watch, fusion = i % 4 in (2, 3), not i % 2
         kind = "standard" if fusion else "desktop"
@@ -19,6 +23,19 @@ def example(relay, rounds=10):
             mac.extend(['op 1 "text" false', 'op 2 "mode" true'])
             host.extend(["op=1 source=4 action=text ok=0 target=0",
                          "op=2 source=0 action=mode ok=1"])
+        elif desktop_return and i:
+            client, pc, _ = interactive(desktop=not fusion)
+            block = "desk-await " + client.split("desk-await ")[1].split("PASS   :")[0]
+            if fusion:
+                for event in ("await", "parked", "resumed", "feedback"):
+                    block = block.replace("desk-" + event + " 0 ", "desk-" + event + " 1 ")
+            else:
+                block = block.replace("paint 0 1", "paint 1 0")
+            mac.append(block.replace("host/udp", route))
+            host.insert(len(host) - 3, "consent=pending")
+            host.append("desktop=waiting" + pc.split("desktop=waiting")[1].split("stop=")[0])
+            event = "L" if fusion else "CLICK"
+            marks.append(f"window=A marker={event} foreground=1 shift=0 tick={len(marks)+5}")
         elif fusion:
             for op in range(13 if not i and relay else 1):
                 host.append(f"op={op+1} source=4 action=text ok=1 target=4")
@@ -29,11 +46,39 @@ def example(relay, rounds=10):
         mac.append(f"live-pulse {i} max-gap-ms 500 timeouts 0 recovered 0")
         host.append("stop=viewer-quit")
     mac.append("PASS   : ViewerTests::liveAccount()")
+    if desktop_return:
+        mac.append("Totals: 3 passed, 0 failed, 0 skipped")
     marks.append("destroyed=A")
     return ["\n".join(rows) for rows in (mac, host, marks)]
 
 
 class LiveEvidenceTest(unittest.TestCase):
+    def test_desktop_return_cannot_mix_accounts_views_or_permissions(self):
+        trial = example(True, 4, desktop_return=True)
+        for udp in (False, True):
+            route = "relay/udp" if udp else "relay/tcp"
+            logs = [s.replace("relay/tcp", route) for s in trial]
+            opts = dict(relay=True, rounds=4, udp=udp, desktop_return=True)
+            result = verify(*logs, **opts)
+            self.assertEqual([r["view"] for r in result["returns"]], ["desktop", "standard"])
+            self.assertEqual((result["markers"], result["watch_denied"]), (15, 2))
+            with self.assertRaises(ValueError):
+                verify(*logs, relay=True, rounds=4, udp=udp)
+            for slot, old, new in (
+                    (0, "desk-await 0", "desk-await 1"),
+                    (0, f'versions 1 6 route "{route}"', 'versions 1 6 route "host/udp"'),
+                    (0, "paint 1 0", "paint 0 1"),
+                    (1, "desktop=ready", "desktop=ready\nop=9"),
+                    (1, "grants=3", "grants=3\ndesktop=ready"),
+                    (1, "desktop=waiting", "desktop=resumed"),
+                    (2, "marker=CLICK", "marker=L"),
+                    (2, "shift=0", "shift=1")):
+                bad = list(logs)
+                self.assertIn(old, bad[slot])
+                bad[slot] = bad[slot].replace(old, new, 1)
+                with self.assertRaises(ValueError):
+                    verify(*bad, **opts)
+
     def test_switch_requires_matching_live_epoch_and_view(self):
         first = "view-switch 1 desktop epoch 12 first-layer-ms 432"
         second = "view-switch 2 fusion epoch 14 first-layer-ms 563"

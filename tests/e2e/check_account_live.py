@@ -66,8 +66,19 @@ def office_motion(viewer, host, route, settings, before, switches=0):
     return rows, rendered
 
 
-def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=0):
+def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=0,
+           desktop_return=False):
     require(not switches or office, "switches require an office workload")
+    require(not desktop_return or (relay and rounds == 4 and not office),
+            "desktop return requires four relay reconnects without an office workload")
+    if desktop_return:
+        from check_desktop_return import check_probe as check_return_probe, transition
+        require(mac.count("Totals: 3 passed, 0 failed, 0 skipped") == 1 and
+                not re.search("QFATAL|desktopUnavailable|desktopTimeout", mac),
+                "failed desktop return trial")
+    require(mac.count("desk-await ") == (2 if desktop_return else 0)
+            and host.count("desktop=waiting") == (2 if desktop_return else 0),
+            "unexpected desktop return count")
     require(1 <= rounds <= 100 and (not udp or relay), "invalid trial parameters")
     route = "relay/udp" if udp else "relay/tcp" if relay else "host/udp"
     require("FAIL!" not in mac and "PASS   : ViewerTests::liveAccount()" in mac
@@ -80,7 +91,7 @@ def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=
             and "grants=" not in hosts[-1],
             "expected first authorization and all completed reconnects")
     elapsed, begin, inputs, gaps, denied, alternate = [], 0, 0, [], 0, 0
-    rows_office, rendered = [], []
+    rows_office, rendered, returns = [], [], []
     for i, pulse in enumerate(pulses):
         viewer = mac[begin:pulse.start()]
         begin = pulse.end()
@@ -111,6 +122,17 @@ def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=
         require(re.findall(r"(?m)^grants=(\d+)\s*$", pc) == ["3" if watch else "15"]
                 and pc.count("consent=approved") == pc.count("peer=verified") == 1,
                 "mismatched permission grant")
+        if desktop_return and i and not watch:
+            require(re.findall(r"^(?:consent|peer|grants|desktop)=\S+", pc, re.M) ==
+                    ["consent=pending", "peer=verified", "grants=15", "consent=approved",
+                     "desktop=waiting", "desktop=ready", "desktop=resumed"],
+                    "mismatched authorization or interruption")
+            returns.append(transition(viewer, pc, len(returns), view, int(layer), route,
+                                      expect_feedback=True, initial_marks=13))
+            inputs += 1
+            continue
+        require(not re.search(r"\b(?:desk-\w+|startup desktop\w+)", viewer) and
+                not re.search(r"^desktop=", pc, re.M), "unexpected desktop transition")
         sent = re.findall(r'^op=(\d+) .*?action=(text|mode) ok=(\d)', pc, re.M)
         replies = re.findall(r'op (\d+) "(text|mode)" (true|false)', viewer)
         require(sent == [(op, name, "1" if ok == "true" else "0") for op, name, ok in replies]
@@ -137,7 +159,12 @@ def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=
         require(len(catalog) == 1 and 0 < int(catalog[0][1]) <= int(catalog[0][0]),
                 "missing background icon delivery")
     markers = [line for line in probe.splitlines() if "marker=" in line]
-    if office:
+    if desktop_return:
+        views = ["desktop", "standard"]
+        require([row["view"] for row in returns] == views and len(markers) == inputs == 15,
+                "incomplete desktop return workload")
+        check_return_probe(mac, probe, views, initial_marks=13)
+    elif office:
         from check_trusted_live import check_probe
         before = 13 if relay else 1
         after = inputs - before - office[0] * (office[1] + 6)
@@ -148,6 +175,7 @@ def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=
             for line in markers) and probe.count("destroyed=A") == 1,
             "wrong window or incomplete desktop marker evidence")
     return dict(ice=route, reconnects=len(elapsed), watch_denied=denied, markers=inputs,
+                **({"returns": returns} if desktop_return else {}),
                 **({"office": rows_office} if office else {}),
                 **({"switch_ms": durations} if switches else {}),
                 sessions_with_route_change=alternate,
@@ -212,13 +240,18 @@ def main():
     parser.add_argument("--office", nargs=3, type=int, metavar=("GROUPS", "SAMPLES", "WHEELS"))
     parser.add_argument("--switches", type=int, default=0, help="additional paired view changes")
     parser.add_argument("--timings", action="store_true", help="verify optional startup traces")
+    parser.add_argument("--desktop-return", action="store_true",
+                        help="verify two operator-triggered ordinary desktop returns")
     parser.add_argument("logs", nargs=3, type=Path, metavar="LOG",
                         help="Mac log, Windows host log and Windows probe log")
     args = parser.parse_args()
+    if args.desktop_return and args.timings:
+        parser.error("desktop return has its own timing and refusal checks")
     try:
         texts = [file.read_text(encoding="utf-8-sig", errors="replace") for file in args.logs]
         result = verify(*texts, relay=args.mode != "direct", rounds=args.rounds,
-                        udp=args.mode == "relay-udp", office=args.office, switches=args.switches)
+                        udp=args.mode == "relay-udp", office=args.office, switches=args.switches,
+                        desktop_return=args.desktop_return)
         if args.timings:
             result["timings_ms"] = timings(texts[0], args.rounds)
         print(json.dumps(result, sort_keys=True))

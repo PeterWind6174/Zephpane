@@ -10,7 +10,7 @@ from check_trusted_live import cuts, operations, require
 from ice_evidence import trial_routes
 
 
-def check_probe(mac, probe, views):
+def check_probe(mac, probe, views, initial_marks=0):
     sample = re.findall(r'\breturn-sample (\d+)\b', mac)
     require(len(sample) == 1 and len(sample[0]) <= 8
             and int(sample[0]) <= 0xffffff and 6 <= bin(int(sample[0])).count("1") <= 18
@@ -18,8 +18,9 @@ def check_probe(mac, probe, views):
             "wrong desktop sample")
     marks = re.findall(r"^window=A marker=(L|CLICK) foreground=1 shift=0 tick=(\d+)$",
                       probe, re.M)
-    require([s for s, _ in marks] == ["L" if v == "standard" else "CLICK" for v in views]
-            and probe.count("marker=") == len(views), "unexpected desktop feedback")
+    expected = ["L"] * initial_marks + ["L" if v == "standard" else "CLICK" for v in views]
+    require([s for s, _ in marks] == expected and probe.count("marker=") == len(expected),
+            "unexpected desktop feedback")
     ticks = [int(t) for _, t in marks]
     require(ticks[0] > 0 and ticks == sorted(set(ticks)) and
             probe.count("opened=A ") == probe.count("destroyed=A") == 1 and
@@ -27,7 +28,7 @@ def check_probe(mac, probe, views):
             probe.rindex("marker=") < probe.index("destroyed=A"), "invalid sample lifetime")
 
 
-def feedback(client, pc, index, view, epoch, version):
+def feedback(client, pc, index, view, epoch, version, initial_marks=0):
     expected = [("text", False)] + (
         [("activate", True), ("text", True)] if view == "standard"
         else [("down", True), ("up", True)])
@@ -37,7 +38,7 @@ def feedback(client, pc, index, view, epoch, version):
     require(len(info) == 1, "missing feedback or frame change")
     blocked, selected, response, elapsed, track, before, after = map(int, info[0])
     require(0 < blocked < selected < response and 0 < elapsed <= 10000 and
-            track > 0 and before == index % 2 and before != after,
+            track > 0 and before == (index + initial_marks) % 2 and before != after,
             "invalid operation order or unchanged frame")
     resumed = pc.split("desktop=resumed", 1)[1]
     sent = re.findall(r"^op=(\d+) source=(\d+) geom=(\d+) action=(\w+) ok=[01] "
@@ -70,6 +71,42 @@ def feedback(client, pc, index, view, epoch, version):
             == [str(blocked), str(selected), str(response)], "viewer feedback mismatch")
     return dict(blocked_before_selection=True, selection=expected[1][0],
                 feedback_ms=elapsed, frame_changed=True)
+
+
+def transition(client, pc, index, view, first, route, expect_feedback, initial_marks=0):
+    """Cross-check one ordinary-desktop interruption on the original connection."""
+    require(re.findall(r'^desktop=(\S+)', pc, re.M) == ["waiting", "ready", "resumed"],
+            "host did not complete exactly one desktop return")
+    events = re.findall(r"\b(?:desk-\w+|startup desktop\w+)", client)
+    require(events == ["desk-await", "startup desktopWait", "desk-parked",
+                       "startup desktopReady", "startup desktopRequested",
+                       "startup desktopRestored", "desk-resumed"]
+            + (["desk-feedback"] if expect_feedback else []),
+            "viewer transition order mismatch")
+    times = [int(x) for x in re.findall(r"\bstartup desktop\w+ (\d+)", client)]
+    require(len(times) == 4 and times == sorted(times), "invalid timestamps")
+    wait, ready, requested, restored = times
+    require(first <= wait and 400 <= ready - wait <= requested - wait < 120000
+            and restored - requested < 10000, "invalid transition duration")
+    before = re.search(rf'desk-await {index} "{view}" epoch (\d+)', client)
+    parked = re.search(rf"desk-parked {index} (\d+)", client)
+    require(before and parked and int(parked[1]) == int(before[1]) + 1,
+            "old or missing session epoch")
+    after = re.search(rf"desk-resumed {index} new-layer-ms (\d+) "
+                      rf'versions (\d+) (\d+) route "{re.escape(route)}"', client)
+    require(after and 0 < int(after[2]) < int(after[3]) <= 0xffffffff
+            and 0 < int(after[1]) <= 20000 and restored - requested <= int(after[1]) + 1,
+            "missing new frame or input generation")
+    away = pc.split("desktop=waiting", 1)[1].split("desktop=resumed", 1)[0]
+    require(not re.search(r"^(?:op=|grants=|release=|agent=)", away, re.M),
+            "activity during desktop pause")
+    result = dict(view=view, first_ms=first, wait_ms=ready - wait,
+                  verify_ms=restored - requested, new_layer_ms=int(after[1]),
+                  versions=list(map(int, after.group(2, 3))))
+    if expect_feedback:
+        result.update(feedback(client, pc, index, view, int(parked[1]) + 1,
+                               int(after[3]), initial_marks))
+    return result
 
 
 def verify(mac, host, views, probe=None):
@@ -112,35 +149,7 @@ def verify(mac, host, views, probe=None):
                 "missing signed quick entry")
         opened, first = map(int, opening[0])
         require(0 < opened <= first, "invalid opening time")
-        events = re.findall(r"\b(?:desk-\w+|startup desktop\w+)", client)
-        require(events == ["desk-await", "startup desktopWait", "desk-parked",
-                           "startup desktopReady", "startup desktopRequested",
-                           "startup desktopRestored", "desk-resumed"]
-                + (["desk-feedback"] if probe is not None else []),
-                "viewer transition order mismatch")
-        times = [int(x) for x in re.findall(r"\bstartup desktop\w+ (\d+)", client)]
-        require(len(times) == 4 and times == sorted(times), "invalid timestamps")
-        wait, ready, requested, restored = times
-        require(first <= wait and 400 <= ready - wait <= requested - wait < 120000
-                and restored - requested < 10000, "invalid transition duration")
-        before = re.search(rf'desk-await {index} "{view}" epoch (\d+)', client)
-        parked = re.search(rf"desk-parked {index} (\d+)", client)
-        require(before and parked and int(parked[1]) == int(before[1]) + 1,
-                "old or missing session epoch")
-        after = re.search(rf"desk-resumed {index} new-layer-ms (\d+) "
-                          r'versions (\d+) (\d+) route "host/udp"', client)
-        require(after and 0 < int(after[2]) < int(after[3]) <= 0xffffffff
-                and 0 < int(after[1]) <= 20000 and restored - requested <= int(after[1]) + 1,
-                "missing new frame or input generation")
-        away = pc.split("desktop=waiting", 1)[1].split("desktop=resumed", 1)[0]
-        require(not re.search(r"^(?:op=|grants=|release=|agent=)", away, re.M),
-                "activity during desktop pause")
-        result.append(dict(view=view, first_ms=first, wait_ms=ready - wait,
-                           verify_ms=restored - requested, new_layer_ms=int(after[1]),
-                           versions=list(map(int, after.group(2, 3)))))
-        if probe is not None:
-            result[-1].update(feedback(client, pc, index, view, int(parked[1]) + 1,
-                                       int(after[3])))
+        result.append(transition(client, pc, index, view, first, "host/udp", probe is not None))
     return dict(route="host/udp", returns=result)
 
 

@@ -30,6 +30,9 @@ class ViewerTests : public QObject {
                         const QString &target, QMap<quint64, QJsonObject> &acks);
   void compareOffice(Viewer &, const QString &token, int rounds,
                      QMap<qint64, int> &paints);
+  void checkDesktopReturn(Viewer &, int index, const QString &view,
+                          const QString &token, const QMap<qint64, int> &paints,
+                          const QMap<quint64, QJsonObject> &acks);
   void verifyWriteback(Viewer &v, zeph::Peer *host, const QByteArray &sample);
   void checkDrops(Viewer &v, QQuickWindow *w, QString root, QString captures,
                   zeph::Peer &peer);

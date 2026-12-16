@@ -44,8 +44,21 @@ void ViewerTests::liveAccount() {
   }
   QMap<quint64, bool> results;
   const bool compare = qEnvironmentVariableIntValue("ZP_TEST_ACCOUNT_COMPARE") == 1;
+  const bool desktopReturn =
+      qEnvironmentVariableIntValue("ZP_TEST_ACCOUNT_DESKTOP_RETURN") == 1;
+  QMap<quint64, QJsonObject> returnAcks;
   QMap<qint64, int> paints;
   Viewer v;
+  if (desktopReturn) {
+    // First authorization, trusted desktop, two view-only controls,
+    // trusted fusion. The two interruptions are externally triggered.
+    QVERIFY(!compare && rounds == 4 && mode == "relay" && token.size() == 6);
+    const auto sample = token.toUInt(nullptr, 16);
+    QVERIFY(deskMarker::usable(sample));
+    qInfo() << "return-sample" << sample;
+    v.frameMarker = [sample](const zeph::Frame &f) { return deskMarker::read(f, sample); };
+    v.layerProbe = [&](qint64 track, int state) { paints[track] = state; };
+  }
   if (compare) {
     const auto codec = qEnvironmentVariable("ZP_TEST_VIDEO", "auto");
     QVERIFY(codec == "auto" || codec == "vp8" || codec == "avc");
@@ -56,6 +69,8 @@ void ViewerTests::liveAccount() {
   auto cleanup = qScopeGuard([&] { v.disconnectHost(); });
   connect(&v, &Viewer::operationFinished, &v, [&](const QJsonObject &ack) {
     results[ack["op"].toInteger()] = ack["ok"].toBool();
+    if (desktopReturn)
+      returnAcks[ack["op"].toInteger()] = ack;
   });
   connect(&v, &Viewer::videoChanged, &v, [&] {
     const auto &sample = v.videoView;
@@ -140,6 +155,8 @@ void ViewerTests::liveAccount() {
     const bool fusion = cycle % 2 == 0;
     const auto view = fusion ? "standard" : "desktop";
     results.clear();
+    returnAcks.clear();
+    paints.clear();
     QElapsedTimer timer;
     timer.start();
     if (cycle % 2) {
@@ -202,12 +219,25 @@ void ViewerTests::liveAccount() {
                 << "timeouts" << stats.timeouts << "recovered" << stats.recovered;
       }
     });
+    if (desktopReturn)
+      QCOMPARE(v.desktopWaitOffered, cycle != 0 && !watch);
     if (watch) {
       // Harmless empty request, explicitly denied by the host.
       QVERIFY(acknowledged(post(v.sources.first(), {}), false));
       v.switchMode();
       QTRY_VERIFY_WITH_TIMEOUT(v.isFusion != fusion && visible(), 18000);
       QVERIFY(v.watchOnly && v.rights == zeph::viewingRights);
+    } else if (desktopReturn && cycle) {
+      const auto binding = v.service->binding();
+      const auto route = v.routeKind();
+      QVERIFY(!binding.empty() && !v.service->temporary());
+      checkDesktopReturn(v, cycle == 1 ? 0 : 1, view, token, paints, returnAcks);
+      if (QTest::currentTestFailed())
+        return;
+      QVERIFY(v.selfHosted() && v.service && !v.service->temporary() &&
+              v.service->binding() == binding && v.service->ceiling() == zeph::standard &&
+              v.trustSince == since && v.trustRecord() == record && v.devices().isEmpty());
+      QCOMPARE(v.routeKind(), route);
     } else if (fusion) {
       const auto app = probe()["app"].toString();
       QVERIFY(!app.isEmpty());
@@ -233,7 +263,7 @@ void ViewerTests::liveAccount() {
             });
         qInfo() << "live-catalog" << v.apps.size() << "icons" << loaded;
         QVERIFY(loaded > 0);
-        if (compare) {
+        if (compare || desktopReturn) {
           // A fresh probe starts green. Each of the 13 catalog markers
           // toggles once. The final response must reach the layer before
           // starting a timed pair of opposite colors on the same track.
