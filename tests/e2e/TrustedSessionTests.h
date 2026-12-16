@@ -161,6 +161,9 @@ void ViewerTests::liveTrusted() {
   const int rounds = qEnvironmentVariable("ZP_TEST_PAIR_ROUNDS", "10").toInt();
   const bool compare = qEnvironmentVariableIntValue("ZP_TEST_PAIR_COMPARE") == 1;
   const bool singleUse = qEnvironmentVariable("ZP_TEST_PAIR_ONCE") == "1";
+  if (qEnvironmentVariableIsSet("ZP_TEST_PAIR_AFTER_GAP"))
+    QVERIFY(qEnvironmentVariable("ZP_TEST_PAIR_AFTER_GAP") == "1" &&
+            qEnvironmentVariableIsSet("ZP_TEST_PAIR_PASSIVE_SECONDS"));
   if (qEnvironmentVariableIsSet("ZP_TEST_PAIR_PASSIVE_SECONDS")) {
     const int seconds = qEnvironmentVariableIntValue("ZP_TEST_PAIR_PASSIVE_SECONDS");
     QVERIFY(singleUse && seconds >= 10 && seconds <= 1800 &&
@@ -699,6 +702,46 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
               << "holds" << summary.timeouts << "recoveries" << summary.recovered
               << "last-ms" << summary.lastHoldMs << "gap-ms" << summary.maxGapMs
               << "click-required" << v.needsTarget();
+      if (qEnvironmentVariable("ZP_TEST_PAIR_AFTER_GAP") == "1") {
+        // Separate, opt-in test after the idle interval. Do not issue a
+        // selection if there was no link hold or if a local takeover,
+        // focus change, new generation or replacement window intervened.
+        QVERIFY(interrupted && app.endsWith("\\desktop_probe.exe", Qt::CaseInsensitive));
+        const auto paint = paints.value(track, -1);
+        QVERIFY(paint == 0 || paint == 1);
+        auto unchanged = [&] {
+          const auto current = v.sources.value(source);
+          return validGrant() && v.epoch == session && v.isFusion && !v.hiddenView &&
+                 !v.desktopPause && !v.manualPause && !v.suspended && !v.localControlHolds &&
+                 !v.manualControlHolds && !v.reselectAfterLocal && !v.reselectAfterDesktop &&
+                 v.routeKind() == path && v.inputVersion == original + 2 &&
+                 v.viewerPulse.stats().timeouts == 1 && v.viewerPulse.stats().recovered == 1 &&
+                 ready(current) && current["id"] == row["id"] && current["track"] == row["track"] &&
+                 current["geometry"] == row["geometry"] && current["app"] == app &&
+                 current["title"] == title && current["display"] == display;
+        };
+        QVERIFY(unchanged() && v.reselectAfterLink && acks.size() == 1);
+        const auto blocked = post(row, "wheel", {{"x", 0.25}, {"y", 0.5}, {"delta", -120}});
+        QVERIFY(blocked);
+        QTRY_VERIFY_WITH_TIMEOUT(acks.contains(blocked), 3500);
+        QVERIFY(!acks[blocked]["ok"].toBool() && acks[blocked]["reason"] == "select-after-return" &&
+                acks[blocked]["id"].toInt() == source && v.reselectAfterLink && unchanged() &&
+                acks.size() == 2 && paints.value(track, -1) == paint);
+        QElapsedTimer click;
+        click.start();
+        v.selectEntry({{"id", source}, {"app", app}});
+        const auto selected = v.activationOp;
+        QVERIFY(selected > blocked && accepted(selected) && acks[selected]["target"] == row["id"] &&
+                !v.needsTarget() && unchanged() && acks.size() == 3 && paints.value(track, -1) == paint);
+        const auto response = post(row, "text", {{"text", "L;"}});
+        QVERIFY(response > selected && accepted(response));
+        QTRY_COMPARE_WITH_TIMEOUT(paints.value(track, -1), 1 - paint, 4500);
+        QVERIFY(unchanged() && !v.needsTarget() && acks.size() == 4 &&
+                acks[response]["id"].toInt() == source);
+        qInfo() << "post-gap" << source << "blocked" << blocked << "selected" << selected
+                << "feedback" << response << "layer-ms" << click.elapsed()
+                << "version" << v.inputVersion << "paint" << paint << 1 - paint;
+      }
       return;
     }
     const int observe = qEnvironmentVariableIntValue("ZP_TEST_PAIR_OBSERVE_SECONDS");

@@ -31,6 +31,36 @@ def fixture(side, phases=360):
     return lines
 
 
+def traced_pair():
+    result = []
+    for side in ("viewer", "host"):
+        rows = fixture(side, 15)
+        out = rows[:2] + ["trace=markers phases=15"]
+        for row in rows[2:]:
+            if row.startswith("phase="):
+                i = int(row.split()[0].split("=")[1])
+                base = 120000 * i + (5000 if i == 5 else 0)
+                a = 3 * i + 1
+                # The two clocks have different origins. Every third action
+                # replaces the second one before a frame can be submitted.
+                if side == "host":
+                    out.extend([f"mark=accept id={a} elapsed_ms={base+11}",
+                                f"mark=draw id={a} elapsed_ms={base+12}",
+                                f"mark=accept id={a+1} elapsed_ms={base+13}",
+                                f"mark=accept id={a+2} elapsed_ms={base+14}",
+                                f"mark=draw id={a+2} elapsed_ms={base+15}"])
+                    row += f" mark_drawn={2*i+2} mark_replaced={i+1} mark_waiting=0"
+                else:
+                    out.extend([f"mark=send id={a} elapsed_ms={base+101}",
+                                f"mark=send id={a+1} elapsed_ms={base+102}",
+                                f"mark=send id={a+2} elapsed_ms={base+103}",
+                                f"mark=seen id={a+2} elapsed_ms={base+104}",
+                                f"mark=seen id={a} elapsed_ms={base+105}"])
+            out.append(row)
+        result.append("\n".join(out))
+    return result
+
+
 class SoakEvidenceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -152,6 +182,69 @@ class SoakEvidenceTest(unittest.TestCase):
                         viewer.replace("gap_n=81 ", "gap_n=0 ")):
             with self.assertRaises(ValueError):
                 check(partial, host, "workday")
+
+    def test_trace_is_independent_of_long_sessions_and_matches_markers(self):
+        viewer, host = traced_pair()
+        data = check(viewer, host, "trace30")["trace"]
+        self.assertEqual(data, dict(sent=45, accepted=45, drawn=30, seen=30,
+                                   replaced_count=15, unmatched_count=0, waiting=None,
+                                   first_replaced=list(range(2, 30, 3)), first_unmatched=[],
+                                   last_sent=45))
+        partial = [s.rsplit("\n", 1)[0] for s in (viewer, host)]
+        info = progress(*partial, "trace30")
+        self.assertEqual((info["status"], info["planned_intervals"]), ("incomplete", 15))
+        self.assertNotIn("trace", info)
+        with self.assertRaises(ValueError):
+            check(*partial, "trace30")
+        for mode in ("workday", "soak"):
+            with self.assertRaises(ValueError):
+                progress(*partial, mode)
+            with self.assertRaises(ValueError):
+                check(viewer, host, mode)
+
+    def test_trace_distinguishes_unseen_from_superseded_markers(self):
+        viewer, host = traced_pair()
+        viewer = (viewer.replace("mark=seen id=1 elapsed_ms=105\n", "")
+                  .replace("decoded_n=2", "decoded_n=1", 1)
+                  .replace("decoded=30 after_recovery=29", "decoded=29 after_recovery=28"))
+        data = check(viewer, host, "trace30")
+        self.assertEqual(data["trace"]["first_unmatched"], [1])
+        self.assertEqual(data["marker_draws"]["drawn_without_match"], 1)
+        self.assertEqual(data["markers"]["unmatched_at_boundary"], 16)
+
+    def test_trace_cannot_send_or_accept_during_a_hold(self):
+        for side, action in enumerate(("send", "accept")):
+            pair = traced_pair()
+            lines = pair[side].splitlines()
+            resume = next(i for i, row in enumerate(lines) if "_hold=0 " in row)
+            self.assertTrue(lines[resume + 1].startswith(f"mark={action} id=16 "))
+            lines[resume], lines[resume + 1] = lines[resume + 1], lines[resume]
+            pair[side] = "\n".join(lines)
+            with self.subTest(side=side), self.assertRaisesRegex(ValueError, "while paused"):
+                check(*pair, "trace30")
+
+    def test_trace_rejects_unpaired_reordered_and_late_records(self):
+        pair = traced_pair()
+        for side, before, after in [
+                (0, "mark=seen id=1 ", "mark=seen id=2 "),  # never drawn
+                (0, "mark=seen id=1 ", "mark=seen id=3 "),  # duplicate
+                (1, "mark=draw id=3 ", "mark=draw id=2 "),  # superseded
+                (0, "mark=send id=2 ", "mark=send id=1 "),
+                (0, "mark=send id=2 elapsed_ms=102\n", ""),
+                (1, "mark=accept id=2 ", "mark=send id=2 "),
+                (0, "elapsed_ms=105\n", "elapsed_ms=120500\n"),
+                (1, "elapsed_ms=13\n", "elapsed_ms=10\n"),
+                (1, "trace=markers phases=15", "trace=markers phases=240"),
+                (0, "trace=markers phases=15", ""),
+                (0, "id=45 ", "id=65536 "),
+                (1, "mark=draw id=45 elapsed_ms=1680015\n", "")]:
+            logs = pair.copy()
+            self.assertIn(before, logs[side])
+            logs[side] = logs[side].replace(before, after)
+            with self.subTest(before=before, after=after), self.assertRaises(ValueError):
+                check(*logs, "trace30")
+        with self.assertRaises(ValueError):
+            check(pair[0] + "\nmark=send id=46 elapsed_ms=1800000", pair[1], "trace30")
 
     def test_missing_recovery_evidence(self):
         for i in (0, 1):

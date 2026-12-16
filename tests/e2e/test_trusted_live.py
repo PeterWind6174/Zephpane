@@ -42,11 +42,68 @@ class PassiveObserver(unittest.TestCase):
             passive_session(*logs, 12, require_gap=True)
         args = ["mac", "host", "probe", "--single-use", "--passive", "12"]
         self.assertTrue(parse_args(args + ["--require-gap"]).require_gap)
+        self.assertTrue(parse_args(args + ["--require-gap", "--after-gap"]).after_gap)
         for invalid in (args + ["--reselect"], args + ["--progress"], args + ["--observe", "12"],
+                        args + ["--after-gap"],
                         args[:-1] + ["1801"], args[:3] + ["--require-gap"],
                         args[:3] + ["--passive", "12"]):
             with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
                 parse_args(invalid)
+
+    def after_gap_logs(self):
+        mac, pc, probe = self.logs()
+        mac = mac.replace("lan-single-use closed", "\n".join([
+            'op 32 "wheel" false source 1 target 0 gesture 0 reason "select-after-return"',
+            'op 34 "activate" true source 1 target 1 gesture 0 reason ""',
+            'op 36 "text" true source 1 target 0 gesture 0 reason ""',
+            "post-gap 1 blocked 32 selected 34 feedback 36 layer-ms 75 version 3 paint 0 1",
+            "lan-single-use closed"]))
+        pc = pc.replace("stop=viewer-quit", "\n".join([
+            "op=32 source=1 geom=2 action=wheel ok=0 target=0 epoch=77 reason=select-after-return",
+            "op=34 source=1 geom=2 action=activate ok=1 target=1 epoch=77",
+            "op=36 source=1 geom=2 action=text ok=1 target=1 epoch=77",
+            "release=viewer-quit source=1 keys=0 buttons=0", "stop=viewer-quit"]))
+        probe = probe.replace("destroyed=A", "window=A marker=L foreground=1 shift=0 tick=28000\n"
+                              "destroyed=A")
+        return mac, pc, probe
+
+    def test_post_gap_is_separate_from_passive_observation(self):
+        pair = self.after_gap_logs()
+        result = passive_session(*pair, 12, require_gap=True, after_gap=True)
+        self.assertEqual(result["commands_during_observation"], 0)
+        self.assertEqual(result["post_gap"], dict(blocked=32, selected=34, feedback=36, layer_ms=75))
+        for kwargs in ({}, dict(require_gap=True), dict(after_gap=True)):
+            with self.assertRaises(ValueError):
+                passive_session(*pair, 12, **kwargs)
+        for log in (self.logs(), self.logs(False)):
+            with self.assertRaises(ValueError):
+                passive_session(*log, 12, require_gap=True, after_gap=True)
+
+    def test_post_gap_rejects_wrong_refusal_wrong_target_and_extra_input(self):
+        logs = self.after_gap_logs()
+        for index, old, new in [
+                (0, "select-after-return", "busy"), (1, "select-after-return", "busy"),
+                (0, "selected 34", "selected 32"), (0, "feedback 36", "feedback 35"),
+                (0, "paint 0 1", "paint 1 1"), (0, "post-gap 1", "post-gap 2"),
+                (0, 'op 32 "wheel" false', 'op 32 "wheel" true'),
+                (1, "geom=2 action=text", "geom=3 action=text"),
+                (1, "epoch=77 reason", "epoch=78 reason"),
+                (1, "op=36 source=1", "op=36 source=2"),
+                (1, "activity=none", "activity=keyboard"),
+                (1, "release=viewer-quit", "release=focus-lost"),
+                (2, "foreground=1", "foreground=0"), (2, "window=A", "window=B"),
+                (2, "marker=L", "marker=S"), (2, "shift=0", "shift=1"),
+                (2, "destroyed=A", "wheel=1 delta=-120 tick=101\ndestroyed=A")]:
+            pair = list(logs)
+            self.assertIn(old, pair[index])
+            pair[index] = pair[index].replace(old, new, 1)
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                passive_session(*pair, 12, require_gap=True, after_gap=True)
+        rows = logs[0].splitlines()
+        late = next(i for i, line in enumerate(rows) if line.startswith("op 32 "))
+        rows[late], rows[late-1] = rows[late-1], rows[late]
+        with self.assertRaises(ValueError):
+            passive_session("\n".join(rows), *logs[1:], 12, require_gap=True, after_gap=True)
 
     def test_recovery_requires_a_new_layer_and_no_input(self):
         mac, pc, probe = self.logs()

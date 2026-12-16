@@ -331,16 +331,47 @@ def single_body(mac, host, *, progress=False, passive=False):
     body, closed, after = workload.partition("lan-single-use closed")
     require(" PAIR " in before and
             (progress or (closed and "PASS   : ViewerTests::liveTrusted()" in after)) and
-            not re.search(r'\bop \d+ "|compare-start|observe-|passive-', before + after) and
+            not re.search(r'\bop \d+ "|compare-start|observe-|passive-|post-gap', before + after) and
             not re.search(r"^(?:op|source)=", host.split("consent=approved")[0], re.M) and
             not re.search(r"^(?:op|source)=", host.partition("stop=viewer-quit")[2], re.M),
             "activity outside single-use session")
     return body
 
 
-def passive_session(mac, host, probe, seconds, *, require_gap=False):
-    """Only initial selection is allowed, including after control recovery."""
+def check_post_gap(body, host, source, track):
+    """No automatic retry. Check the separate probe after the idle observation."""
+    summary = re.findall(r"post-gap (\d+) blocked (\d+) selected (\d+) feedback (\d+) "
+                         r"layer-ms (\d+) version 3 paint ([01]) ([01])$", body, re.M)
+    require(len(summary) == body.count("post-gap") == 1, "missing new selection and feedback")
+    target, denied, select, mark, delay, old, new = map(int, summary[0])
+    require(source == target and 0 < denied < select < mark and 0 <= delay <= 9000 and old != new,
+            "wrong post-gap target, order or feedback")
+    _, _, after = body.partition("passive-end ")
+    n = re.findall(r'\bop (\d+) "', after)
+    require(n == list(map(str, (denied, select, mark))) and
+            after.index(f'op {mark} "') < after.index("post-gap") and
+            re.search(rf'op {denied} "wheel" false source {source} target 0 '
+                      r'gesture 0 reason "select-after-return"$', after, re.M) and
+            re.search(rf'op {select} "activate" true source {source} target {source}\b', after),
+            "unsolicited operation or missing refusal")
+    rows = re.findall(r"^op=(\d+) source=(\d+) geom=(\d+) action=\w+ ok=\d+ target=\d+ "
+                      r"epoch=(\d+)(.*)$", host, re.M)
+    require(len(rows) == 4 and int(rows[0][0]) < denied and
+            len({r[1:4] for r in rows}) == 1 and int(rows[0][1]) == source and
+            int(rows[0][3]) > 0 and rows[1][4] == " reason=select-after-return" and
+            all(not rows[i][4] for i in (0, 2, 3)) and
+            re.search(rf"^source={source} track={track} geometry={rows[0][2]}\b", host, re.M) and
+            host.index("input-version=3 ") < host.index(f"op={denied} ") <
+            host.index(f"op={mark} ") < host.index("release=viewer-quit "),
+            "changed source, geometry or session after the gap")
+    return dict(blocked=denied, selected=select, feedback=mark, layer_ms=delay)
+
+
+def passive_session(mac, host, probe, seconds, *, require_gap=False, after_gap=False):
+    """Only initial selection is allowed during the idle observation."""
     body = single_body(mac, host, passive=True)
+    require((not after_gap and "post-gap" not in body) or (after_gap and require_gap),
+            "post-gap operations require a separate interruption test")
     require(seconds in PASSIVE_SECONDS and body.count("compare-start ") == 1 and
             re.search(r'compare-start "single" "host/udp"[^\n]* active 1 expected 1\b', body) and
             not re.search(r"observe-|wheel-|heartbeat-recovery", body),
@@ -359,16 +390,24 @@ def passive_session(mac, host, probe, seconds, *, require_gap=False):
             0 < gap <= elapsed + 2000 and
             end[0][-1] == str(bool(holds)).lower(), "unexpected duration, target or recovery")
     initial = body.split("passive-start")[0]
-    require(len(re.findall(r"\bop \d+ ", body)) == len(re.findall(r"^op=", host, re.M)) == 1 and
-            operations(initial, host) == [("activate", True)] and
+    actions = [("activate", True)]
+    if after_gap:
+        actions += [("wheel", False), ("activate", True), ("text", True)]
+    require(len(re.findall(r"\bop \d+ ", body)) == len(re.findall(r"^op=", host, re.M)) ==
+            len(actions) and operations(body, host) == actions and
             re.search(rf'op \d+ "activate" true source {source} target {source}\b', initial) and
             initial.index('"activate"') < body.index("compare-start ") < len(initial) and
             re.search(rf"^source={source} track={track} geometry=\d+", host, re.M) and
             re.findall(r"^catalog_start=(\S+)", host, re.M) == ["fusion"],
             "expected only the initial activation of the recorded source")
+    events = re.findall(r"^(?:down|up|window|modifier|wheel|shift-state|destroyed)=.*$", probe, re.M)
+    if after_gap:
+        require(len(events) == 4 and
+                re.fullmatch(r"window=A marker=L foreground=1 shift=0 tick=\d+", events[1]),
+                "expected one foreground feedback marker and no wheel")
+        del events[1]
     require("unexpected-wheel" not in probe and
-            re.findall(r"^(?:down|up|window|modifier|wheel|shift-state|destroyed)=.*$", probe, re.M)
-            == ["shift-state=0", "destroyed=A", "destroyed=B"] and
+            events == ["shift-state=0", "destroyed=A", "destroyed=B"] and
             re.findall(r"^opened=([AB]) ", probe, re.M).count("A") == 1 and
             re.findall(r"^opened=([AB]) ", probe, re.M).count("B") == 1,
             "missing test windows or unexpected foreground activity")
@@ -393,9 +432,12 @@ def passive_session(mac, host, probe, seconds, *, require_gap=False):
                 host.index("action=activate") < host.index(release[0]) < host.index("stop=viewer-quit"),
                 "no measured interruption or unexpected release")
         return result
+    releases = [f"release=link-stalled source={source} keys=0 buttons=0"]
+    if after_gap:
+        releases.append(f"release=viewer-quit source={source} keys=0 buttons=0")
     require(versions == ["input-version=2 paused=1 manual=0 link=1 activity=none",
                          "input-version=3 paused=0 manual=0 link=0 activity=none"] and
-            release == [f"release=link-stalled source={source} keys=0 buttons=0"] and
+            release == releases and
             host.index("action=activate") < host.index(release[0]) < host.index(versions[0]) <
             host.index(versions[1]) < host.index("stop=viewer-quit"),
             "not an isolated network pause with a clean release")
@@ -411,6 +453,10 @@ def passive_session(mac, host, probe, seconds, *, require_gap=False):
             "inconsistent return or missing fresh frame")
     result.update(held_ms=last, hold_to_return_ms=t1-t0, return_to_layer_ms=t2-t1,
                   waiting_for_selection_ms=elapsed-t2, click_required=True)
+    if after_gap:
+        result["post_gap"] = check_post_gap(body, host, source, track)
+        result["commands_after_start"] = 3
+        result["commands_during_observation"] = 0
     return result
 
 
@@ -729,6 +775,8 @@ def parse_args(argv=None):
                        help="one initial selection, then observe without input for 10 to 1800 seconds")
     parser.add_argument("--require-gap", action="store_true",
                         help="require a measured interruption and a new layer without automatic input")
+    parser.add_argument("--after-gap", action="store_true",
+                        help="after --require-gap verify a refusal, a new selection and one marker")
     parser.add_argument("--reselect", action="store_true",
                         help="check new target selections after a pause in an observation")
     args = parser.parse_args(argv)
@@ -738,6 +786,8 @@ def parse_args(argv=None):
         parser.error("--passive needs --single-use and 10 to 1800 seconds")
     if args.require_gap and args.passive is None:
         parser.error("--require-gap requires --passive")
+    if args.after_gap and not args.require_gap:
+        parser.error("--after-gap requires --require-gap")
     if args.reselect and not args.observe:
         parser.error("--reselect requires --observe")
     if args.single_use and (args.reselect or args.device_page or args.idle):
@@ -754,7 +804,8 @@ def main():
         if args.device_page:
             report = device_page(*texts)
         elif args.passive is not None:
-            report = passive_session(*texts, args.passive, require_gap=args.require_gap)
+            report = passive_session(*texts, args.passive, require_gap=args.require_gap,
+                                     after_gap=args.after_gap)
         elif args.single_use:
             report = single_use(*texts, observe=args.observe, progress=args.progress)
         elif args.observe:

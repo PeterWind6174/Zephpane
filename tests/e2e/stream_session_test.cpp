@@ -32,6 +32,7 @@ struct Profile {
   ExitSide abrupt{ExitSide::Neither};
   bool fifo{};
   bool office{};
+  bool traceMarkers{};
 };
 int64_t utcMilliseconds() {
   // Only for correlating diagnostics with other processes. All timeouts
@@ -131,6 +132,15 @@ struct Endpoint {
   double cpu{};
   Endpoint(bool h, Profile p, const std::string &address)
       : host(h), config(p), peer(host, address, key) {}
+  void trace(const char *event, uint64_t id, Time now) const {
+    if (!config.traceMarkers)
+      return;
+    // Only this short synthetic profile can use the picture tag as a unique
+    // identifier. The eight and twelve hour profiles deliberately wrap it.
+    check(id && id <= UINT16_MAX, "marker trace wrapped");
+    std::cout << "mark=" << event << " id=" << id
+              << " elapsed_ms=" << uint64_t(ms(now - start)) << '\n';
+  }
   void monitor(Time &previous, Time now, const char *label, unsigned limit) {
     if (previous != Time{} &&
         now - previous >= std::chrono::milliseconds(limit))
@@ -312,8 +322,10 @@ struct Endpoint {
     if (!uint16_t(++actions))
       ++actions;
     send('C', version, actions, thaw != Time{});
-    if (thaw == Time{})
+    if (thaw == Time{}) {
+      trace("send", actions, now);
       commands[uint16_t(actions)] = now;
+    }
     std::erase_if(commands,
                   [&](auto &item) { return now - item.second > 20s; });
   }
@@ -381,6 +393,7 @@ struct Endpoint {
         check(!c || !ok, "obsolete command crossed gate");
         if (ok) {
           check(uint16_t(b) != 0, "empty command tag");
+          trace("accept", b, now);
           replaced += awaitingDraw;
           awaitingDraw = true;
           tag = uint16_t(b);
@@ -461,6 +474,7 @@ struct Endpoint {
           peer.push(win.track, w, h, win.draw(w, h, win.active ? tag : 0),
                     w * 4);
           if (win.active && awaitingDraw) {
+            trace("draw", tag, now);
             ++drawn;
             awaitingDraw = false;
           }
@@ -550,6 +564,7 @@ struct Endpoint {
       ++match->count;
       auto item = commands.find(Window::read(frame, 32));
       if (item != commands.end()) {
+        trace("seen", item->first, now);
         ++decoded;
         if (retried && item->second >= since && phase >= 2)
           ++afterRecovery;
@@ -582,6 +597,8 @@ struct Endpoint {
         check(paired && opening && !peer.remoteKey().empty(), "device proof");
         std::cout << "local=" << key.publicId()
                   << " accepted=" << peer.remoteKey() << std::endl;
+        if (config.traceMarkers)
+          std::cout << "trace=markers phases=" << config.phases << std::endl;
         opening = false;
         start = now;
         cpu = cpuSeconds();
@@ -619,6 +636,9 @@ int main(int argc, char **argv) try {
     } else if (mode == "--office30" || mode == "--office60") {
       p = {20s, 4, 960, 540, mode == "--office30" ? 30u : 60u, 12, false};
       p.office = true;
+    } else if (mode == "--trace30") {
+      p = {120s, 15, 320, 180, 8, 2, true};
+      p.traceMarkers = true;
     } else if (mode == "--soak" || mode == "--workday")
       p = {120s, mode == "--workday" ? 240u : 360u, 320, 180, 8, 2, true};
     else if (mode == "--lose-host" || mode == "--lose-viewer")

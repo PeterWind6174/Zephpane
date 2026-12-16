@@ -110,6 +110,12 @@ python3 -B tests/e2e/check_trusted_live.py --single-use --passive 600 --require-
 
 允许观察 10 至 1,800 秒。带 `--require-gap` 时必须实测到一次链路暂停。恢复后主机和查看端应确认新输入版本，在同一目标收到新图层，并继续保持等待点选至少 2.5 秒。去掉此参数可核对未发生停顿的空闲对照。两种情况都只验证恢复前后的显示和保护状态，不验证重新输入。
 
+要另验恢复后的第一次输入，只有在无人使用的测试机、上述单次授权和 `desktop_probe.exe --compare-soak` 专用窗口上，才给 Mac 增加 `ZP_TEST_PAIR_AFTER_GAP=1`。仍须等完整静置期结束，发生恰好一次自然中断才会继续。测试先发一条必须被主机拒绝的滚轮请求，再明确点选原探针并提交一个固定的 `L;` 标记。若发生本机接管、失焦或目标变更则停止。核对 Windows 拒绝原因、实际前台标记、Mac 图层颜色变化以及无滚动副作用。
+
+```sh
+python3 -B tests/e2e/check_trusted_live.py --single-use --passive 600 --require-gap --after-gap VIEWER_LOG HOST_LOG PROBE_LOG
+```
+
 中继滚动可在隔离的自建测试账号中使用 `viewer_test liveAccount`。保持登录与无人值守均关闭，核对设备、公钥与双方代码。使用 `ZP_TEST_ACCOUNT_ONCE=1 ZP_TEST_ACCOUNT_ROUNDS=0 ZP_TEST_ACCOUNT_COMPARE=1`，在两端启用 `ZP_TRACE_TIMING=1`，只保存本地测试日志。示例取样参数为 `ZP_TEST_PAIR_PROFILES=balanced:auto:30,balanced:vp8:30 ZP_TEST_PAIR_SAMPLES=16 ZP_TEST_PAIR_WHEELS=120`。单步对照改为 30 格并设置 `ZP_TEST_PAIR_WHEEL_STEP_MS` 为 500～2000，每个滚动值都须在原尺寸图层上出现。核对实际传输路径、帧率上限和前台标记，结束后清理测试设备与隔离账号。检查命令中最后三个数字对应总段数、每段样本数、每段滚动格数。
 
 ```sh
@@ -225,6 +231,7 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QTEST_FUNCTION_TIMEOUT=42000
 - 收到 `WAITING FOR LOCAL PAUSE` 后，在 Windows 绿色窗口内离中心一小段距离点击一次，完整等待自动恢复。用 `python3 -B tests/e2e/check_trial.py priority-auto MAC_LOG HOST_LOG PROBE_LOG` 核查移动来源、按键释放、输入版本、安静期和拒绝旧操作。若使用其他远控工具代为操作，单独注明，不能替代物理设备实测。
 - 长按对照用新的测试编号和工作区。照上一步在绿色窗口内按住鼠标约 4～5 秒，静止后松开，检查参数用 `priority-hold`。要核对按下期间的延长记录，且松开后须重新经过安静期。
 - 本机接管及手动暂停的新记录另加 `--handback`。核对交还后窗口配置要求点选，拒绝过期及未选目标的输入后提示仍在，重新点选并收到文字回执后提示消失。老记录可检查原项目，不能证明提示状态。另运行 `appkit_surface` 检查前台提示、鼠标穿透及窗口激活时不会自动转移焦点。
+- 使用 `ctest --test-dir build/mac -R '^appkit_(shortcuts|surface)$' --output-on-failure` 检查等待点选时的键盘与输入法。独立窗口仅接收构造的事件。在融合与整屏分别核对组合键、输入法预编辑和提交、整屏按键菜单、提示语和按键释放。恢复后来自上一轮长按的重复事件应失效，新按下的键仍可正常重复。该测试不代替 Windows 物理键盘接管。
 - 默认整屏接管另加 `--priority-view desktop`。标准融合用新的工作区、编号和单次授权，启动 Mac 测试时加 `ZP_TEST_PRIORITY_VIEW=fusion`，检查命令加 `--priority-view fusion`。只选主屏上标题完全匹配的唯一探针，验证解码画面后点击。两种模式均要求在同一目标上完成接管与交还。
 - 要同时验证交还后的滚动和缩放，另开一套单次授权工作区。Windows 改用 `desktop_probe.exe <编号> --priority-scroll`，Mac 在 `ZP_TEST_CASE=priority` 上增加 `ZP_TEST_PRIORITY_SCROLL=1` 和对应的 `ZP_TEST_PRIORITY_VIEW=desktop` 或 `fusion`。在上面的 `priority-auto` 或 `priority-hold` 检查命令追加 `--handback --priority-view desktop --priority-scroll`，标准融合将 `desktop` 改为 `fusion`。点选前直接向测试主机提交横纵滚动、缩放、移动，融合另测跟随焦点，每条都须拒绝。重新点选后仅允许一条正向滚轮到达前台测试窗口。另跑 `appkit_surface` 检查本机手势过滤和惯性，协议测试不能证明实体触控板手感。
 - 键盘对照改用 `ZP_TEST_CASE=priority-key`，此时 Mac 只执行两次点选与文字标记，不经按键通道按下 Shift。等 `WAITING FOR LOCAL PAUSE`，在 Windows 实体键盘按住左 Shift 约 4～5 秒后松开，保持绿色测试窗在前台。检查参数用 `priority-key-hold`。短按另开一轮，检查参数为 `priority-key`。独立窗口必须收到目标修饰键的按下和松开，主机须报告键盘来源。没有收到按键、只看到鼠标移动或超时的尝试均不能算通过。
@@ -356,6 +363,9 @@ build/mac/stream_session_test listen@<Mac-IP>:48776 viewer --stall
 - `--office30`、`--office60` 沿用四阶段轮换，分别使用均衡和流畅的局域网帧率与码率上限。第一路为 1920 × 1080 的硬件 H.264，其余为 960 × 540 的 VP8，第四阶段替换第一路。Windows 必须有 Media Foundation 硬件编码器，Mac 必须能用 VideoToolbox 硬件解码。首次画面出现前仅确认心跳并计数，从首幅画面可用后才发送模拟指令。用 `python3 tests/e2e/check_stream.py office30 <Mac日志> <Windows日志>` 或 `office60` 核对每个阶段、每条轨道、两种编码的响应数和心跳总数。不含系统采集、静止图、真实输入与显示。
 - `--matrix-fifo` 用相同负载对照按窗口序号提交的旧策略。使用同一对二进制依次测 fifo、matrix、matrix、fifo。只有前台和至少一个后台在同一轮到期时才记录主机的 `queued`（本轮开始到前台合成帧开始处理）和 `submitted`（本轮开始到前台提交结束），单位均为毫秒。与接收端 `decoded` 单独报告。校验工具按实际模式传入 `matrix-fifo` 或 `matrix`，不要混用。
 - `--soak` 连续 12 小时，`--workday` 连续 8 小时。前两组为 1、3 路，之后为 9 路，每组 120 秒。第三组后每次替换一路，320 × 180，前后台目标为 8 和 2 帧。仅开头注入一次与 stall 相同的积压。保留日志，单独记录掉线、过期操作、画面损坏或未完成的试次。8 小时按下方同一流程运行，两端用 `--workday`，检查器用 `workday`，要求 240 个完整阶段。两种都使用合成画面，不能替代前台输入长测。
+- 排查反馈图案数量差异时，双方可单独使用 `--trace30`，按相同负载运行 15 组，共 30 分钟。使用 `python3 -B tests/e2e/check_stream.py trace30 VIEWER_LOG HOST_LOG`。仅此模式按合成图案编号记录发送、接受、首次提交源画面及首次识别，允许跨阶段解码。逐项检查两端各自的时间、事件先后和计数。编号必须唯一，超过 16 位即失败。未收到结束记录时可加 `--progress`，仅看分段计数。短测不能计入 8 或 12 小时的结果。
+
+短测结果中的 `trace.replaced_count` 指下一条已接受的命令先于上一条的首次出图到达。`waiting` 为结束时尚未首次出图的编号。`unmatched_count` 只表示 Windows 已经提交过带此编号的源画面，Mac 没有识别到对应图案。两份日志的时钟独立，不能相减推断单向延迟。合成画面反馈差值不能直接作为键鼠丢失数或网络丢包数。
 
 长测途中可对两端日志快照运行 `python3 -B tests/e2e/check_stream.py --progress workday VIEWER_LOG HOST_LOG`。12 小时用 `soak`。仅核对已写出的分段、会话身份与路由。以 `common_intervals` 为双方已记录阶段数，`worst_interval_p95_ms` 为各阶段 P95 中的最大值。显示 `incomplete` 的结果不能用于验收。结束后取完整日志，去掉 `--progress` 重新检查。
 

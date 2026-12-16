@@ -10,6 +10,9 @@ from pathlib import Path
 from ice_evidence import valid_route
 
 
+LONG_PROFILES = {"soak": 360, "workday": 240, "trace30": 15}
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -257,6 +260,89 @@ def marker_balance(viewer, host):
                 intervals_since_alignment=common - last_aligned)
 
 
+def marker_trace(sides):
+    """Reconcile unique synthetic picture tags without comparing endpoint clocks."""
+    events = {kind: {} for kind in ("send", "accept", "draw", "seen")}
+    replaced, pending = [], None
+    for side, lines in sides.items():
+        host = side == "host"
+        origin, response = ("accept", "draw") if host else ("send", "seen")
+        first, second = events[origin], events[response]
+        last_id = last_ms = boundary_ms = prior_matches = intervals = 0
+        started = finished = held = False
+        for line in lines:
+            if line.startswith("trace="):
+                require(not started and not finished and line == "trace=markers phases=15",
+                        "wrong marker trace profile")
+                started = True
+            if line.startswith("done="):
+                finished = True
+            if line.startswith(side + "_hold="):
+                # check_soak_holds has already verified paired transitions.
+                # A picture may finish while held, but no new input may be
+                # issued on the viewer or accepted by the host.
+                require(started and not finished, "hold outside marker trace")
+                held = line.startswith(side + "_hold=1 ")
+                if not host:
+                    stamp = int(dict(kv.split("=", 1) for kv in line.split())["elapsed_ms"])
+                    require(stamp >= last_ms, "hold predates marker")
+                    last_ms = stamp
+            if not line.startswith(("mark=", "phase=")):
+                continue
+            require(started and not finished, "marker outside trace")
+            if line.startswith("phase="):
+                row = dict(kv.split("=", 1) for kv in line.split())
+                intervals += 1
+                boundary_ms = 1000 * float(row["seconds"])
+                require(last_ms <= boundary_ms + 100, "marker after interval")
+                if host:
+                    require(len(first) == int(row["accepted"]) and
+                            len(second) == int(row["mark_drawn"]) and
+                            len(replaced) == int(row["mark_replaced"]) and
+                            int(pending is not None) == int(row["mark_waiting"]),
+                            "host marker trace mismatch")
+                else:
+                    require(len(second) - prior_matches == int(row["decoded_n"]),
+                            "viewer marker trace mismatch")
+                    prior_matches = len(second)
+                continue
+            match = re.fullmatch(r"mark=(\w+) id=(\d+) elapsed_ms=(\d+)", line)
+            require(match and intervals < LONG_PROFILES["trace30"], "invalid marker row")
+            event, tag, stamp = match.groups()
+            tag, stamp = int(tag), int(stamp)
+            require(0 < tag <= 65535 and stamp >= max(last_ms, boundary_ms - 100),
+                    "invalid marker tag or clock")
+            last_ms = stamp
+            if event == origin:
+                require(not held, "new marker command while paused")
+                require(tag > last_id, "repeated or unordered marker")
+                last_id = tag
+                first[tag] = stamp
+                if host:
+                    if pending is not None:
+                        replaced.append(pending)
+                    pending = tag
+            else:
+                require(event == response and tag in first and tag not in second,
+                        "orphan or repeated marker response")
+                if host:
+                    require(tag == pending, "drawing superseded marker")
+                    pending = None
+                second[tag] = stamp
+        require(started and finished and intervals == LONG_PROFILES["trace30"],
+                "incomplete marker trace")
+    sent, accepted, drawn, seen = (events[k] for k in ("send", "accept", "draw", "seen"))
+    end = records(sides["host"], "phase")[-1]
+    require(accepted.keys() <= sent.keys() and seen.keys() <= drawn.keys() and
+            len(sent) - len(accepted) == int(end["rejected"]) - int(end["obsolete"]),
+            "unpaired marker trace")
+    unmatched = sorted(drawn.keys() - seen.keys())
+    return dict(sent=len(sent), accepted=len(accepted), drawn=len(drawn), seen=len(seen),
+                replaced_count=len(replaced), unmatched_count=len(unmatched),
+                first_replaced=replaced[:10], first_unmatched=unmatched[:10],
+                waiting=pending, last_sent=max(sent, default=0))
+
+
 def check_soak_holds(side, lines):
     """Even old --soak logs without a timer summary must prove recovery."""
     name = side + "_hold"
@@ -319,9 +405,13 @@ def interval_order(phases, period):
 
 def progress(viewer, host, mode):
     """Describe partial observations only. Never substitutes for check()."""
-    require(mode in ("workday", "soak"), "progress requires a long run")
+    require(mode in LONG_PROFILES, "progress requires a long run")
     sides, routes = paired_logs(viewer, host)
-    expected = 240 if mode == "workday" else 360
+    expected = LONG_PROFILES[mode]
+    for lines in sides.values():
+        profiles = records(lines, "trace")
+        require(profiles == ([dict(trace="markers", phases="15")] if mode == "trace30" else []),
+                "wrong marker trace profile")
     result = {"status": "incomplete", "mode": mode, "routes": routes,
               "planned_intervals": expected}
     history = {}
@@ -377,10 +467,10 @@ def check(viewer, host, mode):
                 result.update(observer=side, terminal_ms=silent,
                               hold_ms=delay if item["held"] == "1" else None)
         return result
-    long_run = mode in ("soak", "workday")
+    long_run = mode in LONG_PROFILES
     count, period = {"stall": (4, 2.4), "duplex": (3, 6), "matrix": (4, 20),
                      "matrix-fifo": (4, 20), "office30": (4, 20), "office60": (4, 20),
-                     "soak": (360, 120), "workday": (240, 120)}[mode]
+                     **{m: (n, 120) for m, n in LONG_PROFILES.items()}}[mode]
     endings = {}
     history = {}
     for side, rows in sides.items():
@@ -401,6 +491,9 @@ def check(viewer, host, mode):
         result["markers"] = marker_balance(history["viewer"], history["host"])
     local = endings["viewer"]
     result.update(marker_draws(records(sides["host"], "phase"), decoded=int(local["decoded"])))
+    if mode == "trace30":
+        require("marker_draws" in result, "missing drawing counters")
+        result["trace"] = marker_trace(sides)
     require(int(local["decoded"]) > 0 and int(local["fresh"]) > 0, "no confirmed changes")
     for field in ("discarded", "fresh"):
         require(local[field] == endings["host"][field], f"mismatched {field} count")
@@ -459,13 +552,13 @@ def check(viewer, host, mode):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["stall", "duplex", "soak", "workday", "matrix", "matrix-fifo",
+    parser.add_argument("mode", choices=["stall", "duplex", *LONG_PROFILES, "matrix", "matrix-fifo",
                                          "lose-host", "lose-viewer", "detail",
                                          "motion", "motion-avc", "office30", "office60"])
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", type=Path)
     parser.add_argument("--progress", action="store_true",
-                        help="only inspect an incomplete workday or soak run")
+                        help="only inspect an incomplete long run, without a final marker trace")
     args = parser.parse_args()
     try:
         inspect = progress if args.progress else check
