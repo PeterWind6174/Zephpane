@@ -97,8 +97,8 @@ void ViewerTests::liveAccount() {
   config = {};
   std::fill(input.begin(), input.end(), 0);
   auto state = [&] { return v.accountInfo.value("state").toString(); };
-  QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || state() == "pending", 20000);
-  QVERIFY2(state() == "pending", qPrintable(v.status()));
+  if (const auto *failure = enrollmentError(v))
+    QFAIL(failure);
   std::cout << "qa-public " << v.accountInfo["key"].toString().toStdString()
             << std::endl;
   auto host = [&](bool online = true) -> QVariantMap {

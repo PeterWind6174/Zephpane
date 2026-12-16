@@ -39,6 +39,21 @@ class ViewerTests : public QObject {
   void checkDocuments(TransferCenter &model, Viewer &v, QQuickWindow *w,
                       QString root, QString remote, QString captures,
                       zeph::Exchange &host, zeph::Peer &control);
+  static const char *enrollmentError(const Viewer &v) {
+    // A new account admits its first device immediately. In these fixtures
+    // that device must be Windows. Never wait for a second login, approve
+    // anything on behalf of that device or print its public key by mistake.
+    const auto state = [&] { return v.accountInfo.value("state").toString(); };
+    if (!QTest::qWaitFor([&] {
+          return !v.busy() || state() == "pending" || state() == "online";
+        }, 20000))
+      return "Timed out waiting for the Windows test host to review enrollment";
+    if (state() == "online")
+      return "Viewer already online. Sign in on Windows first with a fresh test account.";
+    if (!v.busy() || state() != "pending" || v.accountInfo.value("key").toString().isEmpty())
+      return "Expected a pending viewer with a public key for Windows to review";
+    return nullptr;
+  }
 private slots:
   void livePreparation();
   void officeSampleTargets();
