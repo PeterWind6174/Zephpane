@@ -1,5 +1,47 @@
 #pragma once
 #include "DesktopMarker.h"
+#include "ScrollMarker.h"
+
+void ViewerTests::scrollSampleTags() {
+  zeph::Frame f;
+  f.width = 640;
+  f.height = 360;
+  f.bgra.resize(4 * f.width * f.height);
+  auto paint = [&](int code) {
+    for (int bit = 0; bit < 10; ++bit)
+      for (int row = 0; row < 2; ++row)
+        for (int y = 135 + 90 * row - 2; y <= 135 + 90 * row + 2; ++y)
+          for (int x = 320 + 20 * bit - 2; x <= 320 + 20 * bit + 2; ++x)
+            std::fill_n(f.bgra.data() + 4 * (y * f.width + x), 3,
+                        ((code >> bit) & 1) != row ? 71 : 181);
+  };
+  for (int n = 0; n < 1024; ++n) {
+    paint(n);
+    QCOMPARE(scrollMarker::read(f), n >= 256 && n < 512 ? n : scrollMarker::header);
+  }
+  paint(256);
+  auto *center = f.bgra.data() + 4 * (135 * f.width + 320);
+  center[1] = 180;
+  QCOMPARE(scrollMarker::read(f), scrollMarker::mixed);
+  QVERIFY(scrollMarker::nearbyAgrees(f));
+  std::fill_n(center, 3, 71);
+  QCOMPARE(scrollMarker::read(f), scrollMarker::mismatch);
+  center[4 * (2 * f.width + 2)] = 72;
+  QVERIFY(!scrollMarker::nearbyAgrees(f));
+  paint(257);
+  center[0] = 72;
+  QCOMPARE(scrollMarker::read(f), scrollMarker::mixed);
+  f.bgra.pop_back();
+  QCOMPARE(scrollMarker::read(f), scrollMarker::invalid);
+  QVERIFY(!scrollMarker::nearbyAgrees(f));
+  scrollMarker::Counts sample;
+  for (int code : {scrollMarker::mixed, scrollMarker::mismatch, 257,
+                   scrollMarker::header, 257, scrollMarker::invalid, 0})
+    sample.observe(code, code == scrollMarker::mixed);
+  QCOMPARE(sample.longest, 2);
+  QCOMPARE(sample.invalidSize + sample.intermediate + sample.inverse + sample.prefix + sample.other, 5);
+  QCOMPARE(sample.nearby, 1);
+}
 
 // Both direct and signed account trials exercise the same ordinary-desktop
 // contract. The operator handles any system dialog outside this connection.
@@ -1035,6 +1077,8 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       v.dispatchProbe = {};
       int reducedFrames = 0, stagedWidth = 0, stagedHeight = 0;
       qint64 stagedAt = 0, nativeDispatch = -1, nativeLayer = -1;
+      scrollMarker::Counts quality;
+      bool adjacent = false;
       QElapsedTimer continuous;
       continuous.start();
       v.frameMarker = [&](const zeph::Frame &f) {
@@ -1047,26 +1091,9 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
         stagedHeight = f.height;
         if (f.width != width || f.height != height)
           ++reducedFrames;
-        if (f.width < 640 || f.height < 360)
-          return -1;
-        auto bit = [&](int n, int band) {
-          auto x = size_t(f.width) * (16 + n) / 32;
-          auto y = size_t(f.height) * band / 8;
-          auto *p = f.bgra.data() + 4 * (y * f.width + x);
-          if (std::max({p[0], p[1], p[2]}) < 72)
-            return 1;
-          if (std::min({p[0], p[1], p[2]}) > 180)
-            return 0;
-          return -1;
-        };
-        int code = 0;
-        for (int n = 0; n < 10; ++n) {
-          int a = bit(n, 3), b = bit(n, 5);
-          if (a < 0 || b != 1 - a)
-            return -1;
-          code |= a << n;
-        }
-        return (code >> 8) == 1 ? code : -1;
+        const int code = scrollMarker::read(f);
+        adjacent = code < 0 && scrollMarker::nearbyAgrees(f);
+        return code;
       };
       int observed = -1, stale = 0, rejected = 0, repeats = 0;
       QVector<qint64> sent{0}, replies{0};
@@ -1078,6 +1105,8 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
           return;
         const int seq = code - 256;
         const auto now = continuous.nsecsElapsed();
+        if (observed >= 0)
+          quality.observe(code, adjacent);
         // A native redraw of the last preview has the same marker. Record
         // the first such receipt before filtering duplicate motion samples.
         if (seq == wheels && seq < sent.size() && stagedAt >= sent[seq] &&
@@ -1206,6 +1235,12 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       const double fps = (replies.size() - 2) * 1e9 / (replies.last() - replies[1]);
       const double hz = (wheels - 1) * 1e9 / (sent.last() - sent[1]);
       std::sort(motion.begin(), motion.end());
+      QCOMPARE(quality.invalidSize + quality.intermediate + quality.inverse +
+                   quality.prefix + quality.other, rejected);
+      qInfo() << "wheel-quality" << mode << "invalid" << quality.invalidSize
+              << "mixed" << quality.intermediate << "inverse" << quality.inverse
+              << "prefix" << quality.prefix << "other" << quality.other
+              << "nearby" << quality.nearby << "longest" << quality.longest;
       qInfo() << "wheel-summary" << mode << "events" << wheels << "hz" << hz
               << "frames" << motion.size() << "fps" << fps
               << "unreadable" << rejected << "repeated" << repeats

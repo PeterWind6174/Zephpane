@@ -193,6 +193,27 @@ def wheel_timeline(block, mode, wheels, motion):
                                  max_ack_ms=round(max(acks), 3))}
 
 
+def wheel_quality(block, mode, unreadable, visible, repeats):
+    if "wheel-quality" not in block:
+        return {}  # Recordings before the diagnostic counters.
+    report = re.search(r'(?<!\S)wheel-quality "(\w+)" invalid (\d+) mixed (\d+) inverse (\d+) '
+                       r'prefix (\d+) other (\d+) nearby (\d+) longest (\d+)[ \t]*\r?$',
+                       block, re.M)
+    require(report and block.count("wheel-quality") == block.count("wheel-summary") == 1 and
+            report[1] == mode and
+            max(block.rfind("wheel-layer "), block.rfind("wheel-timeline ")) < report.start()
+            < block.index("wheel-summary ") and
+            block[report.end():block.index("wheel-summary ")].count("\n") == 1,
+            "unexpected scroll quality record")
+    counts = list(map(int, report.groups()[1:]))
+    missing, mixed, inverse, prefix, other, nearby, longest = counts
+    require(sum(counts[:5]) == unreadable and nearby <= mixed + inverse + prefix and
+            0 <= longest <= unreadable <= longest * (visible + repeats + 1),
+            "inconsistent unreadable scroll markers")
+    return dict(marker_quality=dict(invalid=missing, mixed=mixed, inverse=inverse,
+                                    prefix=prefix, other=other, nearby=nearby, longest=longest))
+
+
 def compare_block(block, mode, count, wheels, route="host/udp", codec="H264"):
     header = block.splitlines()[0]
     if " profile " in header:
@@ -259,6 +280,7 @@ def compare_block(block, mode, count, wheels, route="host/udp", codec="H264"):
     gaps = [b - a for a, b in zip(shown, shown[1:])]
     resolution = wheel_resolution(block, mode, wheels, (int(size[1]), int(size[2])), motion)
     resolution.update(wheel_timeline(block, mode, wheels, motion))
+    resolution.update(wheel_quality(block, mode, int(stats[0][4]), len(shown), int(stats[0][5])))
     if steps:
         require(resolution.get("reduced_dispatches") == 0 and
                 resolution.get("reduced_updates") == 0, "single step lost native resolution")
@@ -539,6 +561,9 @@ def verify_motion(viewer, probe, idle, samples, wheels, acks, result):
             actions.extend(["text"] * (samples + 5) + ["wheel"] * wheels + ["text"])
     require(len({"wheel_inputs" in row for row in rows}) == 1,
             "mixed presence of scroll timelines")
+    require(viewer.count("wheel-quality") in (0, len(rows)) and
+            viewer.count("wheel-quality") == sum("marker_quality" in row for row in rows),
+            "incomplete scroll quality records")
     require(acks == [(action, True) for action in actions], "wrong input sequence")
     messages = check_probe(probe, len(rows), samples, wheels, idle, rendered)
     result.update(groups=rows, samples=samples * len(rows), wheels=wheels * len(rows),

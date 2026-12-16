@@ -242,6 +242,33 @@ def example(idle):
 
 
 class TrustedLiveTest(unittest.TestCase):
+    def test_unreadable_markers_do_not_supplement_displayed_counts(self):
+        block = self.slow_motion()
+        report = ('wheel-quality "single" invalid 0 mixed 2 inverse 1 prefix 1 '
+                  'other 0 nearby 2 longest 3\n')
+        trial = block.replace("wheel-summary", report + "wheel-summary").replace(
+            "unreadable 0", "unreadable 4")
+        original = compare_block(block, "single", 2, 30)
+        measured = compare_block(trial, "single", 2, 30)
+        self.assertEqual(measured.pop("marker_quality")["nearby"], 2)
+        self.assertEqual(measured.pop("unreadable"), 4)
+        del original["unreadable"]
+        self.assertEqual(original, measured)
+        for broken in (trial.replace("mixed 2", "mixed 1"), trial.replace("nearby 2", "nearby 5"),
+                       trial.replace("longest 3", "longest 0"), trial.replace("longest 3", "longest 5"),
+                       trial.replace(report, report * 2), trial.replace(report, report.replace(
+                           '"single"', '"multi"')), trial.replace(report, "") + "\n" + report,
+                       trial.replace(report, "not-" + report),
+                       trial.replace(report, report + "extra row\n"),
+                       trial.replace(report, report.rstrip() + " extra\n"),
+                       trial.replace(report, report.replace('"single"', 'single')),
+                       trial.replace(report, report.replace("mixed 2 inverse 1", "inverse 1 mixed 2")),
+                       trial.replace(report, report.replace("mixed 2", "mixed 2 mixed 2")),
+                       trial.replace(report, report.replace("mixed 2", "mixed 0").replace(
+                           "other 0 nearby 2", "other 2 nearby 3"))):
+            with self.assertRaises(ValueError):
+                compare_block(broken, "single", 2, 30)
+
     def test_single_use_motion_cannot_report_trusted_reconnects(self):
         mac, pc, probe = example(0)
         mac = ('ICE "host/udp A:111 -> B:211"\ntest PAIR example\nlan-single-use approved\n' +

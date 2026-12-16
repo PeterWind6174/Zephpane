@@ -158,6 +158,9 @@ def office_motion(viewer, host, route, settings, before, switches=0):
         rendered.append({int(n) for n in re.findall(r'wheel-layer "\w+" (\d+)', block)})
     require(len({"wheel_inputs" in row for row in rows}) == 1,
             "mixed presence of scroll timelines")
+    require(viewer.count("wheel-quality") in (0, len(rows)) and
+            viewer.count("wheel-quality") == sum("marker_quality" in row for row in rows),
+            "incomplete scroll quality records")
     return rows, rendered
 
 

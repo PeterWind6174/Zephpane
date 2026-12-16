@@ -98,6 +98,8 @@ python3 -B tests/e2e/check_trusted_live.py viewer.log host.log probe.log
 python3 -B tests/e2e/check_trusted_live.py --single-use viewer.log host.log probe.log
 ```
 
+可先运行 `viewer_test scrollSampleTags` 核对两排互补编号。实机每组的 `wheel-quality` 按最先失败的检查统计尺寸无效、颜色不明确、上下不互补、前缀错误与其他不可读图层，同时记录最长连续不可读数。四个相邻采样点都能读出同一个编号时只加到 `nearby`，不补帧、不替换中心采样、不改变延迟分位数。日志只保留这些计数，不写图像或像素。局域网与中继的检查都要求各组完整且分类合计等于 `unreadable`。旧版整场没有该记录时按旧格式核对。
+
 只观察前台、无需保存设备时，可以在以上单次配置中加 `ZP_TEST_PAIR_OBSERVE_SECONDS=3600 QTEST_FUNCTION_TIMEOUT=4500000`。Windows 使用 `desktop_probe.exe 15ac01 --compare-soak`，会在 190 分钟后自动退出。三份日志用 `check_trusted_live.py --single-use --observe 3600` 核对。仅操作这一个样本，按秒记录 Windows 前台标记与 Mac 图层。外部失焦、暂停或操作版本改变立即停止，不与模拟失焦、模拟停顿、重新选窗混用。用户正在使用桌面时不要启动此测试。
 
 运行中先复制 Mac 的日志，再复制 Windows 主机和测试窗口的日志。执行 `python3 -B tests/e2e/check_trusted_live.py --single-use --observe 3600 --progress VIEWER_LOG HOST_LOG PROBE_LOG`，以 `checked` 查看已收到回执、确认前台标记并且更新图层的次数。结果只标为 `incomplete`。退出后另取三份完整日志，去掉 `--progress` 核验结束记录。
