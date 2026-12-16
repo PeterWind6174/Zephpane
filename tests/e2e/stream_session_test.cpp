@@ -116,6 +116,10 @@ struct Endpoint {
   Time start{}, since{}, thaw{};
   uint64_t serial{6100}, oldVersion{}, actions{}, accepted{}, rejected{},
       pauses{}, crossed{}, skipped{}, frames{};
+  // Only the latest command is drawn on the next active-window frame.
+  // Count each accepted command once even when its 16-bit picture tag wraps.
+  uint64_t drawn{}, replaced{};
+  bool awaitingDraw{};
   uint16_t tag{};
   unsigned phase{}, holds{}, recoveries{};
   unsigned beforeReady{};
@@ -197,6 +201,9 @@ struct Endpoint {
     }
     gap.log("gap");
     if (host) {
+      check(drawn + replaced + awaitingDraw == accepted, "marker accounting");
+      std::cout << " mark_drawn=" << drawn << " mark_replaced=" << replaced
+                << " mark_waiting=" << unsigned(awaitingDraw);
       std::cout << " order=" << (config.fifo ? "fifo" : "focus");
       queued.log("queued");
       submitted.log("submitted");
@@ -373,6 +380,9 @@ struct Endpoint {
         bool ok = gate.accepts(a);
         check(!c || !ok, "obsolete command crossed gate");
         if (ok) {
+          check(uint16_t(b) != 0, "empty command tag");
+          replaced += awaitingDraw;
+          awaitingDraw = true;
           tag = uint16_t(b);
           ++accepted;
         } else {
@@ -450,6 +460,10 @@ struct Endpoint {
           auto w = win.width, h = win.height;
           peer.push(win.track, w, h, win.draw(w, h, win.active ? tag : 0),
                     w * 4);
+          if (win.active && awaitingDraw) {
+            ++drawn;
+            awaitingDraw = false;
+          }
           if (together && win.active)
             submitted.add(now, Clock::now());
           monitor(lastFrame, now, "publish", 600);

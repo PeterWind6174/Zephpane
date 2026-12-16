@@ -207,6 +207,30 @@ def check_soak_phases(side, phases, end):
             int(end["fresh"]) == previous["accepted"], "inconsistent soak summary")
 
 
+def marker_draws(host, *, decoded=None):
+    """Account for the first draw of each accepted action before encoding."""
+    fields = ("mark_drawn", "mark_replaced", "mark_waiting")
+    if not any(k in row for row in host for k in fields):
+        return {}  # Hosts from before the drawing counters were introduced.
+    drawn = replaced = accepted = waiting = 0
+    for row in host:
+        require(all(k in row for k in fields), "incomplete marker drawing counters")
+        d, r, w = (int(row[k]) for k in fields)
+        n = int(row["accepted"])
+        require(0 <= d - drawn <= int(row["count"]) and
+                0 <= r - replaced <= n - accepted and w in (0, 1) and
+                (n == accepted or d > drawn or w) and
+                d + r + w == n, "invalid marker drawing counters")
+        drawn, replaced, accepted, waiting = d, r, n, w
+    result = dict(drawn=drawn, replaced_before_draw=replaced, waiting=waiting)
+    # A frame and a phase notification can arrive in either order.
+    # Only compare with the decoded count once both sides have finished.
+    if decoded is not None:
+        require(0 <= decoded <= drawn, "more markers decoded than drawn")
+        result["drawn_without_match"] = drawn - decoded
+    return {"marker_draws": result}
+
+
 def marker_balance(viewer, host):
     """Only compare paired interval boundaries, even for staggered snapshots."""
     # Acknowledgements and the next phase notification share ordered control.
@@ -323,6 +347,7 @@ def progress(viewer, host, mode):
             "both endpoints stopped, run the complete check")
     result["markers"] = marker_balance(history["viewer"], history["host"])
     result["common_intervals"] = result["markers"]["intervals"]
+    result.update(marker_draws(history["host"]))
     return result
 
 
@@ -375,6 +400,7 @@ def check(viewer, host, mode):
     if long_run:
         result["markers"] = marker_balance(history["viewer"], history["host"])
     local = endings["viewer"]
+    result.update(marker_draws(records(sides["host"], "phase"), decoded=int(local["decoded"])))
     require(int(local["decoded"]) > 0 and int(local["fresh"]) > 0, "no confirmed changes")
     for field in ("discarded", "fresh"):
         require(local[field] == endings["host"][field], f"mismatched {field} count")

@@ -36,6 +36,27 @@ class SoakEvidenceTest(unittest.TestCase):
     def setUpClass(cls):
         cls.pair = [fixture("viewer"), fixture("host")]
 
+    def test_drawn_replaced_and_waiting_do_not_count_twice(self):
+        viewer, host = fixture("viewer", 240), fixture("host", 240)
+        for n, line in enumerate(host):
+            if line.startswith("phase="):
+                i = int(line.split()[0].split("=")[1]) + 1
+                host[n] += f" mark_drawn={i*2} mark_replaced={i-1} mark_waiting=1"
+        a, b = "\n".join(viewer), "\n".join(host)
+        self.assertEqual(check(a, b, "workday")["marker_draws"],
+                         dict(drawn=480, replaced_before_draw=239, waiting=1,
+                              drawn_without_match=0))
+        # A running snapshot may have frames in flight.
+        partial = progress("\n".join(viewer[:-1]), "\n".join(host[:-1]), "workday")
+        self.assertNotIn("drawn_without_match", partial["marker_draws"])
+        for before, after in ((" mark_waiting=1", ""),
+                              (" mark_waiting=1", " mark_waiting=2"),
+                              ("mark_drawn=2 ", "mark_drawn=1 "),
+                              ("mark_drawn=6 mark_replaced=2", "mark_drawn=8 mark_replaced=0"),
+                              ("mark_drawn=480 mark_replaced=239", "mark_drawn=479 mark_replaced=240")):
+            with self.subTest(before=before, after=after), self.assertRaises(ValueError):
+                check(a, b.replace(before, after, 1), "workday")
+
     def run_variant(self, side, line, values):
         rows = [list(log) for log in self.pair]
         row = dict(part.split("=") for part in rows[side][line].split())

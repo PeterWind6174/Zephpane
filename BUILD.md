@@ -109,6 +109,10 @@ python3 -B tests/e2e/check_account_live.py relay-udp --rounds 0 --single-use \
   --office 8 16 120 --sender viewer.log host.log probe.log
 ```
 
+同一上限对照可以设置 `ZP_TEST_PAIR_PROFILES=balanced:vp8:30,custom:vp8:30:4200`。只有自定义画质接受第 4 项，单位 kbps。中继按主机报告的帧率上限、码率上限和实际编解码核对。自定义与均衡的分辨率策略、静帧参数有差异，不能据此单独归因。相同上限不代表相同实时带宽。
+
+新日志的 `wheel-timeline` 每 30 格写一行，依次记录测试端发出、收到操作回执和向 Mac 窗口交付画面的相对纳秒时间。交付为 0 表示该编号未单独显示。`wheel_inputs` 逐格计算从发出到第一幅达到或超过该格的画面进入图层的耗时，另报回执和交付到图层的耗时。`wheel_p95` 仍只计独立可见的编号。旧日志缺少逐格时间，不补算这些数值。
+
 另可做连续性测试。换新编号、全新工作区，Windows 端使用 `--compare-long`，35 分钟后自动停止，普通 `--compare` 仍为 15 分钟。Mac 只保留上面的地址、对应编号、平台、软件渲染和 `ZP_TEST_PAIR_COMPARE=1`，将轮次改为 `ZP_TEST_PAIR_ROUNDS=0`，加 `ZP_TEST_PAIR_OBSERVE_SECONDS=1200 QTEST_FUNCTION_TIMEOUT=2100000`。使用同一 QtTest 入口。它在首次授权及一次主动重连后，对指定前台测试窗口每秒至多发一项操作，不重试，记录是否被拒绝及恢复时刻。停止测试窗口并检查完整日志时给检查器加 `--observe 1200`。加 `ZP_TEST_PAIR_RESELECT=1` 可在测试中模拟网络恢复后用户重新选择同一窗口。此时给检查器同时加 `--reselect`，要求每次新选择都在恢复后发生，下一次新输入必须落到同一前台窗口。短测可另加 `ZP_TEST_OBSERVE_STALL=1`，仅阻塞当前测试进程 1.9 秒，至少观察 15 秒。正式软件不会主动替用户选择窗口。网络对照需独立记录两端到网关的往返，跨设备时钟未校准时不能直接相减。
 
 长时前台输入使用 `--compare-workday`，测试窗 495 分钟后自动退出。控制端设置 `ZP_TEST_PAIR_OBSERVE_SECONDS=28800 QTEST_FUNCTION_TIMEOUT=29400000`，校验参数为 `--observe 28800`。每次测试都要核对终端回执和测试窗口实际收到的标记。发生意外失焦、输入被拒或超过 15 秒没有完成可见反馈时记录为失败。不要给正在使用的桌面安排前台长测。需要单独复查失焦时，在 15 秒以上的短测中加 `ZP_TEST_PAIR_RESELECT=1 ZP_TEST_OBSERVE_BLUR=1`，对指定窗口发一次失焦，再选择原窗口。人为注入与系统实际失焦分别记录。
@@ -343,6 +347,8 @@ build/mac/stream_session_test listen@<Mac-IP>:48776 viewer --stall
 长测途中可对两端日志快照运行 `python3 -B tests/e2e/check_stream.py --progress workday VIEWER_LOG HOST_LOG`。12 小时用 `soak`。仅核对已写出的分段、会话身份与路由。以 `common_intervals` 为双方已记录阶段数，`worst_interval_p95_ms` 为各阶段 P95 中的最大值。显示 `incomplete` 的结果不能用于验收。结束后取完整日志，去掉 `--progress` 重新检查。
 
 长测的 `markers` 只比较双方都写完的阶段。每段的有效、拒绝和过期控制计数应当逐项相同。`unmatched_at_boundary` 是该段结束时累计有效命令数减去已解码的不同标记数。`returns_to_zero` 记录差额归零的次数，`intervals_since_alignment` 记录连续未归零的段数。视频与回执分别传输，图案可跨段解码，也可能在采集前被下一次更新覆盖。差额不能直接用作丢包数或操作拒绝数。
+
+新增的 `marker_draws` 单独核对主机测试窗口。每条已接受命令只计一次。下一次活动轨道提交前已被覆盖的计入 `replaced_before_draw`，生成过至少一张对应图像的计入 `drawn`，当前还没生成的计入 `waiting`。只有完整结束后才计算 `drawn_without_match`。它包含主机提交后未在查看端匹配的图案，不能进一步区分编码、传输和解码。旧版日志缺少三项计数时保留原有统计。
 
 12 小时测试两端都用 `--soak`。记录两端独立的起止时间、构建号与退出码。结束后把两份原始日志放在同一台机器上，运行 `python3 -B tests/e2e/check_stream.py soak viewer.log host.log`。检查 360 个阶段的每轨最小帧数、累计收发、耗时、命令与解码标记、内存和帧间隔分布。两端分别验证暂停与恢复必须成对，查看端还核对本地计时和有效恢复探针。超时次数不要求两端相同。只剩单侧日志、缺阶段、缺结束记录或恢复未完成时，保留该轮数据并注明缺失项。用 `python3 -B -m unittest discover -s tests/e2e -p 'test_*.py'` 复核校验脚本的正反例。
 
