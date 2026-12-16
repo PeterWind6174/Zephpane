@@ -257,6 +257,30 @@ def check_probe(probe, groups, samples, wheels, idle, rendered, before=0, after=
     return notifications
 
 
+def single_use(mac, host, probe, samples=50, wheels=240):
+    """A LAN comparison without enrollment, reconnects, or heartbeat injection."""
+    require(0 < samples <= 300 and 1 < wheels <= 255, "invalid test sizes")
+    require(mac.count(" PAIR ") == mac.count("lan-single-use approved") ==
+            mac.count("lan-single-use closed") == mac.count("PASS   : ViewerTests::liveTrusted()") ==
+            mac.count("Totals: 3 passed, 0 failed, 0 skipped") == 1
+            and "FAIL!" not in mac and "quick-" not in mac and "live-pair " not in mac
+            and "heartbeat-recovery" not in mac and "waiting for link true" not in mac,
+            "incomplete single-use session")
+    require(trial_routes(mac, host) == ["host/udp"] and
+            re.findall(r"^(?:consent|peer|grants|stop)=\S+", host, re.M) ==
+            ["consent=pending", "peer=verified", "grants=15", "consent=approved",
+             "stop=viewer-quit"] and not re.search(r"^input-version=.* paused=1", host, re.M),
+            "unexpected single-use route, grant or interruption")
+    before, workload = mac.split("lan-single-use approved")
+    body, after = workload.split("lan-single-use closed")
+    require(" PAIR " in before and "PASS   : ViewerTests::liveTrusted()" in after and
+            not re.search(r'\bop \d+ "|compare-start', before + after) and
+            not re.search(r"^(?:op|source)=", host.split("consent=approved")[0], re.M),
+            "activity outside single-use session")
+    return verify_motion(body, probe, 0, samples, wheels, operations(body, host),
+                         dict(route="host/udp", reconnects=0, single_use=True))
+
+
 def verify(mac, host, probe, idle=0, samples=50, wheels=240):
     require(0 <= idle <= 480 and 0 < samples <= 300 and 1 < wheels <= 255, "invalid test sizes")
     require("FAIL!" not in mac and "PASS   : ViewerTests::liveTrusted()" in mac
@@ -274,6 +298,10 @@ def verify(mac, host, probe, idle=0, samples=50, wheels=240):
     result = dict(route="host/udp", first_layer_ms=[row["first_layer_ms"] for row in startup],
                   startup=startup_stats(startup), recovery_ms=int(recovery[0][1]),
                   reconnects=10, watch_denied=5)
+    return verify_motion(viewer, probe, idle, samples, wheels, acks, result)
+
+
+def verify_motion(viewer, probe, idle, samples, wheels, acks, result):
     if idle:
         start = re.findall(r"idle-still-start (\d+) track \d+", viewer)
         finish = re.findall(r"idle-still-finish (\d+) max-probe-gap (\d+) timeouts (\d+)", viewer)
@@ -502,6 +530,7 @@ def parse_args(argv=None):
                         help="Mac log, Windows host log, Windows probe log")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--device-page", action="store_true")
+    group.add_argument("--single-use", action="store_true")
     group.add_argument("--idle", type=int, default=0, choices=range(481), metavar="SECONDS")
     group.add_argument("--observe", type=int, metavar="SECONDS", help="observe for 10 to 28800 seconds")
     parser.add_argument("--reselect", action="store_true",
@@ -520,6 +549,8 @@ def main():
         texts = (path.read_text(encoding="utf-8-sig", errors="replace") for path in args.logs)
         if args.device_page:
             report = device_page(*texts)
+        elif args.single_use:
+            report = single_use(*texts)
         elif args.observe:
             report = continuity(*texts, args.observe, args.reselect, strict=True)
         else:

@@ -160,12 +160,22 @@ void ViewerTests::liveTrusted() {
   const auto token = qEnvironmentVariable("ZP_TEST_PAIR_TOKEN");
   const int rounds = qEnvironmentVariable("ZP_TEST_PAIR_ROUNDS", "10").toInt();
   const bool compare = qEnvironmentVariableIntValue("ZP_TEST_PAIR_COMPARE") == 1;
+  const bool singleUse = qEnvironmentVariable("ZP_TEST_PAIR_ONCE") == "1";
+  if (singleUse) {
+    QVERIFY(compare && !rounds && qEnvironmentVariableIsEmpty("ZP_TEST_PAIR_RESTART") &&
+            !qEnvironmentVariableIntValue("ZP_TEST_PAIR_OBSERVE_SECONDS") &&
+            !qEnvironmentVariableIntValue("ZP_TEST_PAIR_IDLE_SECONDS") &&
+            !qEnvironmentVariableIntValue("ZP_TEST_PAIR_STALL") &&
+            qEnvironmentVariableIsEmpty("ZP_TEST_DESKTOP_WAIT"));
+  }
   const auto codec = qEnvironmentVariable("ZP_TEST_VIDEO", "auto");
   QVERIFY(codec == "auto" || codec == "avc" || codec == "vp8");
   QVERIFY(rounds >= 0 && rounds <= 100);
   QVERIFY(!compare || QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
   Viewer v;
-  v.setPreference("lanKey", true);
+  v.setPreference("lanKey", !singleUse);
+  if (singleUse)
+    v.setPreference("rememberDevices", false);
   v.setPreference("codec", codec);
   QMap<quint64, QJsonObject> acks;
   QMap<qint64, int> paints;
@@ -206,6 +216,24 @@ void ViewerTests::liveTrusted() {
   v.confirmPeer();
   QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.busy(); }, 97000));
   QVERIFY2(v.connected(), qPrintable(v.status()));
+  if (singleUse) {
+    QCOMPARE(v.rights, zeph::standard);
+    QCOMPARE(v.routeKind(), QString("host/udp"));
+    QVERIFY(!v.trusted() && !v.quickPair && v.isFusion && !v.persistentKey &&
+            !v.desktopWaitOffered && v.devices().isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(displayed(), 20000);
+    qInfo() << "lan-single-use approved";
+    disconnect(joinReceipts);
+    compareOffice(v, token, rounds, paints, true);
+    if (QTest::currentTestFailed())
+      return;
+    QVERIFY(!v.trusted() && !v.trustSince && !v.trustDays && !v.trustScope &&
+            v.connected() && v.devices().isEmpty());
+    v.disconnectHost();
+    QVERIFY(!v.busy() && !v.rights && !v.peer && v.devices().isEmpty());
+    qInfo() << "lan-single-use closed";
+    return;
+  }
   QVERIFY(v.trusted() && !v.quickPair && v.isFusion);
   QCOMPARE(v.rights, zeph::standard);
   const auto id = v.deviceKey();
@@ -365,7 +393,7 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       return false;
     if (!singleUse)
       return v.trusted();
-    return !rounds && v.selfHosted() && !v.persistentKey && !v.trusted() &&
+    return !rounds && !v.persistentKey && !v.trusted() &&
            !v.quickPair && !v.trustSince && !v.trustScope && !v.trustDays;
   };
   QVERIFY(validGrant() && v.isFusion);

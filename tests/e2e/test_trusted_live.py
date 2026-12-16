@@ -2,7 +2,7 @@ from contextlib import redirect_stderr
 from io import StringIO
 import unittest
 
-from check_trusted_live import compare_block, continuity, cuts, device_page, parse_args, verify
+from check_trusted_live import compare_block, continuity, cuts, device_page, parse_args, single_use, verify
 
 
 def example(idle):
@@ -89,6 +89,29 @@ def example(idle):
 
 
 class TrustedLiveTest(unittest.TestCase):
+    def test_single_use_motion_cannot_report_trusted_reconnects(self):
+        mac, pc, probe = example(0)
+        mac = ('ICE "host/udp A:111 -> B:211"\ntest PAIR example\nlan-single-use approved\n' +
+               mac[mac.index("compare-profile "):].replace(
+                   "PASS   :", "lan-single-use closed\nPASS   :") +
+               "\nTotals: 3 passed, 0 failed, 0 skipped")
+        pc = ("ICE host/udp B:211 -> A:111\nconsent=pending\npeer=verified\n"
+              "grants=15\nconsent=approved\n" +
+              pc.split("paused=0 manual=0 link=0\n")[-1])
+        result = single_use(mac, pc, probe, 2, 3)
+        self.assertEqual(result["reconnects"], 0)
+        self.assertEqual(len(result["groups"]), 12)
+        self.assertNotIn("recovery_ms", result)
+        with self.assertRaises(ValueError):
+            verify(mac, pc, probe, samples=2, wheels=3)
+        for bad, wrong in [(mac + "\nquick-complete 0", pc),
+                           (mac.replace("lan-single-use approved", ""), pc),
+                           (mac, pc.replace("grants=15", "grants=3")),
+                           (mac, pc.replace("consent=pending", "op=1\nconsent=pending")),
+                           (mac, pc + "\ninput-version=2 paused=1 manual=0 link=1")]:
+            with self.assertRaises(ValueError):
+                single_use(bad, wrong, probe, 2, 3)
+
     @staticmethod
     def slow_motion():
         block = cuts(example(0)[0], "compare-start ")[0].split('wheel-layer ')[0]
