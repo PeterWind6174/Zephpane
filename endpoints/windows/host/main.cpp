@@ -75,6 +75,22 @@ public:
                 << " buffered=" << queued << " tick_ms=" << GetTickCount64()
                 << "\n";
   }
+  void sender(const zeph::StreamStats &stats, bool avc, bool preview,
+              unsigned target) const {
+    if (!enabled || !stats.packets)
+      return;
+    // Local counters only. The opaque media track is scoped to the session.
+    // Do not attach addresses, window titles or input contents.
+    std::cerr << "video_sender=" << stats.track << " avc=" << avc
+              << " preview=" << preview << " fps=" << target
+              << " width=" << stats.width << " height=" << stats.height
+              << " encoded=" << stats.frames << " sent=" << stats.delivered
+              << " key=" << stats.keyFrames << " large=" << stats.hugeFrames
+              << " packets=" << stats.packets << " bytes=" << stats.bytes
+              << " queue_us=" << std::llround(stats.packetDelayMs * 1000.)
+              << " target_kbps=" << std::llround(stats.targetKbps)
+              << " tick_ms=" << GetTickCount64() << "\n";
+  }
   void completed(const char *part) {
     if (!enabled)
       return;
@@ -2181,6 +2197,8 @@ class Host {
       row.Insert(L"configured", JsonValue::CreateBooleanValue(l.configured));
       for (auto &m : stats)
         if (m.track == l.track) {
+          if (l.interest >= 2)
+            timing.sender(m, l.avc, l.reduced, l.target);
           num(row, L"encoded", m.frames);
           num(row, L"sent", m.delivered);
           num(row, L"bytes", m.bytes);

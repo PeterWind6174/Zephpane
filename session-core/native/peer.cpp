@@ -353,6 +353,15 @@ public:
         st.frames = s->frames_encoded.value_or(0);
         st.delivered = s->frames_sent.value_or(0);
         st.bytes = s->bytes_sent.value_or(0);
+        st.packets = s->packets_sent.value_or(0);
+        if (s->key_frames_encoded)
+          st.keyFrames = *s->key_frames_encoded;
+        if (s->huge_frames_sent)
+          st.hugeFrames = *s->huge_frames_sent;
+        if (s->total_packet_send_delay)
+          st.packetDelayMs = *s->total_packet_send_delay * 1000.;
+        if (s->target_bitrate)
+          st.targetKbps = *s->target_bitrate / 1000.;
         st.width = s->frame_width.value_or(0);
         st.height = s->frame_height.value_or(0);
         st.frameRate = s->frames_per_second.value_or(-1);

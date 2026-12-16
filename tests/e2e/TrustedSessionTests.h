@@ -805,20 +805,30 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
     const int wheels = qEnvironmentVariableIntValue("ZP_TEST_PAIR_WHEELS");
     if (wheels) {
       QVERIFY(wheels >= 30 && wheels <= 240);
+      const int step = qEnvironmentVariableIntValue("ZP_TEST_PAIR_WHEEL_STEP_MS");
+      QVERIFY(!step || (step >= 500 && step <= 2000 && wheels == 30));
+      if (step)
+        qInfo() << "wheel-step" << mode << "interval-ms" << step;
       // Allow the previous marker to settle. The painted wheel index must
       // begin at zero, advance monotonically and finish at the requested
       // count. One video frame may represent several wheel events.
       v.dispatchProbe = {};
-      int reducedFrames = 0, nativeAfter = -1;
-      QElapsedTimer nativeTimer;
+      int reducedFrames = 0, stagedWidth = 0, stagedHeight = 0;
+      qint64 stagedAt = 0, nativeDispatch = -1, nativeLayer = -1;
+      QElapsedTimer continuous;
+      continuous.start();
       v.frameMarker = [&](const zeph::Frame &f) {
-        if (f.track != track || f.width < 640 || f.height < 360)
+        if (f.track != track)
           return -1;
-        // Each helper has just one frame outstanding. Verify the final
-        // wheel marker is readable at the original pixel dimensions too.
-        const bool native = f.width == width && f.height == height;
-        if (!native)
+        // A helper permits one outstanding frame. Its serial-checked
+        // acknowledgement below decides whether the layer actually changed.
+        stagedAt = continuous.nsecsElapsed();
+        stagedWidth = f.width;
+        stagedHeight = f.height;
+        if (f.width != width || f.height != height)
           ++reducedFrames;
+        if (f.width < 640 || f.height < 360)
+          return -1;
         auto bit = [&](int n, int band) {
           auto x = size_t(f.width) * (16 + n) / 32;
           auto y = size_t(f.height) * band / 8;
@@ -836,21 +846,28 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
             return -1;
           code |= a << n;
         }
-        if (native && code == 256 + wheels && nativeTimer.isValid() &&
-            nativeAfter < 0)
-          nativeAfter = int(nativeTimer.elapsed());
         return (code >> 8) == 1 ? code : -1;
       };
       int observed = -1, stale = 0, rejected = 0, repeats = 0;
       QVector<qint64> sent{0}, replies{0};
       QVector<double> motion;
       QVector<quint64> events;
-      QElapsedTimer continuous;
-      continuous.start();
       v.layerProbe = [&](qint64 frame, int code) {
         if (frame != track)
           return;
         const int seq = code - 256;
+        const auto now = continuous.nsecsElapsed();
+        // A native redraw of the last preview has the same marker. Record
+        // the first such receipt before filtering duplicate motion samples.
+        if (seq == wheels && seq < sent.size() && stagedAt >= sent[seq] &&
+            stagedWidth == width && stagedHeight == height && nativeLayer < 0) {
+          nativeDispatch = stagedAt;
+          nativeLayer = now;
+          qInfo() << qSetRealNumberPrecision(10) << "wheel-native" << mode << seq
+                  << "pixels" << stagedWidth
+                  << stagedHeight << "sent" << sent[seq] / 1e6
+                  << "dispatch" << nativeDispatch / 1e6 << "layer" << now / 1e6;
+        }
         if (seq < 0 || seq == observed) {
           if (observed >= 0)
             seq < 0 ? ++rejected : ++repeats;
@@ -862,10 +879,11 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
         }
         observed = seq;
         if (seq > 0) {
-          const auto now = continuous.nsecsElapsed();
           motion << (now - sent[seq]) / 1e6;
           qInfo() << "wheel-layer" << mode << seq << "latency" << motion.last()
-                  << "sent" << sent[seq] / 1e6 << "layer" << now / 1e6;
+                  << qSetRealNumberPrecision(10) << "sent" << sent[seq] / 1e6
+                  << "layer" << now / 1e6
+                  << "pixels" << stagedWidth << stagedHeight;
           replies << now;
         }
       };
@@ -876,7 +894,6 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       QVERIFY(accepted(post(row, "text", {{"text", "W;"}})));
       QTRY_COMPARE_WITH_TIMEOUT(observed, 0, 3600);
       continuous.restart();
-      nativeTimer.start();
       QTimer next;
       connect(&v, &Viewer::videoChanged, &next, [&] {
         const auto current = stats();
@@ -909,6 +926,10 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
           roll.quit();
           return;
         }
+        if (step) {
+          next.start(step);
+          return;
+        }
         // Keep ~60 inputs/s without replaying an overdue burst.
         const qint64 target = events.size() * 1000 / 60;
         next.start(int(std::max<qint64>(8, target - continuous.elapsed())));
@@ -935,6 +956,8 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       for (auto event : events)
         QVERIFY(accepted(event));
       QTRY_COMPARE_WITH_TIMEOUT(observed, wheels, 5000);
+      if (step)
+        QCOMPARE(motion.size(), wheels);
       QCOMPARE(running(), expectedActive);
       QCOMPARE(v.routeKind(), path);
       QVERIFY(motion.size() > 1);
@@ -951,10 +974,13 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
               << "p99" << motion[(motion.size() * 99 - 1) / 100];
       // Include sender statistics, which are polled asynchronously.
       QTest::qWait(1150);
-      if (reducedFrames)
-        QTRY_VERIFY_WITH_TIMEOUT(nativeAfter >= 0, 3800);
-      qInfo() << "wheel-resolution" << mode << "reduced" << reducedFrames
-              << "native-after-last-ms" << nativeAfter - qRound(sent.last() / 1e6);
+      QTRY_VERIFY_WITH_TIMEOUT(nativeLayer >= 0, 3800);
+      QCOMPARE(stale, 0);
+      QCOMPARE(v.routeKind(), path);
+      qInfo() << qSetRealNumberPrecision(10) << "wheel-resolution" << mode
+              << "reduced" << reducedFrames
+              << "native-after-last-ms" << (nativeDispatch - sent.last()) / 1e6
+              << "native-layer-ms" << (nativeLayer - sent.last()) / 1e6;
       v.frameMarker = {};
       paints.remove(track);
       v.layerProbe = [&](qint64 frame, int value) { paints[frame] = value; };

@@ -21,6 +21,11 @@ struct StreamStats {
       processingMs{-1};
   std::string codec, implementation, limited;
   int efficient{-1};
+  // Outbound RTP totals. Divide differences across reports for the same
+  // track, never the lifetime delay by the last second's packet count.
+  uint64_t packets{};
+  int64_t keyFrames{-1}, hugeFrames{-1};
+  double packetDelayMs{-1}, targetKbps{-1};
 };
 struct Event {
   enum Kind { Pair, Open, Control, Route, Signal, ServiceStatus, Fault,

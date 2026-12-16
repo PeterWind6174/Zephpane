@@ -74,6 +74,44 @@ def reconnects(mac, host):
     return times, clients[-1], hosts[-1], acks
 
 
+def wheel_resolution(block, mode, wheels, canvas, motion):
+    """Separate a decoded frame sent to the proxy from a visible native redraw."""
+    receipts = re.findall(
+        r'wheel-native "(\w+)" (\d+) pixels (\d+) (\d+) sent ([\d.]+) '
+        r'dispatch ([\d.]+) layer ([\d.]+)[ \t]*\r?$', block, re.M)
+    summaries = re.findall(
+        r'wheel-resolution "(\w+)" reduced (\d+) native-after-last-ms ([\d.]+)'
+        r'(?: native-layer-ms ([\d.]+))?[ \t]*\r?$', block, re.M)
+    require(len(summaries) == block.count("wheel-resolution ") <= 1 and
+            len(receipts) == block.count("wheel-native ") <= 1, "invalid resolution records")
+    sizes = [(int(w), int(h)) for *_, w, h in motion if w and h]
+    if not sizes and not receipts and not (summaries and summaries[0][-1]):
+        # Historical runs measured only dispatch. Do not infer a layer receipt.
+        if not summaries:
+            return {}
+        name, reduced, dispatch, _ = summaries[0]
+        require(name == mode, "wrong resolution workload")
+        return dict(reduced_dispatches=int(reduced), native_dispatch_ms=float(dispatch))
+    require(summaries and receipts and len(sizes) == len(motion) and
+            all(640 <= w <= canvas[0] and 360 <= h <= canvas[1] for w, h in sizes),
+            "incomplete visible resolution evidence")
+    name, serial, w, h, sent, dispatch, shown = receipts[0]
+    title, reduced, submitted, restored = summaries[0]
+    require(name == title == mode and int(serial) == wheels and restored and
+            (int(w), int(h)) == canvas, "wrong native marker or dimensions")
+    sent, dispatch, shown = map(float, (sent, dispatch, shown))
+    last_sent, last_seen = map(float, motion[-1][3:5])
+    require(sent == last_sent and sent <= dispatch <= shown and shown >= last_seen and
+            (shown == last_seen if sizes[-1] == canvas else shown > last_seen) and
+            abs((dispatch - sent) - float(submitted)) < 0.025 and
+            abs((shown - sent) - float(restored)) < 0.025, "inconsistent native timing")
+    previews = sum(pair != canvas for pair in sizes)
+    require(previews <= int(reduced), "missing preview dispatches")
+    return dict(reduced_dispatches=int(reduced), reduced_updates=previews,
+                native_dispatch_ms=float(submitted), native_restore_ms=float(restored),
+                motion_sizes=sorted(set(sizes)))
+
+
 def compare_block(block, mode, count, wheels, route="host/udp", codec="H264"):
     header = block.splitlines()[0]
     active = 2 if mode == "multi" else 1
@@ -105,9 +143,10 @@ def compare_block(block, mode, count, wheels, route="host/udp", codec="H264"):
             and list(map(float, summary[0][2:])) == [p50, p95, max(layers)],
             "inconsistent response percentiles")
     motion = re.findall(r'wheel-layer "(\w+)" (\d+) latency ([\d.]+) sent ([\d.]+) '
-                        r'layer ([\d.]+)', block)
+                        r'layer ([\d.]+)(?: pixels (\d+) (\d+))?[ \t]*\r?$', block, re.M)
+    require(len(motion) == block.count("wheel-layer "), "malformed wheel sample")
     serial, shown, delays = 0, [], []
-    for name, n, delay, sent, layer in motion:
+    for name, n, delay, sent, layer, *_ in motion:
         require(name == mode and serial < int(n) <= wheels, "stale wheel sequence")
         require(0 <= float(sent) < float(layer) and 0 < float(delay)
                 and abs(float(layer) - float(sent) - float(delay)) < 0.025
@@ -116,17 +155,32 @@ def compare_block(block, mode, count, wheels, route="host/udp", codec="H264"):
         shown.append(float(layer))
         delays.append(float(delay))
     require(serial == wheels and len(shown) > 1, "incomplete wheel motion")
+    steps = re.findall(r'wheel-step "(\w+)" interval-ms (\d+)[ \t]*\r?$', block, re.M)
+    require(len(steps) == block.count("wheel-step ") <= 1, "invalid step metadata")
+    if steps:
+        name, period = steps[0]
+        sent_at = [float(event[3]) for event in motion]
+        require(name == mode and 500 <= int(period) <= 2000 and
+                len(motion) == wheels == 30 and
+                all(b - a >= int(period) - 2 for a, b in zip(sent_at, sent_at[1:])),
+                "incomplete or bunched single-step wheel test")
     stats = re.findall(r'wheel-summary "(\w+)" events (\d+) hz [\d.]+ frames (\d+) '
-                       r'fps ([\d.]+) unreadable \d+ repeated \d+ p50 ([\d.]+) '
+                       r'fps ([\d.]+) unreadable (\d+) repeated (\d+) p50 ([\d.]+) '
                        r'p95 ([\d.]+) max ([\d.]+)', block)
     fps = 1000 * (len(shown) - 1) / (shown[-1] - shown[0])
     require(len(stats) == 1 and stats[0][:3] == (mode, str(wheels), str(len(shown)))
             and abs(float(stats[0][3]) - fps) < 0.02
-            and list(map(float, stats[0][4:])) ==
+            and list(map(float, stats[0][6:])) ==
             [percentile(delays, 50), percentile(delays, 95), max(delays)],
             "inconsistent motion statistics")
     gaps = [b - a for a, b in zip(shown, shown[1:])]
+    resolution = wheel_resolution(block, mode, wheels, (int(size[1]), int(size[2])), motion)
+    if steps:
+        require(resolution.get("reduced_dispatches") == 0 and
+                resolution.get("reduced_updates") == 0, "single step lost native resolution")
+        resolution["step_ms"] = int(steps[0][1])
     return dict(mode=mode, width=int(size[1]), height=int(size[2]), p50=p50, p95=p95,
+                unreadable=int(stats[0][4]), repeated=int(stats[0][5]), **resolution,
                 p99=percentile(layers, 99), max_ms=max(layers), frames=len(shown),
                 fps=round(fps, 2), max_gap_ms=round(max(gaps), 2),
                 gaps_over_100_ms=sum(gap > 100 for gap in gaps),

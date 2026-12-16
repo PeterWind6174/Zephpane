@@ -89,6 +89,72 @@ def example(idle):
 
 
 class TrustedLiveTest(unittest.TestCase):
+    @staticmethod
+    def slow_motion():
+        block = cuts(example(0)[0], "compare-start ")[0].split('wheel-layer ')[0]
+        rows = [block, 'wheel-step "single" interval-ms 600']
+        for n in range(1, 31):
+            rows.append(f'wheel-layer "single" {n} latency 44 sent {600*n} '
+                        f'layer {600*n+44} pixels 1920 1080')
+        rows.extend(['wheel-summary "single" events 30 hz 1.667 frames 30 fps 1.6667 '
+                     'unreadable 0 repeated 0 p50 44 p95 44 max 44',
+                     'wheel-native "single" 30 pixels 1920 1080 sent 18000 '
+                     'dispatch 18040 layer 18044',
+                     'wheel-resolution "single" reduced 0 native-after-last-ms 40 '
+                     'native-layer-ms 44'])
+        return "\n".join(rows)
+
+    def test_slow_steps_require_full_size_and_actual_spacing(self):
+        block = self.slow_motion()
+        self.assertEqual(compare_block(block, "single", 2, 30)["step_ms"], 600)
+        for bad in (block.replace("interval-ms 600", "interval-ms 6010"),
+                    block.replace("interval-ms 600", "interval-ms 700"),
+                    block.replace('wheel-step "single"', 'wheel-step "multi"'),
+                    block.replace('reduced 0', 'reduced 1'),
+                    block.replace('pixels 1920 1080', 'pixels 960 540', 1),
+                    "\n".join(line for line in block.splitlines()
+                              if not line.startswith('wheel-layer "single" 12 '))):
+            with self.assertRaises(ValueError):
+                compare_block(bad, "single", 2, 30)
+
+    def test_native_receipt_must_match_the_last_visible_marker(self):
+        block = cuts(example(0)[0], "compare-start ")[0]
+        preview = (block.replace("layer 54\n", "layer 54 pixels 960 540\n")
+                   .replace("layer 74\n", "layer 74 pixels 960 540\n"))
+        summary = 'wheel-resolution "single" reduced 2 native-after-last-ms 230'
+        receipt = 'wheel-native "single" 3 pixels 1920 1080 sent 30 dispatch 260 layer 268'
+        report = preview + receipt + "\n" + summary + " native-layer-ms 238\n"
+        stats = compare_block(report, "single", 2, 3)
+        self.assertEqual((stats["reduced_updates"], stats["native_dispatch_ms"],
+                          stats["native_restore_ms"], stats["motion_sizes"]),
+                         (2, 230, 238, [(960, 540)]))
+        for corrupt in (report.replace(receipt, ""), report + receipt,
+                        report.replace("native-layer-ms 238", "native-layer-ms 230"),
+                        report.replace('wheel-native "single" 3', 'wheel-native "single" 2'),
+                        report.replace('wheel-native "single"', 'wheel-native "multi"'),
+                        report.replace("reduced 2", "reduced 1"),
+                        report.replace("dispatch 260", "dispatch 269"),
+                        report.replace("pixels 1920 1080", "pixels 960 540"),
+                        report.replace(" 960 540", " 1920 1080"),
+                        report.replace(" pixels 960 540", "", 1),
+                        report.replace("pixels 960 540", "pixels 600 300"),
+                        report.replace("sent 30 dispatch", "sent 10 dispatch"),
+                        report.replace(summary, ""), preview):
+            with self.assertRaises(ValueError):
+                compare_block(corrupt, "single", 2, 3)
+        legacy = compare_block(block + summary, "single", 2, 3)
+        self.assertEqual(legacy["native_dispatch_ms"], 230)
+        self.assertNotIn("native_restore_ms", legacy)
+
+    def test_unscaled_final_frame_is_its_own_native_receipt(self):
+        block = cuts(example(0)[0], "compare-start ")[0]
+        frame = (block.replace("layer 54\n", "layer 54 pixels 1920 1080\n")
+                 .replace("layer 74\n", "layer 74 pixels 1920 1080\n"))
+        frame += ('wheel-native "single" 3 pixels 1920 1080 sent 30 dispatch 71 layer 74\n'
+                  'wheel-resolution "single" reduced 0 native-after-last-ms 41 native-layer-ms 44\n')
+        row = compare_block(frame, "single", 2, 3)
+        self.assertEqual((row["native_restore_ms"], row["reduced_updates"]), (44, 0))
+
     def test_observation_command_limits_match_live_session(self):
         names = ["viewer", "host", "probe"]
         for duration in (10, 1801, 9000, 10800, 28800):
