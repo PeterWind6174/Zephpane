@@ -96,13 +96,19 @@ backgroundStartDelay(bool local, unsigned visible, unsigned hz, unsigned kbps,
 }
 
 inline std::chrono::milliseconds videoRepeatDelay(bool starting, bool paced,
-                                                  bool resumed) {
+                                                  bool resumed,
+                                                  bool afterInput = false) {
   using namespace std::chrono_literals;
   // Video can beat the ordered resume notice. A single change followed by
   // silence would then remain invisible until the next lossless refresh.
   // Only shorten the first repeat. New captured frames supersede it.
   if (resumed && !paced)
     return 100ms;
+  // A small edit can be the last frame the OS supplies. If the encoder
+  // dropped that change, give the latest pixels another chance. The retry
+  // path never passes afterInput, so a static window cannot start a loop.
+  if (afterInput && !starting && !paced)
+    return 160ms;
   return starting ? (paced ? 300ms : 125ms) : 700ms;
 }
 

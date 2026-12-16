@@ -1518,6 +1518,21 @@ class Host {
       HWND target = s.menu || passive ? s.owner : (h ? h : hit);
       if (action == L"down" && (inputSource != l.id || focus != target))
         release("pointer-target");
+      zeph::DesktopHit desktopHit;
+      if (!h && (action == L"down" || action == L"wheel" || action == L"zoom")) {
+        desktopHit = {hit, leaf};
+        // Check before moving the cursor, sending a modifier, or assigning
+        // keyboard focus. Keep the release path available for an older press.
+        const auto reason = desktopHit.failure([](DWORD pid) -> const wchar_t * {
+          if (zeph::uia::ordinaryProcess(pid))
+            return nullptr;
+          return zeph::uia::higherIntegrity(pid) ? L"restricted" : L"return-target";
+        });
+        if (reason || !desktopHit.matches(WindowFromPoint(point))) {
+          release("desktop-target");
+          return refuse(reason ? reason : L"hit-changed");
+        }
+      }
       bool ribbonControl = false;
       if (h && action == L"down" && !which && !s.menu && !passive) {
         const auto probe = zeph::captionAt(h, leaf, point);
@@ -1622,6 +1637,12 @@ class Host {
         return true;
       }
       if (action == L"wheel" || action == L"zoom") {
+        // Hover after a position change may have opened another window.
+        if (!h && (!desktopHit.matches(WindowFromPoint(point)) ||
+                   !beforeInjection(j))) {
+          release("wheel-target");
+          return refuse(L"hit-changed");
+        }
         INPUT i{};
         i.type = INPUT_MOUSE;
         i.mi.dwFlags = j.GetNamedBoolean(L"horizontal", false)
@@ -1650,7 +1671,8 @@ class Host {
       bool down = action == L"down";
       const HWND previous = GetForegroundWindow();
       if (down) {
-        if (GetAncestor(WindowFromPoint(point), GA_ROOT) != hit ||
+        if ((!h && !desktopHit.matches(WindowFromPoint(point))) ||
+            (h && GetAncestor(WindowFromPoint(point), GA_ROOT) != hit) ||
             (passive && (!current(s) || !ownsForegroundPopup(s)))) {
           release("hit-changed");
           return refuse(L"hit-changed");
@@ -1680,11 +1702,8 @@ class Host {
                 IsIconic(target) || !IsWindowEnabled(target) ||
                 (GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_NOACTIVATE))
               return refuse(failure);
-            if (selecting && !zeph::uia::ordinaryProcess(pid))
-              return refuse(L"return-target");
-            if ((!selecting && zeph::uia::higherIntegrity(pid)) ||
-                !beforeInjection(j) || !interactiveDesktop() ||
-                GetAncestor(WindowFromPoint(point), GA_ROOT) != target ||
+            if (pid != desktopHit.owner || !beforeInjection(j) ||
+                !interactiveDesktop() || !desktopHit.matches(WindowFromPoint(point)) ||
                 !foreground(target))
               return refuse(failure);
             DWORD after{};
@@ -1701,7 +1720,8 @@ class Host {
           }
           if (!beforeInjection(j) || GetForegroundWindow() != target)
             return refuse(failure);
-          if (WindowFromPoint(point) != leaf ||
+          if ((!h && !desktopHit.matches(WindowFromPoint(point))) ||
+              WindowFromPoint(point) != leaf ||
               GetAncestor(leaf, GA_ROOT) != hit)
             return refuse(L"hit-changed");
         }
@@ -2433,9 +2453,14 @@ class Host {
           }
           l.presented = true;
           l.lastFrame = Clock::now();
-          l.repeat =
-              l.lastFrame + zeph::videoRepeatDelay(starting, paced,
-                                                   resumed && l.interest >= 2);
+          // Never reissue input. A newer captured image always supersedes
+          // the retry, and existing backlog or an exact still suppresses it.
+          const bool afterInput = l.avc && peer.nonLocalUdp() && front &&
+                                  l.interest >= 2 && now < l.responsiveUntil &&
+                                  fps >= 30;
+          const auto delay = zeph::videoRepeatDelay(
+              starting, paced, resumed && l.interest >= 2, afterInput);
+          l.repeat = l.lastFrame + delay;
         } else if (l.presented && (now >= l.repeat || (l.reduced && !reduce))) {
           // A held, lossless image is already native. Never replace it with
           // a stale repeat, even if its video preview was downscaled.

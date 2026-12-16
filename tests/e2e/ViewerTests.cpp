@@ -1294,6 +1294,7 @@ private slots:
     int pointerOp = 17;
     const QHash<QString, QString> causes{
         {"modal-owner", "弹窗"},         {"restricted", "仅查看"},
+        {"return-target", "窗口权限"},   {"return-focus", "前台提示"},
         {"foreground", "切换"},          {"source-changed", "画面更新"},
         {"modifier-focus", "组合点击"},  {"mapping-changed", "画面更新"},
         {"hit-unavailable", "点击位置"}, {"hit-timeout", "暂未响应"},

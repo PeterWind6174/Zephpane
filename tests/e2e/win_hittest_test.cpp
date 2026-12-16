@@ -118,6 +118,38 @@ bool stalledTarget() {
   worker.join();
   return h && !hit.responsive && hit.effective() == HTERROR;
 }
+bool desktopHits(const Tree &app, const Tree &modal) {
+  using zeph::DesktopHit;
+  const auto self = GetCurrentProcessId();
+  DesktopHit target{app.root, app.button};
+  unsigned queries{};
+  auto check = [&](DWORD pid) -> const wchar_t * {
+    ++queries;
+    return pid == self ? nullptr : L"restricted";
+  };
+  if (!target.matches(app.button) || target.matches(app.title) ||
+      target.matches(modal.button) || target.matches(nullptr) ||
+      DesktopHit(modal.root, app.button).matches(app.button) ||
+      target.failure(check) || queries != 1)
+    return false;
+  // Simulate a hosted child at a different integrity level. No access to
+  // another process or actual elevated window is needed for this check.
+  target.child = self + 1;
+  if (target.matches(app.button) || !target.failure(check) || queries != 3)
+    return false;
+  target.owner = self + 2;
+  if (!target.failure(check) || queries != 4)
+    return false;
+  target.child = 0;
+  if (!target.failure(check) || queries != 4 ||
+      !DesktopHit{}.failure(check) || queries != 4)
+    return false;
+  Hit temporary;
+  const auto child = create(temporary, app.root);
+  DesktopHit removed{app.root, child};
+  return child && removed.matches(child) && DestroyWindow(child) &&
+         !removed.matches(child);
+}
 int verify() {
   Tree owner, modal;
   if (!owner.valid() || !modal.valid()) {
@@ -125,6 +157,8 @@ int verify() {
     return 2;
   }
   using namespace zeph;
+  if (!desktopHits(owner, modal))
+    return 18;
   unsigned cases{};
   for (const auto &point :
        std::array<POINT, 3>{{{-1600, 87}, {94, -600}, {32767, -32768}}}) {

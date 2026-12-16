@@ -186,6 +186,11 @@ int main() {
       backgroundStartDelay(false, 9, 60, 30000, false, area) != 80ms)
     return 16;
   if (videoRepeatDelay(false, false, true) != 100ms ||
+      videoRepeatDelay(false, false, false, true) != 160ms ||
+      videoRepeatDelay(false, false, true, true) != 100ms ||
+      videoRepeatDelay(false, true, false, true) != 700ms ||
+      videoRepeatDelay(true, false, false, true) != 125ms ||
+      videoRepeatDelay(true, true, false, true) != 300ms ||
       videoRepeatDelay(true, false, true) != 100ms ||
       videoRepeatDelay(false, false, false) != 700ms ||
       videoRepeatDelay(true, false, false) != 125ms)

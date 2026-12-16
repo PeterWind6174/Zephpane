@@ -31,6 +31,38 @@ inline RECT pointerBounds(bool all) {
   return {x, y, x + GetSystemMetrics(SM_CXVIRTUALSCREEN),
           y + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
 }
+
+// A desktop capture has no single process owner. A hosted child can even
+// belong to a different process from its top-level window. Bind both to
+// this press or wheel only, never cache permission across input events.
+struct DesktopHit {
+  HWND root{}, leaf{};
+  DWORD owner{}, child{};
+
+  DesktopHit() = default;
+  DesktopHit(HWND top, HWND under) : root(top), leaf(under) {
+    if (root && leaf) {
+      GetWindowThreadProcessId(root, &owner);
+      GetWindowThreadProcessId(leaf, &child);
+    }
+  }
+  bool matches(HWND under) const {
+    if (!owner || !child || !under || leaf != under ||
+        GetAncestor(under, GA_ROOT) != root)
+      return false;
+    DWORD a{}, b{};
+    return GetWindowThreadProcessId(root, &a) && a == owner &&
+           GetWindowThreadProcessId(leaf, &b) && b == child;
+  }
+  template <class Inspect> const wchar_t *failure(Inspect inspect) const {
+    if (!owner || !child)
+      return L"hit-changed";
+    if (auto reason = inspect(owner))
+      return reason;
+    return child == owner ? nullptr : inspect(child);
+  }
+};
+
 // Windows 11 applications can put the actual non-client drag area in a
 // child HWND. A positive response is required. Never infer caption from
 // height: a tab, its close button and a search box can share the same row.

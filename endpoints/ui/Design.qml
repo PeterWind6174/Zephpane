@@ -157,6 +157,8 @@ QtObject {
         case "本次操作未执行，请重新选择窗口或等待新画面": return t(s,"這次操作未執行，請重新選取視窗或等候新畫面","Action not applied. Select the window again or wait for the next frame.")
         case "请先处理这个窗口的 Windows 弹窗": return t(s,"請先處理這個視窗的 Windows 對話框","Respond to the Windows dialog first.")
         case "仅查看，目标窗口的 Windows 权限较高": return t(s,"僅檢視，目標視窗的 Windows 權限較高","View only. This window has higher Windows privileges.")
+        case "Windows 未切换到所选窗口，请先在 Windows 处理前台提示": return t(s,"Windows 未切換到所選視窗，請先在 Windows 處理前景提示","Windows could not focus that window. Respond to the prompt in Windows first.")
+        case "无法确认窗口权限，请先选择普通的 Windows 窗口": return t(s,"無法確認視窗權限，請先選擇一般的 Windows 視窗","Window permissions could not be verified. Select a regular Windows window.")
         case "Windows 未切换到目标窗口，点击未发送": return t(s,"Windows 未切換到目標視窗，未傳送點按","Windows could not focus the window. Click withheld.")
         case "组合点击未发送，请先在 Windows 确认目标窗口": return t(s,"未傳送組合點按，請先在 Windows 確認目標視窗","Modified click withheld. Check the target window in Windows.")
         case "Windows 窗口状态已变化，请等待画面更新": return t(s,"Windows 視窗狀態已變更，請等候畫面更新","The remote window changed. Wait for the next frame.")
