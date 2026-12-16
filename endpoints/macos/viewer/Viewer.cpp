@@ -590,6 +590,14 @@ void Viewer::applyAccess(const QJsonObject &j) {
   localRestore = j["localRestore"].toBool();
   if (localRestore)
     stopLayout = true;
+  // Access may return via a fresh surface list, without a visible pause.
+  // A missing hint (including an older peer) cannot clear a pending click.
+  if (j["selectionRequired"].toBool() && !hiddenView &&
+      (rights & zeph::Input) && !suspended && !needsTarget() &&
+      !reselectAfterDesktop) {
+    reselectAfterLocal = true;
+    note = "已交还操作，请重新点击目标";
+  }
   applyInputBoundary(wasSuspended, priorVersion);
 }
 void Viewer::checkPulse(uint64_t now, uint64_t token, uint64_t confirmed,
@@ -1766,8 +1774,7 @@ void Viewer::receive(QJsonObject j) {
     const auto op = j["op"].toInteger();
     const bool ok = j["ok"].toBool();
     if (needsTarget() && !suspended && ok && op > qint64(ignoreInputThrough) &&
-        (action == "activate" || action == "down" ||
-         (!reselectAfterDesktop && (action == "key" || action == "text")))) {
+        (action == "activate" || action == "down")) {
       reselectAfterLocal = reselectAfterLink = reselectAfterDesktop = false;
       for (auto &[_, agent] : agents)
         configure(*agent);
@@ -1825,7 +1832,8 @@ void Viewer::receive(QJsonObject j) {
         else if (note != "已交还操作，请重新点击目标" &&
                  note != "窗口激活未确认，请重新选择")
           note = rejected;
-      } else if ((action == "down" || action == "activate" ||
+      } else if (!needsTarget() &&
+                 (action == "down" || action == "activate" ||
                   action == "text" || action == "key") &&
                  (note == rejected || showingCause() ||
                   note == "已交还操作，请重新点击目标" ||

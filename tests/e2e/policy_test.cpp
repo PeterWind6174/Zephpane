@@ -216,13 +216,31 @@ static bool desktopReturn() {
   if (!selection.allows(L"key"))
     return false;
   for (auto action : {L"activate", L"down"}) {
+    selection.handoff();
+    selection.handoff();
+    for (auto window : {L"blur", L"resize", L"close", L"maximize", L"layout"}) {
+      if (!selection.allows(window))
+        return false;
+      selection.accepted(window);
+    }
+    for (auto blocked : {L"followFocus", L"text", L"key", L"move", L"wheel",
+                         L"up", L"zoom", L"unknown"})
+      if (selection.allows(blocked))
+        return false;
+    if (!selection.needsSelection() || !selection.allows(action))
+      return false;
+    selection.accepted(action);
+    if (selection.needsSelection() || !selection.allows(L"wheel"))
+      return false;
+    selection.handoff();
     selection.requireClick();
+    selection.handoff(); // another hold cannot downgrade desktop isolation
     if (!selection.needsSelection() || !selection.allows(L"blur") ||
         !selection.allows(action))
       return false;
     selection.accepted(L"blur");
     for (auto blocked : {L"followFocus", L"text", L"key", L"move", L"wheel",
-                         L"up", L"zoom", L"close", L"resize", L"maximize"})
+                         L"up", L"zoom", L"close", L"resize", L"maximize", L"layout"})
       if (selection.allows(blocked))
         return false;
     selection.accepted(action);

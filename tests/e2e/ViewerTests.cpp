@@ -1437,6 +1437,11 @@ private slots:
       receipt("down", true, old);
       receipt("blur", true, ++v.sequence);
       receipt("down", false, ++v.sequence);
+      for (auto action : {"key", "text", "wheel", "move", "zoom", "followFocus"}) {
+        receipt(action, true, ++v.sequence);
+        QVERIFY(config()["clickToResume"].toBool());
+        QCOMPARE(v.status(), "已交还操作，请重新点击目标");
+      }
       access(version + 1, false, false);
       QVERIFY(config()["clickToResume"].toBool() && config()["localHandoff"].toBool());
       receipt(manual ? "activate" : "down", true, ++v.sequence);
@@ -1454,7 +1459,24 @@ private slots:
     QVERIFY(config()["localHandoff"].toBool());
     viewOnly(false);
     QVERIFY(!config()["clickToResume"].toBool() && !config()["localHandoff"].toBool());
-    access(68, true, true);
+    // A host-side hold may have begun and ended while the viewer was
+    // showing only the transfer view. A hint cannot elevate a read-only user.
+    auto selectionHint = [&](int rights, bool hidden) {
+      v.receive({{"type", "access"}, {"epoch", 7}, {"revision", ++revision},
+                 {"rights", rights}, {"inputVersion", 68}, {"background", hidden},
+                 {"selectionRequired", true}, {"paused", false}});
+    };
+    selectionHint(int(zeph::Desktop), false);
+    QVERIFY(!config()["clickToResume"].toBool());
+    selectionHint(int(zeph::standard), true);
+    QVERIFY(!config()["clickToResume"].toBool());
+    selectionHint(int(zeph::standard), false);
+    QVERIFY(config()["clickToResume"].toBool());
+    access(68, false, false);
+    QVERIFY(config()["clickToResume"].toBool());
+    receipt("activate", true, ++v.sequence);
+    QVERIFY(!config()["clickToResume"].toBool());
+    access(69, true, true);
     v.disconnectHost();
     v.videoView = {{"fps", 30}};
     QVERIFY(v.video().contains("localControlHolds"));
@@ -2047,6 +2069,8 @@ void ViewerTests::livePreparation() {
     auto a = v.sources.first();
     const auto view = qEnvironmentVariable("ZP_TEST_PRIORITY_VIEW", "desktop");
     QVERIFY(view == "desktop" || view == "fusion");
+    const bool scroll = qEnvironmentVariable("ZP_TEST_PRIORITY_SCROLL") == "1";
+    QVERIFY(!scroll || which == "priority");
     if (view == "fusion") {
       // Use only the decoded, uniquely named primary probe. A generic
       // foreground window, dialog or secondary probe is never a fallback.
@@ -2116,11 +2140,42 @@ void ViewerTests::livePreparation() {
     QVERIFY(afterRejections);
     QCOMPARE(v.fusion(), view == "fusion");
     QCOMPARE(v.sources.value(source), a);
+    // Bypass the native Mac gesture filter in this test only. An old or
+    // delayed surface can generate a new-version wheel before a selection.
+    // Recheck the decoded fixture before every attempt, including the
+    // positive control. Do not send to a generic foreground window.
+    auto tryPointer = [&](QString action, int delta, bool horizontal, bool expected) {
+      if (!visible(a, true) || v.suspended || v.inputVersion != pausedGeneration + 1 ||
+          v.needsTarget() == expected)
+        return false;
+      const auto op = post(a, action, {{"x", .5}, {"y", .5}, {"delta", delta},
+                                      {"horizontal", horizontal}});
+      return accepted(op, expected) &&
+             (expected || acks[op]["reason"] == "select-after-return");
+    };
+    if (scroll) {
+      qInfo() << "local-scroll-check" << v.inputVersion;
+      QVERIFY(tryPointer("wheel", -120, false, false));
+      QVERIFY(tryPointer("wheel", 120, true, false));
+      QVERIFY(tryPointer("zoom", -120, false, false));
+      QVERIFY(tryPointer("move", 0, false, false));
+      if (v.fusion()) {
+        const auto op = post(a, "followFocus");
+        QVERIFY(accepted(op, false) && acks[op]["reason"] == "select-after-return");
+      }
+      QVERIFY(needsClick());
+    }
     QVERIFY(click(a, true, "RET", 0));
     const bool cleared = !v.needsTarget() && !v.suspended;
     QVERIFY(cleared);
     qInfo() << "local-selection" << v.inputVersion << "requested" << returned
             << "after-rejection" << afterRejections << "cleared" << cleared;
+    if (scroll) {
+      QVERIFY(tryPointer("wheel", 120, false, true));
+      QTest::qWait(250);
+      QVERIFY(!v.suspended && !v.needsTarget() && v.sources.value(source) == a);
+      qInfo() << "local-wheel-after-selection" << v.inputVersion;
+    }
     v.disconnectHost();
     return;
   }

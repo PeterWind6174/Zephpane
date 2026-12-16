@@ -161,6 +161,7 @@ enum class DeskKey : NSInteger {
 @property(nonatomic) BOOL ready, applying, localDrag, pendingFocus;
 @property(nonatomic) NSPoint lastMouse, pan, caret;
 @property(nonatomic) CGFloat zoom, scale, wheelX, wheelY, pinch;
+@property(nonatomic) BOOL waitForScrollStart, waitForPinchStart;
 @property(nonatomic) BOOL panning;
 @property(nonatomic) NSUInteger pressedButtons, gesture;
 @property(nonatomic) NSPoint dragPoint;
@@ -902,6 +903,15 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   if (discard)
     [self.inputContext discardMarkedText];
 }
+- (void)discardGestures {
+  self.pinch = self.wheelX = self.wheelY = 0;
+  self.waitForScrollStart = self.waitForPinchStart = YES;
+}
+- (BOOL)awaitingInputTarget {
+  return [self.config[@"clickToResume"] boolValue] ||
+         [self.config[@"paused"] boolValue] ||
+         ![self.config[@"canControl"] boolValue];
+}
 - (void)clearInteraction {
   self.afterPress = nil;
   deskKey = DeskKey::Default;
@@ -915,7 +925,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.localDrag = NO;
   self.panning = NO;
   self.edges = 0;
-  self.pinch = self.wheelX = self.wheelY = 0;
+  [self discardGestures];
   [self cancelComposition];
 }
 - (void)expireResizeHold {
@@ -1050,6 +1060,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       ![self.config[@"axInput"] isEqual:options[@"axInput"]])
     [self discardNodes];
   self.config = options;
+  if ([self awaitingInputTarget])
+    [self discardGestures];
   bindings = {};
   NSDictionary *rules = options[@"keyBindings"];
   for (NSString *from in rules) {
@@ -1495,6 +1507,14 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   return self.pressedButtons != 0;
 }
 - (void)pointer:(NSEvent *)e action:(NSString *)name right:(BOOL)right {
+  // AppKit can keep routing a gesture to its original view across a pause.
+  // A fresh press may drag before its acknowledgement makes the round trip.
+  const bool wheel = [name isEqual:@"wheel"];
+  if ((wheel || ([name isEqual:@"move"] && !self.pointerHeld)) &&
+      [self awaitingInputTarget]) {
+    [self discardGestures];
+    return;
+  }
   auto frame = [self viewport];
   const bool click = [name isEqual:@"down"], up = [name isEqual:@"up"];
   CGFloat rw = [self.meta[@"width"] doubleValue],
@@ -1538,10 +1558,19 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       return;
     self.pressedButtons &= ~mask;
   }
-  if ([name isEqual:@"wheel"]) {
-    if (e.momentumPhase != NSEventPhaseNone &&
-        ![self.config[@"momentum"] boolValue])
-      return;
+  if (wheel) {
+    if (e.momentumPhase != NSEventPhaseNone) {
+      if (self.waitForScrollStart || ![self.config[@"momentum"] boolValue])
+        return;
+    } else if (self.waitForScrollStart) {
+      // A mouse wheel does not report a phase. Ignore empty end markers
+      // so they cannot re-enable the inertia of an interrupted gesture.
+      if (e.phase != NSEventPhaseBegan &&
+          (e.phase != NSEventPhaseNone ||
+           (e.scrollingDeltaX == 0 && e.scrollingDeltaY == 0)))
+        return;
+      self.waitForScrollStart = NO;
+    }
     CGFloat mult = (e.hasPreciseScrollingDeltas ? 8. : 120.) *
                    ([self.config[@"invertWheel"] boolValue] ? -1. : 1.);
     self.wheelX -= e.scrollingDeltaX * mult;
@@ -1618,6 +1647,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
 }
 - (void)magnifyWithEvent:(NSEvent *)e {
   if (e.modifierFlags & NSEventModifierFlagOption) {
+    self.pinch = 0;
+    self.waitForPinchStart = YES;
     if ([self isDesktop]) {
       self.zoom = std::clamp(self.zoom * (1. + e.magnification), 1., 5.);
       self.needsLayout = YES;
@@ -1632,6 +1663,17 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       [self applySize:NSMakeSize(round(w * self.scale), round(h * self.scale))];
     }
     return;
+  }
+  if ([self awaitingInputTarget] || !self.ready ||
+      [self.meta[@"restricted"] boolValue]) {
+    [self discardGestures];
+    return;
+  }
+  if (self.waitForPinchStart) {
+    if (e.phase != NSEventPhaseBegan &&
+        (e.phase != NSEventPhaseNone || !e.magnification))
+      return;
+    self.waitForPinchStart = NO;
   }
   self.pinch += e.magnification;
   if (fabs(self.pinch) < .06)

@@ -305,7 +305,7 @@ def priority_inputs(mac, host, events, expected):
     return view, setup, inputs
 
 
-def local_handoff(mac, host, probe, events, held=False, keyboard=False, setup=()):
+def local_handoff(mac, host, probe, events, held=False, keyboard=False, setup=(), scroll_view=None):
     """One independent input on the desktop probe, with the default quiet period."""
     rows = re.findall(r"local-handoff (\d+) (\d+) (\d+) blocked-ms (\d+)", mac)
     require(len(rows) == 1, "expected one observed local takeover")
@@ -328,9 +328,13 @@ def local_handoff(mac, host, probe, events, held=False, keyboard=False, setup=()
         require("absolute-motion cursor=moved disposition=local" in host,
                 "no independent cursor movement observed")
     initial = ("down", "up", "text") if keyboard else ("down", "up", "text", "key")
+    denied = ["wheel", "wheel", "zoom", "move"] if scroll_view else []
+    if scroll_view == "fusion":
+        denied.append("followFocus")
     require([(action, ok) for _, _, action, ok, _ in events] ==
             [(a, "1") for a in initial] +
-            [("text", "0")] * 3 + [(a, "1") for a in ("down", "up", "text")],
+            [("text", "0")] * 3 + [(a, "0") for a in denied] +
+            [(a, "1") for a in ("down", "up", "text")] + ([("wheel", "1")] if denied else []),
             "unexpected action before or after the priority hold")
     source = events[0][1]
     require(int(source) > 0 and all(src == source and target == (src if ok == "1" else "0")
@@ -367,6 +371,11 @@ def local_handoff(mac, host, probe, events, held=False, keyboard=False, setup=()
             int(clicks[2]) - int(clicks[1]) >= 2900, "missing independent click or quiet period")
     result = {"blocked_ms": blocked, "local_to_next_click_ms": int(clicks[2]) - int(clicks[1]),
               "rejected": 3, "origin": versions[0][2]}
+    if denied:
+        refused = events[n+3:n+3+len(denied)]
+        verify_scroll(mac, host, probe, refused, events[-1][0])
+        result.update(rejected=3 + len(denied), blocked_pointer_ops=len(denied),
+                      received_after_selection=1)
     # Older click traces predate button-up logging. Never infer a release
     # time from them, or accept incomplete edges in a current trace.
     if held or re.search(r"^up=", probe, re.M):
@@ -380,6 +389,32 @@ def local_handoff(mac, host, probe, events, held=False, keyboard=False, setup=()
         require(duration >= 3500 if held else duration < 1000, "unexpected press duration")
         result.update(held_ms=duration, after_release_ms=quiet)
     return check_extension(result, host, during, ticks if held else [], held)
+
+
+def verify_scroll(mac, host, probe, rejected, final_op):
+    """Prove rejection at the host and exactly one later wheel in the fixture."""
+    start, end = "local-scroll-check 3", "local-wheel-after-selection 3"
+    positive = f'op {final_op} "wheel" true source '
+    require(mac.count("local-scroll-check") == mac.count("local-wheel-after-selection") == 1 and
+            all(marker in mac for marker in (start, end, positive)) and
+            mac.index("local-handoff") < mac.index(start) < mac.index("local-selection") <
+            mac.index(positive) < mac.index(end) < mac.index("PASS   : ViewerTests::livePreparation()"),
+            "missing wheel control after target selection")
+    for op, src, action, _, _ in rejected:
+        require(re.search(rf'^op={op} source={src} geom=\d+ action={action} ok=0 target=0 '
+                          r'epoch=\d+ reason=select-after-return$', host, re.M) and
+                re.search(rf'op {op} "{action}" false source {src} target 0 [^\n]*'
+                          r'reason "select-after-return"$', mac[mac.index(start):mac.index("local-selection")],
+                          re.M), "pointer operation not rejected for missing selection")
+    received = re.findall(r'^priority-wheel=A horizontal=0 delta=120 ctrl=0 foreground=1 tick=(\d+)$',
+                          probe, re.M)
+    clicks = re.findall(r"^up=A tick=(\d+)$", probe, re.M)
+    require(probe.count("priority-scroll=armed") == 1 and len(clicks) == 3 and
+            len(received) == probe.count("priority-wheel=") == 1 and
+            int(received[0]) >= int(clicks[-1]) and "destroyed=A" in probe and
+            probe.index("priority-scroll=armed") < probe.index("window=A marker=RET") <
+            probe.index("priority-wheel=") < probe.index("destroyed=A"),
+            "unexpected wheel in the fixture or missing positive control")
 
 
 def check_extension(result, host, during, ticks, held):
@@ -397,13 +432,20 @@ def check_extension(result, host, during, ticks, held):
 
 
 def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, restarted="",
-          desktop_switch=False, reapprove=False, handback=False, priority_view=None):
+          desktop_switch=False, reapprove=False, handback=False, priority_view=None,
+          priority_scroll=False):
     require(bool(restarted) == (case == "layout-start"), "layout-start requires a separate --restarted log")
     require(not desktop_switch or case == "layout-return", "desktop switch requires layout-return")
     require(not reapprove or desktop_switch, "single-use approvals require a desktop switch")
     require(not backlog or case == "media", "backlog probe belongs to media")
     require(not ax_refresh or case == "agent", "AX refresh belongs to agent")
     require(not handback or case.startswith("priority"), "handback requires a priority test")
+    require(not priority_scroll or (case in ("priority-auto", "priority-hold") and
+                                    handback and priority_view in ("desktop", "fusion")),
+            "scroll recovery requires handback and a pointer priority view")
+    require(priority_scroll or not ("priority-scroll=" in probe or "priority-wheel=" in probe or
+                                    "local-scroll-check" in mac or "local-wheel-after-selection" in mac),
+            "use --priority-scroll to verify pointer recovery")
     require(priority_view is None or (case.startswith("priority") and
                                       priority_view in ("desktop", "fusion")),
             "view requires a priority test")
@@ -717,7 +759,8 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
                 require(len(prompts) == mac.count("local-selection") == 1 and
                         re.findall(r"local-handoff \d+ \d+ (\d+) blocked-ms \d+", mac) == prompts,
                         "missing selection after handoff or wrong input version")
-                last = handled[-1]
+                require(len(handled) >= (2 if priority_scroll else 1), "missing final action")
+                last = handled[-2 if priority_scroll else -1]
                 mark = mac.index("local-selection")
                 require(last[2:4] == ("text", "1") and
                         f'op {last[0]} "text" true source ' in mac[:mark] and
@@ -727,7 +770,8 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
             if case != "priority":
                 result.update(local_handoff(mac, host, probe, handled,
                                             held=case.endswith("-hold"),
-                                            keyboard=case.startswith("priority-key"), setup=setup))
+                                            keyboard=case.startswith("priority-key"), setup=setup,
+                                            scroll_view=priority_view if priority_scroll else None))
             else:
                 require(re.search(r"paused=1 manual=1.*paused=0 manual=0", host, re.S),
                         "manual pause and resume not observed")
@@ -799,6 +843,8 @@ def main():
                    help="require the viewer to keep the click hint until new input succeeds")
     p.add_argument("--priority-view", choices=("desktop", "fusion"),
                    help="verify the takeover stayed on the expected view and source")
+    p.add_argument("--priority-scroll", action="store_true",
+                   help="verify rejection of gestures until an explicit selection and a fresh wheel")
     p.add_argument("--desktop-switch", action="store_true",
                    help="require interruption of a one-off HD grant before the ordinary rejoin")
     p.add_argument("--reapprove", action="store_true",
@@ -811,7 +857,8 @@ def main():
         restarted = args.restarted.read_text(encoding="utf-8-sig") if args.restarted else ""
         print(json.dumps(check(*texts, args.case, masked, args.ax_refresh, args.backlog, restarted,
                                desktop_switch=args.desktop_switch, reapprove=args.reapprove,
-                               handback=args.handback, priority_view=args.priority_view),
+                               handback=args.handback, priority_view=args.priority_view,
+                               priority_scroll=args.priority_scroll),
                          sort_keys=True))
     except (ValueError, OSError) as error:
         print(f"FAIL: {error}", file=sys.stderr)

@@ -37,6 +37,61 @@ destroyed=A
 
 
 class LocalPriority(unittest.TestCase):
+    def test_scroll_requires_a_new_click_and_exactly_one_real_wheel(self):
+        def fixture(view):
+            a, b, sample = evidence()
+            before = "local-view " + view + " source 5\n"
+            trace = "catalog_start=desktop\nsource=5 track=1\n"
+            mac, host = [], []
+            if view == "fusion":
+                before = 'op 1 "mode" true source 0 target 0\n' + before
+                trace = ("catalog_start=desktop\nsource=1 track=1\ncatalog_start=fusion\n"
+                         "source=5 track=2\nop=1 source=0 geom=0 action=mode ok=1 target=0\n")
+            a = re.sub(r"op (\d+)", lambda m: f"op {int(m[1])*10}", a)
+            b = re.sub(r"op=(\d+)", lambda m: f"op={int(m[1])*10}", b)
+            rejected = ["wheel", "wheel", "zoom", "move"]
+            if view == "fusion":
+                rejected.append("followFocus")
+            for n, action in enumerate(rejected, 71):
+                mac.append(f'op {n} "{action}" false source 5 target 0 gesture 0 '
+                           'reason "select-after-return"')
+                host.append(f"op={n} source=5 geom=2 action={action} ok=0 target=0 "
+                            "epoch=8 reason=select-after-return")
+            a = before + a.replace("op 80 ", "local-scroll-check 3\n" + "\n".join(mac) + "\nop 80 ")
+            b = trace + b.replace("op=80 ", "\n".join(host) + "\nop=80 ")
+            a = a.replace("PASS   :", "local-selection 3 requested true after-rejection true cleared true\n"
+                          'op 110 "wheel" true source 5 target 0\nlocal-wheel-after-selection 3\nPASS   :')
+            b = b.replace("stop=", "op=110 source=5 geom=2 action=wheel ok=1 target=5\nstop=")
+            sample = re.sub(r"down=A tick=(\d+)", lambda m: m[0] + f"\nup=A tick={int(m[1])+10}",
+                            sample)
+            wheel = "priority-wheel=A horizontal=0 delta=120 ctrl=0 foreground=1 tick=5130"
+            return (a, b, "priority-scroll=armed\n" +
+                    sample.replace("destroyed=A", wheel + "\ndestroyed=A"))
+
+        for view in ("desktop", "fusion"):
+            logs = fixture(view)
+            def verify(rows):
+                return check(*rows, "priority-auto", priority_view=view, handback=True,
+                             priority_scroll=True)
+            result = verify(logs)
+            self.assertEqual(result["blocked_pointer_ops"], 4 + int(view == "fusion"))
+            self.assertEqual(result["received_after_selection"], 1)
+            with self.assertRaises(ValueError):
+                check(*logs, "priority-auto", priority_view=view, handback=True)
+            for i, previous, change in (
+                    (0, "local-scroll-check 3", "local-scroll-check 2"),
+                    (0, "local-wheel-after-selection 3", ""),
+                    (0, "select-after-return", "other"),
+                    (1, "select-after-return", "wrong-source"),
+                    (2, "wheel=A", "wheel=B"), (2, "tick=5130", "tick=90"),
+                    (2, "ctrl=0", "ctrl=1"), (2, "delta=120", "delta=-120"),
+                    (2, "priority-wheel=A", "priority-wheel=A\npriority-wheel=A")):
+                invalid = list(logs)
+                self.assertIn(previous, invalid[i])
+                invalid[i] = invalid[i].replace(previous, change, 1)
+                with self.subTest(view=view, change=change), self.assertRaises(ValueError):
+                    verify(invalid)
+
     def test_priority_view_is_bound_to_the_sole_input_recipient(self):
         mac, host, probe = evidence()
         prefix = "local-view desktop source 5\n"

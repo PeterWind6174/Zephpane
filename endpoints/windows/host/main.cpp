@@ -782,6 +782,11 @@ class Host {
              JsonValue::CreateBooleanValue(!transferView && allowDocuments &&
                                            (rights & zeph::FileReceive)));
     num(j, L"inputVersion", gate.version());
+    // A reset or a temporary file-only view can hide both pause edges.
+    // This hint only asks a viewer to select; the host enforces it below.
+    if (desktopSelection.needsSelection() && !background && !transferView &&
+        (rights & zeph::Input))
+      j.Insert(L"selectionRequired", JsonValue::CreateBooleanValue(true));
     j.Insert(L"paused", JsonValue::CreateBooleanValue(gate.paused()));
     j.Insert(L"manual", JsonValue::CreateBooleanValue(gate.explicitPause()));
     j.Insert(L"linkPaused",
@@ -795,9 +800,17 @@ class Host {
     str(j, L"layoutDisplay", layout.display());
     str(j, L"display", display);
   }
+  void observeHandoff() {
+    if (gate.paused() && (rights & zeph::Input) && !agentSession &&
+        !background && !transferView)
+      desktopSelection.handoff();
+  }
   void updateAccess(const char *cause = "local-priority") {
     if (!approved)
       return;
+    // Sample before tick can release a hold. A generation change by itself
+    // (for example, resizing or switching view) is not a local takeover.
+    observeHandoff();
     gate.tick(GetTickCount64());
     if (lastVersion == gate.version())
       return;
@@ -3597,6 +3610,7 @@ public:
           panel.show(options.theme, shareAccess(rights));
           if (rights & (zeph::Input | zeph::Automate))
             gate.beginHandoff(GetTickCount64());
+          observeHandoff();
           if (supportsDesktopWait && fastEntry)
             desktopSession.observe(panel.clipboardOwner());
           beginData(std::move(targets));

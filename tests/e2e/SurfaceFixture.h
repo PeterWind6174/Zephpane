@@ -17,6 +17,112 @@
 }
 @end
 
+// Local values consumed directly by the surface. No global event posting,
+// system pointer movement or access to any other application's input.
+@interface FixtureGesture : NSObject
+@property(nonatomic) NSPoint locationInWindow;
+@property(nonatomic) NSEventModifierFlags modifierFlags;
+@property(nonatomic) NSEventPhase phase, momentumPhase;
+@property(nonatomic) CGFloat scrollingDeltaX, scrollingDeltaY, magnification;
+@property(nonatomic) BOOL hasPreciseScrollingDeltas;
+@end
+@implementation FixtureGesture
+@end
+
+static int handoffGestureProbe(SurfaceProbe *s) {
+  NSDictionary *ordinary = s.config;
+  auto gesture = [FixtureGesture new];
+  gesture.locationInWindow = NSMakePoint(250, 190);
+  gesture.scrollingDeltaY = 1;
+  gesture.magnification = .09;
+  NSEvent *event = (NSEvent *)(id)gesture;
+  auto pending = @{@"canControl" : @YES, @"momentum" : @YES, @"clickToResume" : @YES};
+  auto active = @{@"canControl" : @YES, @"momentum" : @YES};
+  s.config = active;
+  [s.sent removeAllObjects];
+  [s scrollWheel:event];
+  [s magnifyWithEvent:event];
+  if (s.sent.count != 2 || ![s.sent[0][@"action"] isEqual:@"wheel"] ||
+      ![s.sent[1][@"action"] isEqual:@"zoom"])
+    return 182;
+  [s.sent removeAllObjects];
+  s.config = pending;
+  gesture.momentumPhase = NSEventPhaseChanged;
+  [s scrollWheel:event];
+  gesture.momentumPhase = NSEventPhaseNone;
+  gesture.scrollingDeltaX = 1;
+  [s scrollWheel:event];
+  [s magnifyWithEvent:event];
+  [s pointer:event action:@"move" right:NO];
+  if (s.sent.count)
+    return 178;
+  // Even a sub-step gesture must not leave enough fractional motion for
+  // a later event on the newly selected target to cross the threshold.
+  gesture.scrollingDeltaX = 0;
+  gesture.hasPreciseScrollingDeltas = YES;
+  gesture.magnification = .04;
+  [s scrollWheel:event];
+  [s magnifyWithEvent:event];
+  if (s.wheelX || s.wheelY || s.pinch || s.sent.count)
+    return 179;
+  s.config = active;
+  gesture.momentumPhase = NSEventPhaseChanged;
+  [s scrollWheel:event];
+  if (s.sent.count || s.wheelY)
+    return 180;
+  gesture.momentumPhase = NSEventPhaseNone;
+  gesture.scrollingDeltaY = 0;
+  gesture.magnification = .09;
+  [s scrollWheel:event];
+  gesture.scrollingDeltaY = 15;
+  for (auto phase : {NSEventPhaseChanged, NSEventPhaseEnded, NSEventPhaseCancelled}) {
+    gesture.phase = phase;
+    [s scrollWheel:event];
+    [s magnifyWithEvent:event];
+  }
+  if (s.sent.count || s.wheelY || s.pinch)
+    return 183;
+  gesture.phase = NSEventPhaseBegan;
+  gesture.scrollingDeltaY = 15;
+  [s scrollWheel:event];
+  gesture.phase = NSEventPhaseNone;
+  gesture.momentumPhase = NSEventPhaseChanged;
+  [s scrollWheel:event];
+  if (s.sent.count != 2 || [s.sent[0][@"args"][@"delta"] intValue] != 120 ||
+      [s.sent[1][@"args"][@"delta"] intValue] != 120)
+    return 181;
+  [s.sent removeAllObjects];
+  gesture.momentumPhase = NSEventPhaseNone;
+  gesture.phase = NSEventPhaseBegan;
+  [s magnifyWithEvent:event];
+  if (s.sent.count != 1 || ![s.sent[0][@"action"] isEqual:@"zoom"])
+    return 184;
+  [s.sent removeAllObjects];
+  for (NSDictionary *config in @[
+         @{@"canControl" : @NO}, @{@"canControl" : @YES, @"paused" : @YES}
+       ]) {
+    s.config = config;
+    [s scrollWheel:event];
+    [s magnifyWithEvent:event];
+    [s pointer:event action:@"move" right:NO];
+    if (s.sent.count || s.wheelY || s.pinch)
+      return 185;
+  }
+  // A discrete mouse wheel has no phase. Its first new notch must work.
+  s.config = active;
+  gesture.phase = NSEventPhaseNone;
+  gesture.hasPreciseScrollingDeltas = NO;
+  gesture.scrollingDeltaX = -1;
+  gesture.scrollingDeltaY = 0;
+  [s scrollWheel:event];
+  if (s.sent.count != 1 || ![s.sent[0][@"args"][@"horizontal"] boolValue] ||
+      [s.sent[0][@"args"][@"delta"] intValue] != 120)
+    return 186;
+  [s.sent removeAllObjects];
+  s.config = ordinary;
+  return 0;
+}
+
 // Resetting every window on pause should not ask the input service about
 // inactive surfaces. Block external IME calls even on the failure path.
 @interface CompositionProbe : SurfaceProbe
@@ -732,6 +838,8 @@ static int surfaceProbe() {
   [s layoutSubtreeIfNeeded];
   if (s.pixels.mask || !s.ready)
     return 43;
+  if (int error = handoffGestureProbe(s))
+    return error;
   auto desktop = makeRemoteWindow(YES, NSMakeRect(20, 50, 630, 450));
   if (!(desktop.styleMask & NSWindowStyleMaskTitled) ||
       !(desktop.styleMask & NSWindowStyleMaskResizable) ||

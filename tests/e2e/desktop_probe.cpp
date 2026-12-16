@@ -15,6 +15,7 @@ static bool dual = false;
 static bool layoutTrial = false, comparison = false;
 static bool mediaTrial = false, blue = false, still = false;
 static bool returnTrial = false;
+static bool priorityScroll = false;
 static unsigned sampleNumber{};
 static int scrollSerial = -1;
 // A WM_PAINT contains hundreds of GDI calls. Publish the document and its
@@ -275,6 +276,16 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
       UpdateWindow(h);
     }
   }
+  if (priorityScroll && (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)) {
+    // Count only wheel messages reaching this fixture, not global input.
+    std::cout << "priority-wheel=" << char('A' + i)
+              << " horizontal=" << (msg == WM_MOUSEHWHEEL)
+              << " delta=" << GET_WHEEL_DELTA_WPARAM(w)
+              << " ctrl=" << !!(GET_KEYSTATE_WPARAM(w) & MK_CONTROL)
+              << " foreground=" << (GetForegroundWindow() == h)
+              << " tick=" << GetTickCount64() << "\n";
+    return 0;
+  }
   if (comparison && msg == WM_MOUSEWHEEL) {
     const int delta = GET_WHEEL_DELTA_WPARAM(w);
     const bool active = GetForegroundWindow() == h;
@@ -336,10 +347,12 @@ int wmain(int argc, wchar_t **argv) {
   const bool workday = argc == 3 && !wcscmp(argv[2], L"--compare-workday");
   const bool soak = workday || (argc == 3 && !wcscmp(argv[2], L"--compare-soak"));
   const bool longRun = soak || (argc == 3 && !wcscmp(argv[2], L"--compare-long"));
+  priorityScroll = argc == 3 && !wcscmp(argv[2], L"--priority-scroll");
   returnTrial = argc == 3 && !wcscmp(argv[2], L"--compare-return");
   comparison = returnTrial || longRun || (argc == 3 && !wcscmp(argv[2], L"--compare"));
   mediaTrial = comparison || (argc == 3 && !wcscmp(argv[2], L"--media"));
-  if ((argc != 2 && !popup && !layoutTrial && !mediaTrial) || wcslen(argv[1]) < 6 ||
+  if ((argc != 2 && !popup && !layoutTrial && !mediaTrial && !priorityScroll) ||
+      wcslen(argv[1]) < 6 ||
       wcslen(argv[1]) > 24 ||
       wcsspn(argv[1], L"0123456789abcdef") != wcslen(argv[1]))
     return 2;
@@ -355,6 +368,8 @@ int wmain(int argc, wchar_t **argv) {
   std::cout << std::unitbuf;
   if (returnTrial)
     std::cout << "return-sample=" << sampleNumber << "\n";
+  if (priorityScroll)
+    std::cout << "priority-scroll=armed\n";
   EnumDisplayMonitors(nullptr, nullptr, monitor, 0);
   WNDCLASSW wc{};
   wc.lpfnWndProc = handle;
