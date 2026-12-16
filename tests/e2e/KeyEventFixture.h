@@ -46,7 +46,7 @@ static int keyProbe() {
     [surface.events removeAllObjects];
   };
   auto event = [](unsigned short code, NSEventModifierFlags flags,
-                  NSEventType type = NSEventTypeKeyDown) {
+                  NSEventType type = NSEventTypeKeyDown, BOOL repeat = NO) {
     return [NSEvent keyEventWithType:type
                             location:NSZeroPoint
                        modifierFlags:flags
@@ -55,7 +55,7 @@ static int keyProbe() {
                              context:nil
                           characters:@"x"
          charactersIgnoringModifiers:@"x"
-                           isARepeat:NO
+                           isARepeat:repeat
                              keyCode:code];
   };
   auto expect = [&](NSArray *events) {
@@ -220,6 +220,99 @@ static int keyProbe() {
         return 44;
     }
   }
+  // Model a viewer-only timeout, then a host handoff. The first one can
+  // leave inputVersion unchanged. Never use the real keyboard or IME.
+  bool leaked = false;
+  for (NSNumber *desktop in @[ @NO, @YES ]) {
+    surface.meta = @{@"app" : desktop.boolValue ? @"" : @"synthetic"};
+    NSMutableDictionary *options =
+        [@{@"rawKeys" : @YES, @"desktopIme" : @"windows",
+           @"inputVersion" : @9, @"canControl" : @YES,
+           @"viewerGeneration" : @6, @"language" : @"en"} mutableCopy];
+    auto apply = [&] {
+      [surface configure:[options copy]];
+      [surface.events removeAllObjects];
+    };
+    apply();
+    [surface keyDown:event(8, 0)];
+    if (![surface.held containsObject:@67])
+      return 45;
+    options[@"viewerGeneration"] = @7;
+    options[@"paused"] = @YES;
+    apply();
+    options[@"viewerGeneration"] = @8;
+    options[@"paused"] = @NO;
+    options[@"clickToResume"] = @YES;
+    apply();
+    [surface keyDown:event(8, cmd)];
+    [surface keyDown:event(8, shift)];
+    [surface keyUp:event(8, 0, NSEventTypeKeyUp)];
+    [surface flagsChanged:event(8, 0)];
+    const auto keys = surface.events.count;
+    [surface.events removeAllObjects];
+    [surface setMarkedText:@"QA" selectedRange:NSMakeRange(2, 0)
+          replacementRange:NSMakeRange(NSNotFound, 0)];
+    const auto marked = surface.hasMarkedText;
+    [surface insertText:@"QA" replacementRange:NSMakeRange(NSNotFound, 0)];
+    const auto text = surface.events.count;
+    [surface.events removeAllObjects];
+    const bool menuSent = invoke(DeskKey::Start);
+    const bool offered = [surface.controlState.stringValue isEqual:@"Control"];
+    if (![surface.controlState.stringValue isEqual:@"Click first"] ||
+        ![surface.controlState.toolTip containsString:@"before typing"] ||
+        invoke(DeskKey::Switch) || invoke(DeskKey::Tasks))
+      return 50;
+    if (desktop.boolValue) {
+      [surface keyDown:event(53, ctrl | opt)];
+      if (!expect(@[ @0 ]))
+        return 51;
+    }
+    options[@"clickToResume"] = @NO;
+    apply();
+    [surface keyDown:event(8, 0, NSEventTypeKeyDown, YES)];
+    [surface keyUp:event(8, 0, NSEventTypeKeyUp)];
+    const auto repeats = surface.events.count;
+    printf("selection desktop=%d keys=%zu marked=%d text=%zu menu=%d "
+           "control=%d repeat=%zu\n", int(desktop.boolValue), size_t(keys),
+           int(marked), size_t(text), int(menuSent), int(offered), size_t(repeats));
+    if (!expect(@[]) || keys || marked || text || menuSent || offered)
+      leaked = true;
+    [surface keyDown:event(8, 0)];
+    [surface keyDown:event(8, 0, NSEventTypeKeyDown, YES)];
+    [surface keyUp:event(8, 0, NSEventTypeKeyUp)];
+    if (!expect(@[ @67, @67, @-67 ]))
+      return 47;
+    [surface insertText:@"QA" replacementRange:NSMakeRange(NSNotFound, 0)];
+    if (!expect(@[ @9999 ]))
+      return 48;
+    if (desktop.boolValue && (!invoke(DeskKey::Start) ||
+                              !expect(@[ @17, @27, @-27, @-17 ])))
+      return 49;
+    // Receiving a new selection requirement in a fresh catalogue can
+    // happen without seeing a pause or a change to the input generation.
+    for (NSString *lang in @[ @"zh-Hans", @"zh-Hant", @"en" ]) {
+      [surface keyDown:event(8, shift)];
+      [surface setMarkedText:@"QA" selectedRange:NSMakeRange(2, 0)
+            replacementRange:NSMakeRange(NSNotFound, 0)];
+      if (!surface.hasMarkedText || !surface.held.count)
+        return 52;
+      options[@"language"] = lang;
+      options[@"clickToResume"] = @YES;
+      apply();
+      NSString *label = word(options, @"请点选", @"請點選", @"Click first");
+      if (![surface.controlState.stringValue isEqual:label] ||
+          surface.hasMarkedText || surface.held.count)
+        return 53;
+      options[@"clickToResume"] = @NO;
+      apply();
+      [surface keyDown:event(8, shift, NSEventTypeKeyDown, YES)];
+      [surface keyUp:event(8, 0, NSEventTypeKeyUp)];
+      if (!expect(@[]))
+        return 54;
+    }
+  }
+  if (leaked)
+    return 46;
   puts("PASS keyboard menu, limited capture, temporary IME, reset, focus and "
        "takeover");
   puts("PASS office, terminal, developer, custom, local keys, pause and "

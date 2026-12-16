@@ -171,10 +171,40 @@ static int compositionProbe() {
   [s clearInteraction];
   if (s.localKeys != 1 || s.contextReads != 2)
     return 119;
+  // A dead key and autorepeat can arrive after the interruption. An old
+  // repeat must not start a composition on the newly selected surface.
+  auto repeated = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                   location:NSZeroPoint
+                              modifierFlags:0
+                                  timestamp:2
+                               windowNumber:0
+                                    context:nil
+                                 characters:@"a"
+                charactersIgnoringModifiers:@"a"
+                                  isARepeat:YES
+                                    keyCode:0];
+  s.sent = [NSMutableArray array];
+  s.config = @{@"canControl" : @YES, @"clickToResume" : @YES};
+  [s keyDown:key];
+  [s setMarkedText:@"pin" selectedRange:NSMakeRange(3, 0)
+      replacementRange:NSMakeRange(NSNotFound, 0)];
+  [s doCommandBySelector:@selector(insertNewline:)];
+  [s insertText:@"QA" replacementRange:NSMakeRange(NSNotFound, 0)];
+  if (s.sent.count || s.hasMarkedText || s.usedLocalIME || s.localKeys != 1)
+    return 187;
+  s.config = @{@"canControl" : @YES};
+  [s keyDown:repeated];
+  if (s.usedLocalIME || s.localKeys != 1)
+    return 188;
+  [s keyDown:key];
+  [s keyDown:repeated];
+  [s clearInteraction];
+  if (s.localKeys != 3 || s.contextReads != 3)
+    return 189;
   s.config = @{@"canControl" : @YES, @"rawKeys" : @YES};
   [s keyDown:key];
   [s clearInteraction];
-  return s.localKeys == 1 && s.contextReads == 2 ? 0 : 120;
+  return s.localKeys == 3 && s.contextReads == 3 ? 0 : 120;
 }
 
 // Explicitly interactive. Toggle only this fixture's own window, with an

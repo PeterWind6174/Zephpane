@@ -237,6 +237,9 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
 }
 @implementation Surface {
   zk::KeyMap bindings;
+  // The OS can keep repeating a physical key after focus or control changes.
+  // A repeat belongs only to the surface that received its current key down.
+  NSMutableIndexSet *pressedCodes;
   zeph::CaptionGesture captionRequest;
   NSPoint lastDragInWindow;
   bool hadDrag;
@@ -262,6 +265,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     _waiting.textColor = NSColor.whiteColor;
     [self addSubview:_waiting];
     _held = [NSMutableSet set];
+    pressedCodes = [NSMutableIndexSet indexSet];
     [self registerForDraggedTypes:@[
       NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardTypePNG,
       NSPasteboardTypeTIFF
@@ -917,6 +921,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   deskKey = DeskKey::Default;
   [self refreshControl];
   [self.held removeAllObjects];
+  [pressedCodes removeAllIndexes];
   self.pendingFocus = NO;
   self.pressedButtons = 0;
   captionRequest = {};
@@ -1039,6 +1044,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
        [self.config[@"paused"] boolValue] != [options[@"paused"] boolValue] ||
        [self.config[@"canControl"] boolValue] !=
            [options[@"canControl"] boolValue] ||
+       (![self.config[@"clickToResume"] boolValue] &&
+        [options[@"clickToResume"] boolValue]) ||
        ![self.config[@"desktopIme"] isEqual:options[@"desktopIme"]] ||
        ![self.config[@"rawKeys"] isEqual:options[@"rawKeys"]] ||
        ![self.config[@"keyProfile"] isEqual:options[@"keyProfile"]] ||
@@ -2088,6 +2095,8 @@ static zk::Chord chord(NSEvent *e) {
         tr(@"本机优先", @"本機優先", @"Local control");
   else if (![self.config[@"canControl"] boolValue])
     self.controlState.stringValue = tr(@"仅查看", @"僅檢視", @"View only");
+  else if ([self.config[@"clickToResume"] boolValue])
+    self.controlState.stringValue = tr(@"请点选", @"請點選", @"Click first");
   else if (deskKey == DeskKey::Default)
     self.controlState.stringValue = tr(@"可操作", @"可操作", @"Control");
   else if (deskKey == DeskKey::Raw)
@@ -2115,6 +2124,11 @@ static zk::Chord chord(NSEvent *e) {
         tr(@"Windows 本机正在操作。交还控制后请重新点击。",
            @"Windows 本機正在操作。交還控制後請重新點選。",
            @"Someone is using Windows. Click again when control returns.");
+  else if ([self.config[@"clickToResume"] boolValue])
+    self.controlState.toolTip =
+        tr(@"先点击要操作的窗口，再使用键盘。",
+           @"先點選要操作的視窗，再使用鍵盤。",
+           @"Click the window you want to control before typing.");
   else
     self.controlState.toolTip =
         tr(@"按 ⌃⌥Esc 释放按键。再次点击远端后继续输入。",
@@ -2122,10 +2136,12 @@ static zk::Chord chord(NSEvent *e) {
            @"Press ⌃⌥Esc to release keys. Click the "
            @"remote desktop to resume typing.");
 }
+- (BOOL)canType {
+  return self.ready && ![self awaitingInputTarget] &&
+         ![self.meta[@"restricted"] boolValue] && !self.issued.width && !self.desired.width;
+}
 - (BOOL)canUseDesktopKeys {
-  return self.ready && [self isDesktop] &&
-         ![self.config[@"paused"] boolValue] &&
-         [self.config[@"canControl"] boolValue] && self.window.isKeyWindow &&
+  return [self canType] && [self isDesktop] && self.window.isKeyWindow &&
          self.window.firstResponder == self && !self.pointerHeld &&
          !self.localDrag;
 }
@@ -2193,9 +2209,9 @@ static zk::Chord chord(NSEvent *e) {
       [self releaseDesktopKeys];
     return;
   }
-  if (!self.ready || [self.config[@"paused"] boolValue] ||
-      ![self.config[@"canControl"] boolValue] || self.issued.width > 0 ||
-      self.desired.width > 0)
+  if (![self canType])
+    return;
+  if (e.isARepeat && ![pressedCodes containsIndex:e.keyCode])
     return;
   if ((e.modifierFlags &
        (NSEventModifierFlagCommand | NSEventModifierFlagControl |
@@ -2208,6 +2224,7 @@ static zk::Chord chord(NSEvent *e) {
       return;
     if ((input.mods & zk::command) && [self.held containsObject:@(key->vk)])
       return;
+    [pressedCodes addIndex:e.keyCode];
     [self syncModifiers:key->mods];
     [self key:key->vk down:YES];
     // AppKit may consume keyUp for Command shortcuts.
@@ -2217,10 +2234,12 @@ static zk::Chord chord(NSEvent *e) {
     }
     return;
   }
+  [pressedCodes addIndex:e.keyCode];
   self.usedLocalIME = YES;
   [self interpretKeyEvents:@[ e ]];
 }
 - (void)keyUp:(NSEvent *)e {
+  [pressedCodes removeIndex:e.keyCode];
   int k = virtualKey(e);
   if ([self.held containsObject:@(k)])
     [self key:k down:NO];
@@ -2238,19 +2257,25 @@ static zk::Chord chord(NSEvent *e) {
     [self key:16 down:NO];
 }
 - (void)doCommandBySelector:(SEL)selector {
+  if (![self canType])
+    return;
   int key = virtualKey(NSApp.currentEvent);
   [self key:key down:YES];
   [self key:key down:NO];
 }
 - (void)insertText:(id)s replacementRange:(NSRange)r {
-  NSString *text = [s isKindOfClass:NSAttributedString.class] ? [s string] : s;
   self.marked = nil;
   self.caretAt = 0;
+  if (![self canType])
+    return;
+  NSString *text = [s isKindOfClass:NSAttributedString.class] ? [s string] : s;
   [self action:@"text" extras:@{@"text" : text}];
 }
 - (void)setMarkedText:(id)s
         selectedRange:(NSRange)sel
      replacementRange:(NSRange)r {
+  if (![self canType])
+    return;
   self.marked = [s isKindOfClass:NSAttributedString.class] ? [s string] : s;
 }
 - (void)unmarkText {
