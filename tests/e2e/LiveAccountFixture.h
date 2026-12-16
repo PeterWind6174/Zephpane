@@ -3,7 +3,8 @@
 // Opt-in live counterpart to accountSessions. Use a disposable account on
 // a private service, an isolated Windows --workspace, and a
 // desktop_probe --compare. The operator checks the Mac key, both codes and
-// explicitly grants seven days of office access in the Windows UI.
+// explicitly grants office access in the Windows UI. Single-use sessions
+// must not create a trust receipt or contribute to reconnect statistics.
 void ViewerTests::liveAccount() {
   if (qEnvironmentVariable("ZP_TEST_ACCOUNT_LIVE") != "1")
     QSKIP("Requires a private service and a consenting Windows test desktop");
@@ -46,6 +47,8 @@ void ViewerTests::liveAccount() {
   const bool compare = qEnvironmentVariableIntValue("ZP_TEST_ACCOUNT_COMPARE") == 1;
   const bool desktopReturn =
       qEnvironmentVariableIntValue("ZP_TEST_ACCOUNT_DESKTOP_RETURN") == 1;
+  const bool singleUse = qEnvironmentVariable("ZP_TEST_ACCOUNT_ONCE") == "1";
+  QVERIFY(!singleUse || (!rounds && !desktopReturn));
   QMap<quint64, QJsonObject> returnAcks;
   QMap<qint64, int> paints;
   Viewer v;
@@ -87,7 +90,7 @@ void ViewerTests::liveAccount() {
             << "mbps" << sample.value("mbps").toDouble()
             << "video-bytes" << video << "detail-bytes" << detail;
   });
-  v.setPreference("rememberDevices", true);
+  v.setPreference("rememberDevices", !singleUse);
   v.setPreference("lanKey", false);
   v.signIn(origin, config["pin"].toString(), login, config["password"].toString(),
            mode, node, false);
@@ -98,12 +101,13 @@ void ViewerTests::liveAccount() {
   QVERIFY2(state() == "pending", qPrintable(v.status()));
   std::cout << "qa-public " << v.accountInfo["key"].toString().toStdString()
             << std::endl;
-  auto host = [&]() -> QVariantMap {
+  auto host = [&](bool online = true) -> QVariantMap {
     QVariantMap found;
     for (const auto &item : v.accountInfo.value("devices").toList()) {
       const auto row = item.toMap();
       if (row["device"] != v.accountInfo["device"] && row["state"] == "active" &&
-          row["online"].toBool() && !row["paused"].toBool()) {
+          row.contains("online") && row["online"].toBool() == online &&
+          !row["paused"].toBool()) {
         if (!found.isEmpty())
           return {};
         found = row;
@@ -182,17 +186,26 @@ void ViewerTests::liveAccount() {
     }
     QVERIFY2(QTest::qWaitFor([&] { return !v.busy() || v.connected(); },
                              cycle ? 12000 : 95000), qPrintable(v.status()));
-    QVERIFY2(v.connected() && v.trusted(), qPrintable(v.status()));
+    QVERIFY2(v.connected() && v.trusted() == !singleUse, qPrintable(v.status()));
     QCOMPARE(v.watchOnly, watch);
     QCOMPARE(v.isFusion, fusion);
     QCOMPARE(v.rights, watch ? zeph::viewingRights : zeph::standard);
     QCOMPARE(v.service->ceiling(), watch ? zeph::viewingRights : zeph::standard);
-    QCOMPARE(v.trustScope, zeph::standard);
-    QCOMPARE(v.trustDays, 7);
+    if (singleUse) {
+      QVERIFY(!v.persistentKey && !v.trustDays && !v.trustScope && !v.trustSince &&
+              !v.quickPair && !v.desktopWaitOffered && v.devices().isEmpty());
+      qInfo() << "live-single-use approved";
+    } else {
+      QCOMPARE(v.trustScope, zeph::standard);
+      QCOMPARE(v.trustDays, 7);
+    }
     if (!cycle) {
       since = v.trustSince;
       record = v.trustRecord();
-      QVERIFY(record.startsWith("serviceReceipts/"));
+      if (singleUse)
+        QVERIFY(record.isEmpty() || !v.settings.contains(record));
+      else
+        QVERIFY(record.startsWith("serviceReceipts/"));
     }
     QVERIFY(v.devices().isEmpty() && v.trustSince == since &&
             v.trustRecord() == record);
@@ -273,7 +286,7 @@ void ViewerTests::liveAccount() {
       }
     }
     if (!cycle && compare) {
-      compareOffice(v, token, rounds, paints);
+      compareOffice(v, token, rounds, paints, singleUse);
       if (QTest::currentTestFailed())
         return;
       QCOMPARE(v.trustSince, since);
@@ -297,8 +310,20 @@ void ViewerTests::liveAccount() {
     if (rest > 0 && cycle < rounds)
       QTest::qWait(int(rest));
   }
-  QTRY_VERIFY_WITH_TIMEOUT(state() == "online" && host()["trusted"].toBool(),
-                           18000);
+  // A trusted host returns to its lobby. The one-off host signs out,
+  // and its last presence can remain visible for the 25s heartbeat TTL.
+  auto ended = [&] {
+    const auto row = host(!singleUse);
+    return state() == "online" && row["device"] == device &&
+           row["public_key"] == publicKey && row.contains("trusted") &&
+           row["trusted"].toBool() == !singleUse;
+  };
+  QVERIFY2(QTest::qWaitFor(ended, singleUse ? 42000 : 18000), qPrintable(v.status()));
+  if (singleUse) {
+    QVERIFY(!v.trusted() && !v.trustSince && v.devices().isEmpty() &&
+            (record.isEmpty() || !v.settings.contains(record)));
+    qInfo() << "live-single-use closed host-offline";
+  }
   v.disconnectHost();
   QVERIFY(!v.busy() && !v.selfHosted() && v.accountInfo.isEmpty());
 }

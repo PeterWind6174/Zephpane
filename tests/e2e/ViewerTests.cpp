@@ -29,7 +29,7 @@ class ViewerTests : public QObject {
   void checkLayoutGroup(Viewer &v, int root, int other, const QJsonObject &origin,
                         const QString &target, QMap<quint64, QJsonObject> &acks);
   void compareOffice(Viewer &, const QString &token, int rounds,
-                     QMap<qint64, int> &paints);
+                     QMap<qint64, int> &paints, bool singleUse = false);
   void checkDesktopReturn(Viewer &, int index, const QString &view,
                           const QString &token, const QMap<qint64, int> &paints,
                           const QMap<quint64, QJsonObject> &acks);
@@ -1579,8 +1579,11 @@ void ViewerTests::livePreparation() {
   Viewer v;
   // This build keeps the test identity in RAM. A temporary Windows
   // profile may grant the office subset and an additional one-off move.
+  const bool reapprove = qEnvironmentVariable("ZP_TEST_DESKTOP_REAPPROVE") == "1";
+  QVERIFY(!reapprove || (which == "layout-return" &&
+                         !qEnvironmentVariableIsEmpty("ZP_TEST_DESKTOP_SWITCH")));
   if (which == "layout-return")
-    v.setPreference("lanKey", true);
+    v.setPreference("lanKey", !reapprove);
   const auto videoCodec = qEnvironmentVariable("ZP_TEST_VIDEO", "auto");
   const bool nativeLoad = which == "windowload";
   if (nativeLoad) {
@@ -2972,7 +2975,11 @@ void ViewerTests::livePreparation() {
       const auto device = v.deviceKey();
       const auto key = v.peerKey;
       const auto receipt = v.trustSince;
-      if (which == "layout-return") {
+      if (reapprove) {
+        QVERIFY(!v.persistentKey && !v.trusted() && !v.quickPair &&
+                !v.trustScope && !receipt && !key.isEmpty());
+        qInfo() << "layout-single-use hd";
+      } else if (which == "layout-return") {
         QVERIFY(v.trusted() && !v.quickPair);
         QCOMPARE(v.trustScope, zeph::standard);
       }
@@ -2982,10 +2989,15 @@ void ViewerTests::livePreparation() {
         QVERIFY(dir.exists() && dir.isAbsolute());
         const auto resume = dir.filePath("resume-hd");
         QVERIFY(!QFile::exists(resume));
+        QVERIFY(!v.desktopWaitOffered && !v.canResumeDesktop());
         qInfo() << "await-desktop-switch hd";
         QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 150000);
         QVERIFY2(v.status().contains("本机确认"), qPrintable(v.status()));
-        QVERIFY(!v.rights && !v.epoch && !v.confirmedPair && v.sources.isEmpty());
+        QVERIFY(!v.rights && !v.epoch && !v.confirmedPair && v.sources.isEmpty() &&
+                !v.desktopPause && !v.canResumeDesktop() && !v.peer && !v.detail &&
+                v.agents.empty() && v.broker.clients().isEmpty() &&
+                v.startup().contains("desktopUnavailable") &&
+                !v.startup().contains("desktopWait"));
         qInfo() << "desktop-switch-closed hd";
         QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(resume), 150000);
       } else {
@@ -3000,19 +3012,36 @@ void ViewerTests::livePreparation() {
         QElapsedTimer wait;
         wait.start();
         acks.clear();
-        v.presence[device].expires = QDeadlineTimer(0);
-        v.observeDevices(true);
         const auto observer = qScopeGuard([&] {
           v.disconnectHost();
-          v.observeDevices(false);
+          if (!reapprove)
+            v.observeDevices(false);
         });
-        QTRY_VERIFY_WITH_TIMEOUT(!v.liveEndpoint(device).isEmpty(), 8000);
-        qInfo() << "layout-return signed-beacon" << wait.elapsed();
-        v.connectDevice(device, false, "standard", false);
-        QVERIFY(v.busy());
-        QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || v.connected() || v.checkCodes(), 15000);
-        QVERIFY2(v.connected() && v.quickPair && v.fusion(), qPrintable(v.status()));
-        QVERIFY(v.trusted() && v.trustSince == receipt && v.peerKey == key);
+        if (reapprove) {
+          // Pin the original host, but use another ephemeral viewer key.
+          // Both comparisons and a new Windows decision are required.
+          paired = false;
+          qInfo() << "layout-return reapprove";
+          v.loadConnection(addr, key, false, "standard", true);
+          QVERIFY(v.busy());
+          QTRY_VERIFY_WITH_TIMEOUT(paired || !v.busy(), 15000);
+          QVERIFY2(paired && v.peerKey == key, qPrintable(v.status()));
+          QTRY_VERIFY_WITH_TIMEOUT(v.connected() || !v.busy(), 105000);
+          QVERIFY2(v.connected() && v.fusion(), qPrintable(v.status()));
+          QVERIFY(!v.persistentKey && !v.trusted() && !v.quickPair &&
+                  !v.trustScope && !v.trustSince && v.peerKey == key);
+          qInfo() << "layout-single-use standard";
+        } else {
+          v.presence[device].expires = QDeadlineTimer(0);
+          v.observeDevices(true);
+          QTRY_VERIFY_WITH_TIMEOUT(!v.liveEndpoint(device).isEmpty(), 8000);
+          qInfo() << "layout-return signed-beacon" << wait.elapsed();
+          v.connectDevice(device, false, "standard", false);
+          QVERIFY(v.busy());
+          QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || v.connected() || v.checkCodes(), 15000);
+          QVERIFY2(v.connected() && v.quickPair && v.fusion(), qPrintable(v.status()));
+          QVERIFY(v.trusted() && v.trustSince == receipt && v.peerKey == key);
+        }
         QCOMPARE(v.rights, zeph::standard);
         QTRY_VERIFY_WITH_TIMEOUT(ready(find(title, mainDisplay)), 12000);
         const auto returned = find(title, mainDisplay);
@@ -3020,11 +3049,14 @@ void ViewerTests::livePreparation() {
         for (auto property : {"x", "y", "width", "height", "display", "dpi"})
           QCOMPARE(row[property], original[property]);
         QVERIFY(!row["migrated"].toBool() && v.layoutDisplay().isEmpty());
+        if (!transitions.isEmpty())
+          qInfo() << "desktop-switch-restored standard" << v.grants()
+                  << "dpi" << row["dpi"].toInt();
         QVERIFY(!v.moveToDisplay(returned, secondary));
         QVERIFY(accepted(post(row, "layout", {{"display", secondary}}), false));
         QVERIFY(click(row, true, "RET", 0));
         qInfo() << "layout-return restored-before-share" << wait.elapsed();
-        QVERIFY(wait.elapsed() < 30000);
+        QVERIFY(wait.elapsed() < (reapprove ? 140000 : 30000));
       }
       return;
     }

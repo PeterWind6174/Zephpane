@@ -69,6 +69,15 @@ public:
     if (enabled)
       last = Clock::now();
   }
+  void catalogStart(bool fusion, bool required, bool ready) const {
+    if (enabled) {
+      const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+          Clock::now() - last);
+      std::cerr << "catalog_start=" << (fusion ? "fusion" : "desktop")
+                << " required=" << required << " ready=" << ready
+                << " elapsed_us=" << elapsed.count() << "\n";
+    }
+  }
   void catalog(unsigned rows, unsigned icons, uint64_t queued) const {
     if (enabled && rows)
       std::cerr << "catalog_rows=" << rows << " icons=" << icons
@@ -198,8 +207,7 @@ class Host {
   zeph::Peer &peer;
   std::unique_ptr<Session, decltype(&zp_session_free)> state{zp_session(),
                                                              zp_session_free};
-  std::map<std::wstring, App> apps;
-  std::unique_ptr<AppIcons> appIcons;
+  SessionCatalog catalog;
   zeph::CatalogBudget iconBudget;
   std::set<std::wstring> rules;
   std::set<std::wstring> agentAllow, agentDeny, agentCapture;
@@ -253,7 +261,7 @@ class Host {
                 !destroyed.contains(s.window) &&
                 GetWindowThreadProcessId(s.window, &pid) && pid == s.pid &&
                 IsWindowVisible(s.window) && !IsIconic(s.window) &&
-                options.allowsFusionWindow(s, apps, rules);
+                options.allowsFusionWindow(s, catalog.apps, rules);
     }
     return !gate.explicitPause() && !background &&
            zeph::audioAllowed(rights, fusion, system, id, visible);
@@ -354,13 +362,13 @@ class Host {
   };
   std::optional<Opening> pendingDocument;
   bool documentAllowed(const std::wstring &id, uint64_t version) const {
-    auto a = apps.find(id);
+    auto a = catalog.apps.find(id);
     return approved && !closing && !background && fusion && !preview &&
            allowDocuments && files && files->active() &&
            gate.accepts(version) &&
            zeph::granted(rights, zeph::Input | zeph::Launch | zeph::Fusion |
                                      zeph::FileReceive) &&
-           a != apps.end() && options.allowsLaunch(a->second) &&
+           a != catalog.apps.end() && options.allowsLaunch(a->second) &&
            !blocked(a->second, rules) && supportsDocument(a->second);
   }
   bool beginOpen(const J &j, uint64_t op) {
@@ -373,10 +381,10 @@ class Host {
     if (!files->claimUpload(name, digest))
       return false;
     try {
-      pendingDocument.emplace(
-          Opening{op, epoch, version, id,
-                  std::make_unique<DocumentOpening>(apps.at(id), exchangeFolder,
-                                                    name, digest)});
+      pendingDocument.emplace(Opening{
+          op, epoch, version, id,
+          std::make_unique<DocumentOpening>(catalog.apps.at(id), exchangeFolder,
+                                            name, digest)});
       return true;
     } catch (...) {
       return false;
@@ -835,7 +843,17 @@ class Host {
     }
   }
   void refresh() {
+    if (!approved)
+      return;
     timing.completed("before-refresh");
+    // A plain desktop needs only monitors to start. Never resolve windows
+    // against incomplete Shell identities, including for an early switch.
+    const bool needWindows =
+        fusion || (rights & zeph::Inspect) || layout.active();
+    const bool haveApps = catalog.prepare(needWindows, rights & zeph::Fusion);
+    if (dirty)
+      timing.catalogStart(fusion, needWindows, haveApps);
+    timing.completed("app-list");
     updateAutomationPolicy();
     auto fresh = readRules();
     if (fresh != rules)
@@ -848,7 +866,17 @@ class Host {
       display = screens.front().display;
       reset();
     }
-    auto rows = windows(apps, rules, appIcons.get());
+    auto &apps = catalog.apps;
+    auto &appIcons = catalog.icons;
+    // Don't walk every top-level HWND five times a second for a session
+    // which has only ever shown monitors. After switching from fusion,
+    // keep tracking destruction and aliases for already known windows.
+    const bool trackWindows = needWindows || std::any_of(
+        live.begin(), live.end(), [](const auto &entry) {
+          return entry.second.source.window != nullptr;
+        });
+    auto rows = haveApps && trackWindows ? windows(apps, rules, appIcons.get())
+                                         : std::vector<Source>{};
     if (appIcons)
       appIcons->collect(apps);
     timing.completed("catalog");
@@ -1363,8 +1391,8 @@ class Host {
         if (undo)
           ok = layout.restore(s.app);
         else if (current(s)) {
-          auto app = apps.find(s.app);
-          if (app != apps.end() && !blocked(app->second, rules) &&
+          auto app = catalog.apps.find(s.app);
+          if (app != catalog.apps.end() && !blocked(app->second, rules) &&
               options.allowsView(app->second))
             ok = layout.begin(s, *screen, app->second.name);
           if (ok)
@@ -1815,8 +1843,8 @@ class Host {
       return {};
     auto &l = it->second;
     auto &s = l.source;
-    auto app = apps.find(s.app);
-    if (app == apps.end() || s.menu || !current(s) ||
+    auto app = catalog.apps.find(s.app);
+    if (app == catalog.apps.end() || s.menu || !current(s) ||
         blocked(app->second, rules) || blocked(app->second, agentDeny))
       return {};
     auto image = applicationImage(s, app->second, agentDeny);
@@ -1869,7 +1897,7 @@ class Host {
           num(item, L"geometry", l.geometry);
           str(item, L"title", std::wstring_view(s.title).substr(0, 160));
           str(item, L"app",
-              std::wstring_view(apps.at(s.app).name).substr(0, 80));
+              std::wstring_view(catalog.apps.at(s.app).name).substr(0, 80));
           str(item, L"display", s.display);
           num(item, L"width", s.rect.right - s.rect.left);
           num(item, L"height", s.rect.bottom - s.rect.top);
@@ -2239,7 +2267,7 @@ class Host {
         continue;
       if (s.window) {
         if (!fusion || !(rights & zeph::Fusion) || hit != s.window ||
-            !current(s) || !options.allowsFusionWindow(s, apps, rules))
+            !current(s) || !options.allowsFusionWindow(s, catalog.apps, rules))
           continue;
       } else if ((fusion && !preview) || !(rights & zeph::Desktop) ||
                  (!allScreens && display != s.display)) {
@@ -2833,8 +2861,9 @@ class Host {
       } else if (action == L"launch" && fusion && mayControl &&
                  (rights & zeph::Launch)) {
         gate.human(GetTickCount64());
-        auto app = apps.find(std::wstring(j.GetNamedString(L"app", L"")));
-        ok = app != apps.end() && !blocked(app->second, rules) &&
+        auto app =
+            catalog.apps.find(std::wstring(j.GetNamedString(L"app", L"")));
+        ok = app != catalog.apps.end() && !blocked(app->second, rules) &&
              options.allowsLaunch(app->second) &&
              std::none_of(
                  launches.begin(), launches.end(),
@@ -2951,7 +2980,7 @@ public:
         peer(*connection), ruleFile(rules), workspace(workspace),
         options(workspace ? workspace->prefs
                           : HostOptions::load(rules.parent_path())),
-        gate(options.delay), panel(gate, options.tr),
+        gate(options.delay, localControlHeld), panel(gate, options.tr),
         layout(rules.parent_path(),
                workspace ? &workspace->layoutRecovery : nullptr) {
     destroyed.clear();
@@ -3040,6 +3069,7 @@ public:
       release("desktop-unavailable");
       automation.cancel();
       endData();
+      catalog.cancelPending();
     };
     auto desktopUnavailable = [&] {
       discardDesktop();
@@ -3195,6 +3225,7 @@ public:
             return false;
           returningToDesktop = ticket;
           desktopSelection.requireClick();
+          gate.beginHandoff(GetTickCount64());
           lastVersion = gate.version();
           panel.waitForDesktop(false);
           pulse.begin(peer.localNetwork(), GetTickCount64());
@@ -3517,6 +3548,8 @@ public:
           if (!agentSession)
             layout.prepareShare();
           panel.show(options.theme, shareAccess(rights));
+          if (rights & (zeph::Input | zeph::Automate))
+            gate.beginHandoff(GetTickCount64());
           if (supportsDesktopWait && fastEntry)
             desktopSession.observe(panel.clipboardOwner());
           beginData(std::move(targets));
@@ -3526,10 +3559,6 @@ public:
           std::cout << "grants=" << rights << "\n";
           std::cout << "consent=approved\n";
           timing.completed("approval");
-          if (rights & zeph::Fusion)
-            appIcons = std::make_unique<AppIcons>();
-          apps = applications(appIcons.get());
-          timing.completed("app-list");
           reset();
           refresh();
           if (supportsPulse && (rights & zeph::Input)) {

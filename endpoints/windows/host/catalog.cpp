@@ -2,14 +2,18 @@
 #include "uia/frame.h"
 #include <algorithm>
 #include <appmodel.h>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <dwmapi.h>
 #include <filesystem>
+#include <future>
 #include <mutex>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <stop_token>
+#include <system_error>
 #include <thread>
 #include <type_traits>
 
@@ -174,17 +178,21 @@ void matchExplorer(std::map<std::wstring, App> &apps, const std::wstring &exe) {
       return;
     }
 }
-std::map<std::wstring, App> applications(AppIcons *icons) {
-  std::map<std::wstring, App> out;
+static bool scanApps(std::map<std::wstring, App> &out, AppIcons *icons,
+                     std::stop_token stop) {
   com_ptr<IShellItem> folder;
   com_ptr<IEnumShellItems> items;
-  if (FAILED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, nullptr,
+  if (stop.stop_requested() ||
+      FAILED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, nullptr,
                                   IID_PPV_ARGS(folder.put()))) ||
+      stop.stop_requested() ||
       FAILED(folder->BindToHandler(nullptr, BHID_EnumItems,
                                    IID_PPV_ARGS(items.put()))))
-    return out;
+    return false;
   com_ptr<IShellItem> item;
-  while (items->Next(1, item.put(), nullptr) == S_OK) {
+  HRESULT status = S_OK;
+  while (!stop.stop_requested() &&
+         (status = items->Next(1, item.put(), nullptr)) == S_OK) {
     auto i = item.as<IShellItem2>();
     auto launch = itemString(i.get(), PKEY_AppUserModel_ID);
     PWSTR display = nullptr;
@@ -200,8 +208,104 @@ std::map<std::wstring, App> applications(AppIcons *icons) {
     }
     item = nullptr;
   }
+  if (stop.stop_requested() || status != S_FALSE)
+    return false;
   matchExplorer(out, explorerImage());
+  return true;
+}
+std::map<std::wstring, App> applications(AppIcons *icons) {
+  std::map<std::wstring, App> out;
+  scanApps(out, icons, {});
   return out;
+}
+struct SessionCatalog::Pending {
+  // No session, HWND, policy or COM interface crosses threads. The async
+  // result owns both the new identities and the associated icon queue.
+  struct Result {
+    std::map<std::wstring, App> apps;
+    std::unique_ptr<AppIcons> icons;
+  };
+  std::stop_source stop;
+  static Result read(std::stop_token token) {
+    if (token.stop_requested())
+      return {};
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    struct Apartment {
+      ~Apartment() { winrt::uninit_apartment(); }
+    } apartment;
+    Result result;
+    result.icons = std::make_unique<AppIcons>();
+    if (!scanApps(result.apps, result.icons.get(), token))
+      return {};
+    return result;
+  }
+  std::future<Result> task =
+      std::async(std::launch::async, read, stop.get_token());
+  ~Pending() { stop.request_stop(); } // The future joins before the source dies.
+};
+SessionCatalog::SessionCatalog() = default;
+SessionCatalog::~SessionCatalog() = default;
+void SessionCatalog::cancelPending() {
+  // A Shell extension may take time to return. Don't hold up the desktop
+  // pause or wait for the scan before releasing the active captures.
+  if (pending)
+    pending->stop.request_stop();
+}
+bool SessionCatalog::prepare(bool needWindows, bool allowFusion) {
+  if (!allowFusion) {
+    cancelPending();
+    if (!needWindows)
+      return false;
+  }
+  if (loaded)
+    return true;
+  if (std::chrono::steady_clock::now() < retryAt)
+    return false;
+  if (pending && !needWindows &&
+      pending->task.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+    return false;
+  if (pending && pending->stop.stop_requested())
+    pending.reset();
+  if (!pending && !needWindows) {
+    try {
+      pending = std::make_unique<Pending>();
+      return false;
+    } catch (const std::system_error &) {
+      // No worker available. Use the existing synchronous path below.
+    }
+  }
+  if (pending) {
+    auto job = std::move(pending);
+    try {
+      auto result = job->task.get();
+      if (result.icons) {
+        apps = std::move(result.apps);
+        icons = std::move(result.icons);
+        loaded = true;
+        return true;
+      }
+    } catch (...) {
+      // Shell preparation failed. Never mix partially resolved entries
+      // with live window IDs. Retry on the session thread as before.
+    }
+  }
+  // The synchronous fallback must also publish the list atomically. An
+  // incomplete enumeration might omit an alias used by a local exclusion.
+  Pending::Result result;
+  if (allowFusion)
+    result.icons = std::make_unique<AppIcons>();
+  try {
+    if (scanApps(result.apps, result.icons.get(), {})) {
+      apps = std::move(result.apps);
+      icons = std::move(result.icons);
+      loaded = true;
+      return true;
+    }
+  } catch (const winrt::hresult_error &) {
+    // A disappearing Shell item can invalidate this pass.
+  }
+  retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  return false;
 }
 static bool excludedImage(const std::wstring &image,
                           const std::set<std::wstring> &rules) {

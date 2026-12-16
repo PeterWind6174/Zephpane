@@ -34,6 +34,62 @@ def switch_timings(viewer, host, count):
                    "maximum": max(values)} for mode, values in times.items() if values}
 
 
+def sender_intervals(host, groups, wheels):
+    """Match a wheel workload to its own publication, never to a background track.
+
+    The outbound RTP delay is a lifetime total over packets, not frame latency.
+    Retain the peak *interval mean* separately before and after the first wheel
+    log entry. Stats are asynchronous, so neither is a per-event observation.
+    """
+    publications, samples, runs = {}, {}, {}
+    for line in host.splitlines():
+        source = re.match(r"source=(\d+) track=(\d+) geometry=(\d+)\b", line)
+        if source:
+            publications[source[1]] = source[2], source[3]
+        wheel = re.match(r"op=\d+ source=(\d+) geom=(\d+) action=wheel ok=1 target=\d+\b", line)
+        if wheel:
+            track, grid = publications.get(wheel[1], (None, None))
+            require(track and grid == wheel[2], "wheel has no matching publication")
+            runs[track] = runs.get(track, 0) + 1
+        if not line.startswith("video_sender="):
+            continue
+        found = re.findall(r"(\w+)=(-?\d+)(?=\s|$)", line)
+        values = dict(found)
+        require(len(found) == len(values) and
+                all(k in values for k in ("video_sender", "avc", "packets", "queue_us",
+                                          "target_kbps", "tick_ms")),
+                "missing or duplicate sender counter")
+        key = values["video_sender"]
+        row = {k: int(v) for k, v in values.items()}
+        row["after"] = key in runs
+        samples.setdefault(key, []).append(row)
+    require(len(runs) == len(groups) and all(n == wheels for n in runs.values()),
+            "wheel groups and publications differ")
+    result = []
+    for track, group in zip(runs, groups):
+        points = samples.get(track, [])
+        require(len(points) >= 2 and all(
+            p["packets"] > 0 and p["queue_us"] >= 0 and
+            p["avc"] == int(group["codec"] == "H264") for p in points),
+            "unavailable or mismatched sender statistics")
+        before, after = [], []
+        for prev, current in zip(points, points[1:]):
+            packets = current["packets"] - prev["packets"]
+            delay = current["queue_us"] - prev["queue_us"]
+            require(current["tick_ms"] > prev["tick_ms"] and packets >= 0 and
+                    delay >= 0 and (packets or not delay), "sender counter reset")
+            if packets:
+                bucket = after if current["after"] else before
+                bucket.append(round(delay / packets / 1000, 3))
+        require(after, "no sender updates after wheel input")
+        targets = [p["target_kbps"] for p in points if p["target_kbps"] > 0]
+        result.append(dict(intervals=len(before) + len(after),
+                           peak_interval_mean_before_ms=max(before, default=None),
+                           peak_interval_mean_after_ms=max(after),
+                           min_target_kbps=min(targets, default=None)))
+    return result
+
+
 def office_motion(viewer, host, route, settings, before, switches=0):
     from check_trusted_live import compare_block, cuts, operations
 
@@ -67,8 +123,9 @@ def office_motion(viewer, host, route, settings, before, switches=0):
 
 
 def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=0,
-           desktop_return=False):
+           desktop_return=False, single_use=False, sender=False):
     require(not switches or office, "switches require an office workload")
+    require(not sender or office, "sender statistics require an office workload")
     require(not desktop_return or (relay and rounds == 4 and not office),
             "desktop return requires four relay reconnects without an office workload")
     if desktop_return:
@@ -79,7 +136,20 @@ def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=
     require(mac.count("desk-await ") == (2 if desktop_return else 0)
             and host.count("desktop=waiting") == (2 if desktop_return else 0),
             "unexpected desktop return count")
-    require(1 <= rounds <= 100 and (not udp or relay), "invalid trial parameters")
+    require((rounds == 0 if single_use else 1 <= rounds <= 100) and (not udp or relay),
+            "invalid trial parameters")
+    require(mac.count("live-single-use ") == (2 if single_use else 0),
+            "unexpected single-use trial")
+    if single_use:
+        require(mac.count("live-single-use approved") ==
+                mac.count("live-single-use closed host-offline") == 1
+                and mac.count("Totals: 3 passed, 0 failed, 0 skipped") == 1
+                and mac.count("live-pulse ") == 1
+                and mac.index("live-single-use approved") < mac.index("live-pulse ") <
+                mac.index("live-single-use closed")
+                and re.findall(r"^(?:consent|peer|grants|stop)=\S+", host, re.M) ==
+                ["consent=pending", "peer=verified", "grants=15", "consent=approved",
+                 "stop=viewer-quit"], "missing or invalid single-use approval")
     route = "relay/udp" if udp else "relay/tcp" if relay else "host/udp"
     require("FAIL!" not in mac and "PASS   : ViewerTests::liveAccount()" in mac
             and mac.count(" PAIR ") == 1, "must pass with one initial pairing")
@@ -142,6 +212,9 @@ def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=
         if office and not i:
             durations = switch_timings(viewer, pc, switches)
             rows_office, rendered = office_motion(viewer, pc, route, office, count, switches)
+            if sender:
+                for row, sample in zip(rows_office, sender_intervals(pc, rows_office, office[2])):
+                    row["sender"] = sample
             count += office[0] * (office[1] + 6)
         writes = re.findall(r"action=text ok=(\d) target=(\d+)", pc)
         observed = re.findall(r'op \d+ "text" (true|false)', viewer)
@@ -174,14 +247,16 @@ def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=
             re.fullmatch(r"window=A marker=L foreground=1 shift=0 tick=\d+", line)
             for line in markers) and probe.count("destroyed=A") == 1,
             "wrong window or incomplete desktop marker evidence")
+    reconnect_summary = (dict(first_layer_min_ms=min(elapsed), first_layer_max_ms=max(elapsed),
+                              first_layer_median_ms=statistics.median(elapsed),
+                              first_layer_p95_ms=sorted(elapsed)[math.ceil(len(elapsed) * .95) - 1])
+                         if elapsed else {"single_use": True})
     return dict(ice=route, reconnects=len(elapsed), watch_denied=denied, markers=inputs,
                 **({"returns": returns} if desktop_return else {}),
                 **({"office": rows_office} if office else {}),
                 **({"switch_ms": durations} if switches else {}),
                 sessions_with_route_change=alternate,
-                first_layer_min_ms=min(elapsed), first_layer_max_ms=max(elapsed),
-                first_layer_median_ms=statistics.median(elapsed),
-                first_layer_p95_ms=sorted(elapsed)[math.ceil(len(elapsed) * .95) - 1],
+                **reconnect_summary,
                 max_probe_gap_ms=max(gaps))
 
 
@@ -240,18 +315,23 @@ def main():
     parser.add_argument("--office", nargs=3, type=int, metavar=("GROUPS", "SAMPLES", "WHEELS"))
     parser.add_argument("--switches", type=int, default=0, help="additional paired view changes")
     parser.add_argument("--timings", action="store_true", help="verify optional startup traces")
+    parser.add_argument("--sender", action="store_true",
+                        help="match optional ZP_TRACE_TIMING sender counters to the wheel groups")
     parser.add_argument("--desktop-return", action="store_true",
                         help="verify two operator-triggered ordinary desktop returns")
+    parser.add_argument("--single-use", action="store_true",
+                        help="require a single manually approved session with --rounds 0")
     parser.add_argument("logs", nargs=3, type=Path, metavar="LOG",
                         help="Mac log, Windows host log and Windows probe log")
     args = parser.parse_args()
-    if args.desktop_return and args.timings:
-        parser.error("desktop return has its own timing and refusal checks")
+    if (args.desktop_return or args.single_use) and args.timings:
+        parser.error("reconnect timing requires an ordinary trusted trial")
     try:
         texts = [file.read_text(encoding="utf-8-sig", errors="replace") for file in args.logs]
         result = verify(*texts, relay=args.mode != "direct", rounds=args.rounds,
                         udp=args.mode == "relay-udp", office=args.office, switches=args.switches,
-                        desktop_return=args.desktop_return)
+                        desktop_return=args.desktop_return, single_use=args.single_use,
+                        sender=args.sender)
         if args.timings:
             result["timings_ms"] = timings(texts[0], args.rounds)
         print(json.dumps(result, sort_keys=True))

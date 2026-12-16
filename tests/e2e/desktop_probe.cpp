@@ -310,6 +310,8 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
   if (msg == WM_LBUTTONDOWN || msg == WM_SETFOCUS)
     std::cout << (msg == WM_SETFOCUS ? "focus=" : "down=") << char('A' + i)
               << " tick=" << GetTickCount64() << "\n";
+  if (msg == WM_LBUTTONUP)
+    std::cout << "up=" << char('A' + i) << " tick=" << GetTickCount64() << "\n";
   if (msg == WM_DESTROY) {
     windows[i] = nullptr;
     std::cout << "destroyed=" << char('A' + i) << "\n";

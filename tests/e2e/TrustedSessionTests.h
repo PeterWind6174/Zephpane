@@ -358,9 +358,17 @@ void ViewerTests::liveTrusted() {
 // Reuse the same marker, input path, geometry checks and workload for a
 // locally paired host and for a verified self-hosted account connection.
 void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
-                                QMap<qint64, int> &paints) {
+                                QMap<qint64, int> &paints, bool singleUse) {
   QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
-  QVERIFY(v.connected() && v.trusted() && !v.watchOnly && v.isFusion);
+  auto validGrant = [&] {
+    if (!v.connected() || v.watchOnly || v.rights != zeph::standard)
+      return false;
+    if (!singleUse)
+      return v.trusted();
+    return !rounds && v.selfHosted() && !v.persistentKey && !v.trusted() &&
+           !v.quickPair && !v.trustSince && !v.trustScope && !v.trustDays;
+  };
+  QVERIFY(validGrant() && v.isFusion);
   const auto title = "Zephpane QA " + token;
   const auto since = v.trustSince;
   QMap<quint64, QJsonObject> acks;
@@ -443,7 +451,7 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
     QCOMPARE(target["display"].toString(), display);
     QCOMPARE(target["width"].toInt(), width);
     QCOMPARE(target["height"].toInt(), height);
-    QVERIFY(v.connected() && v.trusted() && !v.watchOnly);
+    QVERIFY(validGrant());
     if (toFusion) {
       QCOMPARE(target["app"].toString(), app);
       QCOMPARE(target["title"].toString(), title);

@@ -72,6 +72,7 @@ class ControlGate {
   uint64_t until = 0, lastHuman = 0;
   uint64_t motionStart = 0;
   unsigned motion = 0, delay = 3000;
+  bool (*heldAtHandoff)() = nullptr;
   bool manual = false, linkHeld = false, frozen = false;
   uint32_t generation = 1;
   bool advance(bool blocked) {
@@ -84,8 +85,14 @@ class ControlGate {
   }
 
 public:
-  explicit ControlGate(unsigned ms = 3000)
-      : delay(std::clamp(ms, 500u, 30000u)) {}
+  explicit ControlGate(unsigned ms = 3000, bool (*held)() = nullptr)
+      : delay(std::clamp(ms, 500u, 30000u)), heldAtHandoff(held) {}
+  // Input may have begun before the endpoint could observe local events.
+  // Sample once at handoff, before any remote input is possible.
+  void beginHandoff(uint64_t now) {
+    if (heldAtHandoff && heldAtHandoff())
+      activity(now, true);
+  }
   bool activity(uint64_t now, bool definite, unsigned distance = 0) {
     if (!definite) {
       if (now - motionStart > 160) {
@@ -103,7 +110,7 @@ public:
   bool pause(bool value, uint64_t now) {
     const bool changed = value != manual;
     manual = value;
-    if (changed && !manual && !linkHeld)
+    if (changed && !manual && !linkHeld && until)
       until = now;
     if (tick(now))
       return true;
@@ -118,7 +125,19 @@ public:
     if (!tick(now))
       invalidate(); // still held by the user, but the cause changed
   }
-  bool tick(uint64_t now) { return advance(manual || linkHeld || now < until); }
+  bool tick(uint64_t now) {
+    if (manual || linkHeld || now < until)
+      return advance(true);
+    // A motionless drag or held modifier generates no repeats. Check only
+    // at handoff or after a quiet period, never during normal remote input.
+    // The local button/key release will start its own full quiet period.
+    if (until && heldAtHandoff && heldAtHandoff()) {
+      until = now + delay;
+      return advance(true);
+    }
+    until = 0;
+    return advance(false);
+  }
   bool accepts(uint64_t version) const {
     return !frozen && generation == version;
   }

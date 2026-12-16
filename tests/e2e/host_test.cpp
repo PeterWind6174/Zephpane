@@ -193,6 +193,43 @@ static bool localPreferences() {
   }
   return false;
 }
+static bool deferredCatalog() {
+  // Display-only access never starts an icon queue. When inspection is
+  // allowed the full identities must already be available on first use.
+  SessionCatalog inspect;
+  if (inspect.prepare(false, false) || inspect.icons || !inspect.apps.empty() ||
+      !inspect.prepare(true, false) || inspect.icons)
+    return false;
+  {
+    SessionCatalog early;
+    if (early.prepare(false, true) || !early.apps.empty() || early.icons)
+      return false;
+    // A mode change cannot see a partially enumerated namespace.
+    if (!early.prepare(true, true) || !early.icons)
+      return false;
+    auto &known = early.apps[L"test:restricted"];
+    known.deniedImage = L"private.exe";
+    early.cancelPending();
+    if (!early.prepare(false, true) ||
+        !blocked(early.apps.at(L"test:restricted"), {L"private.exe"}))
+      return false;
+  }
+  {
+    // Discard a pre-switch result even if the worker finished just before
+    // cancellation. A later inspection-only scope gets no icon queue.
+    SessionCatalog interrupted;
+    if (interrupted.prepare(false, true))
+      return false;
+    interrupted.cancelPending();
+    if (interrupted.prepare(false, false) || interrupted.icons ||
+        !interrupted.apps.empty() || !interrupted.prepare(true, false) ||
+        interrupted.icons)
+      return false;
+  }
+  // No state survives in a second connection, even on immediate shutdown.
+  SessionCatalog next;
+  return !next.prepare(false, true) && next.apps.empty() && !next.icons;
+}
 static bool lateIcons() {
   wchar_t path[32768];
   const auto n = GetModuleFileNameW(nullptr, path, DWORD(std::size(path)));
@@ -356,6 +393,8 @@ int main(int argc, char **argv) {
         return 20;
   }
   winrt::init_apartment(winrt::apartment_type::multi_threaded);
+  if (!deferredCatalog())
+    return 103;
   if (!lateIcons())
     return 34;
   if (!localPreferences())

@@ -36,6 +36,39 @@ destroyed=A
 
 
 class LocalPriority(unittest.TestCase):
+    def test_click_measures_quiet_period_from_release(self):
+        mac, host, probe = evidence()
+        for start, end in [(500, 501), (2000, 2030), (5072, 5072)]:
+            probe = probe.replace(f"down=A tick={start}\n",
+                                  f"down=A tick={start}\nup=A tick={end}\n")
+        result = check(mac, host, probe, "priority-auto")
+        self.assertEqual((result["held_ms"], result["after_release_ms"]), (30, 3042))
+        for replacement in ("", "up=B tick=2030", "up=A tick=1999", "up=A tick=2300"):
+            with self.assertRaises(ValueError):
+                check(mac, host, probe.replace("up=A tick=2030", replacement), "priority-auto")
+
+    def test_stationary_button_held_across_quiet_period(self):
+        mac, host, probe = evidence()
+        mac = mac.replace("blocked-ms 3002", "blocked-ms 7500")
+        host = host.replace("input-version=3", "local-hold=extended tick_ms=5015\ninput-version=3")
+        probe = probe.replace("tick=500\n", "tick=500\nup=A tick=520\n").replace(
+            "down=A tick=5072", "up=A tick=6500\ndown=A tick=9560\nup=A tick=9570")
+        result = check(mac, host, probe, "priority-hold")
+        self.assertEqual((result["held_ms"], result["after_release_ms"], result["extended"]),
+                         (4500, 3060, 1))
+        with self.assertRaises(ValueError):
+            check(mac, host, probe, "priority-auto")
+        for which, old, new in [
+                (0, "7500", "3000"), (1, "5015", "2240"), (1, "5015", "6501"),
+                (1, "local-hold=", "other="), (2, "up=A tick=6500", "up=B tick=6500"),
+                (2, "tick=6500", "tick=5050"), (2, "tick=9560", "tick=7000"),
+                (2, "tick=9570", "tick=9560\nup=A tick=9600")]:
+            logs = [mac, host, probe]
+            with self.subTest(old=old, new=new):
+                logs[which] = logs[which].replace(old, new, 1)
+                with self.assertRaises(ValueError):
+                    check(*logs, "priority-hold")
+
     def test_takeover_and_old_operations(self):
         mac, host, probe = evidence()
         result = check(mac, host, probe, "priority-auto")

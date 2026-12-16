@@ -49,7 +49,8 @@ def reconnects(mac, host):
     clients = cuts(mac, r'\bICE "')
     hosts = cuts(host, r"(?m)^ICE ")
     require(len(clients) == len(hosts) == 12, "expected initial, ten reconnects and comparison")
-    times = []
+    startup = []
+    trace_startup = "catalog_start=" in host
     for i, (viewer, pc) in enumerate(zip(clients, hosts)):
         require(trial_routes(viewer, pc) == ["host/udp"], "not a direct LAN sample")
         watch = i <= 10 and i % 4 in (2, 3)
@@ -66,12 +67,40 @@ def reconnects(mac, host):
             opened, layer = map(int, rows[0][-2:])
             require(0 < opened <= layer <= 40000, "invalid reconnect timing")
             if i <= 10:
-                times.append(layer)
+                startup.append(dict(mode=kind, watch=watch, open_ms=opened,
+                                    first_layer_ms=layer, after_open_ms=layer - opened))
+                if trace_startup:
+                    catalog = re.search(r"(?m)^catalog_start=(\w+) required=([01]) "
+                                        r"ready=([01]) elapsed_us=(\d+)\s*$", pc)
+                    expected = ("fusion", "1") if kind == "standard" else ("desktop", "0")
+                    require(catalog and catalog.groups()[:2] == expected,
+                            "missing initial catalog trace or wrong startup mode")
+                    ready = catalog[3] == "1"
+                    require(ready or kind == "desktop", "fusion catalog not ready")
+                    startup[-1].update(catalog_deferred=not ready, catalog_us=int(catalog[4]))
         acks = operations(viewer, pc)
         if i < 11:
             expected = [("text", False), ("mode", True)] if watch else []
             require(acks == expected, "missing view-only refusal or unexpected input")
-    return times, clients[-1], hosts[-1], acks
+    return startup, clients[-1], hosts[-1], acks
+
+
+def startup_stats(rows):
+    """Report paired delays. Subtracting two group medians would lose the pairing."""
+    groups = {}
+    for mode in ("desktop", "standard"):
+        group = [row for row in rows if row["mode"] == mode]
+        require(len(group) == 5, "expected five reconnects per mode")
+        summary = dict(count=len(group), watch=sum(row["watch"] for row in group))
+        fields = ["open_ms", "first_layer_ms", "after_open_ms"]
+        if "catalog_us" in group[0]:
+            fields.append("catalog_us")
+            summary["catalog_deferred"] = sum(row["catalog_deferred"] for row in group)
+        for field in fields:
+            samples = [row[field] for row in group]
+            summary[field] = dict(median=percentile(samples, 50), worst=max(samples))
+        groups[mode] = summary
+    return groups
 
 
 def wheel_resolution(block, mode, wheels, canvas, motion):
@@ -234,7 +263,7 @@ def verify(mac, host, probe, idle=0, samples=50, wheels=240):
             and mac.count(" PAIR ") == 1 and mac.count("quick-complete 10") == 1
             and 'live-pair reverse false direct true days 7 route "host/udp"' in mac,
             "requires one initial pairing and ten successful reconnects")
-    times, viewer, pc, acks = reconnects(mac, host)
+    startup, viewer, pc, acks = reconnects(mac, host)
     recovery = re.findall(r"heartbeat-recovery hold-ms (\d+) return-ms (\d+) "
                           r"generations (\d+) (\d+) stale-input-blocked true", viewer)
     require(len(recovery) == 1 and int(recovery[0][0]) >= 1900 and
@@ -242,7 +271,8 @@ def verify(mac, host, probe, idle=0, samples=50, wheels=240):
     require(re.findall(r"viewer input waiting for link (\w+)", mac) == ["true", "false"]
             and re.findall(r"input-version=\d+ paused=(\d) manual=0 link=(\d)", pc)
             == [("1", "1"), ("0", "0")], "unexpected pause or incomplete recovery")
-    result = dict(route="host/udp", first_layer_ms=times, recovery_ms=int(recovery[0][1]),
+    result = dict(route="host/udp", first_layer_ms=[row["first_layer_ms"] for row in startup],
+                  startup=startup_stats(startup), recovery_ms=int(recovery[0][1]),
                   reconnects=10, watch_denied=5)
     if idle:
         start = re.findall(r"idle-still-start (\d+) track \d+", viewer)

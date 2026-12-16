@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -32,6 +33,24 @@ public:
   void request(const App &, IShellItem *item = nullptr);
   void collect(std::map<std::wstring, App> &);
   void finish(); // Only the diagnostic probe waits for all icons.
+};
+// One per session. Only the owner enumerates actual windows, and only
+// after the Shell identities and their aliases have been assembled.
+class SessionCatalog {
+  struct Pending;
+  std::unique_ptr<Pending> pending;
+  std::chrono::steady_clock::time_point retryAt{};
+  bool loaded{};
+
+public:
+  SessionCatalog();
+  ~SessionCatalog();
+  std::map<std::wstring, App> apps;
+  std::unique_ptr<AppIcons> icons;
+  // Plain desktop sessions may publish the monitor while the optional
+  // launch list is loading. Fusion, inspection and layout need it now.
+  bool prepare(bool needWindows, bool allowFusion);
+  void cancelPending();
 };
 struct Source {
   HWND window{};

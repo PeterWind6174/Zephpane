@@ -1,4 +1,5 @@
 #pragma once
+#include "catalog.h"
 #include "clipboard.h"
 #include "mouse-input.h"
 #include "policy.h"
@@ -12,6 +13,28 @@
 #include <string>
 #include <utility>
 #include <windows.h>
+
+inline bool traceLocalPriority() {
+  wchar_t value[2]{};
+  return GetEnvironmentVariableW(L"ZP_TRACE_TIMING", value, 2) == 1 &&
+         value[0] == L'1';
+}
+
+// Called only when handing control back after local activity. Look at
+// the current down bit of drag buttons and modifiers, never the "pressed
+// since" bit, ordinary keys or text. No per-key data is saved or sent.
+inline bool localControlHeld() {
+  if (!interactiveDesktop())
+    return true;
+  for (int key : {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+                  VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN})
+    if (GetAsyncKeyState(key) < 0) {
+      if (traceLocalPriority())
+        std::cout << "local-hold=extended tick_ms=" << GetTickCount64() << "\n";
+      return true;
+    }
+  return false;
+}
 
 // Per-process origin tag. It distinguishes our own SendInput echo from
 // local activity. A hardware device always takes priority, including on
@@ -589,9 +612,7 @@ public:
   }
   void show(std::wstring_view theme, ShareAccess scope) {
     remoteInputTag();
-    wchar_t diagnostic[2]{};
-    traceMotion = GetEnvironmentVariableW(L"ZP_TRACE_TIMING", diagnostic, 2) == 1 &&
-                  diagnostic[0] == L'1';
+    traceMotion = traceLocalPriority();
     access = scope;
     style.configure(theme);
     WNDCLASSW cls{};

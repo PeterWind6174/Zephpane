@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from check_account_live import switch_timings, timings, verify
+from check_account_live import sender_intervals, switch_timings, timings, verify
 
 
 def example(relay, rounds=10, desktop_return=False):
@@ -53,6 +53,52 @@ def example(relay, rounds=10, desktop_return=False):
 
 
 class LiveEvidenceTest(unittest.TestCase):
+    def test_sender_queue_tracks_publications_and_packet_deltas(self):
+        host = """source=1 track=3 geometry=7 rect=0,0,1000,1000
+video_sender=3 avc=0 packets=19 queue_us=18000 target_kbps=-1 tick_ms=1
+video_sender=3 avc=0 packets=21 queue_us=30000 target_kbps=3200 tick_ms=1001
+video_sender=4 avc=1 packets=10 queue_us=50000 target_kbps=300 tick_ms=990
+op=7 source=1 geom=7 action=wheel ok=1 target=1
+video_sender=3 avc=0 packets=21 queue_us=30000 target_kbps=2300 tick_ms=2002
+video_sender=3 avc=0 packets=25 queue_us=40000 target_kbps=2500 tick_ms=3002
+source=1 track=4 geometry=9 rect=0,0,1000,1000
+op=12 source=1 geom=9 action=wheel ok=1 target=1
+video_sender=4 avc=1 packets=11 queue_us=90000 target_kbps=300 tick_ms=4002"""
+        groups = [{"codec": "VP8"}, {"codec": "H264"}]
+        first, second = sender_intervals(host, groups, 1)
+        self.assertEqual(first, dict(intervals=2, peak_interval_mean_before_ms=6,
+                                     peak_interval_mean_after_ms=2.5, min_target_kbps=2300))
+        self.assertIsNone(second["peak_interval_mean_before_ms"])
+        self.assertEqual(second["peak_interval_mean_after_ms"], 40)
+        for old, new in [("packets=25", "packets=20"), ("avc=0", "avc=1"),
+                         ("geom=7", "geom=6"), ("track=4", "track=3"),
+                         ("packets=21", "packets=19"), ("queue_us=18000", "queue_us=-1000"),
+                         ("tick_ms=3002", "tick_ms=1"), ("packets=11", "packets=11 packets=4"),
+                         ("queue_us=90000", "queue_us=500")]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                sender_intervals(host.replace(old, new, 1), groups, 1)
+
+    def test_single_use_excludes_reconnect_metrics(self):
+        mac, pc, probe = example(True, 0)
+        mac = (mac.replace("live-account ", "live-single-use approved\nlive-account ")
+               .replace("PASS   :", "live-single-use closed host-offline\nPASS   :") +
+               "\nTotals: 3 passed, 0 failed, 0 skipped")
+        pc = pc.replace("peer=verified", "consent=pending\npeer=verified")
+        result = verify(mac, pc, probe, True, rounds=0, single_use=True)
+        self.assertTrue(result["single_use"])
+        self.assertEqual(result["reconnects"], 0)
+        self.assertNotIn("first_layer_median_ms", result)
+        for n, flag in ((0, False), (1, True), (1, False)):
+            with self.assertRaises(ValueError):
+                verify(mac, pc, probe, True, rounds=n, single_use=flag)
+        for bad, wrong in ((mac.replace("host-offline", "host-online"), pc),
+                           (mac.replace("live-single-use closed", ""), pc),
+                           (mac, pc.replace("consent=pending", "consent=expired")),
+                           (mac, pc.replace("grants=15", "grants=65551")),
+                           (mac, pc + "\nstop=peer-closed")):
+            with self.assertRaises(ValueError):
+                verify(bad, wrong, probe, True, rounds=0, single_use=True)
+
     def test_desktop_return_cannot_mix_accounts_views_or_permissions(self):
         trial = example(True, 4, desktop_return=True)
         for udp in (False, True):

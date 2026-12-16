@@ -12,6 +12,69 @@
 #include <thread>
 #include <vector>
 
+static bool heldDuringHandoff() {
+  using zeph::ControlGate;
+  {
+    // A local drag can predate the first raw input message. Keep the
+    // quiet period even if a heartbeat recovers first.
+    static bool started = true;
+    ControlGate first(3000, [] { return started; });
+    auto before = first.version();
+    first.beginHandoff(1000);
+    if (!first.paused() || first.accepts(before) || first.agentMayWrite(1000))
+      return false;
+    first.holdForLink(true, 1200);
+    first.holdForLink(false, 1300);
+    if (!first.paused() || first.tick(4000))
+      return false;
+    started = false;
+    if (first.activity(4080, true) || !first.tick(7080) || first.accepts(before))
+      return false;
+    auto version = first.version();
+    first.beginHandoff(7400);
+    if (!first.accepts(version))
+      return false;
+  }
+  static int checks;
+  static bool held;
+  checks = 0;
+  held = true;
+  ControlGate gate(3000, [] {
+    ++checks;
+    return held;
+  });
+  auto initial = gate.version();
+  if (gate.tick(1000) || gate.activity(1100, false, 3) || gate.tick(1200) ||
+      checks || !gate.activity(1500, true))
+    return false;
+  auto paused = gate.version();
+  // Hold past two deadlines. Never flip the version or allow Agent writes.
+  if (gate.tick(4499) || checks || gate.tick(4500) || checks != 1 ||
+      gate.tick(7499) || checks != 1 || gate.tick(7500) || checks != 2 ||
+      !gate.paused() || gate.version() != paused || gate.agentMayWrite(7500))
+    return false;
+  held = false;
+  if (gate.activity(8010, true) || gate.tick(11009) || checks != 2 ||
+      !gate.tick(11010) || checks != 3 || gate.accepts(initial) ||
+      gate.accepts(paused) || !gate.accepts(gate.version()) ||
+      gate.tick(19000) || checks != 3)
+    return false;
+  // An independent link recovery and explicit resume cannot steal a hold.
+  held = true;
+  if (!gate.activity(20000, true))
+    return false;
+  gate.holdForLink(true, 20100);
+  if (gate.tick(26000) || checks != 3)
+    return false;
+  gate.holdForLink(false, 27000);
+  if (checks != 4 || !gate.paused() || gate.waitingForLink() ||
+      gate.pause(true, 27100) || gate.tick(33000) || checks != 4 ||
+      gate.pause(false, 33100) || !gate.paused() || checks != 5)
+    return false;
+  // A lost release notification must not strand the session indefinitely.
+  held = false;
+  return !gate.tick(36099) && gate.tick(36100) && !gate.paused() && checks == 6;
+}
 static bool numberedSample() {
   struct Frame {
     int width, height;
@@ -142,6 +205,8 @@ static bool workerLimits() {
 }
 
 int main() {
+  if (!heldDuringHandoff())
+    return 102;
   if (!numberedSample())
     return 101;
   if (!desktopReturn())

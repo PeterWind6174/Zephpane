@@ -385,6 +385,48 @@ class TrustedLiveTest(unittest.TestCase):
             self.assertEqual(data["markers"], 96 + int(bool(idle)))
             self.assertEqual(data.get("first_response_ms"), 56 if idle else None)
 
+    def test_reconnect_phases(self):
+        mac, host, probe = example(0)
+        # The 11th connection starts the interaction fixture and is not a
+        # startup sample. Keep open and displayed timing from the same trial.
+        openings = [100, 450, 600, 530, 400, 510, 580, 500, 590, 480, 1200]
+        layers = [700, 520, 800, 660, 642, 635, 659, 611, 640, 560, 30000]
+        for opened, layer in zip(openings, layers):
+            mac = mac.replace("open-ms 99 first-layer-ms 660",
+                              f"open-ms {opened} first-layer-ms {layer}", 1)
+        data = verify(mac, host, probe, samples=2, wheels=3)
+        self.assertEqual(data["first_layer_ms"], layers[:10])
+        desktop, standard = (data["startup"][key] for key in ("desktop", "standard"))
+        self.assertEqual((desktop["count"], desktop["watch"], standard["watch"]), (5, 2, 3))
+        self.assertEqual(desktop["after_open_ms"], dict(median=200, worst=600))
+        self.assertEqual(desktop["first_layer_ms"], dict(median=659, worst=800))
+        self.assertEqual(standard["first_layer_ms"], dict(median=611, worst=660))
+        self.assertEqual(standard["open_ms"], dict(median=500, worst=530))
+        with self.assertRaises(ValueError):
+            verify(mac.replace("open-ms 600", "open-ms 801", 1), host, probe,
+                   samples=2, wheels=3)
+
+    def test_catalog_startup(self):
+        mac, host, probe = example(0)
+        parts = host.split("consent=approved")
+        desktop = "catalog_start=desktop required=0 ready=0 elapsed_us=340"
+        standard = "catalog_start=fusion required=1 ready=1 elapsed_us=321000"
+        # Standby comparison sessions can switch again after startup.
+        trace = parts[0]
+        for i, rest in enumerate(parts[1:]):
+            row = desktop if i % 2 and i < 11 else standard
+            trace += "consent=approved\n" + row + "\n" + standard + rest
+        stats = verify(mac, trace, probe, samples=2, wheels=3)["startup"]
+        self.assertEqual(stats["desktop"]["catalog_deferred"], 5)
+        self.assertEqual(stats["desktop"]["catalog_us"]["median"], 340)
+        self.assertEqual(stats["standard"]["catalog_deferred"], 0)
+        self.assertEqual(stats["standard"]["catalog_us"]["worst"], 321000)
+        for missing in ("", standard, desktop.replace("required=0", "required=1")):
+            with self.assertRaises(ValueError):
+                verify(mac, trace.replace(desktop, missing, 1), probe, samples=2, wheels=3)
+        with self.assertRaises(ValueError):
+            verify(mac, trace.replace("ready=1", "ready=0"), probe, samples=2, wheels=3)
+
     def test_wheel_displacement(self):
         mac, host, probe = example(0)
 

@@ -275,7 +275,7 @@ def dock_keys(mac, host, events, markers, first, second):
     return {key[2] for key in keys}
 
 
-def local_click(mac, host, probe, events):
+def local_click(mac, host, probe, events, held=False):
     """One independent click on the desktop probe, with the default quiet period."""
     rows = re.findall(r"local-handoff (\d+) (\d+) (\d+) blocked-ms (\d+)", mac)
     require(len(rows) == 1, "expected one observed local takeover")
@@ -314,12 +314,38 @@ def local_click(mac, host, probe, events):
     require(len(clicks) == probe.count("down=") == 3 and
             int(clicks[0]) < int(clicks[1]) < int(clicks[2]) and
             int(clicks[2]) - int(clicks[1]) >= 2900, "missing independent click or quiet period")
-    return {"blocked_ms": blocked, "local_to_next_click_ms": int(clicks[2]) - int(clicks[1]),
-            "rejected": 3, "origin": versions[0][2]}
+    result = {"blocked_ms": blocked, "local_to_next_click_ms": int(clicks[2]) - int(clicks[1]),
+              "rejected": 3, "origin": versions[0][2]}
+    # Older click traces predate button-up logging. Never infer a release
+    # time from them, or accept incomplete edges in a current trace.
+    if held or re.search(r"^up=", probe, re.M):
+        edges = re.findall(r"^(down|up)=A tick=(\d+)$", probe, re.M)
+        require([kind for kind, _ in edges] == ["down", "up"] * 3 and
+                len(re.findall(r"^up=", probe, re.M)) == 3, "unmatched mouse edges")
+        ticks = [int(tick) for _, tick in edges]
+        duration, quiet = ticks[3] - ticks[2], ticks[4] - ticks[3]
+        require(ticks == sorted(ticks) and quiet >= 2900 and
+                blocked >= duration + 2700, "premature hand-back during or after drag")
+        require(duration >= 3500 if held else duration < 1000, "unexpected press duration")
+        result.update(held_ms=duration, after_release_ms=quiet)
+    if held:
+        # The independent target and host share the Windows monotonic clock.
+        extensions = [int(tick) for tick in re.findall(
+            r"^local-hold=extended tick_ms=(\d+)$", during, re.M)]
+        require(extensions and len(extensions) == host.count("local-hold=") and
+                all(ticks[2] + 2900 <= tick <= ticks[3] for tick in extensions),
+                "no matching hold at the end of the idle window")
+        result["extended"] = len(extensions)
+    else:
+        require("local-hold=" not in host, "unexpected held input in click test")
+    return result
 
 
-def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, restarted=""):
+def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, restarted="",
+          desktop_switch=False, reapprove=False):
     require(bool(restarted) == (case == "layout-start"), "layout-start requires a separate --restarted log")
+    require(not desktop_switch or case == "layout-return", "desktop switch requires layout-return")
+    require(not reapprove or desktop_switch, "single-use approvals require a desktop switch")
     require(not backlog or case == "media", "backlog probe belongs to media")
     require(not ax_refresh or case == "agent", "AX refresh belongs to agent")
     require("0 failed, 0 skipped" in mac and "FAIL!" not in mac, "QtTest incomplete")
@@ -336,30 +362,64 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
             result["observed_ms"] = int(t[1])
         return result
     if case == "layout-return":
+        stop = "stop=desktop-unavailable" if desktop_switch else "stop=peer-closed"
+        boundary = "layout-return reapprove" if reapprove else "layout-return signed-beacon"
         require(host.count("consent=approved") == 2 and
-                mac.count("layout-return signed-beacon") == 1 and
-                host.count("stop=peer-closed") == 1, "unexpected rejoin")
-        left, right = mac.split("layout-return signed-beacon")
-        first, last = host.split("stop=peer-closed")
+                mac.count(boundary) == 1 and
+                mac.count("layout-return signed-beacon") == int(not reapprove) and
+                mac.count("layout-return reapprove") == int(reapprove) and
+                host.count(stop) == 1, "unexpected rejoin")
+        left, right = mac.split(boundary)
+        first, last = host.split(stop)
+        if reapprove:
+            require(mac.count("layout-single-use ") == 2 and
+                    left.count("layout-single-use hd") == 1 and
+                    right.count("layout-single-use standard") == 1,
+                    "missing single-use decisions")
+            for half, log in ((left, first), (right, last)):
+                require(half.count(" PAIR ") == 1 and
+                        half.index(" PAIR ") < half.index("layout-single-use ") and
+                        log.count("consent=") == 2 and log.count("consent=pending") == 1 and
+                        "consent=approved" in log and
+                        log.index("consent=pending") < log.index("consent=approved"),
+                        "missing independent approval")
+            result["single_use_approvals"] = 2
+        if desktop_switch:
+            require(left.count("await-desktop-switch hd") ==
+                    left.count("desktop-switch-closed hd") ==
+                    right.count("desktop-switch-restored standard 15 dpi 96") == 1 and
+                    left.index("await-desktop-switch hd") < left.index("desktop-switch-closed hd") and
+                    not re.search(r"^desktop=|^stop=peer-closed|^layout=.*ok=0", host, re.M) and
+                    host.count("stop=") == 2 and "layout-test abrupt transport loss" not in mac,
+                    "mixed interruption, recovery or privileged waiting evidence")
+            result["desktop_switch"] = True
         for viewer_log, host_log in ((left, first), (right, last)):
             trial_routes(viewer_log, host_log)
             require(host_log.count("consent=approved") == 1, "wrong approvals")
+            if desktop_switch:
+                require(not re.search(r"^(op=|source=|video_sender=|catalog_rows=)",
+                                      host_log.split("consent=approved")[0], re.M),
+                        "operation before the new approval")
         actions, _ = check_operations(left, first, probe, case, result)
         later = {}
         handled, activated = check_operations(right, last, probe, case, later)
         for field, value in later.items():
             result[field] += value
-        require("layout=transport-loss seconds=30" in first and
-                "layout=delayed-recovery ok=1" in last and
+        require((desktop_switch or "layout=transport-loss seconds=30" in first) and
+                last.count("layout=delayed-recovery ok=1") == 1 and
                 last.index("layout=delayed-recovery ok=1") < last.index("consent=approved") and
                 "stop=viewer-quit" in last, "incorrect restoration order")
         require(re.findall(r"^grants=(\d+)$", host, re.M) == ["65551", "15"] and
                 [e[3] for e in actions if e[2] == "layout"] == ["0", "1"] and
                 [e[3] for e in handled if e[2] == "layout"] == ["0"],
                 "one-off layout privilege was not isolated")
+        if desktop_switch:
+            require(all(sum(e[2:4] == ("text", "1") for e in group) == 1
+                        for group in (actions, handled)), "wrong input count across desktop change")
         elapsed = re.search(r"layout-return restored-before-share (\d+)", mac)
-        require(elapsed and 0 < int(elapsed[1]) < 30000, "not a fast rejoin")
-        result["rejoin_ms"] = int(elapsed[1])
+        limit = 140000 if reapprove else 30000
+        require(elapsed and 0 < int(elapsed[1]) < limit, "rejoin exceeded time limit")
+        result["including_approval_ms" if reapprove else "rejoin_ms"] = int(elapsed[1])
     else:
         require(host.count("consent=approved") == 1, "consent not unique")
         handled, activated = check_operations(mac, host, probe, case, result)
@@ -581,14 +641,14 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
         require([a + ":" + b for a, b, _, _ in markers] == expected, "wrong markers")
         result.update(layout_restored=True, positions=len(positions), input_markers=len(markers))
         return result
-    if case in ("priority", "priority-auto", "views"):
+    if case in ("priority", "priority-auto", "priority-hold", "views"):
         require(re.findall(r"shift-state=(\d)", probe) == list("010"), "wrong Shift sequence")
         require(sum(e[2:4] == ("text", "0") for e in handled) == 3, "missing rejections")
         values = [a + ":" + b for a, b, _, _ in markers]
-        if case in ("priority", "priority-auto"):
+        if case != "views":
             require(values == ["A:A0", "A:RET"], "wrong input around pause")
-            if case == "priority-auto":
-                result.update(local_click(mac, host, probe, handled))
+            if case != "priority":
+                result.update(local_click(mac, host, probe, handled, case == "priority-hold"))
             else:
                 require(re.search(r"paused=1 manual=1.*paused=0 manual=0", host, re.S),
                         "manual pause and resume not observed")
@@ -644,7 +704,7 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("case", choices=("all views priority priority-auto readonly edge button q drop expired denied "
+    p.add_argument("case", choices=("all views priority priority-auto priority-hold readonly edge button q drop expired denied "
                                     "abandoned ax agent clicks media browserload browserclose windowload "
                                     "cycles layout layout-drop layout-crash layout-return "
                                     "layout-start layout-group dock dock-keys").split())
@@ -655,13 +715,18 @@ def main():
     p.add_argument("--restarted", type=Path)
     p.add_argument("--ax-refresh", action="store_true")
     p.add_argument("--backlog", action="store_true")
+    p.add_argument("--desktop-switch", action="store_true",
+                   help="require interruption of a one-off HD grant before the ordinary rejoin")
+    p.add_argument("--reapprove", action="store_true",
+                   help="require two independent single-use approvals with --desktop-switch")
     args = p.parse_args()
     try:
         texts = [path.read_text(encoding="utf-8-sig", errors="replace") if path else ""
                  for path in (args.mac, args.host, args.probe)]
         masked = args.masked.read_text(encoding="utf-8-sig") if args.masked else ""
         restarted = args.restarted.read_text(encoding="utf-8-sig") if args.restarted else ""
-        print(json.dumps(check(*texts, args.case, masked, args.ax_refresh, args.backlog, restarted),
+        print(json.dumps(check(*texts, args.case, masked, args.ax_refresh, args.backlog, restarted,
+                               desktop_switch=args.desktop_switch, reapprove=args.reapprove),
                          sort_keys=True))
     except (ValueError, OSError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
