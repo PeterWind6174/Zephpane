@@ -8,6 +8,56 @@
 #include <windowsx.h>
 
 namespace {
+bool stationaryReports() {
+  const RECT area{-2560, -480, 2560, 1440};
+  for (POINT point : {POINT{-2560, -480}, POINT{-15, 1}, POINT{0, 0},
+                      POINT{202, 925}, POINT{2559, 1439}}) {
+    INPUT move{};
+    if (!zeph::dragMove(point, area, move))
+      return false;
+    RAWMOUSE m{};
+    m.usFlags = MOUSE_MOVE_ABSOLUTE | MOUSE_VIRTUAL_DESKTOP;
+    m.lLastX = move.mi.dx;
+    m.lLastY = move.mi.dy;
+    auto same = [&](RAWMOUSE report) {
+      return zeph::stationaryReport(report, false, point, point, area);
+    };
+    const POINT other{point.x + 1, point.y};
+    if (!same(m) || zeph::stationaryReport(m, true, point, point, area) ||
+        zeph::stationaryReport(m, false, point, other, area) ||
+        zeph::stationaryReport(m, false, other, point, area) ||
+        zeph::stationaryReport(m, false, other, other, area) ||
+        zeph::stationaryReport(m, false, point, point, {}))
+      return false;
+    for (auto flag : {RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP,
+                      RI_MOUSE_WHEEL, RI_MOUSE_HWHEEL}) {
+      auto changed = m;
+      changed.usButtonFlags = USHORT(flag);
+      if (same(changed))
+        return false;
+    }
+    auto changed = m;
+    changed.usFlags = MOUSE_MOVE_RELATIVE;
+    if (same(changed))
+      return false;
+    changed = m;
+    changed.usFlags |= MOUSE_ATTRIBUTES_CHANGED;
+    if (same(changed))
+      return false;
+    changed = m;
+    changed.lLastX = -1;
+    if (same(changed))
+      return false;
+    changed.lLastX = 65536;
+    if (same(changed))
+      return false;
+    changed = m;
+    changed.ulRawButtons = 1;
+    if (same(changed))
+      return false;
+  }
+  return true;
+}
 constexpr wchar_t type[] = L"ZephpaneHitTestFixture";
 constexpr wchar_t ribbon[] = L"NetUIHWND";
 struct Hit {
@@ -176,6 +226,8 @@ int verify() {
 }
 } // namespace
 int main() {
+  if (!stationaryReports())
+    return 17;
   WNDCLASSW wc{};
   wc.hInstance = GetModuleHandleW(nullptr);
   wc.lpfnWndProc = responder;

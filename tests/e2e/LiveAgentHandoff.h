@@ -28,6 +28,9 @@ void ViewerTests::liveAgentHandoff() {
   const auto since = v.trustSince;
   qInfo() << "initial-grants" << v.rights << "saved" << v.trustScope;
   QVERIFY((v.trustScope & zeph::agentRights) == 0);
+  QVERIFY2(zeph::granted(v.rights, zeph::agentSession(true, true)),
+           "Enable queries, actions, screenshots, background and One agent "
+           "connection for this test only. Scroll to the last Agent row.");
   QVERIFY(QTest::qWaitFor([&] { return v.canHandOff(); }, 8000));
   auto grant = v.handOffAgent("Zephpane QA One-shot", true, true);
   QVERIFY(!grant.isEmpty() && !v.connected() && v.singleAgent());
@@ -57,13 +60,21 @@ void ViewerTests::liveAgentHandoff() {
   auto windows = agent.call("windows");
   QVERIFY(windows["ok"].toBool());
   auto find = [&](const QString &needle) {
+    if (windows["truncated"].toBool())
+      return J{};
+    J result;
     for (auto item : windows["windows"].toArray()) {
       const auto row = item.toObject();
-      if (row["title"].toString().contains(needle, Qt::CaseInsensitive))
-        return J{{"id", row["id"]}, {"epoch", row["epoch"]},
-                 {"geometry", row["geometry"]}};
+      if (!row["title"].toString().contains(needle, Qt::CaseInsensitive))
+        continue;
+      // A modal owner, another sample with a similar title or a second
+      // fixture makes the destination ambiguous. Never pick the first row.
+      if (!result.isEmpty() || !row["enabled"].toBool())
+        return J{};
+      result = {{"id", row["id"]}, {"epoch", row["epoch"]},
+                {"geometry", row["geometry"]}};
     }
-    return J{};
+    return result;
   };
   auto call = [&](QString name, J target, J args = {}) {
     for (const auto &k : args.keys())
@@ -123,6 +134,12 @@ void ViewerTests::liveAgentHandoff() {
   QVERIFY(agent.call("windows")["ok"].toBool());
   qInfo() << "uia-operations readback capture crop batch protection pause verified";
   const auto apps = qEnvironmentVariable("ZP_TEST_AGENT_APPS").split(',', Qt::SkipEmptyParts);
+  const QStringList office{"Note", "Code", "VS", "Word", "Excel", "PPT"};
+  const bool officeTrial = apps == office;
+  QSet<int> visited;
+  int inspected = 0, withFocus = 0;
+  if (officeTrial)
+    QCOMPARE(token.size(), 16);
   for (auto name : apps) {
     QVERIFY(QRegularExpression("^[A-Za-z]{2,16}$").match(name).hasMatch());
     windows = agent.call("windows");
@@ -142,6 +159,19 @@ void ViewerTests::liveAgentHandoff() {
     if (target.isEmpty()) {
       qInfo() << "app-unavailable" << name;
       continue;
+    }
+    if (officeTrial) {
+      const int id = target["id"].toInt();
+      QVERIFY(id > 0 && !visited.contains(id));
+      const auto filtered = agent.call("windows", {{"ids", A{id}}});
+      const auto rows = filtered["windows"].toArray();
+      QVERIFY(filtered["ok"].toBool() && rows.size() == 1);
+      const auto row = rows.first().toObject();
+      const QRegularExpression pattern("^[*●•·\\s]*ZP" + name + token + "(?:[.\\s]|$)");
+      QVERIFY(row["id"] == target["id"] && row["epoch"] == target["epoch"] &&
+              row["geometry"] == target["geometry"] && row["enabled"] == true &&
+              row["capture"] == false && pattern.match(row["title"].toString()).hasMatch());
+      visited.insert(id);
     }
     auto activated = call("action", target, {{"action", "activate"}})["ok"].toBool();
     QTest::qWait(400);
@@ -168,8 +198,7 @@ void ViewerTests::liveAgentHandoff() {
             << "active" << activated << "buttons edit menu tabs" << buttons << edits
             << menus << tabs << "cut" << ui["truncated"].toBool()
             << ui["truncatedBy"].toString();
-    if (activated && (name == "Code" || name == "Note" || name == "Word" ||
-                      name == "Excel" || name == "PPT" || name == "VS")) {
+    if (activated && office.contains(name)) {
       const auto result = call("controls", target,
                                {{"action", "find"}, {"focused", true}});
       const auto actual = result["nodes"].toArray();
@@ -181,6 +210,17 @@ void ViewerTests::liveAgentHandoff() {
       }
       qInfo() << "app-focused" << name << result["ok"].toBool()
               << actual.size() << editors << result["truncatedBy"].toString();
+      if (officeTrial) {
+        const auto front = agent.call("windows", {{"ids", A{target["id"]}}, {"foreground", true}});
+        const auto matches = front["windows"].toArray();
+        const bool same = front["ok"].toBool() && matches.size() == 1 &&
+                          matches.first().toObject()["id"] == target["id"];
+        if (same && ui["ok"].toBool() && !nodes.isEmpty() && result["ok"].toBool()) {
+          ++inspected;
+          withFocus += !actual.isEmpty();
+        }
+        qInfo() << "app-front" << name << same;
+      }
     }
     auto invoke = [&](J node) {
       if (!activated || !node["actions"].toArray().contains("invoke"))
@@ -226,4 +266,9 @@ void ViewerTests::liveAgentHandoff() {
   QVERIFY(v.agents.empty() && v.sources.empty());
   QVERIFY(!v.startup().contains("stopped") && !v.hasLastDiagnostics());
   qInfo() << "agent-release verified";
+  if (officeTrial) {
+    qInfo() << "office-agent inspected" << inspected << "with-focus" << withFocus;
+    QCOMPARE(visited.size(), office.size());
+    QCOMPARE(inspected, office.size());
+  }
 }

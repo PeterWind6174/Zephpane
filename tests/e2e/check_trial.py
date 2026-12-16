@@ -226,6 +226,49 @@ def check_operations(mac, host, probe, case, result):
     return handled, activated
 
 
+def local_click(mac, host, probe, events):
+    """One independent click on the desktop probe, with the default quiet period."""
+    rows = re.findall(r"local-handoff (\d+) (\d+) (\d+) blocked-ms (\d+)", mac)
+    require(len(rows) == 1, "expected one observed local takeover")
+    start, paused, resumed, blocked = map(int, rows[0])
+    require((start, paused, resumed) == (1, 2, 3) and blocked >= 2700,
+            "wrong generations or early hand-back")
+    require(re.findall(r"^grants=(\d+)$", host, re.M) == ["15"] and
+            host.count("stop=") == 1 and "stop=viewer-quit" in host,
+            "unexpected scope or disconnect")
+    versions = re.findall(r"^input-version=(\d+) paused=(\d) manual=0 link=0 activity=(\S+)$",
+                          host, re.M)
+    require(len(versions) == host.count("input-version=") == 2 and
+            [row[:2] for row in versions] == [("2", "1"), ("3", "0")] and
+            versions[0][2] in ("pointer", "unknown-pointer-absolute",
+                                "unknown-pointer-button-or-wheel"),
+            "expected local pointer takeover without manual or link hold")
+    if versions[0][2] == "unknown-pointer-absolute":
+        require("absolute-motion cursor=moved disposition=local" in host,
+                "no independent cursor movement observed")
+    require([(action, ok) for _, _, action, ok, _ in events] ==
+            [(a, "1") for a in ("down", "up", "text", "key")] +
+            [("text", "0")] * 3 + [(a, "1") for a in ("down", "up", "text")],
+            "unexpected action before or after the priority hold")
+    source = events[0][1]
+    require(int(source) > 0 and all(src == source and target == (src if ok == "1" else "0")
+                                   for _, src, _, ok, target in events),
+            "unexpected recipient during local priority")
+    before, after = host.split("input-version=2 ", 1)
+    during, after = after.split("input-version=3 ", 1)
+    require(before.count("release=local-priority") == 1 and
+            f"release=local-priority source={source} keys=1 buttons=0" in before and
+            [re.findall(r"^op=(\d+) ", group, re.M) for group in (before, during, after)] ==
+            [[e[0] for e in group] for group in (events[:4], events[4:5], events[5:])],
+            "remote Shift not released or rejection in wrong generation")
+    clicks = re.findall(r"^down=A tick=(\d+)$", probe, re.M)
+    require(len(clicks) == probe.count("down=") == 3 and
+            int(clicks[0]) < int(clicks[1]) < int(clicks[2]) and
+            int(clicks[2]) - int(clicks[1]) >= 2900, "missing independent click or quiet period")
+    return {"blocked_ms": blocked, "local_to_next_click_ms": int(clicks[2]) - int(clicks[1]),
+            "rejected": 3, "origin": versions[0][2]}
+
+
 def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, restarted=""):
     require(bool(restarted) == (case == "layout-start"), "layout-start requires a separate --restarted log")
     require(not backlog or case == "media", "backlog probe belongs to media")
@@ -483,14 +526,17 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
         require([a + ":" + b for a, b, _, _ in markers] == expected, "wrong markers")
         result.update(layout_restored=True, positions=len(positions), input_markers=len(markers))
         return result
-    if case in ("priority", "views"):
+    if case in ("priority", "priority-auto", "views"):
         require(re.findall(r"shift-state=(\d)", probe) == list("010"), "wrong Shift sequence")
         require(sum(e[2:4] == ("text", "0") for e in handled) == 3, "missing rejections")
         values = [a + ":" + b for a, b, _, _ in markers]
-        if case == "priority":
+        if case in ("priority", "priority-auto"):
             require(values == ["A:A0", "A:RET"], "wrong input around pause")
-            require(re.search(r"paused=1 manual=1.*paused=0 manual=0", host, re.S),
-                    "manual pause and resume not observed")
+            if case == "priority-auto":
+                result.update(local_click(mac, host, probe, handled))
+            else:
+                require(re.search(r"paused=1 manual=1.*paused=0 manual=0", host, re.S),
+                        "manual pause and resume not observed")
         else:
             require(values == ["A:A2", "A:A3", "A:K"], "wrong recipient")
             require("preview-two-screens-same-session" in mac and
@@ -543,7 +589,7 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("case", choices=("all views priority readonly edge button q drop expired denied "
+    p.add_argument("case", choices=("all views priority priority-auto readonly edge button q drop expired denied "
                                     "abandoned ax agent clicks media browserload browserclose windowload "
                                     "cycles layout layout-drop layout-crash layout-return "
                                     "layout-start layout-group dock").split())

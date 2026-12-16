@@ -1,5 +1,6 @@
 #pragma once
 #include "clipboard.h"
+#include "mouse-input.h"
 #include "policy.h"
 #include "sharing-style.h"
 #include "tcp.h"
@@ -366,6 +367,30 @@ class SharingPanel {
   bool stopped = false;
   bool sessionChanged = false, desktopAway = false;
   const char *lastOrigin = "none";
+  bool traceMotion = false, sampled = false, reportedStationary = false;
+  POINT priorCursor{};
+  // Keep the position from the previous mouse event. Sampling continuously
+  // could accidentally consume movement before its WM_INPUT is dispatched.
+  bool stationary(const RAWMOUSE &mouse, bool device) {
+    const POINT before = priorCursor;
+    const bool hadSample = sampled;
+    sampled = !desktopAway && GetCursorPos(&priorCursor) != FALSE;
+    if (device || mouse.usButtonFlags || !(mouse.usFlags & MOUSE_MOVE_ABSOLUTE))
+      return false;
+    const bool known = sampled && hadSample;
+    const bool same = known && before.x == priorCursor.x && before.y == priorCursor.y;
+    const bool still = same && zeph::stationaryReport(
+        mouse, device, before, priorCursor,
+        zeph::pointerBounds((mouse.usFlags & MOUSE_VIRTUAL_DESKTOP) != 0));
+    if (traceMotion && !desktopAway && (!still || !reportedStationary) &&
+        !gate.paused()) {
+      std::cout << "absolute-motion cursor="
+                << (!known ? "unknown" : same ? "same" : "moved")
+                << " disposition=" << (still ? "stationary" : "local") << "\n";
+      reportedStationary |= still;
+    }
+    return still;
+  }
   void activity(HRAWINPUT input) {
     if (!receiveActivity)
       return;
@@ -396,7 +421,11 @@ class SharingPanel {
           UINT(-1))
         return;
       const auto &mouse = data.data.mouse;
-      if (!header.hDevice && mouse.ulExtraInformation == remoteInputTag())
+      if (!header.hDevice && mouse.ulExtraInformation == remoteInputTag()) {
+        sampled = !desktopAway && GetCursorPos(&priorCursor) != FALSE;
+        return;
+      }
+      if (stationary(mouse, header.hDevice != nullptr))
         return;
       const bool explicitInput = mouse.usButtonFlags != 0;
       const unsigned amount =
@@ -428,6 +457,8 @@ class SharingPanel {
         return reinterpret_cast<LRESULT>(fill);
     if (msg == WM_MOUSEACTIVATE)
       return MA_NOACTIVATE;
+    if (self && msg == WM_DISPLAYCHANGE)
+      self->sampled = false;
     if (self && msg == WM_WTSSESSION_CHANGE) {
       // A lock followed by an unlock between polls also ends continuity.
       self->sessionChanged = true;
@@ -525,6 +556,7 @@ public:
   bool sameSession() const { return !sessionChanged; }
   void waitForDesktop(bool value) {
     desktopAway = value;
+    sampled = false;
     EnableWindow(pauseButton, !value && access == ShareAccess::Control);
     update();
   }
@@ -557,6 +589,9 @@ public:
   }
   void show(std::wstring_view theme, ShareAccess scope) {
     remoteInputTag();
+    wchar_t diagnostic[2]{};
+    traceMotion = GetEnvironmentVariableW(L"ZP_TRACE_TIMING", diagnostic, 2) == 1 &&
+                  diagnostic[0] == L'1';
     access = scope;
     style.configure(theme);
     WNDCLASSW cls{};
@@ -622,6 +657,7 @@ public:
         RegisterRawInputDevices(devices, 2, sizeof(RAWINPUTDEVICE));
     if (!receiveActivity)
       throw std::runtime_error("local input priority unavailable");
+    sampled = GetCursorPos(&priorCursor) != FALSE;
     ShowWindow(panel, SW_SHOWNOACTIVATE);
   }
   bool requested() const { return stopped || (panel && !IsWindow(panel)); }

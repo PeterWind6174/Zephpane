@@ -102,6 +102,8 @@ python3 -B tests/e2e/check_trusted_live.py viewer.log host.log probe.log
 
 两端均启用 `ZP_TRACE_TIMING=1`，用 `python3 -B tests/e2e/check_desktop_return.py VIEWER_LOG HOST_LOG` 核对最后一次完整局域网试验。顺序与默认的标准融合、整屏不同时需指定 `--views`。核对器逐连接比较两端实际 ICE 地址、授权与事件顺序，输出不含地址。`ZP_TEST_DESKTOP_SWITCH` 另测首次授权和已配对只看，两者须结束共享。
 
+如果还要验证返回后首次选窗，用六位十六进制编号（例如 `1650b3`，二进制中 1 的数量须为 6～18 个），Windows 探针改为 `--compare-return`。Mac 加 `ZP_TEST_DESKTOP_FEEDBACK=1`。保持主屏的专用探针可见，每次等待界面出现后才触发 Windows 系统提示。普通桌面返回后，测试先发送空文本，要求 Windows 拒绝。标准融合只选中标题和进程路径都匹配的探针，在确认选中后发送固定标记。整屏只在画面中的二进制编号与探针匹配时点击其中心，不向桌面键入文字。测试期间不要覆盖标记或切换前台。完成后关闭探针并给检查器追加 `--probe PROBE_LOG`。检查器逐次核对新轨道、输入版本、选窗前拒绝、选窗后的回执、前台窗口响应和图层变化。
+
 ### 设备页的真实双机操作
 
 Mac 端还可从渲染后的工作区发起操作。准备与上文一致的 Windows 专用工作区和 `--compare` 窗口，重新选择一个编号。不要在个人工作区使用测试身份。
@@ -172,7 +174,32 @@ python3 tests/e2e/check_pointer.py viewer.log host.log --expect click,local-move
 
 脚本按会话代际、来源、轨道、几何版本、输入版本、手势和操作序号配对。单击应恰好入队一次按下和一次抬起，标题拖动应零次入队且 Mac 原点改变。每台设备只比较本机单调时钟。下一个图像提交或图层更新可能是已在传输的帧，同一子窗口也可承载多个控件。是否真正点击目标、Windows 矩形是否未变，仍需对照应用状态。Office 自绘标题栏的工具按钮走常规单击。搜索框和空白都返回标题命中时，只有原地按下、未拖动且原地抬起的单击会在抬起时成组入队，记录为 `ribbon-tap`。诊断不自动重试操作。新增 `pointer_trace` 行不含坐标、标题、正文、路径、句柄或密钥。其他应用日志应留在本机。
 
+### 六应用 Agent 窗口与焦点
+
+沿用下一节的六个专用文件，在已登录 Windows 测试桌面打开。使用单独的测试工作区，`agent-allow.txt` 仅列本次六个应用和 `uia_test.exe` 的完整路径，`agent-capture.txt` 只列 `uia_test.exe`。另行启动 `uia_test.exe --fixture` 与 `uia_test.exe --fixture-clear`。在 Mac 图形会话使用对应构建目录。
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QTEST_FUNCTION_TIMEOUT=420000 \
+  ZP_TEST_AGENT_ADDRESS="$windows_ip:48730" ZP_TEST_AGENT_SAMPLE="$sample_id" \
+  ZP_TEST_AGENT_APPS=Note,Code,VS,Word,Excel,PPT \
+  build/mac/viewer_test liveAgentHandoff -o agent.log,txt
+```
+
+确认两端短码相同，仅在隔离工作区保存日常办公信任。本次额外选择「Agent 查询」「窗口截图」「Agent 操作」「后台 Agent」，向下滚动并单独勾选「Agent 单次接入」。五项仅本次生效。未选最后一项时，不应允许后台交接。
+
+测试核实已配对设备的临时交接、专用控件读写、局部截图、受保护拒绝和暂停。真实应用只查找、激活、查询控件树与焦点。按窗口编号核对截图未授权、几何版本、前台状态和查询结果。结果中的 `inspected` 表示前台及两次查询成功且控件树非空，`with-focus` 单列实际返回焦点节点的应用数量。截断、焦点为空和编辑完成应分别记录。结束后检查临时凭据已清除，撤销测试配对。
+
+### 区分误触、本机优先和手动暂停
+
+两端打开 `ZP_TRACE_TIMING=1`，Windows 仅用空测试状态目录，默认安静期 3 秒。以同一个新编号分别启动 Windows 的 `desktop_probe.exe <编号>` 和 Mac 的 `ZP_TEST_CASE=priority ZP_TEST_TOKEN=<编号> ZP_TEST_PREP_ADDRESS=<Windows-IP>:48730 viewer_test livePreparation`。只给本次日常办公权限，核对两组代码。测试会在明确识别主屏中央的绿色测试窗后按住 Shift，仅在专门留出的空闲桌面运行。试验结束后从 Windows 停止探针，并退出主机。
+
+- 收到 `WAITING FOR LOCAL PAUSE` 后，在 Windows 绿色窗口内离中心一小段距离点击一次，完整等待自动恢复。用 `python3 -B tests/e2e/check_trial.py priority-auto MAC_LOG HOST_LOG PROBE_LOG` 核查移动来源、按键释放、输入版本、安静期和拒绝旧操作。若使用其他远控工具代为操作，单独注明，不能替代物理设备实测。
+- 另开独立会话重复，用共享条的「暂停远程操作」。收到等待恢复的消息后至少等 5 秒，确认仍为手动暂停，再点「交还操作」。上面的核查命令改用 `priority`。两种情况都要求探针只收到 A0 和 RET。
+- 静止对照用下方六应用样本。保持其他操控端静止，工作期间不碰 Windows 输入设备。只有光标前后一致且无设备的纯定位报告确实指向同一像素时，才应看到 `absolute-motion cursor=same disposition=stationary`。未产生该事件时，只能报告文档是否保存成功。
+
 ### 六应用临时文档回写
+
+Mac 端 `viewer_test officeSampleTargets` 检查窗口匹配规则。双机联测可用下方命令中的 `ZP_TEST_CASE=office-check` 先检查应用标识、样本名和图层，此模式只切换视图，不发送选窗、键盘或文字操作。使用 `office-edits` 时也会先检查六个窗口，要求均能唯一定位，逐次匹配每个应用对应的可执行程序或已登记应用标识，遇到模态遮挡、权限受限或目标变化时停止。
 
 仅用于闲置的测试桌面。需要启用 Python 的 `python-docx`、`openpyxl` 和 `python-pptx`。先以 `python3 -B tests/e2e/check_office_edits.py create <不存在的临时目录>` 创建六份带随机样本号的文件。即使需要重跑也要重新生成，不能替换成个人文件。将目录复制到 Windows 的独立本地目录。用记事本、VS Code、Visual Studio、Word、Excel、PowerPoint 依文件名打开对应样本，保留 Excel 的 C5 选区，关闭启动提示。避免切到其他文档或修改焦点。
 
@@ -292,6 +319,8 @@ build/mac/stream_session_test listen@<Mac-IP>:48776 viewer --stall
 - `--matrix-fifo` 用相同负载对照按窗口序号提交的旧策略。使用同一对二进制依次测 fifo、matrix、matrix、fifo。只有前台和至少一个后台在同一轮到期时才记录主机的 `queued`（本轮开始到前台合成帧开始处理）和 `submitted`（本轮开始到前台提交结束），单位均为毫秒。与接收端 `decoded` 单独报告。校验工具按实际模式传入 `matrix-fifo` 或 `matrix`，不要混用。
 - `--soak` 连续 12 小时，`--workday` 连续 8 小时。前两组为 1、3 路，之后为 9 路，每组 120 秒。第三组后每次替换一路，320 × 180，前后台目标为 8 和 2 帧。仅开头注入一次与 stall 相同的积压。保留日志，单独记录掉线、过期操作、画面损坏或未完成的试次。8 小时按下方同一流程运行，两端用 `--workday`，检查器用 `workday`，要求 240 个完整阶段。两种都使用合成画面，不能替代前台输入长测。
 
+长测途中可对两端日志快照运行 `python3 -B tests/e2e/check_stream.py --progress workday VIEWER_LOG HOST_LOG`。12 小时用 `soak`。仅核对已写出的分段、会话身份与路由。以 `common_intervals` 为双方已记录阶段数，`worst_interval_p95_ms` 为各阶段 P95 中的最大值。显示 `incomplete` 的结果不能用于验收。结束后取完整日志，去掉 `--progress` 重新检查。
+
 12 小时测试两端都用 `--soak`。记录两端独立的起止时间、构建号与退出码。结束后把两份原始日志放在同一台机器上，运行 `python3 -B tests/e2e/check_stream.py soak viewer.log host.log`。检查 360 个阶段的每轨最小帧数、累计收发、耗时、命令与解码标记、内存和帧间隔分布。两端分别验证暂停与恢复必须成对，查看端还核对本地计时和有效恢复探针。超时次数不要求两端相同。只剩单侧日志、缺阶段、缺结束记录或恢复未完成时，保留该轮数据并注明缺失项。用 `python3 -B -m unittest discover -s tests/e2e -p 'test_*.py'` 复核校验脚本的正反例。
 
 双机日志各自在运行测试的设备上保存，避免 SSH 输出中断导致缺行。用 `python3 tests/e2e/check_stream.py duplex viewer.log host.log` 交叉核对临时公钥、阶段计数和恢复结果。其他双机模式用对应参数去掉前导的两道短横线。脚本输出摘要，不打印临时公钥。另核对两端退出码。日志中的 `gap` 按事件循环、视频提交、解码、探针接收和确认分开。各端采用单调时钟测时，UTC 仅用于对齐外部观察。
@@ -308,6 +337,17 @@ build/mac/stream_session_test listen@<Mac-IP>:48776 viewer --stall
 另有两项需要同一局域网两端配合的 QtTest。第一项在 Mac 运行 `QT_QPA_PLATFORM=offscreen ZP_TEST_VIEWER_ADDRESS=listen@<Mac-IP>:48738 build/mac/viewer_test liveWindowsCapture`，再在 Windows 交互桌面运行 `build\win\peer_test.exe dial@<Mac-IP>:48738 host --viewer-fixture`。第二项在 Mac 运行 `QT_QPA_PLATFORM=offscreen ZP_TEST_DENIAL_ADDRESS=listen@<Mac-IP>:48739 build/mac/viewer_test liveConsentDenial`，在 Windows 运行 `.\tests\e2e\deny-local.ps1 -HostExe <已解压的ZephpaneHost.exe完整路径> -MacAddress <Mac-IP>:48739`。将占位符连同尖括号替换为实际值。后者只拒绝测试进程自己的授权对话框。实测结果见[双机验证记录](tests/e2e/RESULTS.md)。
 
 离线写回测试可用 `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software build/mac/viewer_test scopedWriteback transferCenter`。仅当已同意专用样本写回时才单独运行 `liveWriteback`。先生成一次性 32 位小写十六进制标记。在全新的 Windows 测试状态目录中放置空的 blacklist.txt，子目录 Exchange 仅有 Sample.txt。文件用 ASCII 写入 `Zephpane exchange <标记>` 和一个 LF，不含尖括号和 BOM。Mac 设置 `ZP_TEST_WRITE_ADDRESS=listen@<Mac-IP>:48732` 和 `ZP_TEST_WRITEBACK=<标记>` 再运行 `viewer_test liveWriteback`，Windows 用 `ZephpaneHost.exe dial@<Mac-IP>:48732 <专用状态目录>\blacklist.txt` 连接。核对两端代码，勾选整屏桌面、发送文件、接收文件和允许写回，取消其余项。请勿选择其他目录。看到 `await revocation` 后从 Windows 点「停止数据共享」，不要直接断开。确认两端返回 0，并核对原件备份、第一份修改和冲突副本。测试仅在权限、范围和样本均匹配后才写回。详见[现场复测](tests/e2e/2026-12-13-computer-use.md)。
+
+### Finder 文件打开与拖放
+
+在已登录且未锁定的 Mac 图形会话中执行以下命令。将两行中的 `build/mac` 换为同一构建目录。测试专用的快捷方式程序不随默认目标构建。
+
+```sh
+cmake --build build/mac --target Zephpane viewer_test ZephpaneFixtureShortcut
+python3 -B tests/e2e/check_finder.py build/mac
+```
+
+脚本在构建目录临时签名独立的测试应用，经 Launch Services 验证快捷方式打开单个文件、多个文件和无文件启动。另用 AppKit 校验拖出时的文件与目录类型、过期请求和目标冲突。测试使用回环连接，未覆盖用鼠标从 Finder 拖入真实 Windows 应用并保存的全过程。
 
 ### 打包版 MCP 会话复核
 

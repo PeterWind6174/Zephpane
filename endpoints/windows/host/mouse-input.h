@@ -4,6 +4,33 @@
 #include <windows.h>
 
 namespace zeph {
+// A device-less absolute report can come from a real touchpad too. Ignore
+// only a pure position update that agrees with BOTH independently sampled
+// cursor positions. Use the same pixel bins as dragMove, including desktops
+// with a negative origin. Ambiguous inputs always retain local priority.
+inline bool stationaryReport(const RAWMOUSE &m, bool device, POINT before,
+                             POINT now, RECT bounds) {
+  if (device || !(m.usFlags & MOUSE_MOVE_ABSOLUTE) ||
+      (m.usFlags & ~(MOUSE_MOVE_ABSOLUTE | MOUSE_VIRTUAL_DESKTOP |
+                     MOUSE_MOVE_NOCOALESCE)) ||
+      m.ulButtons || m.ulRawButtons || before.x != now.x || before.y != now.y)
+    return false;
+  auto matches = [](LONG raw, LONG pixel, LONG start, LONG end) {
+    const auto span = int64_t(end) - start;
+    return raw >= 0 && raw <= 65535 && span > 0 && span <= 65536 &&
+           start + int64_t(raw) * span / 65536 == pixel;
+  };
+  return matches(m.lLastX, now.x, bounds.left, bounds.right) &&
+         matches(m.lLastY, now.y, bounds.top, bounds.bottom);
+}
+inline RECT pointerBounds(bool all) {
+  if (!all)
+    return {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+  const LONG x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+  const LONG y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+  return {x, y, x + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+          y + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+}
 // Windows 11 applications can put the actual non-client drag area in a
 // child HWND. A positive response is required. Never infer caption from
 // height: a tab, its close button and a search box can share the same row.
@@ -140,12 +167,7 @@ inline bool pointerMove(POINT point, INPUT &move) {
   if (!GetClipCursor(&clip) || !PtInRect(&clip, point) ||
       !MonitorFromPoint(point, MONITOR_DEFAULTTONULL))
     return false;
-  const LONG x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-  const LONG y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-  return dragMove(point,
-                  {x, y, x + GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                   y + GetSystemMetrics(SM_CYVIRTUALSCREEN)},
-                  move);
+  return dragMove(point, pointerBounds(true), move);
 }
 inline bool outsideDragThreshold(POINT start, POINT point) {
   const int64_t dx = int64_t(point.x) - start.x;

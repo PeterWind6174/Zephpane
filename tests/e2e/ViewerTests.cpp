@@ -1,6 +1,7 @@
 #include "../../endpoints/macos/viewer/DesktopShell.h"
 #include "../../endpoints/macos/viewer/Viewer.h"
 #include "McpTestClient.h"
+#include "OfficeSamples.h"
 #include "PanelSample.h"
 #include "WorkspaceNavChecks.h"
 #include "policy.h"
@@ -37,6 +38,7 @@ class ViewerTests : public QObject {
                       zeph::Exchange &host, zeph::Peer &control);
 private slots:
   void livePreparation();
+  void officeSampleTargets();
   void liveAgentHandoff();
   void livePinnedFiles();
   void liveTrusted();
@@ -1514,6 +1516,36 @@ private slots:
   }
 };
 
+void ViewerTests::officeSampleTargets() {
+  const QString token = "0123456789abcdef";
+  for (const auto &sample : officeSamples::cases) {
+    const QString name = "ZP" + sample.name + token;
+    const QString title = name + "." + sample.ext;
+    QJsonObject row{{"title", title + " - Editor"}, {"id", 7},
+                    {"app", "C:\\Program Files\\" + sample.exe}};
+    QCOMPARE(sample.id({{7, row}}, token), 7);
+    QVERIFY(sample.title("*" + title, token) && sample.title(name, token));
+    QVERIFY(!sample.title("X" + title, token));
+    QVERIFY(!sample.title(title + ".bak", token));
+    QVERIFY(!sample.title(name + "0", token));
+    QVERIFY(!sample.title(title, ".*"));
+    if (!sample.registered.isEmpty()) {
+      row["app"] = sample.registered.toLower();
+      QCOMPARE(sample.id({{7, row}}, token), 7);
+    }
+    auto other = row;
+    other["id"] = 9;
+    QCOMPARE(sample.id({{7, row}, {9, other}}, token), 0);
+    for (auto key : {"restricted", "activeDialog"}) {
+      auto blocked = row;
+      blocked[key] = true;
+      QCOMPARE(sample.id({{7, blocked}}, token), 0);
+    }
+    row["app"] = row["app"].toString() + ".bak";
+    QCOMPARE(sample.id({{7, row}}, token), 0);
+  }
+}
+
 // Opt-in two-machine test. The Windows host is the unmodified release binary.
 // It must still show its normal dialog, and both codes must be checked.
 void ViewerTests::livePreparation() {
@@ -1531,7 +1563,7 @@ void ViewerTests::livePreparation() {
                    "readonly",    "agent",        "ax",           "layout",
                    "layout-drop", "layout-crash", "layout-return", "layout-group",
                    "layout-start", "dock",
-                   "clicks",       "windowload", "office-edits"})
+                   "clicks",       "windowload", "office-edits", "office-check"})
           .contains(which));
   const auto title = "Zephpane QA " + token;
   const auto previousFixture = qgetenv("ZP_AX_TEST");
@@ -1950,16 +1982,24 @@ void ViewerTests::livePreparation() {
     return;
   }
   if (which == "priority") {
+    QCOMPARE(v.grants(), int(zeph::standard));
     auto a = v.sources.first();
     QVERIFY(click(a, true, "A0", 0));
     QVERIFY(shift(a));
     auto oldGeneration = v.inputVersion;
     qInfo() << "WAITING FOR LOCAL PAUSE";
     QTRY_VERIFY_WITH_TIMEOUT(v.suspended, 50000);
+    QElapsedTimer held;
+    held.start();
+    const auto pausedGeneration = v.inputVersion;
     QVERIFY(oldGeneration != v.inputVersion);
     QVERIFY(mark(a, "BAD", false));
     qInfo() << "WAITING FOR LOCAL RESUME";
     QTRY_VERIFY_WITH_TIMEOUT(!v.suspended, 60000);
+    QVERIFY(v.connected() && v.inputVersion != oldGeneration &&
+            v.inputVersion != pausedGeneration);
+    qInfo() << "local-handoff" << oldGeneration << pausedGeneration
+            << v.inputVersion << "blocked-ms" << held.elapsed();
     QJsonObject delayed{{"action", "text"},
                         {"text", "BAD;"},
                         {"op", qint64(++v.sequence)},
@@ -2022,36 +2062,43 @@ void ViewerTests::livePreparation() {
     v.switchMode();
     QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && !v.agents.contains(""), 15000);
   }
-  if (which == "office-edits") {
+  if (which == "office-edits" || which == "office-check") {
     // Requires the separate, freshly generated six-file sample set. Never
     // type based on the foreground alone. An uncertain write ends the run.
     QCOMPARE(v.grants(), int(zeph::standard));
     QVERIFY(QRegularExpression("^[a-f0-9]{16}$").match(token).hasMatch());
     QCOMPARE(qEnvironmentVariable("ZP_TEST_OFFICE_SAMPLES"), token);
-    struct Sample {
-      QString name, exe;
+    QMap<QString, int> planned;
+    auto prepared = [&] {
+      planned.clear();
+      for (const auto &sample : officeSamples::cases) {
+        const int id = sample.id(v.sources, token);
+        if (id && !planned.values().contains(id) && ready(id))
+          planned.insert(sample.name, id);
+      }
+      return size_t(planned.size()) == std::size(officeSamples::cases);
     };
-    const Sample cases[] = {{"Note", "notepad.exe"}, {"Code", "Code.exe"},
-                            {"VS", "devenv.exe"},    {"Word", "WINWORD.EXE"},
-                            {"Excel", "EXCEL.EXE"},  {"PPT", "POWERPNT.EXE"}};
-    for (const auto &[name, exe] : cases) {
-      const QRegularExpression titleMatch(
-          "^[*●•·\\s]*ZP" + name + token + "(?:[.\\s]|$)");
-      auto match = [&] {
-        int result = 0;
-        for (const auto &item : std::as_const(v.sources)) {
-          if (!titleMatch.match(item["title"].toString()).hasMatch() ||
-              !item["app"].toString().endsWith("\\" + exe, Qt::CaseInsensitive))
-            continue;
-          if (result || item["activeDialog"].toBool())
-            return 0;
-          result = item["id"].toInt();
-        }
-        return result;
-      };
+    const bool complete = QTest::qWaitFor(prepared, 18000);
+    for (const auto &sample : officeSamples::cases) {
+      int titles = 0, identities = 0;
+      for (const auto &row : std::as_const(v.sources)) {
+        titles += sample.title(row["title"].toString(), token);
+        identities += sample.app(row["app"].toString());
+      }
+      qInfo().noquote() << "office-check" << sample.name << "titles" << titles
+                        << "apps" << identities << "ready" << planned.contains(sample.name);
+    }
+    QVERIFY2(complete, "not all six sample windows are available, no edits sent");
+    if (which == "office-check") {
+      v.disconnectHost();
+      return;
+    }
+    for (const auto &sample : officeSamples::cases) {
+      const auto &name = sample.name;
+      auto match = [&] { return sample.id(v.sources, token); };
       qInfo().noquote() << "office-select" << name;
-      QTRY_VERIFY_WITH_TIMEOUT(match() && ready(match()), 15000);
-      const int id = match();
+      const int id = planned.value(name);
+      QVERIFY(id && match() == id && ready(id));
       const auto row = v.sources.value(id);
       quint64 first = 0;
       QVERIFY(choose(id, id, &first));
