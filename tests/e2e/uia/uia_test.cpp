@@ -69,6 +69,7 @@ Json call(HWND root, const Json &request, Access access,
   return waitResult(f);
 }
 void contracts() {
+  check(!ordinaryProcess(0) && !ordinaryProcess(MAXDWORD), "unknown process");
   Access allow{true, true, 1, 2, 3};
   for (auto s : {LR"({})", LR"({"action":"find"})",
                  LR"({"action":"tree","hwnd":1})",
@@ -454,6 +455,8 @@ int wmain(int argc, wchar_t **argv) {
     std::cout << std::unitbuf;
     contracts();
     if (argc == 2) {
+      check(ordinaryProcess(GetCurrentProcessId()),
+            "interactive test requires ordinary user");
       Fixture fixture;
       fixture.create();
       checkTree(fixture);

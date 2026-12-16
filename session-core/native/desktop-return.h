@@ -10,6 +10,25 @@ constexpr bool canWaitForDesktop(uint32_t current, uint32_t saved, bool fusion) 
          granted(current, Input | (fusion ? Fusion : Desktop));
 }
 
+// Resuming a connection must not select the window that happened to be in
+// front when the ordinary desktop reappeared. The first new surface action
+// must select a visible target. Metadata, view choices and blur are separate.
+class DesktopSelection {
+  bool pending{};
+
+public:
+  void requireClick() { pending = true; }
+  bool needsSelection() const { return pending; }
+  bool allows(std::wstring_view action) const {
+    return !pending || action == L"blur" || action == L"down" ||
+           action == L"activate";
+  }
+  void accepted(std::wstring_view action) {
+    if (action == L"down" || action == L"activate")
+      pending = false;
+  }
+};
+
 // Drop all media and commands on entry. The host must independently verify
 // an unlocked session, saved device grant and ordinary desktop on each edge.
 // A second switch invalidates a ready request instead of reusing the click.

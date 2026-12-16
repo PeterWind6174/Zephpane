@@ -8,6 +8,9 @@
 namespace zeph::uia {
 // Descriptive only. A negative answer is not a grant or a foreground check.
 bool higherIntegrity(DWORD pid) noexcept;
+// Positive check for a newly selected ordinary target after a desktop
+// switch. The caller is still responsible for the live window and focus.
+bool ordinaryProcess(DWORD pid) noexcept;
 using Json = winrt::Windows::Data::Json::JsonObject;
 
 // Local facts from the approved live catalog. Never deserialize Access from a

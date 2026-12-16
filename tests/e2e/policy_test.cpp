@@ -1,3 +1,4 @@
+#include "DesktopMarker.h"
 #include "agent-invitation.h"
 #include "desktop-return.h"
 #include "input-pulse.h"
@@ -9,10 +10,71 @@
 #include <barrier>
 #include <iostream>
 #include <thread>
+#include <vector>
+
+static bool numberedSample() {
+  struct Frame {
+    int width, height;
+    std::vector<unsigned char> bgra;
+  };
+  constexpr unsigned sample = 0x163ba9;
+  for (auto id : {0u, 255u << 20, 0xffffffu, 0xffefffu, 63u << 19, 7u})
+    if (deskMarker::usable(id))
+      return false;
+  for (int width : {960, 1901, 2560}) {
+    Frame f{width, width * 9 / 16, {}};
+    f.bgra.resize(size_t(f.width) * f.height * 4);
+    if (deskMarker::read(f, sample) != -1)
+      return false;
+    for (bool on : {false, true}) {
+      for (int i = 0; i < 25; ++i) {
+        int offset = 4 * (deskMarker::row(f.height, i) * width +
+                          deskMarker::column(width, i));
+        for (int ch = 0; ch < 3; ++ch)
+          f.bgra[offset + ch] = deskMarker::light(sample, i, on) ? 212 : 33;
+      }
+      if (deskMarker::read(f, sample) != int(on))
+        return false;
+      for (int bit = 0; bit < 24; ++bit)
+        if (deskMarker::read(f, sample ^ (1u << bit)) != -1)
+          return false;
+    }
+    const int index = int(f.height * deskMarker::y) * width + int(width * deskMarker::x);
+    f.bgra[4 * index + 1] = 112;
+    if (deskMarker::read(f, sample) != -1)
+      return false;
+    f.bgra[4 * index + 1] = 244;
+    f.bgra.pop_back();
+    if (deskMarker::read(f, sample) != -1)
+      return false;
+    f.width = -1;
+    if (deskMarker::read(f, sample) != -1)
+      return false;
+  }
+  return true;
+}
 
 static bool desktopReturn() {
   using namespace zeph;
   using State = DesktopReturn::State;
+  DesktopSelection selection;
+  if (!selection.allows(L"key"))
+    return false;
+  for (auto action : {L"activate", L"down"}) {
+    selection.requireClick();
+    if (!selection.needsSelection() || !selection.allows(L"blur") ||
+        !selection.allows(action))
+      return false;
+    selection.accepted(L"blur");
+    for (auto blocked : {L"followFocus", L"text", L"key", L"move", L"wheel",
+                         L"up", L"zoom", L"close", L"resize", L"maximize"})
+      if (selection.allows(blocked))
+        return false;
+    selection.accepted(action);
+    if (selection.needsSelection() || !selection.allows(L"key") ||
+        !selection.allows(L"up"))
+      return false;
+  }
   if (!canWaitForDesktop(standard, standard, true) ||
       !canWaitForDesktop(Input | Desktop, Input | Desktop, false) ||
       canWaitForDesktop(Input | Desktop, Input | Desktop, true) ||
@@ -80,6 +142,8 @@ static bool workerLimits() {
 }
 
 int main() {
+  if (!numberedSample())
+    return 101;
   if (!desktopReturn())
     return 100;
   using namespace zeph;

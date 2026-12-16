@@ -174,6 +174,39 @@ void ViewerTests::desktopReturnGuards() {
     v.receive(message);
     QVERIFY(!v.connected() && !v.desktopPause && !v.inputVersion && !v.rights);
   }
+  // Restoring the ordinary session, regaining focus and toggling a view
+  // must not silently transfer the keyboard to an old target.
+  for (auto selected : {"activate", "down"}) {
+    Viewer current;
+    current.epoch = 44;
+    current.inputVersion = 9;
+    current.rights = zeph::standard;
+    current.ignoreInputThrough = 10;
+    current.reselectAfterLink = current.reselectAfterDesktop = true;
+    current.hiddenView = true;
+    current.applyInputBoundary(false, 9);
+    QVERIFY(!current.reselectAfterLink && current.reselectAfterDesktop);
+    current.hiddenView = false;
+    current.applyInputBoundary(false, 9);
+    QVERIFY(current.reselectAfterLink && current.reselectAfterDesktop);
+    int revision = 0;
+    auto reply = [&](int op, const char *action, bool ok = true, int epoch = 44) {
+      current.receive({{"epoch", epoch}, {"revision", ++revision},
+                       {"type", "ack"}, {"op", op}, {"action", action},
+                       {"ok", ok}, {"id", 2}, {"target", 2}});
+    };
+    reply(10, selected);
+    reply(11, selected, true, 43);
+    reply(12, selected, false);
+    for (auto action : {"key", "text", "followFocus", "blur", "move", "wheel", "up"})
+      reply(12 + revision, action);
+    current.suspended = true;
+    reply(24, selected);
+    QVERIFY(current.reselectAfterLink && current.reselectAfterDesktop);
+    current.suspended = false;
+    reply(25, selected);
+    QVERIFY(!current.reselectAfterLink && !current.reselectAfterDesktop);
+  }
 }
 
 // A real loopback Peer with synthetic IDs. No keychain, remote desktop, camera

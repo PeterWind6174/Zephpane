@@ -301,6 +301,20 @@ void checkTarget(const Job &job) {
 
 namespace zeph::uia {
 using namespace detail;
+bool ordinaryProcess(DWORD pid) noexcept {
+  try {
+    DWORD local{}, remote{};
+    if (!pid || !ProcessIdToSessionId(GetCurrentProcessId(), &local) ||
+        !ProcessIdToSessionId(pid, &remote) || local != remote)
+      return false;
+    // creation() also checks the exact user SID and integrity. Inaccessible
+    // processes and administrator windows remain outside this path.
+    (void)creation(pid);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
 bool higherIntegrity(DWORD pid) noexcept {
   try {
     winrt::handle process{

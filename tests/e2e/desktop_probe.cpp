@@ -1,5 +1,6 @@
 // Interactive Windows companion. Only its own fixture windows are moved,
 // focused, painted or destroyed. No clipboard or global input hook.
+#include "DesktopMarker.h"
 #include "PanelSample.h"
 #include <array>
 #include <iostream>
@@ -13,6 +14,8 @@ static RECT primary{}, secondary{}, original{};
 static bool dual = false;
 static bool layoutTrial = false, comparison = false;
 static bool mediaTrial = false, blue = false, still = false;
+static bool returnTrial = false;
+static unsigned sampleNumber{};
 static int scrollSerial = -1;
 // A WM_PAINT contains hundreds of GDI calls. Publish the document and its
 // index together; the capture API can observe intermediate GDI batches.
@@ -237,6 +240,16 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
     if (comparison && !i) {
       if (scrollSerial >= 0)
         drawScroll(dc, r);
+      if (returnTrial) {
+        for (int bit = 0; bit < 25; ++bit) {
+          const int x = deskMarker::column(r.right, bit);
+          const int y = deskMarker::row(r.bottom, bit);
+          const int dx = r.right / 160, dy = r.bottom / 110;
+          RECT square{x - dx, y - dy, x + dx, y + dy};
+          auto ink = deskMarker::light(sampleNumber, bit, blue) ? WHITE_BRUSH : BLACK_BRUSH;
+          FillRect(dc, &square, HBRUSH(GetStockObject(ink)));
+        }
+      }
       const std::wstring stop = L"Zephpane display test   /   Esc to close";
       TextOutW(dc, 180, 18, stop.c_str(), int(stop.size()));
     }
@@ -247,6 +260,20 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
       PostQuitMessage(6);
     EndPaint(h, &p);
     return 0;
+  }
+  if (returnTrial && !i && msg == WM_LBUTTONUP) {
+    RECT r{};
+    GetClientRect(h, &r);
+    if (GetForegroundWindow() == h &&
+        abs(int(LOWORD(l)) - deskMarker::column(r.right, deskMarker::center)) <= 3 &&
+        abs(int(HIWORD(l)) - deskMarker::row(r.bottom, deskMarker::center)) <= 3) {
+      blue = !blue;
+      std::cout << "window=A marker=CLICK foreground=1 shift="
+                << !!(GetAsyncKeyState(VK_SHIFT) & 0x8000)
+                << " tick=" << GetTickCount64() << "\n";
+      InvalidateRect(h, nullptr, FALSE);
+      UpdateWindow(h);
+    }
   }
   if (comparison && msg == WM_MOUSEWHEEL) {
     const int delta = GET_WHEEL_DELTA_WPARAM(w);
@@ -300,15 +327,25 @@ int wmain(int argc, wchar_t **argv) {
   const bool workday = argc == 3 && !wcscmp(argv[2], L"--compare-workday");
   const bool soak = workday || (argc == 3 && !wcscmp(argv[2], L"--compare-soak"));
   const bool longRun = soak || (argc == 3 && !wcscmp(argv[2], L"--compare-long"));
-  comparison = longRun || (argc == 3 && !wcscmp(argv[2], L"--compare"));
+  returnTrial = argc == 3 && !wcscmp(argv[2], L"--compare-return");
+  comparison = returnTrial || longRun || (argc == 3 && !wcscmp(argv[2], L"--compare"));
   mediaTrial = comparison || (argc == 3 && !wcscmp(argv[2], L"--media"));
   if ((argc != 2 && !popup && !layoutTrial && !mediaTrial) || wcslen(argv[1]) < 6 ||
       wcslen(argv[1]) > 24 ||
       wcsspn(argv[1], L"0123456789abcdef") != wcslen(argv[1]))
     return 2;
   title = std::wstring(L"Zephpane QA ") + argv[1];
+  if (returnTrial) {
+    if (wcslen(argv[1]) != 6)
+      return 2;
+    sampleNumber = std::stoul(argv[1], nullptr, 16);
+    if (!deskMarker::usable(sampleNumber))
+      return 2;
+  }
   stopFile = std::wstring(L"stop-") + argv[1] + L".txt";
   std::cout << std::unitbuf;
+  if (returnTrial)
+    std::cout << "return-sample=" << sampleNumber << "\n";
   EnumDisplayMonitors(nullptr, nullptr, monitor, 0);
   WNDCLASSW wc{};
   wc.lpfnWndProc = handle;

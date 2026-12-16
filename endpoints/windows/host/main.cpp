@@ -195,6 +195,7 @@ class Host {
   bool approved = false, fusion = false, dirty = true;
   bool separatePointer = false;
   std::wstring returningToDesktop;
+  zeph::DesktopSelection desktopSelection;
   zeph::PointerState lastPointer;
   Clock::time_point pollPointer{}, repeatPointer{};
   bool linked = false, fastEntry = false, watch = false, retained = false;
@@ -1617,31 +1618,45 @@ class Host {
         // A modified desktop click can target another display. Never send
         // the modifier to the previous foreground app. Confirm the same
         // child under this point again after activation, not just its root.
-        if (mods.any()) {
-          if (zeph::PointerTrace::enabled())
+        // A returned desktop may still have the consented program in the
+        // foreground. Do not treat queueing a mouse event as evidence that
+        // the user's newly chosen ordinary window obtained input focus.
+        const bool selecting = !h && desktopSelection.needsSelection();
+        if (mods.any() || selecting) {
+          const auto failure = selecting ? L"return-focus" : L"modifier-focus";
+          if (mods.any() && zeph::PointerTrace::enabled())
             std::cout << "pointer-modifiers shift=" << mods.shift
                       << " ctrl=" << mods.ctrl << " op=" << number(j, L"op")
                       << "\n";
-          if (!h && previous != target) {
+          if (!h && (selecting || previous != target)) {
             DWORD pid{};
             const auto thread = GetWindowThreadProcessId(target, &pid);
             if (!thread || !pid || pid == GetCurrentProcessId() ||
                 !keys.empty() || !buttons.empty() || !IsWindowVisible(target) ||
                 IsIconic(target) || !IsWindowEnabled(target) ||
-                (GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_NOACTIVATE) ||
-                zeph::uia::higherIntegrity(pid) || !foreground(target))
-              return refuse(L"modifier-focus");
+                (GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_NOACTIVATE))
+              return refuse(failure);
+            if (selecting && !zeph::uia::ordinaryProcess(pid))
+              return refuse(L"return-target");
+            if ((!selecting && zeph::uia::higherIntegrity(pid)) ||
+                !beforeInjection(j) || !interactiveDesktop() ||
+                GetAncestor(WindowFromPoint(point), GA_ROOT) != target ||
+                !foreground(target))
+              return refuse(failure);
             DWORD after{};
             if (GetWindowThreadProcessId(target, &after) != thread ||
                 after != pid || destroyed.contains(target) ||
                 destroyed.contains(leaf) || !interactiveDesktop())
               return refuse(L"hit-changed");
-            if (zeph::PointerTrace::enabled())
+            if (selecting)
+              std::cout << "activation=desktop-return confirmed=1 op="
+                        << number(j, L"op") << "\n";
+            else if (zeph::PointerTrace::enabled())
               std::cout << "activation=modifier confirmed=1 op="
                         << number(j, L"op") << "\n";
           }
           if (!beforeInjection(j) || GetForegroundWindow() != target)
-            return refuse(L"modifier-focus");
+            return refuse(failure);
           if (WindowFromPoint(point) != leaf ||
               GetAncestor(leaf, GA_ROOT) != hit)
             return refuse(L"hit-changed");
@@ -2825,12 +2840,16 @@ class Host {
         // before testing the position or geometry of the old target.
         if (id == inputSource && (action == L"up" || escapeUp))
           releaseLostFocus();
-        if (it != live.end() && it->second.presented &&
-            zp_accept(state.get(), e, id, number(j, L"geometry"),
-                      number(j, L"track"), op)) {
+        if (!desktopSelection.allows(action)) {
+          inputFailure = L"select-after-return";
+        } else if (it != live.end() && it->second.presented &&
+                   zp_accept(state.get(), e, id, number(j, L"geometry"),
+                             number(j, L"track"), op)) {
           if (action != L"blur" && action != L"followFocus")
             gate.human(GetTickCount64());
           ok = operate(it->second, j, action);
+          if (ok)
+            desktopSelection.accepted(action);
           if (!ok && edge && !inputFailure)
             inputFailure = L"pointer-invalid";
           if (ok && (action == L"down" || action == L"key" ||
@@ -3157,6 +3176,7 @@ public:
           if (!valid() || !interactiveDesktop())
             return false;
           returningToDesktop = ticket;
+          desktopSelection.requireClick();
           lastVersion = gate.version();
           panel.waitForDesktop(false);
           pulse.begin(peer.localNetwork(), GetTickCount64());

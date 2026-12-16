@@ -972,10 +972,20 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
           word(self.config, @" 仅查看 · Windows 窗口权限较高 ",
                @" 僅檢視 · Windows 視窗權限較高 ",
                @" View only · Higher Windows privileges ");
+    else if (slow && [self.config[@"desktopReturned"] boolValue])
+      self.waiting.stringValue =
+          word(self.config, @" 桌面已恢复 · 正在核对连接 ",
+               @" 桌面已恢復 · 正在核對連線 ",
+               @" Desktop restored · Checking connection ");
     else if (slow)
       self.waiting.stringValue =
           word(self.config, @" 网络延迟 · 输入已暂停 ",
                @" 網路延遲 · 輸入已暫停 ", @" Slow connection · Input paused ");
+    else if (reselect && [self.config[@"desktopReturned"] boolValue])
+      self.waiting.stringValue =
+          word(self.config, @" 桌面已恢复 · 点击目标后继续输入 ",
+               @" 桌面已恢復 · 點選目標後繼續輸入 ",
+               @" Desktop restored · Click your target to resume typing ");
     else if (reselect)
       self.waiting.stringValue =
           word(self.config, @" 网络已恢复 · 点击目标后继续输入 ",
@@ -1339,7 +1349,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   [self reportInterest];
   if (self.pendingFocus) {
     self.pendingFocus = NO;
-    [self action:@"activate" extras:@{}];
+    if (![self.config[@"clickToResume"] boolValue])
+      [self action:@"activate" extras:@{}];
   }
   if (self.desired.width > 0 && !self.inLiveResize)
     [self requestSize];
@@ -2428,6 +2439,7 @@ static zk::Chord chord(NSEvent *e) {
 - (BOOL)canFollow:(RemoteWindow *)child owner:(RemoteWindow *)owner {
   if (!owner || owner == child || child.parentWindow != owner ||
       ![self.options[@"canControl"] boolValue] ||
+      [self.options[@"clickToResume"] boolValue] ||
       [self.options[@"paused"] boolValue] || self.confirmingActivation)
     return NO;
   auto parent = (Surface *)owner.contentView;
@@ -2532,7 +2544,9 @@ static zk::Chord chord(NSEvent *e) {
     self.confirmingActivation = NO;
     return;
   }
-  if (![self followDialog])
+  // Bringing the application back to the front can happen without a click,
+  // for example when a temporary pause window closes.
+  if (![self.options[@"clickToResume"] boolValue] && ![self followDialog])
     [self focus:(RemoteWindow *)NSApp.keyWindow];
 }
 - (void)applicationDidResignActive:(NSNotification *)n {
