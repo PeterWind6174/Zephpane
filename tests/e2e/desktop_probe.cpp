@@ -298,6 +298,13 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
     PostQuitMessage(0);
     return 0;
   }
+  // Only the known test modifier in this foreground window. Observe a
+  // physical press interval independently of the host's priority timer.
+  if ((msg == WM_KEYDOWN || msg == WM_KEYUP) && w == VK_SHIFT &&
+      GetForegroundWindow() == h &&
+      (msg == WM_KEYUP || !(l & (1L << 30))))
+    std::cout << "modifier=" << char('A' + i) << " held=" << (msg == WM_KEYDOWN)
+              << " tick=" << GetTickCount64() << "\n";
   if (msg == WM_CHAR) {
     auto &s = pending[i];
     if (w == ';') {

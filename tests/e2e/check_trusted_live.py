@@ -257,9 +257,8 @@ def check_probe(probe, groups, samples, wheels, idle, rendered, before=0, after=
     return notifications
 
 
-def single_use(mac, host, probe, samples=50, wheels=240):
-    """A LAN comparison without enrollment, reconnects, or heartbeat injection."""
-    require(0 < samples <= 300 and 1 < wheels <= 255, "invalid test sizes")
+def single_body(mac, host):
+    """Verify the bounds and identity of one unremembered LAN session."""
     require(mac.count(" PAIR ") == mac.count("lan-single-use approved") ==
             mac.count("lan-single-use closed") == mac.count("PASS   : ViewerTests::liveTrusted()") ==
             mac.count("Totals: 3 passed, 0 failed, 0 skipped") == 1
@@ -272,11 +271,29 @@ def single_use(mac, host, probe, samples=50, wheels=240):
              "stop=viewer-quit"] and not re.search(r"^input-version=.* paused=1", host, re.M),
             "unexpected single-use route, grant or interruption")
     before, workload = mac.split("lan-single-use approved")
-    body, after = workload.split("lan-single-use closed")
-    require(" PAIR " in before and "PASS   : ViewerTests::liveTrusted()" in after and
-            not re.search(r'\bop \d+ "|compare-start', before + after) and
-            not re.search(r"^(?:op|source)=", host.split("consent=approved")[0], re.M),
+    body, closed, after = workload.partition("lan-single-use closed")
+    require(closed and " PAIR " in before and "PASS   : ViewerTests::liveTrusted()" in after and
+            not re.search(r'\bop \d+ "|compare-start|observe-', before + after) and
+            not re.search(r"^(?:op|source)=", host.split("consent=approved")[0], re.M) and
+            not re.search(r"^(?:op|source)=", host.split("stop=viewer-quit")[1], re.M),
             "activity outside single-use session")
+    return body
+
+
+def single_use(mac, host, probe, samples=50, wheels=240, *, observe=None):
+    """A LAN comparison without enrollment, reconnects, or heartbeat injection."""
+    require(0 < samples <= 300 and 1 < wheels <= 255, "invalid test sizes")
+    body = single_body(mac, host)
+    if observe is not None:
+        require(observe in OBSERVE_SECONDS and body.count("compare-start ") == 1 and
+                'compare-start "single" "host/udp"' in body and "active 1 expected 1" in body and
+                not re.search(r"observe-(?:injected|reselect|hold|blur)|wheel-", body),
+                "expected an uninterrupted single-window observation")
+        result = verify_observation(body, host, probe, observe, False, True)
+        require(result["misses"] == 0 and len(set(result["input_generation"])) == 1,
+                "unexpected interruption in single-use observation")
+        return dict(result, reconnects=0, single_use=True)
+    require("observe-" not in body, "specify the observation duration")
     return verify_motion(body, probe, 0, samples, wheels, operations(body, host),
                          dict(route="host/udp", reconnects=0, single_use=True))
 
@@ -423,6 +440,10 @@ def continuity(mac, host, probe, seconds, reselect=False, *, strict=False):
             and 'connected true displayed true' in viewer and
             'compare-start "single" "host/udp"' in viewer and "active 1 expected 1" in viewer,
             "not a single-window rejoin")
+    return verify_observation(viewer, pc, probe, seconds, reselect, strict)
+
+
+def verify_observation(viewer, pc, probe, seconds, reselect, strict):
     start = re.findall(r"observe-start (\d+) utc (\d+) source (\d+) version (\d+)", viewer)
     end = re.findall(r"observe-end (\d+) utc (\d+) sent (\d+) completed (\d+) version (\d+) "
                      r"misses (\d+) recoveries (\d+) max-hold-ms (\d+) gap-ms (\d+)", viewer)
@@ -530,7 +551,7 @@ def parse_args(argv=None):
                         help="Mac log, Windows host log, Windows probe log")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--device-page", action="store_true")
-    group.add_argument("--single-use", action="store_true")
+    parser.add_argument("--single-use", action="store_true")
     group.add_argument("--idle", type=int, default=0, choices=range(481), metavar="SECONDS")
     group.add_argument("--observe", type=int, metavar="SECONDS", help="observe for 10 to 28800 seconds")
     parser.add_argument("--reselect", action="store_true",
@@ -540,6 +561,8 @@ def parse_args(argv=None):
         parser.error("--observe must be between 10 and 28800 seconds")
     if args.reselect and not args.observe:
         parser.error("--reselect requires --observe")
+    if args.single_use and (args.reselect or args.device_page or args.idle):
+        parser.error("--single-use supports only motion or uninterrupted --observe")
     return args
 
 
@@ -550,7 +573,7 @@ def main():
         if args.device_page:
             report = device_page(*texts)
         elif args.single_use:
-            report = single_use(*texts)
+            report = single_use(*texts, observe=args.observe)
         elif args.observe:
             report = continuity(*texts, args.observe, args.reselect, strict=True)
         else:

@@ -252,6 +252,31 @@ class TrustedLiveTest(unittest.TestCase):
         probe += ["destroyed=A", "destroyed=B"]
         return ["\n".join(lines) for lines in (mac, pc, probe)]
 
+    def test_single_use_observation_has_no_rejoin_or_recovery(self):
+        mac, host, probe = self.continuity_fixture(False)
+        mac = ('ICE "host/udp A:401 -> B:501"\ntest PAIR example\nlan-single-use approved\n' +
+               mac[mac.index("compare-start"):].replace("version 3", "version 1").replace(
+                   "PASS   :", "lan-single-use closed\nPASS   :") +
+               "\nTotals: 3 passed, 0 failed, 0 skipped")
+        host = host[host.index("ICE host/udp B:501"):].replace(
+            "peer=verified", "consent=pending\npeer=verified")
+        result = single_use(mac, host, probe, observe=10)
+        self.assertEqual((result["completed"], result["reconnects"], result["single_use"]),
+                         (10, 0, True))
+        for bad, failed in ((mac.replace("version 1", "version 3", 1), host),
+                            (mac.replace("observe-end", "observe-hold 20 true\nobserve-end"), host),
+                            (mac.replace("lan-single-use closed", ""), host),
+                            (mac.replace("misses 0 recoveries 0", "misses 1 recoveries 1"), host),
+                            (mac, host + "\nop=55 source=9 geom=2 action=blur ok=1"),
+                            (mac, host.replace("grants=15", "grants=511"))):
+            with self.assertRaises(ValueError):
+                single_use(bad, failed, probe, observe=10)
+        names = ["mac", "host", "probe", "--single-use"]
+        self.assertEqual(parse_args(names + ["--observe", "3600"]).observe, 3600)
+        for extra in (["--device-page"], ["--idle", "10"], ["--observe", "20", "--reselect"]):
+            with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                parse_args(names + extra)
+
     def test_explicit_focus_selection(self):
         logs = self.continuity_fixture(False, True)
         report = continuity(*logs, 10, True, strict=True)

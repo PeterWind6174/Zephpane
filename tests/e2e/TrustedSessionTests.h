@@ -163,7 +163,9 @@ void ViewerTests::liveTrusted() {
   const bool singleUse = qEnvironmentVariable("ZP_TEST_PAIR_ONCE") == "1";
   if (singleUse) {
     QVERIFY(compare && !rounds && qEnvironmentVariableIsEmpty("ZP_TEST_PAIR_RESTART") &&
-            !qEnvironmentVariableIntValue("ZP_TEST_PAIR_OBSERVE_SECONDS") &&
+            !qEnvironmentVariableIntValue("ZP_TEST_PAIR_RESELECT") &&
+            !qEnvironmentVariableIntValue("ZP_TEST_OBSERVE_BLUR") &&
+            !qEnvironmentVariableIntValue("ZP_TEST_OBSERVE_STALL") &&
             !qEnvironmentVariableIntValue("ZP_TEST_PAIR_IDLE_SECONDS") &&
             !qEnvironmentVariableIntValue("ZP_TEST_PAIR_STALL") &&
             qEnvironmentVariableIsEmpty("ZP_TEST_DESKTOP_WAIT"));
@@ -610,7 +612,8 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       QVERIFY(observe >= 10 && observe <= 28800 && !idleSeconds && fusion);
       QVERIFY(v.viewerPulse.enabled() && path == "host/udp" && rounds == 0);
       auto baseline = v.viewerPulse.stats();
-      auto generation = v.inputVersion;
+      const auto initialGeneration = v.inputVersion;
+      auto generation = initialGeneration;
       QElapsedTimer monitor;
       monitor.start();
       qInfo() << "observe-start" << observe << "utc" << QDateTime::currentMSecsSinceEpoch()
@@ -646,7 +649,12 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       while (monitor.elapsed() < 1000 * observe) {
         QTest::qWait(10);
         changed();
-        QVERIFY(v.connected() && v.trusted() && v.trustSince == since);
+        QVERIFY(validGrant() && v.trustSince == since);
+        // A one-shot observation measures unassisted continuity. If someone
+        // takes over, stop this fixture without selecting the window again.
+        if (singleUse)
+          QVERIFY(!blocked && generation == initialGeneration &&
+                  !v.reselectAfterLink && !selections);
         QVERIFY2(!externalBlur, "Target lost focus outside the fixture. Input stopped.");
         QCOMPARE(v.rights, zeph::standard);
         QCOMPARE(v.routeKind(), path);
@@ -712,7 +720,10 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
         while (monitor.elapsed() - start < 15000) {
           QTest::qWait(5);
           changed();
-          QVERIFY(v.connected() && v.trusted() && v.routeKind() == path);
+          QVERIFY(validGrant() && v.routeKind() == path);
+          if (singleUse)
+            QVERIFY(!blocked && generation == initialGeneration &&
+                    !v.reselectAfterLink && !externalBlur);
           if (layer < 0 && paints.value(track, -1) == 1 - paint)
             layer = monitor.elapsed() - start;
           if (ack < 0 && acks.contains(op))
@@ -740,7 +751,7 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
               << "misses" << summary.timeouts - baseline.timeouts
               << "recoveries" << summary.recovered - baseline.recovered
               << "max-hold-ms" << summary.longestHoldMs << "gap-ms" << summary.maxGapMs;
-      QVERIFY(!externalBlur && completed > 0 && ready(find()) && v.connected() && v.trusted());
+      QVERIFY(!externalBlur && completed > 0 && ready(find()) && validGrant());
       QCOMPARE(completed, sent);
       if (injectBlur)
         QVERIFY(blurred && selections > 0);

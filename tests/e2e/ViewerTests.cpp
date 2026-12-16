@@ -1566,7 +1566,7 @@ void ViewerTests::livePreparation() {
                    "media",       "browserload",  "browserclose", "priority",
                    "readonly",    "agent",        "ax",           "layout",
                    "layout-drop", "layout-crash", "layout-return", "layout-group",
-                   "layout-start", "dock",
+                   "layout-start", "dock",         "priority-key",
                    "clicks",       "windowload", "office-edits", "office-check"})
           .contains(which));
   const auto title = "Zephpane QA " + token;
@@ -1988,21 +1988,28 @@ void ViewerTests::livePreparation() {
     v.disconnectHost();
     return;
   }
-  if (which == "priority") {
+  if (which == "priority" || which == "priority-key") {
     QCOMPARE(v.grants(), int(zeph::standard));
     auto a = v.sources.first();
     QVERIFY(click(a, true, "A0", 0));
-    QVERIFY(shift(a));
+    if (which == "priority-key")
+      qInfo() << "local-key-fixture";
+    else
+      QVERIFY(shift(a));
     auto oldGeneration = v.inputVersion;
     qInfo() << "WAITING FOR LOCAL PAUSE";
-    QTRY_VERIFY_WITH_TIMEOUT(v.suspended, 50000);
+    // This is a human action window. Do not run another two timeout
+    // intervals for diagnostics while a remote test modifier may be down.
+    QVERIFY2(QTest::qWaitFor([&] { return !v.connected() || v.suspended; }, 50000),
+             "No independent local input reached the host within 50 seconds");
+    QVERIFY(v.connected() && v.suspended && !v.linkPaused());
     QElapsedTimer held;
     held.start();
     const auto pausedGeneration = v.inputVersion;
     QVERIFY(oldGeneration != v.inputVersion);
     QVERIFY(mark(a, "BAD", false));
     qInfo() << "WAITING FOR LOCAL RESUME";
-    QTRY_VERIFY_WITH_TIMEOUT(!v.suspended, 60000);
+    QVERIFY(QTest::qWaitFor([&] { return !v.connected() || !v.suspended; }, 60000));
     QVERIFY(v.connected() && v.inputVersion != oldGeneration &&
             v.inputVersion != pausedGeneration);
     qInfo() << "local-handoff" << oldGeneration << pausedGeneration

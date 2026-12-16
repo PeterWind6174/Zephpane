@@ -275,8 +275,8 @@ def dock_keys(mac, host, events, markers, first, second):
     return {key[2] for key in keys}
 
 
-def local_click(mac, host, probe, events, held=False):
-    """One independent click on the desktop probe, with the default quiet period."""
+def local_handoff(mac, host, probe, events, held=False, keyboard=False):
+    """One independent input on the desktop probe, with the default quiet period."""
     rows = re.findall(r"local-handoff (\d+) (\d+) (\d+) blocked-ms (\d+)", mac)
     require(len(rows) == 1, "expected one observed local takeover")
     start, paused, resumed, blocked = map(int, rows[0])
@@ -287,16 +287,19 @@ def local_click(mac, host, probe, events, held=False):
             "unexpected scope or disconnect")
     versions = re.findall(r"^input-version=(\d+) paused=(\d) manual=0 link=0 activity=(\S+)$",
                           host, re.M)
+    origins = (("keyboard", "unknown-keyboard") if keyboard else
+               ("pointer", "unknown-pointer-absolute", "unknown-pointer-button-or-wheel"))
     require(len(versions) == host.count("input-version=") == 2 and
             [row[:2] for row in versions] == [("2", "1"), ("3", "0")] and
-            versions[0][2] in ("pointer", "unknown-pointer-absolute",
-                                "unknown-pointer-button-or-wheel"),
-            "expected local pointer takeover without manual or link hold")
+            versions[0][2] in origins,
+            "unexpected local takeover source, manual pause or link hold")
+    require(mac.count("local-key-fixture") == int(keyboard), "wrong input fixture")
     if versions[0][2] == "unknown-pointer-absolute":
         require("absolute-motion cursor=moved disposition=local" in host,
                 "no independent cursor movement observed")
+    initial = ("down", "up", "text") if keyboard else ("down", "up", "text", "key")
     require([(action, ok) for _, _, action, ok, _ in events] ==
-            [(a, "1") for a in ("down", "up", "text", "key")] +
+            [(a, "1") for a in initial] +
             [("text", "0")] * 3 + [(a, "1") for a in ("down", "up", "text")],
             "unexpected action before or after the priority hold")
     source = events[0][1]
@@ -305,11 +308,29 @@ def local_click(mac, host, probe, events, held=False):
             "unexpected recipient during local priority")
     before, after = host.split("input-version=2 ", 1)
     during, after = after.split("input-version=3 ", 1)
+    n = len(initial)
     require(before.count("release=local-priority") == 1 and
-            f"release=local-priority source={source} keys=1 buttons=0" in before and
+            f"release=local-priority source={source} keys={int(not keyboard)} buttons=0" in before and
             [re.findall(r"^op=(\d+) ", group, re.M) for group in (before, during, after)] ==
-            [[e[0] for e in group] for group in (events[:4], events[4:5], events[5:])],
-            "remote Shift not released or rejection in wrong generation")
+            [[e[0] for e in group] for group in (events[:n], events[n:n+1], events[n+1:])],
+            "unexpected remote release or rejection in wrong generation")
+    if keyboard:
+        # The viewer sent no key events. Verify both Shift edges came to
+        # the foreground test window, between the two remote clicks.
+        edges = re.findall(r"^(down|up|modifier)=A(?: held=([01]))? tick=(\d+)$", probe, re.M)
+        require([(kind, state) for kind, state, _ in edges] ==
+                [("down", ""), ("up", ""), ("modifier", "1"), ("modifier", "0"),
+                 ("down", ""), ("up", "")] and
+                len(re.findall(r"^(?:down|up|modifier)=", probe, re.M)) == 6,
+                "missing or additional local key or pointer input")
+        ticks = [int(tick) for _, _, tick in edges]
+        duration, quiet = ticks[3] - ticks[2], ticks[4] - ticks[3]
+        require(ticks == sorted(ticks) and quiet >= 2900 and blocked >= duration + 2700,
+                "remote input resumed before the modifier quiet period")
+        require(duration >= 3500 if held else duration < 1000, "unexpected modifier duration")
+        result = dict(blocked_ms=blocked, held_ms=duration, after_release_ms=quiet,
+                      rejected=3, origin=versions[0][2])
+        return check_extension(result, host, during, ticks, held)
     clicks = re.findall(r"^down=A tick=(\d+)$", probe, re.M)
     require(len(clicks) == probe.count("down=") == 3 and
             int(clicks[0]) < int(clicks[1]) < int(clicks[2]) and
@@ -328,6 +349,10 @@ def local_click(mac, host, probe, events, held=False):
                 blocked >= duration + 2700, "premature hand-back during or after drag")
         require(duration >= 3500 if held else duration < 1000, "unexpected press duration")
         result.update(held_ms=duration, after_release_ms=quiet)
+    return check_extension(result, host, during, ticks if held else [], held)
+
+
+def check_extension(result, host, during, ticks, held):
     if held:
         # The independent target and host share the Windows monotonic clock.
         extensions = [int(tick) for tick in re.findall(
@@ -641,14 +666,17 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
         require([a + ":" + b for a, b, _, _ in markers] == expected, "wrong markers")
         result.update(layout_restored=True, positions=len(positions), input_markers=len(markers))
         return result
-    if case in ("priority", "priority-auto", "priority-hold", "views"):
+    if case in ("priority", "priority-auto", "priority-hold", "priority-key", "priority-key-hold",
+                "views"):
         require(re.findall(r"shift-state=(\d)", probe) == list("010"), "wrong Shift sequence")
         require(sum(e[2:4] == ("text", "0") for e in handled) == 3, "missing rejections")
         values = [a + ":" + b for a, b, _, _ in markers]
         if case != "views":
             require(values == ["A:A0", "A:RET"], "wrong input around pause")
             if case != "priority":
-                result.update(local_click(mac, host, probe, handled, case == "priority-hold"))
+                result.update(local_handoff(mac, host, probe, handled,
+                                            held=case.endswith("-hold"),
+                                            keyboard=case.startswith("priority-key")))
             else:
                 require(re.search(r"paused=1 manual=1.*paused=0 manual=0", host, re.S),
                         "manual pause and resume not observed")
@@ -704,7 +732,8 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("case", choices=("all views priority priority-auto priority-hold readonly edge button q drop expired denied "
+    p.add_argument("case", choices=("all views priority priority-auto priority-hold priority-key priority-key-hold "
+                                    "readonly edge button q drop expired denied "
                                     "abandoned ax agent clicks media browserload browserclose windowload "
                                     "cycles layout layout-drop layout-crash layout-return "
                                     "layout-start layout-group dock dock-keys").split())

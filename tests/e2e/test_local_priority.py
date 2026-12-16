@@ -36,6 +36,35 @@ destroyed=A
 
 
 class LocalPriority(unittest.TestCase):
+    def test_independent_key_up_starts_a_new_quiet_period(self):
+        mac, host, probe = evidence()
+        mac = "local-key-fixture\n" + "\n".join(
+            line for line in mac.splitlines() if not line.startswith('op 4 '))
+        host = "\n".join(line for line in host.splitlines()
+                         if not line.startswith(("op=4 ", "absolute-motion ")))
+        host = host.replace("unknown-pointer-absolute", "unknown-keyboard").replace("keys=1", "keys=0")
+        probe = (probe.replace("tick=500\n", "tick=500\nup=A tick=551\n")
+                 .replace("down=A tick=2000", "modifier=A held=1 tick=2000\nmodifier=A held=0 tick=2050")
+                 .replace("tick=5072\n", "tick=5072\nup=A tick=5090\n"))
+        result = check(mac, host, probe, "priority-key")
+        self.assertEqual((result["held_ms"], result["after_release_ms"]), (50, 3022))
+        mac = mac.replace("blocked-ms 3002", "blocked-ms 7500")
+        host = host.replace("input-version=3", "local-hold=extended tick_ms=5015\ninput-version=3")
+        probe = probe.replace("tick=2050", "tick=6500").replace(
+            "tick=5072", "tick=9560").replace("tick=5090", "tick=9570")
+        result = check(mac, host, probe, "priority-key-hold")
+        self.assertEqual((result["held_ms"], result["after_release_ms"], result["extended"]),
+                         (4500, 3060, 1))
+        for i, old, new in [(0, "local-key-fixture", "other"), (0, "7500", "4300"),
+                            (1, "unknown-keyboard", "pointer"), (1, "keys=0", "keys=1"),
+                            (1, "5015", "7400"), (2, "modifier=A held=0", "modifier=B held=0"),
+                            (2, "modifier=A held=1", "modifier=A held=0"),
+                            (2, "tick=9560", "tick=7200")]:
+            logs = [mac, host, probe]
+            logs[i] = logs[i].replace(old, new)
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                check(*logs, "priority-key-hold")
+
     def test_click_measures_quiet_period_from_release(self):
         mac, host, probe = evidence()
         for start, end in [(500, 501), (2000, 2030), (5072, 5072)]:
