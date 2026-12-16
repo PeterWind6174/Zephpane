@@ -78,6 +78,22 @@ video_sender=4 avc=1 packets=11 queue_us=90000 target_kbps=300 tick_ms=4002"""
             with self.subTest(old=old, new=new), self.assertRaises(ValueError):
                 sender_intervals(host.replace(old, new, 1), groups, 1)
 
+    def test_sender_pipeline_tracks_async_stalls_without_asserting_losses(self):
+        host = """source=1 track=3 geometry=7
+video_sender=3 avc=0 captured=4 pushed=3 repeated=0 encoded=2 sent=1 packets=10 queue_us=2000 target_kbps=4800 tick_ms=1000
+op=8 source=1 geom=7 action=wheel ok=1 target=1
+video_sender=3 avc=0 captured=5 pushed=4 repeated=1 encoded=2 sent=2 packets=12 queue_us=8000 target_kbps=2400 tick_ms=2000
+video_sender=3 avc=0 captured=5 pushed=4 repeated=1 encoded=5 sent=4 packets=14 queue_us=9000 target_kbps=2500 tick_ms=3000"""
+        groups = [{"codec": "VP8"}]
+        pipeline = sender_intervals(host, groups, 1)[0]["pipeline"]
+        self.assertEqual(pipeline, dict(intervals=2, captured=1, pushed=1, repeated=1,
+                                        encoded=3, sent=3, submitted_without_encode=1))
+        for old, new in [("pushed=3", "pushed=5"), ("repeated=0", "repeated=-1"),
+                         ("repeated=1", ""), ("captured=5", "captured=3"),
+                         ("encoded=5", "encoded=1"), ("sent=4", "sent=0")]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                sender_intervals(host.replace(old, new, 1), groups, 1)
+
     def test_single_use_excludes_reconnect_metrics(self):
         mac, pc, probe = example(True, 0)
         mac = (mac.replace("live-account ", "live-single-use approved\nlive-account ")

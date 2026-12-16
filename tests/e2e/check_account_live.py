@@ -87,6 +87,26 @@ def sender_intervals(host, groups, wheels):
                            peak_interval_mean_before_ms=max(before, default=None),
                            peak_interval_mean_after_ms=max(after),
                            min_target_kbps=min(targets, default=None)))
+        # Older traces only report RTP. Require a complete, monotonic chain
+        # once any of the local counters appears. The clocks are independent,
+        # so a single interval with no encode does not prove a dropped frame.
+        counters = ("captured", "pushed", "repeated", "encoded", "sent")
+        if any(k in p for p in points for k in counters[:3]):
+            require(all(all(k in p and p[k] >= 0 for k in counters) and
+                        p["pushed"] <= p["captured"] for p in points),
+                    "incomplete sender pipeline")
+            periods = []
+            for prev, current in zip(points, points[1:]):
+                delta = {key: current[key] - prev[key] for key in counters}
+                require(min(delta.values()) >= 0, "sender pipeline reset")
+                if current["after"]:
+                    periods.append(delta)
+            result[-1]["pipeline"] = {
+                **{k: sum(p[k] for p in periods) for k in counters},
+                "intervals": len(periods),
+                "submitted_without_encode": sum(
+                    p["pushed"] + p["repeated"] > 0 and not p["encoded"] for p in periods),
+            }
     return result
 
 

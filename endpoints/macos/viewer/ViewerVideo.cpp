@@ -209,7 +209,8 @@ void Viewer::receivedVideo(qint64 track, unsigned backlogMs) {
     sample.peak = std::max(sample.peak, int(backlogMs));
     alert = peer && (peer->localNetwork() || peer->streamRelay() ||
                      peer->nonLocalUdp()) && !linkPaused() &&
-            sample.report.due(backlogMs, zeph::FrameClock::now());
+            sample.report.due(backlogMs, zeph::FrameClock::now(),
+                              peer->nonLocalUdp());
   }
   if (seen && !alert)
     return;
@@ -217,11 +218,17 @@ void Viewer::receivedVideo(qint64 track, unsigned backlogMs) {
     if (row["track"].toInteger() != track)
       continue;
     if (alert) {
-      send({{"action", "videoDelay"},
-            {"id", row["id"]},
-            {"track", track},
-            {"geometry", row["geometry"]},
-            {"extraMs", int(backlogMs)}});
+      QJsonObject report{{"action", "videoDelay"},
+                         {"id", row["id"]},
+                         {"track", track},
+                         {"geometry", row["geometry"]},
+                         {"extraMs", int(backlogMs)}};
+      if (backlogMs <= zeph::settledVideoDelayMs) {
+        if (!row["avc"].toBool())
+          break;
+        report["recovered"] = true;
+      }
+      send(report);
       break;
     }
     if (!row["avc"].toBool() || send({{"action", "videoSeen"},

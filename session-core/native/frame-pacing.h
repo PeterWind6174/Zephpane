@@ -153,14 +153,35 @@ public:
   }
 };
 
+inline constexpr unsigned settledVideoDelayMs = 40;
+inline constexpr unsigned videoDelayThresholdMs = 95;
+
 class BacklogReport {
-  FrameClock::time_point since{}, next{};
+  FrameClock::time_point since{}, next{}, confirmUntil{}, lowSince{};
+  unsigned lowSamples{};
   bool elevated{};
 
 public:
-  bool due(unsigned extraMs, FrameClock::time_point now) {
-    if (extraMs < 95) {
+  // Allow one early recovery notice after a substantial delay. A cluster
+  // released by the decoder in the same instant is not a sustained recovery.
+  bool due(unsigned extraMs, FrameClock::time_point now, bool confirm = false) {
+    using namespace std::chrono_literals;
+    if (!confirm || now >= confirmUntil || extraMs > settledVideoDelayMs)
+      lowSamples = 0;
+    if (!confirm)
+      confirmUntil = {};
+    if (extraMs < videoDelayThresholdMs) {
       elevated = false;
+      if (confirm && now < confirmUntil && extraMs <= settledVideoDelayMs) {
+        if (!lowSamples)
+          lowSince = now;
+        lowSamples = std::min(3u, lowSamples + 1);
+        if (lowSamples == 3 && now >= lowSince + 80ms) {
+          lowSamples = 0;
+          confirmUntil = {};
+          return true;
+        }
+      }
       return false;
     }
     if (!elevated) {
@@ -170,7 +191,13 @@ public:
     if (now < next ||
         (extraMs < 180 && now - since < std::chrono::milliseconds(40)))
       return false;
-    next = now + std::chrono::milliseconds(180);
+    // A second warning is evidence of sustained congestion. Leave the
+    // conservative ramp in charge until there has been a quiet interval.
+    const bool isolated = next == FrameClock::time_point{} || now >= next + 2s;
+    confirmUntil = confirm && isolated && extraMs >= 180
+                       ? now + 750ms
+                       : FrameClock::time_point{};
+    next = now + 180ms;
     return true;
   }
 };
@@ -183,13 +210,22 @@ class CapturePacing {
 public:
   void feedback(unsigned extraMs, FrameClock::time_point now) {
     using namespace std::chrono_literals;
-    if (extraMs < 95 || extraMs > 5000)
+    if (extraMs < videoDelayThresholdMs || extraMs > 5000)
       return;
     if (extraMs >= 360)
       severe = now + 450ms;
     if (extraMs >= 180)
       moderate = now + 650ms;
     mild = now + 950ms;
+  }
+  // Only shorten an existing hold, leaving a 24 fps probe interval before
+  // resuming the negotiated rate. A fresh delay immediately takes priority.
+  bool recovered(unsigned extraMs, FrameClock::time_point now) {
+    if (extraMs > settledVideoDelayMs || now >= mild)
+      return false;
+    severe = moderate = {};
+    mild = std::min(mild, now + std::chrono::milliseconds(300));
+    return true;
   }
   unsigned limit(unsigned planned, FrameClock::time_point now) const {
     return now < severe     ? std::min(planned, 8u)

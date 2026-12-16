@@ -108,12 +108,16 @@ bool cadence() {
   return schedule.due(start + 292ms);
 }
 struct Result {
-  unsigned peak{}, sent{}, messages{}, recovery{}, tail{};
+  unsigned peak{}, sent{}, messages{}, recovery{}, tail{}, late{}, confirmations{};
+};
+struct Link {
+  unsigned fps{60}, feedbackMs{8}, busyMs{30}, durationMs{2000}, serviceMs{11};
+  bool confirm{};
 };
 // A 60 fps capture source with a temporary 33 fps service limit. Run a
 // deterministic, FIFO path with an 8 ms control return. This is a model of a
 // saturated queue, not a measurement of WebRTC on a particular network.
-Result simulate(bool enabled, bool congestion) {
+Result simulate(bool enabled, bool congestion, Link link = {}) {
   using namespace zeph;
   using namespace std::chrono;
   Result result;
@@ -128,12 +132,18 @@ Result simulate(bool enabled, bool congestion) {
   for (unsigned t = 1000; t < 11000; ++t) {
     auto now = FrameClock::time_point{} + milliseconds(t);
     while (!control.empty() && control.front().ready <= t) {
-      pace.feedback(control.front().value, now);
+      const auto delay = control.front().value;
+      if (link.confirm && delay <= settledVideoDelayMs)
+        result.confirmations += pace.recovered(delay, now);
+      else
+        pace.feedback(delay, now);
       control.pop_front();
     }
     if (t * 1000 >= nextUs) {
-      nextUs += 1000000 / pace.limit(60, now);
-      unsigned cost = congestion && t >= 2000 && t < 4000 ? 30 : 11;
+      nextUs += 1000000 / pace.limit(link.fps, now);
+      unsigned cost = congestion && t >= 2000 && t < 2000 + link.durationMs
+                          ? link.busyMs
+                          : link.serviceMs;
       last = std::max(last, t) + cost;
       frames.push_back({last, t});
       ++result.sent;
@@ -144,21 +154,88 @@ Result simulate(bool enabled, bool congestion) {
       auto lag = measure.observe(frames.front().value * 90, t);
       frames.pop_front();
       result.peak = std::max(result.peak, lag);
-      if (lag > 95)
+      if (lag >= videoDelayThresholdMs) {
+        ++result.late;
         result.recovery = t;
-      if (enabled && report.due(lag, now)) {
-        control.push_back({t + 8, lag});
+      }
+      if (enabled && report.due(lag, now, link.confirm)) {
+        control.push_back({t + link.feedbackMs, lag});
         ++result.messages;
       }
     }
   }
   return result;
 }
+bool isolatedRecovery() {
+  using namespace zeph;
+  using namespace std::chrono_literals;
+  const auto start = FrameClock::time_point{} + 2s;
+  BacklogReport low;
+  if (!low.due(360, start, true) || low.due(10, start + 30ms, true) ||
+      low.due(20, start + 30ms, true) || low.due(40, start + 109ms, true) ||
+      low.due(41, start + 110ms, true) || low.due(0, start + 120ms, true) ||
+      low.due(0, start + 160ms, true) || !low.due(40, start + 200ms, true) ||
+      low.due(0, start + 245ms, true) || low.due(0, start + 330ms, true) ||
+      low.due(0, start + 400ms, true))
+    return false;
+  for (int mode = 0; mode < 4; ++mode) {
+    BacklogReport sample;
+    if (!sample.due(400, start, mode != 0))
+      return false;
+    if (mode == 1 && !sample.due(210, start + 190ms, true))
+      return false;
+    if (mode == 2 && sample.due(0, start + 20ms, false))
+      return false;
+    auto t = start + (mode == 3 ? 710ms : 240ms);
+    for (auto dt : {0ms, 40ms, 80ms, 121ms})
+      if (sample.due(0, t + dt, true))
+        return false;
+  }
+  CapturePacing pace;
+  if (pace.recovered(0, start))
+    return false;
+  pace.feedback(405, start);
+  if (pace.recovered(41, start + 110ms) || pace.limit(60, start + 110ms) != 8 ||
+      !pace.recovered(40, start + 200ms) || pace.limit(60, start + 200ms) != 24 ||
+      pace.limit(18, start + 210ms) != 18 || pace.limit(60, start + 499ms) != 24 ||
+      pace.limit(60, start + 500ms) != 60 || pace.recovered(0, start + 550ms))
+    return false;
+  pace.feedback(400, start + 600ms);
+  if (pace.limit(60, start + 650ms) != 8)
+    return false;
+  unsigned trials{}, improved{};
+  auto compare = [&](Link link) {
+    auto base = simulate(true, true, link);
+    link.confirm = true;
+    auto fast = simulate(true, true, link);
+    ++trials;
+    improved += fast.sent > base.sent;
+    return fast.peak <= base.peak && fast.late <= base.late &&
+           fast.recovery <= base.recovery && fast.sent >= base.sent &&
+           (!fast.confirmations || fast.sent > base.sent);
+  };
+  for (unsigned fps : {30u, 60u}) {
+    for (unsigned feedback : {8u, 40u, 90u, 180u}) {
+      for (unsigned cost : {10u, 25u, 30u, 35u, 50u, 75u, 125u, 190u, 260u, 425u})
+        for (unsigned ms : {16u, 225u, 600u, 2000u, 6000u})
+          if (!compare({fps, feedback, cost, ms, 10}))
+            return false;
+      for (unsigned cost : {150u, 180u, 220u, 260u, 300u, 340u, 380u, 420u,
+                            460u, 500u, 600u, 700u})
+        if (!compare({fps, feedback, cost, 1000 / fps, 10}))
+          return false;
+    }
+  }
+  std::cout << "queue_models=" << trials << " faster_recovery=" << improved << "\n";
+  return trials == 496 && improved > 0 && improved < trials;
+}
 } // namespace
 
 int main() {
   using namespace zeph;
   using namespace std::chrono_literals;
+  if (!isolatedRecovery())
+    return 17;
   if (!scrollBurst())
     return 21;
   if (!cadence())

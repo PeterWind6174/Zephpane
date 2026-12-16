@@ -45,6 +45,7 @@
 #include <objbase.h>
 #include <optional>
 #include <psapi.h>
+#include <sstream>
 #include <thread>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -85,20 +86,32 @@ public:
                 << "\n";
   }
   void sender(const zeph::StreamStats &stats, bool avc, bool preview,
-              unsigned target) const {
+              unsigned target, uint64_t captures, uint64_t pushed,
+              uint64_t repeated) const {
     if (!enabled || !stats.packets)
       return;
     // Local counters only. The opaque media track is scoped to the session.
     // Do not attach addresses, window titles or input contents.
-    std::cerr << "video_sender=" << stats.track << " avc=" << avc
-              << " preview=" << preview << " fps=" << target
-              << " width=" << stats.width << " height=" << stats.height
-              << " encoded=" << stats.frames << " sent=" << stats.delivered
-              << " key=" << stats.keyFrames << " large=" << stats.hugeFrames
-              << " packets=" << stats.packets << " bytes=" << stats.bytes
-              << " queue_us=" << std::llround(stats.packetDelayMs * 1000.)
-              << " target_kbps=" << std::llround(stats.targetKbps)
-              << " tick_ms=" << GetTickCount64() << "\n";
+    // WGC counters are current, while RTP statistics arrive asynchronously.
+    // Compare changes over intervals only. Flush once per sample.
+    std::ostringstream line;
+    line << "video_sender=" << stats.track << " avc=" << avc
+         << " preview=" << preview << " fps=" << target
+         << " width=" << stats.width << " height=" << stats.height
+         << " captured=" << captures << " pushed=" << pushed
+         << " repeated=" << repeated
+         << " encoded=" << stats.frames << " sent=" << stats.delivered
+         << " key=" << stats.keyFrames << " large=" << stats.hugeFrames
+         << " packets=" << stats.packets << " bytes=" << stats.bytes
+         << " queue_us=" << std::llround(stats.packetDelayMs * 1000.)
+         << " target_kbps=" << std::llround(stats.targetKbps)
+         << " tick_ms=" << GetTickCount64() << "\n";
+    std::cerr << line.str();
+  }
+  void recovered(uint64_t track, unsigned delay) const {
+    if (enabled)
+      std::cerr << "video-recovered=" << track << " excess_ms=" << delay
+                << " tick_ms=" << GetTickCount64() << "\n";
   }
   void completed(const char *part) {
     if (!enabled)
@@ -2091,19 +2104,27 @@ class Host {
     }
     if (action == L"videoDelay") {
       auto it = live.find(number(j, L"id"));
-      auto lag = number(j, L"extraMs");
+      const auto lag = j.GetNamedNumber(L"extraMs", -1);
+      const bool recovered = j.GetNamedBoolean(L"recovered", false);
       if (!videoClient || it == live.end() ||
           !(peer.localNetwork() || peer.streamRelay() || peer.nonLocalUdp()) ||
           gate.waitingForLink() ||
-          gate.version() != number(j, L"inputVersion") || lag < 95 ||
-          lag > 5000)
+          gate.version() != number(j, L"inputVersion") ||
+          !(lag >= 0 && lag <= 5000 && lag == std::floor(lag)))
         return true;
       auto &l = it->second;
       if (l.interest >= 2 && l.presented && l.track &&
           l.track == number(j, L"track") &&
           l.geometry == number(j, L"geometry")) {
-        l.pacing.feedback(unsigned(lag), Clock::now());
-        ++l.delayReports;
+        const auto now = Clock::now();
+        if (recovered) {
+          if (l.avc && peer.nonLocalUdp() &&
+              l.pacing.recovered(unsigned(lag), now))
+            timing.recovered(l.track, unsigned(lag));
+        } else if (lag >= zeph::videoDelayThresholdMs) {
+          l.pacing.feedback(unsigned(lag), now);
+          ++l.delayReports;
+        }
       }
       return true;
     }
@@ -2246,7 +2267,8 @@ class Host {
       for (auto &m : stats)
         if (m.track == l.track) {
           if (l.interest >= 2)
-            timing.sender(m, l.avc, l.reduced, l.target);
+            timing.sender(m, l.avc, l.reduced, l.target, l.captures, l.pushed,
+                          l.repeated);
           num(row, L"encoded", m.frames);
           num(row, L"sent", m.delivered);
           num(row, L"bytes", m.bytes);
