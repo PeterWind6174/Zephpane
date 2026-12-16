@@ -1,4 +1,5 @@
 """The logs must distinguish a stationary pointer, local click and explicit hold."""
+import re
 import unittest
 
 from check_trial import check
@@ -36,6 +37,63 @@ destroyed=A
 
 
 class LocalPriority(unittest.TestCase):
+    def test_priority_view_is_bound_to_the_sole_input_recipient(self):
+        mac, host, probe = evidence()
+        prefix = "local-view desktop source 5\n"
+        trace = "catalog_start=desktop\nsource=5 track=1\n" + host
+        result = check(prefix + mac, trace, probe, "priority-auto", priority_view="desktop")
+        self.assertEqual(result["view"], "desktop")
+        for bad in (mac, mac + "\n" + prefix, prefix * 2 + mac,
+                    prefix.replace("5", "4") + mac, prefix.replace("desktop", "fusion") + mac):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check(bad, trace, probe, "priority-auto", priority_view="desktop")
+
+    def test_fusion_accounts_for_mode_and_rejected_prior_visibility(self):
+        mac, host, probe = evidence()
+        mac = re.sub(r"op (\d+)", lambda m: f"op {int(m[1])+2}", mac)
+        host = re.sub(r"op=(\d+)", lambda m: f"op={int(m[1])+2}", host)
+        setup = 'op 1 "mode" true source 0 target 0\n'
+        extra = 'op 2 "visibility" false source 1 target 0\n'
+        prefix = "local-view fusion source 5\n"
+        trace = ("catalog_start=desktop\nsource=1 track=1\n"
+                 "catalog_start=fusion\nsource=5 track=2\n"
+                 "op=1 source=0 geom=0 action=mode ok=1 target=0\n")
+        stale = "op=2 source=1 geom=2 action=visibility ok=0 target=0\n"
+
+        def verify(left, right):
+            return check(left, right, probe, "priority-auto", priority_view="fusion")
+
+        self.assertEqual(verify(setup + prefix + mac, trace + host)["setup_operations"], 1)
+        left, right = setup + extra + prefix + mac, trace + stale + host
+        self.assertEqual(verify(left, right)["input_operations"], 10)
+        for a, b in (
+            (left.replace("false source 1", "true source 1"), right.replace("visibility ok=0", "visibility ok=1")),
+            (left.replace("visibility", "key"), right.replace("visibility", "key")),
+            (left, right.replace("catalog_start=fusion", "catalog_start=desktop")),
+            (left, right.replace("source=1 track=", "source=3 track=")),
+            (left, right.replace("source=5 track=", "source=6 track=")),
+            (prefix + setup + extra + mac, right),
+            (prefix + mac, trace.split("op=1")[0] + host),
+            (left.replace("source 5", "source 6", 1), right.replace("source=5 geom", "source=6 geom", 1)),
+        ):
+            with self.subTest(a=a, b=b), self.assertRaises(ValueError):
+                verify(a, b)
+
+    def test_click_hint_clears_only_after_a_new_selection(self):
+        mac, host, probe = evidence()
+        proof = "local-selection 3 requested true after-rejection true cleared true\n"
+        current = mac.replace("PASS   :", proof + "PASS   :")
+        self.assertTrue(check(current, host, probe, "priority-auto",
+                              handback=True)["selection_verified"])
+        self.assertNotIn("selection_verified", check(mac, host, probe, "priority-auto"))
+        for invalid in (mac, proof + mac, mac + "\n" + proof, proof + current,
+                        current.replace("selection 3", "selection 2"),
+                        current.replace("requested true", "requested false"),
+                        current.replace("after-rejection true", "after-rejection false"),
+                        current.replace("cleared true", "cleared false")):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                check(invalid, host, probe, "priority-auto", handback=True)
+
     def test_independent_key_up_starts_a_new_quiet_period(self):
         mac, host, probe = evidence()
         mac = "local-key-fixture\n" + "\n".join(

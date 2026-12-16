@@ -237,7 +237,7 @@ void Viewer::closeSession(bool staySignedIn) {
   isFusion = false;
   fileView = supportsFileView = hiddenView = false;
   isPreview = suspended = manualPause = linkPause = multi = false;
-  reselectAfterLink = reselectAfterDesktop = false;
+  reselectAfterLocal = reselectAfterLink = reselectAfterDesktop = false;
   viewerPulse = {};
   hostPaused = false;
   ignoreInputThrough = 0;
@@ -427,19 +427,18 @@ QVariantList Viewer::monitors() const {
     rows << displayInfo.value(key).toVariantMap();
   return rows;
 }
-void Viewer::configure(Agent &a) {
-  if (a.process.state() != QProcess::Running)
-    return;
-  auto j = QJsonObject::fromVariantMap(appPreferences(a.app));
+QJsonObject Viewer::agentConfiguration(const QString &app) const {
+  auto j = QJsonObject::fromVariantMap(appPreferences(app));
   j["type"] = "config";
   j["device"] = device;
   j["label"] = deviceName();
-  j["isDesktop"] = a.app.isEmpty();
+  j["isDesktop"] = app.isEmpty();
   j["inputVersion"] = qint64(inputVersion);
   j["viewerGeneration"] = viewerGeneration;
   j["paused"] = suspended;
   j["linkPaused"] = linkPaused();
-  j["clickToResume"] = reselectAfterLink && !suspended;
+  j["clickToResume"] = needsTarget() && !suspended;
+  j["localHandoff"] = reselectAfterLocal && !suspended;
   j["desktopReturned"] = reselectAfterDesktop;
   j["manual"] = manuallyPaused();
   j["canControl"] = bool(rights & zeph::Input);
@@ -455,7 +454,11 @@ void Viewer::configure(Agent &a) {
                    prefs.value("axEnabled").toBool();
   j["axInput"] = (rights & zeph::Automate) && !automationPaused && !suspended &&
                  prefs.value("axInput").toBool();
-  write(a, wire(j));
+  return j;
+}
+void Viewer::configure(Agent &a) {
+  if (a.process.state() == QProcess::Running)
+    write(a, wire(agentConfiguration(a.app)));
 }
 void Viewer::setPreference(QString key, QVariant value) {
   if (!prefs.contains(key) || !validateKeys(key, value))
@@ -621,10 +624,18 @@ void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
   // the hint across the host and local halves of the same interruption.
   // The host keeps its selection guard through temporary permission and
   // view changes. Hiding the surface cannot count as a new selection.
-  if (hiddenView || !(rights & zeph::Input))
-    reselectAfterLink = false;
-  else if (linkPaused() || reselectAfterDesktop)
+  if (hiddenView || !(rights & zeph::Input)) {
+    reselectAfterLocal = reselectAfterLink = false;
+  } else if (linkPause || viewerPulse.waiting() || reselectAfterDesktop) {
+    // A manual pause masks the link warning in the UI, but a transport
+    // interruption during that pause still invalidates the prior focus.
     reselectAfterLink = true;
+    reselectAfterLocal = false;
+  } else if (wasSuspended && !suspended && !reselectAfterLink) {
+    // A local or manual pause releases the Windows input target as well.
+    // Do not let an AppKit focus notification select a window on return.
+    reselectAfterLocal = true;
+  }
   // A local heartbeat timeout may never change the host input version.
   // Stamp both sides of that pause, including a partial IPC record that
   // will only be decoded once control has returned.
@@ -1570,8 +1581,10 @@ void Viewer::receive(QJsonObject j) {
     isFusion = j["mode"] == "fusion";
     note = isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
-    if (restored && (rights & zeph::Input))
+    if (restored && (rights & zeph::Input)) {
       reselectAfterLink = true;
+      reselectAfterLocal = false;
+    }
     if (peer && !(rights & ~zeph::viewingRights))
       peer->allowLinkRecovery();
     if (isFusion)
@@ -1752,10 +1765,10 @@ void Viewer::receive(QJsonObject j) {
     const auto action = j["action"].toString();
     const auto op = j["op"].toInteger();
     const bool ok = j["ok"].toBool();
-    if (reselectAfterLink && !suspended && ok && op > qint64(ignoreInputThrough) &&
+    if (needsTarget() && !suspended && ok && op > qint64(ignoreInputThrough) &&
         (action == "activate" || action == "down" ||
          (!reselectAfterDesktop && (action == "key" || action == "text")))) {
-      reselectAfterLink = reselectAfterDesktop = false;
+      reselectAfterLocal = reselectAfterLink = reselectAfterDesktop = false;
       for (auto &[_, agent] : agents)
         configure(*agent);
     }

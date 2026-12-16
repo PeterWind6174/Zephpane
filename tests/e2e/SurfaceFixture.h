@@ -274,6 +274,17 @@ static int dialogProbe() {
     if ([agent followDialog])
       return 106;
   }
+  // A local handoff can bring the Mac app back to the front even though
+  // the user has not chosen either the parent or the dialog yet.
+  agent.options = @{@"canControl" : @YES, @"localHandoff" : @YES,
+                    @"clickToResume" : @YES, @"inputVersion" : @11};
+  const auto parentCount = p.sent.count, childCount = s.sent.count;
+  [agent applicationDidBecomeActive:
+             [NSNotification notificationWithName:NSApplicationDidBecomeActiveNotification
+                                           object:NSApp]];
+  if ([agent followDialog] || !owner.keyWindow || p.pendingFocus ||
+      p.sent.count != parentCount || s.sent.count != childCount)
+    return 177;
   agent.options = s.config;
   [other makeKeyAndOrderFront:nil];
   if (!other.keyWindow || [agent followDialog])
@@ -1020,6 +1031,27 @@ static int surfaceProbe() {
       if (s.waiting.hidden || ![s.waiting.stringValue containsString:expected] ||
           [s hitTest:[s convertPoint:center toView:s.superview]] != s)
         return 172;
+      s.config = @{@"canControl" : @YES, @"paused" : @NO,
+                   @"clickToResume" : @YES, @"localHandoff" : @YES,
+                   @"language" : language};
+      [s refreshNoticeForKey:NO];
+      if (!s.waiting.hidden)
+        return 174;
+      [s refreshNoticeForKey:YES];
+      [s layoutSubtreeIfNeeded];
+      NSString *returned = word(s.config, @"已交还控制", @"已交還控制",
+                                @"Control returned");
+      center = NSMakePoint(NSMidX(s.waiting.frame), NSMidY(s.waiting.frame));
+      if (s.waiting.hidden || ![s.waiting.stringValue containsString:returned] ||
+          [s hitTest:[s convertPoint:center toView:s.superview]] != s)
+        return 175;
+      [s.sent removeAllObjects];
+      [s mouseDown:event(down, 120, 190, 0)];
+      [s mouseUp:event(up, 120, 190, 0)];
+      if (s.sent.count != 2 || ![s.sent[0][@"action"] isEqual:@"down"] ||
+          ![s.sent[1][@"action"] isEqual:@"up"] || s.pointerHeld)
+        return 176;
+      [s.sent removeAllObjects];
       s.config = @{@"canControl" : @YES, @"paused" : @NO};
       [s refreshNoticeForKey:YES];
       if (!s.waiting.hidden)

@@ -371,7 +371,9 @@ private:
   bool isPreview = false, suspended = false, multi = false;
   bool hostPaused{}, manualPause{}, linkPause{};
   bool reselectAfterLink{};
+  bool reselectAfterLocal{};
   bool reselectAfterDesktop{};
+  bool needsTarget() const { return reselectAfterLink || reselectAfterLocal; }
   qint64 localControlHolds{}, manualControlHolds{};
   zeph::ViewerPulse viewerPulse;
   qint64 viewerGeneration{};
@@ -507,6 +509,7 @@ private:
   quint64 layoutOp{}, choiceEpoch{};
   bool localRestore{}, stopLayout{}, enterAfterChoice{}, scheduling{};
   QString plannedDisplay;
+  QJsonObject agentConfiguration(const QString &app) const;
   void configure(Agent &a);
   unsigned long long epoch = 0, sequence = 0, revision = 0;
   QMap<int, QJsonObject> sources;

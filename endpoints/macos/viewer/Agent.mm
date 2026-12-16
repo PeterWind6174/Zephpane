@@ -998,6 +998,11 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
           word(self.config, @" 桌面已恢复 · 点击目标后继续输入 ",
                @" 桌面已恢復 · 點選目標後繼續輸入 ",
                @" Desktop restored · Click your target to resume typing ");
+    else if (reselect && [self.config[@"localHandoff"] boolValue])
+      self.waiting.stringValue =
+          word(self.config, @" 已交还控制 · 点击目标后继续输入 ",
+               @" 已交還控制 · 點選目標後繼續輸入 ",
+               @" Control returned · Click your target to resume typing ");
     else if (reselect)
       self.waiting.stringValue =
           word(self.config, @" 网络已恢复 · 点击目标后继续输入 ",

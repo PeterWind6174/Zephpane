@@ -275,7 +275,37 @@ def dock_keys(mac, host, events, markers, first, second):
     return {key[2] for key in keys}
 
 
-def local_handoff(mac, host, probe, events, held=False, keyboard=False):
+def priority_inputs(mac, host, events, expected):
+    """Account separately for the initial desktop-to-fusion transition."""
+    views = re.findall(r"local-view (desktop|fusion) source ([1-9]\d*)[ \t]*\r?$", mac, re.M)
+    require(len(views) == mac.count("local-view") == 1 and
+            (not expected or views[0][0] == expected), "missing or mismatched local view")
+    view, source = views[0]
+    catalogs = re.findall(r"^catalog_start=(\S+)", host, re.M)
+    require(catalogs == (["desktop", "fusion"] if view == "fusion" else ["desktop"]),
+            "unexpected view transition")
+    first = next((i for i, op in enumerate(events) if op[2] == "down"), len(events))
+    setup, inputs = events[:first], events[first:]
+    before, after = mac.split("local-view")
+    require(inputs and all(op[1] == source for op in inputs) and
+            f'op {inputs[0][0]} "down" true source ' in after and
+            all(f'op {op[0]} "{op[2]}" ' in before for op in setup),
+            "late view marker or wrong input target")
+    if view == "fusion":
+        old, current = host.split("catalog_start=fusion")
+        prior = re.findall(r"^source=(\d+) track=", old, re.M)
+        require(len(prior) == 1 and source != prior[0] and
+                re.search(rf"^source={source} track=", current, re.M) and
+                1 <= len(setup) <= 2 and setup[0][1:] == ("0", "mode", "1", "0") and
+                (len(setup) == 1 or setup[1][1:] == (prior[0], "visibility", "0", "0")),
+                "invalid switch or unexpected action on the prior desktop")
+    else:
+        require(not setup and re.search(rf"^source={source} track=", host, re.M),
+                "wrong original desktop")
+    return view, setup, inputs
+
+
+def local_handoff(mac, host, probe, events, held=False, keyboard=False, setup=()):
     """One independent input on the desktop probe, with the default quiet period."""
     rows = re.findall(r"local-handoff (\d+) (\d+) (\d+) blocked-ms (\d+)", mac)
     require(len(rows) == 1, "expected one observed local takeover")
@@ -312,7 +342,7 @@ def local_handoff(mac, host, probe, events, held=False, keyboard=False):
     require(before.count("release=local-priority") == 1 and
             f"release=local-priority source={source} keys={int(not keyboard)} buttons=0" in before and
             [re.findall(r"^op=(\d+) ", group, re.M) for group in (before, during, after)] ==
-            [[e[0] for e in group] for group in (events[:n], events[n:n+1], events[n+1:])],
+            [[e[0] for e in group] for group in ([*setup, *events[:n]], events[n:n+1], events[n+1:])],
             "unexpected remote release or rejection in wrong generation")
     if keyboard:
         # The viewer sent no key events. Verify both Shift edges came to
@@ -367,12 +397,16 @@ def check_extension(result, host, during, ticks, held):
 
 
 def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, restarted="",
-          desktop_switch=False, reapprove=False):
+          desktop_switch=False, reapprove=False, handback=False, priority_view=None):
     require(bool(restarted) == (case == "layout-start"), "layout-start requires a separate --restarted log")
     require(not desktop_switch or case == "layout-return", "desktop switch requires layout-return")
     require(not reapprove or desktop_switch, "single-use approvals require a desktop switch")
     require(not backlog or case == "media", "backlog probe belongs to media")
     require(not ax_refresh or case == "agent", "AX refresh belongs to agent")
+    require(not handback or case.startswith("priority"), "handback requires a priority test")
+    require(priority_view is None or (case.startswith("priority") and
+                                      priority_view in ("desktop", "fusion")),
+            "view requires a priority test")
     require("0 failed, 0 skipped" in mac and "FAIL!" not in mac, "QtTest incomplete")
     require("PASS   : ViewerTests::livePreparation()" in mac, "missing live test")
     require("consent=pending" in host, "missing consent request")
@@ -673,10 +707,27 @@ def check(mac, host, probe, case, masked="", ax_refresh=False, backlog=False, re
         values = [a + ":" + b for a, b, _, _ in markers]
         if case != "views":
             require(values == ["A:A0", "A:RET"], "wrong input around pause")
+            setup = []
+            if priority_view or "local-view" in mac:
+                view, setup, handled = priority_inputs(mac, host, handled, priority_view)
+                result.update(view=view, setup_operations=len(setup), input_operations=len(handled))
+            if handback or "local-selection" in mac:
+                prompts = re.findall(r"local-selection (\d+) requested true "
+                                     r"after-rejection true cleared true[ \t]*\r?$", mac, re.M)
+                require(len(prompts) == mac.count("local-selection") == 1 and
+                        re.findall(r"local-handoff \d+ \d+ (\d+) blocked-ms \d+", mac) == prompts,
+                        "missing selection after handoff or wrong input version")
+                last = handled[-1]
+                mark = mac.index("local-selection")
+                require(last[2:4] == ("text", "1") and
+                        f'op {last[0]} "text" true source ' in mac[:mark] and
+                        "PASS   : ViewerTests::livePreparation()" in mac[mark:],
+                        "handoff proof must follow the final input")
+                result["selection_verified"] = True
             if case != "priority":
                 result.update(local_handoff(mac, host, probe, handled,
                                             held=case.endswith("-hold"),
-                                            keyboard=case.startswith("priority-key")))
+                                            keyboard=case.startswith("priority-key"), setup=setup))
             else:
                 require(re.search(r"paused=1 manual=1.*paused=0 manual=0", host, re.S),
                         "manual pause and resume not observed")
@@ -744,6 +795,10 @@ def main():
     p.add_argument("--restarted", type=Path)
     p.add_argument("--ax-refresh", action="store_true")
     p.add_argument("--backlog", action="store_true")
+    p.add_argument("--handback", action="store_true",
+                   help="require the viewer to keep the click hint until new input succeeds")
+    p.add_argument("--priority-view", choices=("desktop", "fusion"),
+                   help="verify the takeover stayed on the expected view and source")
     p.add_argument("--desktop-switch", action="store_true",
                    help="require interruption of a one-off HD grant before the ordinary rejoin")
     p.add_argument("--reapprove", action="store_true",
@@ -755,7 +810,8 @@ def main():
         masked = args.masked.read_text(encoding="utf-8-sig") if args.masked else ""
         restarted = args.restarted.read_text(encoding="utf-8-sig") if args.restarted else ""
         print(json.dumps(check(*texts, args.case, masked, args.ax_refresh, args.backlog, restarted,
-                               desktop_switch=args.desktop_switch, reapprove=args.reapprove),
+                               desktop_switch=args.desktop_switch, reapprove=args.reapprove,
+                               handback=args.handback, priority_view=args.priority_view),
                          sort_keys=True))
     except (ValueError, OSError) as error:
         print(f"FAIL: {error}", file=sys.stderr)

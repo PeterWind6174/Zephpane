@@ -216,6 +216,8 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QTEST_FUNCTION_TIMEOUT=42000
 
 - 收到 `WAITING FOR LOCAL PAUSE` 后，在 Windows 绿色窗口内离中心一小段距离点击一次，完整等待自动恢复。用 `python3 -B tests/e2e/check_trial.py priority-auto MAC_LOG HOST_LOG PROBE_LOG` 核查移动来源、按键释放、输入版本、安静期和拒绝旧操作。若使用其他远控工具代为操作，单独注明，不能替代物理设备实测。
 - 长按对照用新的测试编号和工作区。照上一步在绿色窗口内按住鼠标约 4～5 秒，静止后松开，检查参数用 `priority-hold`。要核对按下期间的延长记录，且松开后须重新经过安静期。
+- 本机接管及手动暂停的新记录另加 `--handback`。核对交还后窗口配置要求点选，拒绝过期及未选目标的输入后提示仍在，重新点选并收到文字回执后提示消失。老记录可检查原项目，不能证明提示状态。另运行 `appkit_surface` 检查前台提示、鼠标穿透及窗口激活时不会自动转移焦点。
+- 默认整屏接管另加 `--priority-view desktop`。标准融合用新的工作区、编号和单次授权，启动 Mac 测试时加 `ZP_TEST_PRIORITY_VIEW=fusion`，检查命令加 `--priority-view fusion`。只选主屏上标题完全匹配的唯一探针，验证解码画面后点击。两种模式均要求在同一目标上完成接管与交还。
 - 键盘对照改用 `ZP_TEST_CASE=priority-key`，此时 Mac 只执行两次点选与文字标记，不经按键通道按下 Shift。等 `WAITING FOR LOCAL PAUSE`，在 Windows 实体键盘按住左 Shift 约 4～5 秒后松开，保持绿色测试窗在前台。检查参数用 `priority-key-hold`。短按另开一轮，检查参数为 `priority-key`。独立窗口必须收到目标修饰键的按下和松开，主机须报告键盘来源。没有收到按键、只看到鼠标移动或超时的尝试均不能算通过。
 - 另开独立会话重复，用共享条的「暂停远程操作」。收到等待恢复的消息后至少等 5 秒，确认仍为手动暂停，再点「交还操作」。上面的核查命令改用 `priority`。两种情况都要求探针只收到 A0 和 RET。
 - 静止对照用下方六应用样本。保持其他操控端静止，工作期间不碰 Windows 输入设备。只有光标前后一致且无设备的纯定位报告确实指向同一像素时，才应看到 `absolute-motion cursor=same disposition=stationary`。未产生该事件时，只能报告文档是否保存成功。

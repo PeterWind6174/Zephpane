@@ -1418,7 +1418,43 @@ private slots:
     QCOMPARE(info["manualControlHolds"].toInt(), 2);
     viewOnly(false);
     QVERIFY(!v.status().contains("重新点击"));
-    access(57, true, true);
+    // The workspace and the foreground window must agree about selection.
+    // Even a purely local handoff disarms the current target on Windows.
+    auto config = [&] { return v.agentConfiguration("A"); };
+    QVERIFY(!config()["clickToResume"].toBool());
+    access(57, false, false);
+    v.sequence = 200;
+    for (const bool manual : {false, true}) {
+      const int version = manual ? 60 : 58;
+      access(version, true, manual);
+      QVERIFY(config()["paused"].toBool() && !config()["clickToResume"].toBool());
+      access(version + 1, false, false);
+      QCOMPARE(v.status(), "已交还操作，请重新点击目标");
+      QVERIFY(config()["clickToResume"].toBool());
+      QVERIFY(config()["localHandoff"].toBool());
+      QVERIFY(!config()["linkPaused"].toBool() && !config()["desktopReturned"].toBool());
+      const int old = int(v.sequence);
+      receipt("down", true, old);
+      receipt("blur", true, ++v.sequence);
+      receipt("down", false, ++v.sequence);
+      access(version + 1, false, false);
+      QVERIFY(config()["clickToResume"].toBool() && config()["localHandoff"].toBool());
+      receipt(manual ? "activate" : "down", true, ++v.sequence);
+      QVERIFY(!config()["clickToResume"].toBool() && !config()["localHandoff"].toBool());
+    }
+    access(62, true, true);
+    access(63, true, true, true);
+    access(64, true, true);
+    access(65, false, false);
+    QVERIFY(config()["clickToResume"].toBool() && !config()["localHandoff"].toBool());
+    viewOnly(false);
+    QVERIFY(!config()["clickToResume"].toBool());
+    access(66, true, false);
+    access(67, false, false);
+    QVERIFY(config()["localHandoff"].toBool());
+    viewOnly(false);
+    QVERIFY(!config()["clickToResume"].toBool() && !config()["localHandoff"].toBool());
+    access(68, true, true);
     v.disconnectHost();
     v.videoView = {{"fps", 30}};
     QVERIFY(v.video().contains("localControlHolds"));
@@ -2009,6 +2045,32 @@ void ViewerTests::livePreparation() {
   if (which == "priority" || which == "priority-key") {
     QCOMPARE(v.grants(), int(zeph::standard));
     auto a = v.sources.first();
+    const auto view = qEnvironmentVariable("ZP_TEST_PRIORITY_VIEW", "desktop");
+    QVERIFY(view == "desktop" || view == "fusion");
+    if (view == "fusion") {
+      // Use only the decoded, uniquely named primary probe. A generic
+      // foreground window, dialog or secondary probe is never a fallback.
+      v.switchMode();
+      auto primaryProbe = [&] {
+        int id = 0;
+        for (const auto &row : std::as_const(v.sources)) {
+          if (row["title"].toString() != title ||
+              row["display"].toString() != mainDisplay)
+            continue;
+          if (id)
+            return 0;
+          id = row["id"].toInt();
+        }
+        return id;
+      };
+      QTRY_VERIFY_WITH_TIMEOUT(v.fusion() && !v.agents.contains("") &&
+                                   primaryProbe() && ready(primaryProbe()),
+                               18000);
+      a = v.sources.value(primaryProbe());
+    }
+    const auto source = a["id"].toInt();
+    QVERIFY(source > 0 && ready(source));
+    qInfo().noquote() << "local-view" << view << "source" << source;
     QVERIFY(click(a, true, "A0", 0));
     if (which == "priority-key")
       qInfo() << "local-key-fixture";
@@ -2030,6 +2092,13 @@ void ViewerTests::livePreparation() {
     QVERIFY(QTest::qWaitFor([&] { return !v.connected() || !v.suspended; }, 60000));
     QVERIFY(v.connected() && v.inputVersion != oldGeneration &&
             v.inputVersion != pausedGeneration);
+    auto needsClick = [&] {
+      const auto config = v.agentConfiguration(a["app"].toString());
+      return config["clickToResume"].toBool() && config["localHandoff"].toBool() &&
+             !config["linkPaused"].toBool() && !config["desktopReturned"].toBool();
+    };
+    const bool returned = needsClick();
+    QVERIFY(returned);
     qInfo() << "local-handoff" << oldGeneration << pausedGeneration
             << v.inputVersion << "blocked-ms" << held.elapsed();
     QJsonObject delayed{{"action", "text"},
@@ -2043,7 +2112,15 @@ void ViewerTests::livePreparation() {
         QJsonDocument(delayed).toJson(QJsonDocument::Compact).toStdString()));
     QVERIFY(accepted(v.sequence, false));
     QVERIFY(mark(a, "BAD", false));
+    const bool afterRejections = needsClick();
+    QVERIFY(afterRejections);
+    QCOMPARE(v.fusion(), view == "fusion");
+    QCOMPARE(v.sources.value(source), a);
     QVERIFY(click(a, true, "RET", 0));
+    const bool cleared = !v.needsTarget() && !v.suspended;
+    QVERIFY(cleared);
+    qInfo() << "local-selection" << v.inputVersion << "requested" << returned
+            << "after-rejection" << afterRejections << "cleared" << cleared;
     v.disconnectHost();
     return;
   }
