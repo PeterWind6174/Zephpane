@@ -252,7 +252,7 @@ class TrustedLiveTest(unittest.TestCase):
         probe += ["destroyed=A", "destroyed=B"]
         return ["\n".join(lines) for lines in (mac, pc, probe)]
 
-    def test_single_use_observation_has_no_rejoin_or_recovery(self):
+    def single_observation(self):
         mac, host, probe = self.continuity_fixture(False)
         mac = ('ICE "host/udp A:401 -> B:501"\ntest PAIR example\nlan-single-use approved\n' +
                mac[mac.index("compare-start"):].replace("version 3", "version 1").replace(
@@ -260,6 +260,10 @@ class TrustedLiveTest(unittest.TestCase):
                "\nTotals: 3 passed, 0 failed, 0 skipped")
         host = host[host.index("ICE host/udp B:501"):].replace(
             "peer=verified", "consent=pending\npeer=verified")
+        return mac, host, probe
+
+    def test_single_use_observation_has_no_rejoin_or_recovery(self):
+        mac, host, probe = self.single_observation()
         result = single_use(mac, host, probe, observe=10)
         self.assertEqual((result["completed"], result["reconnects"], result["single_use"]),
                          (10, 0, True))
@@ -276,6 +280,41 @@ class TrustedLiveTest(unittest.TestCase):
         for extra in (["--device-page"], ["--idle", "10"], ["--observe", "20", "--reselect"]):
             with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
                 parse_args(names + extra)
+
+    def test_single_observation_snapshot(self):
+        mac, host, probe = self.single_observation()
+        mac = mac.split("observe-mark 9 ")[0]
+        host = host.split("stop=")[0]
+        probe = probe.split("destroyed=")[0]
+        result = single_use(mac, host, probe, observe=10, progress=True)
+        self.assertEqual((result["status"], result["checked"], result["input_generation"],
+                          result["last_visible_ms"]), ("incomplete", 8, 1, 7055))
+        self.assertNotIn("duration_ms", result)
+        self.assertNotIn("401", str(result))
+        with self.assertRaises(ValueError):
+            single_use(mac, host, probe, observe=10)
+        with self.assertRaises(ValueError):
+            single_use(*self.single_observation(), observe=10, progress=True)
+        for bad in ((mac.replace("observe-mark 7", "observe-mark 1"), host, probe),
+                    (mac.replace("accepted true", "accepted false"), host, probe),
+                    (mac.replace("version 1", "version 2", 1), host, probe),
+                    (mac + "observe-hold 42\n", host, probe),
+                    (mac, host.replace("grants=15", "grants=31"), probe),
+                    (mac, host.replace("op=7 ", "op=67 "), probe),
+                    (mac, host.replace("target=9", "target=10"), probe),
+                    (mac, host + "\ninput-version=2 paused=1", probe),
+                    (mac, host + "\nstop=viewer-quit", probe),
+                    (mac, host, probe.replace("tick=6000", "tick=5000")),
+                    (mac, host, probe.replace("foreground=1", "foreground=0")),
+                    (mac, host, probe + "down=A tick=11300\n"),
+                    (mac, host, probe.split("tick=7000")[0])):
+            with self.assertRaises(ValueError):
+                single_use(*bad, observe=10, progress=True)
+        args = ["mac", "host", "probe", "--progress"]
+        self.assertTrue(parse_args(args + ["--single-use", "--observe", "10"]).progress)
+        for extra in ([], ["--single-use"], ["--observe", "10"]):
+            with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                parse_args(args + extra)
 
     def test_explicit_focus_selection(self):
         logs = self.continuity_fixture(False, True)

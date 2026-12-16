@@ -26,15 +26,16 @@ def percentile(rows, p):
     return sorted(rows)[math.ceil(len(rows) * p / 100) - 1]
 
 
-def operations(mac, host):
+def operations(mac, host, *, snapshot=False):
     """Match op numbers, targets and acceptance. Op numbers restart per session."""
     names = "text|wheel|mode|down|up|activate"
     seen = re.findall(rf'op (\d+) "({names})" (true|false) source (\d+)', mac)
     sent = re.findall(rf'^op=(\d+) source=(\d+) geom=\d+ action=({names}) '
                       r'ok=(\d+) target=(\d+) epoch=(\d+)', host, re.M)
     require(len({op for op, *_ in sent}) == len(sent), "duplicate operation")
-    require(seen == [(op, name, "true" if ok == "1" else "false", source)
-                     for op, source, name, ok, _, _ in sent], "acknowledgement mismatch")
+    replies = [(op, name, "true" if ok == "1" else "false", source)
+               for op, source, name, ok, _, _ in sent]
+    require(seen == (replies[:len(seen)] if snapshot else replies), "acknowledgement mismatch")
     for _, source, name, ok, target, _ in sent:
         if name == "mode":
             require(source == target == "0" and ok == "1", "mode switch not accepted")
@@ -257,39 +258,48 @@ def check_probe(probe, groups, samples, wheels, idle, rendered, before=0, after=
     return notifications
 
 
-def single_body(mac, host):
+def single_body(mac, host, *, progress=False):
     """Verify the bounds and identity of one unremembered LAN session."""
-    require(mac.count(" PAIR ") == mac.count("lan-single-use approved") ==
+    require(mac.count(" PAIR ") == mac.count("lan-single-use approved") == 1 and
             mac.count("lan-single-use closed") == mac.count("PASS   : ViewerTests::liveTrusted()") ==
-            mac.count("Totals: 3 passed, 0 failed, 0 skipped") == 1
+            mac.count("Totals: 3 passed, 0 failed, 0 skipped") == int(not progress)
             and "FAIL!" not in mac and "quick-" not in mac and "live-pair " not in mac
             and "heartbeat-recovery" not in mac and "waiting for link true" not in mac,
             "incomplete single-use session")
+    grants = ["consent=pending", "peer=verified", "grants=15", "consent=approved"]
+    if not progress:
+        grants.append("stop=viewer-quit")
     require(trial_routes(mac, host) == ["host/udp"] and
             re.findall(r"^(?:consent|peer|grants|stop)=\S+", host, re.M) ==
-            ["consent=pending", "peer=verified", "grants=15", "consent=approved",
-             "stop=viewer-quit"] and not re.search(r"^input-version=.* paused=1", host, re.M),
+            grants and not re.search(r"^input-version=.* paused=1", host, re.M),
             "unexpected single-use route, grant or interruption")
     before, workload = mac.split("lan-single-use approved")
     body, closed, after = workload.partition("lan-single-use closed")
-    require(closed and " PAIR " in before and "PASS   : ViewerTests::liveTrusted()" in after and
+    require(" PAIR " in before and
+            (progress or (closed and "PASS   : ViewerTests::liveTrusted()" in after)) and
             not re.search(r'\bop \d+ "|compare-start|observe-', before + after) and
             not re.search(r"^(?:op|source)=", host.split("consent=approved")[0], re.M) and
-            not re.search(r"^(?:op|source)=", host.split("stop=viewer-quit")[1], re.M),
+            not re.search(r"^(?:op|source)=", host.partition("stop=viewer-quit")[2], re.M),
             "activity outside single-use session")
     return body
 
 
-def single_use(mac, host, probe, samples=50, wheels=240, *, observe=None):
+def single_use(mac, host, probe, samples=50, wheels=240, *, observe=None, progress=False):
     """A LAN comparison without enrollment, reconnects, or heartbeat injection."""
     require(0 < samples <= 300 and 1 < wheels <= 255, "invalid test sizes")
-    body = single_body(mac, host)
+    require(not progress or observe is not None, "progress requires an observation")
+    body = single_body(mac, host, progress=progress)
     if observe is not None:
         require(observe in OBSERVE_SECONDS and body.count("compare-start ") == 1 and
                 'compare-start "single" "host/udp"' in body and "active 1 expected 1" in body and
-                not re.search(r"observe-(?:injected|reselect|hold|blur)|wheel-", body),
+                not re.search(r"observe-(?:injected|reselect|hold|blur)|wheel-|"
+                              r'\bop \d+ "(?!(?:text|activate)")', body) and
+                not re.search(r"(?m)^input-version=|^op=.* action=(?!(?:activate|text) )", host) and
+                not re.search(r"(?m)^(?:down=|up=|modifier=|shift-state=1)", probe),
                 "expected an uninterrupted single-window observation")
-        result = verify_observation(body, host, probe, observe, False, True)
+        result = verify_observation(body, host, probe, observe, False, True, progress=progress)
+        if progress:
+            return dict(result, single_use=True)
         require(result["misses"] == 0 and len(set(result["input_generation"])) == 1,
                 "unexpected interruption in single-use observation")
         return dict(result, reconnects=0, single_use=True)
@@ -443,21 +453,39 @@ def continuity(mac, host, probe, seconds, reselect=False, *, strict=False):
     return verify_observation(viewer, pc, probe, seconds, reselect, strict)
 
 
-def verify_observation(viewer, pc, probe, seconds, reselect, strict):
+def verify_observation(viewer, pc, probe, seconds, reselect, strict, *, progress=False):
     start = re.findall(r"observe-start (\d+) utc (\d+) source (\d+) version (\d+)", viewer)
     end = re.findall(r"observe-end (\d+) utc (\d+) sent (\d+) completed (\d+) version (\d+) "
                      r"misses (\d+) recoveries (\d+) max-hold-ms (\d+) gap-ms (\d+)", viewer)
-    require(len(start) == len(end) == 1, "missing continuity interval")
+    require(len(start) == viewer.count("observe-start") == 1 and
+            len(end) == viewer.count("observe-end") == int(not progress), "missing continuity interval")
     duration, utc, source, version = map(int, start[0])
-    elapsed, finish, total, done, last, lost, recovered, hold, gap = map(int, end[0])
-    require(seconds == duration and 1000 * duration <= elapsed <= 1000 * duration + 28000
-            and finish > utc and 0 < done <= total and 0 < version <= last and lost == recovered,
-            "incomplete interval or recovery")
+    require(duration == seconds and version > 0, "wrong duration or initial generation")
     marks = re.findall(r"observe-mark (\d+) at (\d+) op (\d+) accepted (true|false) "
                        r"ack (\d+) layer (-?\d+) version (\d+)", viewer)
-    actions = operations(viewer, pc)
+    actions = operations(viewer, pc, snapshot=progress)
     numbers = re.findall(r"(?m)^op=(\d+) source=(\d+) geom=(\d+) action=(activate|text) "
                          r"ok=(\d+) target=\d+ epoch=(\d+)", pc)
+    if progress:
+        # Copy the viewer first. The two independent Windows logs may then
+        # have extra activity. Never invent an end record or recovery counts.
+        total = done = len(marks)
+        last = version
+        replies = len(re.findall(r'\bop \d+ "text" true source ', viewer))
+        require(strict and not reselect and total and total <= replies <= total + 1 and
+                len(actions) == len(numbers) == len(re.findall(r"(?m)^op=", pc)) and
+                len(actions) >= replies + 1 and actions[0] == ("activate", True) and
+                all(x == ("text", True) for x in actions[1:]) and
+                all(int(row[1]) == source and row[2] == numbers[0][2] and row[5] == numbers[0][5]
+                    for row in numbers), "unexpected operation during observation")
+        actions = actions[:total + 1]
+        numbers = numbers[:total + 1]
+        elapsed = 1000 * seconds + 28000  # Allow the last frame to arrive after the deadline.
+    else:
+        elapsed, finish, total, done, last, lost, recovered, hold, gap = map(int, end[0])
+        require(1000 * duration <= elapsed <= 1000 * duration + 28000 and finish > utc and
+                0 < done <= total and version <= last and lost == recovered,
+                "incomplete interval or recovery")
     selected = re.findall(r"observe-reselect (\d+) before (\d+) at (\d+) op (\d+) "
                           r"ack (\d+) version (\d+)", viewer)
     transitions = re.findall(r"observe-(?:hold (\d+) false version (\d+) utc \d+"
@@ -512,6 +540,7 @@ def verify_observation(viewer, pc, probe, seconds, reselect, strict):
         require(cursor < len(actions) and int(index) == i and
                 op == numbers[cursor][0] and actions[cursor] == ("text", accepted)
                 and previous + 1000 <= at < elapsed and previous_end <= at
+                and (not progress or at < 1000 * seconds)
                 and prior_version <= gen <= last
                 and at + max(ack, frame) <= elapsed and (frame >= 0 if accepted else frame == -1),
                 "missing, repeated or unmatched input")
@@ -525,17 +554,25 @@ def verify_observation(viewer, pc, probe, seconds, reselect, strict):
     require(cursor == len(actions) and picked == len(selected), "trailing recovery")
     events = [x for x in probe.splitlines() if "marker=" in x or "wheel=" in x]
     ticks = re.findall(r"(?m)^window=A marker=L foreground=1 shift=0 tick=(\d+)\s*$", probe)
-    require(len(delays) == len(events) == len(ticks) == done and
-            list(map(int, ticks)) == sorted(map(int, ticks)) and
-            probe.count("destroyed=A") == probe.count("destroyed=B") == 1,
+    require(len(delays) == done and len(events) == len(ticks) and
+            (len(ticks) >= done if progress else len(ticks) == done) and
+            list(map(int, ticks)) == sorted(set(map(int, ticks))) and
+            probe.count("destroyed=A") == probe.count("destroyed=B") == int(not progress),
             "unexpected, out-of-order or missing visible input")
-    checkpoints = [0, *visible_at, elapsed]
+    checkpoints = [0, *visible_at]
+    if not progress:
+        checkpoints.append(elapsed)
     longest = max(b - a for a, b in zip(checkpoints, checkpoints[1:]))
     if strict:
         require(total == done, "input refused during strict observation")
         require(len(re.findall(r'\bop \d+ "blur" (?:true|false) source ' + str(source) + r'\b',
                                viewer)) == len(blur), "unplanned focus loss on sample")
         require(longest <= 15000, "long gap with no visible response")
+    if progress:
+        return dict(status="incomplete", route="host/udp", planned_seconds=seconds,
+                    last_visible_ms=visible_at[-1], checked=done, input_generation=version,
+                    max_visible_gap_ms=longest, layer_p50_ms=percentile(delays, 50),
+                    layer_p95_ms=percentile(delays, 95), max_ack_ms=max(acks))
     return dict(route="host/udp", duration_ms=elapsed, sent=total, completed=done,
                 refused=total - done, misses=lost, recoveries=recovered, selections=picked,
                 resumed_to_layer_ms=recovery_delays, blur_to_layer_ms=focus_delays,
@@ -552,6 +589,8 @@ def parse_args(argv=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--device-page", action="store_true")
     parser.add_argument("--single-use", action="store_true")
+    parser.add_argument("--progress", action="store_true",
+                        help="check an unfinished --single-use --observe snapshot, viewer copied first")
     group.add_argument("--idle", type=int, default=0, choices=range(481), metavar="SECONDS")
     group.add_argument("--observe", type=int, metavar="SECONDS", help="observe for 10 to 28800 seconds")
     parser.add_argument("--reselect", action="store_true",
@@ -563,6 +602,8 @@ def parse_args(argv=None):
         parser.error("--reselect requires --observe")
     if args.single_use and (args.reselect or args.device_page or args.idle):
         parser.error("--single-use supports only motion or uninterrupted --observe")
+    if args.progress and not (args.single_use and args.observe):
+        parser.error("--progress requires --single-use --observe")
     return args
 
 
@@ -573,7 +614,7 @@ def main():
         if args.device_page:
             report = device_page(*texts)
         elif args.single_use:
-            report = single_use(*texts, observe=args.observe)
+            report = single_use(*texts, observe=args.observe, progress=args.progress)
         elif args.observe:
             report = continuity(*texts, args.observe, args.reselect, strict=True)
         else:

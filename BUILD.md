@@ -100,6 +100,8 @@ python3 -B tests/e2e/check_trusted_live.py --single-use viewer.log host.log prob
 
 只观察前台、无需保存设备时，可以在以上单次配置中加 `ZP_TEST_PAIR_OBSERVE_SECONDS=3600 QTEST_FUNCTION_TIMEOUT=4500000`。Windows 使用 `desktop_probe.exe 15ac01 --compare-soak`，会在 190 分钟后自动退出。三份日志用 `check_trusted_live.py --single-use --observe 3600` 核对。仅操作这一个样本，按秒记录 Windows 前台标记与 Mac 图层。外部失焦、暂停或操作版本改变立即停止，不与模拟失焦、模拟停顿、重新选窗混用。用户正在使用桌面时不要启动此测试。
 
+运行中先复制 Mac 的日志，再复制 Windows 主机和测试窗口的日志。执行 `python3 -B tests/e2e/check_trusted_live.py --single-use --observe 3600 --progress VIEWER_LOG HOST_LOG PROBE_LOG`，以 `checked` 查看已收到回执、确认前台标记并且更新图层的次数。结果只标为 `incomplete`。退出后另取三份完整日志，去掉 `--progress` 核验结束记录。
+
 中继滚动可在隔离的自建测试账号中使用 `viewer_test liveAccount`。保持登录与无人值守均关闭，核对设备、公钥与双方代码。使用 `ZP_TEST_ACCOUNT_ONCE=1 ZP_TEST_ACCOUNT_ROUNDS=0 ZP_TEST_ACCOUNT_COMPARE=1`，在两端启用 `ZP_TRACE_TIMING=1`，只保存本地测试日志。示例取样参数为 `ZP_TEST_PAIR_PROFILES=balanced:auto:30,balanced:vp8:30 ZP_TEST_PAIR_SAMPLES=16 ZP_TEST_PAIR_WHEELS=120`。单步对照改为 30 格并设置 `ZP_TEST_PAIR_WHEEL_STEP_MS` 为 500～2000，每个滚动值都须在原尺寸图层上出现。核对实际传输路径、帧率上限和前台标记，结束后清理测试设备与隔离账号。检查命令中最后三个数字对应总段数、每段样本数、每段滚动格数。
 
 ```sh
