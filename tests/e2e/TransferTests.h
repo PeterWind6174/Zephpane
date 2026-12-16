@@ -193,11 +193,51 @@ void ViewerTests::testTransfer(FileTest test) {
     QCOMPARE(hostCpu(4001, QJsonValue::Null), -1.);
     QCOMPARE(hostCpu(5001, 900), -1.);
     QCOMPARE(hostCpu(5001, 920), -1.);
+    auto measureQueue = [&](int t, QJsonValue ms, QJsonValue kbps, int interest = 2) {
+      auto record = stream;
+      record["packetSendMs"] = ms;
+      record["encoderKbps"] = kbps;
+      record["interest"] = interest;
+      v.lastReport -= 1000;
+      v.mediaEvent({{"type", "videoStats"}, {"time", t},
+                    {"rows", QJsonArray{record}}});
+      return v.video()["rows"].toList().first().toMap();
+    };
+    for (auto bad : {QJsonValue("PrivateRate42"), QJsonValue(true), QJsonValue(-1),
+                     QJsonValue(64001), QJsonValue(QJsonValue::Null)}) {
+      const auto row = measureQueue(6001, bad, bad);
+      QVERIFY(!row.contains("packetSendMs") && !row.contains("encoderKbps") &&
+              !v.video().contains("peakPacketSendMs"));
+    }
+    auto zero = measureQueue(7001, 0, 0);
+    QVERIFY(zero.contains("packetSendMs") && !zero.contains("encoderKbps"));
+    QCOMPARE(v.video().value("peakPacketSendMs").toDouble(), 0.);
+    measureQueue(8001, 3.5, 450, 1);
+    QVERIFY(!v.video().contains("peakPacketSendMs"));
+    v.held[131] = 1;
+    measureQueue(9001, 10, 450);
+    QVERIFY(!v.video().contains("peakPacketSendMs"));
+    v.held.remove(131);
+    v.sources[89] = {{"track", 132}, {"id", 89}, {"title", "PrivateSecond42"}};
+    v.lastReport -= 1000;
+    v.mediaEvent({{"type", "videoStats"}, {"time", 10001},
+                  {"rows", QJsonArray{
+                      QJsonObject{{"track", 131}, {"interest", 3}, {"packetSendMs", 1099.367}},
+                      QJsonObject{{"track", 132}, {"interest", 2}, {"packetSendMs", 13.147}},
+                      QJsonObject{{"track", 133}, {"interest", 3}, {"packetSendMs", 9999}}}}});
+    QCOMPARE(v.video().value("peakPacketSendMs").toDouble(), 1099.367);
+    QVERIFY(!v.diagnostics().contains("Private"));
+    v.sources.remove(89);
     for (int i = 0; i < 94; ++i) {
       if (i == 91)
         v.path = "PrivateName/udp 10.88.16.13:4777";
       if (i == 92)
         v.path = "host+prflx/tcp 10.88.16.13:4777 -> redacted-ip.invalid:2333";
+      if (i == 93) {
+        stream["packetSendMs"] = 27.25;
+        stream["encoderKbps"] = 1500;
+        stream["interest"] = 2;
+      }
       v.lastReport -= 1000;
       v.mediaEvent({{"type", "videoStats"},
                     {"time", i * 1000},
@@ -205,12 +245,18 @@ void ViewerTests::testTransfer(FileTest test) {
     }
     QCOMPARE(v.video()["series"].toList().size(), 90);
     const auto point = v.video()["series"].toList().last().toMap();
+    QCOMPARE(point["peakPacketSendMs"].toDouble(), 27.25);
+    QVERIFY(!v.video()["series"].toList().at(88).toMap().contains("peakPacketSendMs"));
     QVERIFY(point.contains("peakShownRate") && point.contains("busyStreams") &&
             point.contains("excessPeakMs") && point.contains("fusion") &&
             point.contains("preview") && !point.contains("label"));
     QCOMPARE(v.video()["rows"].toList().first().toMap()["label"].toString(),
              QString("PrivateWindow42"));
     auto preview = v.diagnostics();
+    const auto firstStream = QJsonDocument::fromJson(preview.toUtf8()).object()["rows"]
+                                 .toArray().first().toObject();
+    QCOMPARE(firstStream["packetSendMs"].toDouble(), 27.25);
+    QCOMPARE(firstStream["encoderKbps"].toInt(), 1500);
     QVERIFY(preview.contains("startupMs") && !preview.contains("PrivateTiming42") &&
             !preview.contains("PrivateTag42"));
     QVERIFY(preview.contains("host/udp") && preview.contains("video/VP8"));

@@ -416,6 +416,7 @@ void Viewer::mediaEvent(const QJsonObject &j) {
     QVariantList rows;
     double total = 0;
     double shownRate = -1;
+    double peakPacketSendMs = -1;
     qint64 peak = -1;
     int busyStreams = 0;
     for (auto value : j["rows"].toArray()) {
@@ -442,6 +443,14 @@ void Viewer::mediaEvent(const QJsonObject &j) {
             "delayReports"})
         if (raw[k].isDouble() || raw[k].isBool())
           row[k] = raw[k].toVariant();
+      // Optional, numeric sender diagnostics only. Older hosts omit them.
+      // A negative sentinel, bool or string must not appear as a zero delay.
+      const double sendMs = raw["packetSendMs"].toDouble(-1);
+      if (sendMs >= 0 && sendMs <= 60000)
+        row["packetSendMs"] = sendMs;
+      const double encoderKbps = raw["encoderKbps"].toDouble(-1);
+      if (encoderKbps > 0 && encoderKbps <= 64000)
+        row["encoderKbps"] = encoderKbps;
       auto delay = delays.find(id);
       if (delay != delays.end() && delay->peak >= 0) {
         row["excessPeakMs"] = delay->peak;
@@ -502,6 +511,8 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       // across unrelated windows. -1 means no comparable pair of samples.
       if (!row.value("fixed").toBool() && row.value("interest").toInt() >= 2) {
         shownRate = std::max(shownRate, row.value("shownRate").toDouble());
+        if (row.contains("packetSendMs"))
+          peakPacketSendMs = std::max(peakPacketSendMs, sendMs);
         if (row.value("pushedRate").toDouble() > 0)
           ++busyStreams;
       }
@@ -526,6 +537,10 @@ void Viewer::mediaEvent(const QJsonObject &j) {
                        {"preview", isPreview},
                        {"route", routeKind()},
                        {"span", now}};
+    // This is the largest per-track mean among visible live video streams
+    // in this sample. It is not the slowest individual packet or an RTT.
+    if (peakPacketSendMs >= 0)
+      sample["peakPacketSendMs"] = peakPacketSendMs;
     series.append(sample);
     while (series.size() > 90)
       series.removeFirst();

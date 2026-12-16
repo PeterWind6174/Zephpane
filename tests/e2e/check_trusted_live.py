@@ -598,7 +598,7 @@ def verify_motion(viewer, probe, idle, samples, wheels, acks, result, *, sender_
         # compare_block above checks the H.264 encoder and decoder on every
         # group. Keep the legacy output schema when tracing was not requested.
         media = [dict(row, codec="H264") for row in rows]
-        for row, counters in zip(rows, sender_intervals(sender_host, media, wheels)):
+        for row, counters in zip(rows, sender_intervals(sender_host, media, wheels, viewer)):
             row["sender"] = counters
     result.update(groups=rows, samples=samples * len(rows), wheels=wheels * len(rows),
                   wheel_notifications=messages,

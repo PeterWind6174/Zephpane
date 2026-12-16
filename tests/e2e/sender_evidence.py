@@ -1,5 +1,7 @@
 """Match authenticated motion trials to their own outbound RTP statistics."""
 
+import json
+import math
 import re
 
 
@@ -8,7 +10,57 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def sender_intervals(host, groups, wheels):
+def viewer_intervals(viewer, count):
+    """Keep historical trials readable when they predate sender diagnostics."""
+    if not viewer or not any(key in viewer for key in ('"packetSendMs"', '"encoderKbps"')):
+        return [None] * count
+    blocks = viewer.split("compare-start ")[1:]
+    require(len(blocks) == count, "viewer and sender groups differ")
+    rows = []
+    for block in blocks:
+        raw = re.findall(r'wheel-update \w+ \w+ \d+ (\{[^\r\n]+\})', block)
+        require(raw and len(raw) == block.count("wheel-update "), "missing viewer diagnostics")
+        rows.append([json.loads(record) for record in raw])
+    return rows
+
+
+def verify_viewer(track, points, reports):
+    """Match reported pairs in order. Viewer samples need not cover every host tick."""
+    def matches(prev, current, delay, target):
+        packets = current["packets"] - prev["packets"]
+        # Windows rounds the cumulative delay to the nearest microsecond
+        # and the target to the nearest kilobit per second in its text log.
+        delta = current["queue_us"] - prev["queue_us"]
+        return ((delay is None or
+                 (packets > 0 and abs(delay * packets * 1000 - delta) <= 1.0001)) and
+                (target is None or abs(target - current["target_kbps"]) <= 0.500001))
+
+    pairs = iter(zip(points, points[1:]))
+    means, targets = [], []
+    for report in reports:
+        require(type(report) is dict and type(report.get("track")) is int and
+                report["track"] == int(track), "unexpected viewer publication")
+        for field in ("packetSendMs", "encoderKbps"):
+            if field in report:
+                value = report[field]
+                require(type(value) in (int, float) and
+                        (0 <= value <= 60000 if field == "packetSendMs" else 0 < value <= 64000)
+                        and math.isfinite(value), "invalid viewer sender measurement")
+        delay, target = report.get("packetSendMs"), report.get("encoderKbps")
+        if delay is None and target is None:
+            continue
+        require(any(matches(prev, current, delay, target) for prev, current in pairs),
+                "viewer measurement disagrees with sender")
+        if delay is not None:
+            means.append(delay)
+        if target is not None:
+            targets.append(target)
+    require(means, "no comparable packet delay at viewer")
+    return dict(delay_samples=len(means), target_samples=len(targets),
+                peak_interval_mean_ms=round(max(means), 3))
+
+
+def sender_intervals(host, groups, wheels, viewer=None):
     """Match a wheel workload to its own publication, never to a background track.
 
     The outbound RTP delay is a lifetime total over packets, not frame latency.
@@ -44,7 +96,7 @@ def sender_intervals(host, groups, wheels):
     require(len(runs) == len(groups) and all(n == wheels for n in runs.values()),
             "wheel groups and publications differ")
     result = []
-    for track, group in zip(runs, groups):
+    for track, group, reports in zip(runs, groups, viewer_intervals(viewer, len(groups))):
         points = samples.get(track, [])
         require(len(points) >= 2 and all(
             p["packets"] > 0 and p["queue_us"] >= 0 and
@@ -65,6 +117,8 @@ def sender_intervals(host, groups, wheels):
                            peak_interval_mean_before_ms=max(before, default=None),
                            peak_interval_mean_after_ms=max(after),
                            min_target_kbps=min(targets, default=None)))
+        if reports is not None:
+            result[-1]["viewer"] = verify_viewer(track, points, reports)
         # Older traces only report RTP. Require a complete, monotonic chain
         # once any of the local counters appears. The clocks are independent,
         # so a single interval with no encode does not prove a dropped frame.

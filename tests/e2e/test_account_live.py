@@ -97,6 +97,37 @@ video_sender=4 avc=1 packets=11 queue_us=90000 target_kbps=300 tick_ms=4002"""
             with self.subTest(old=old, new=new), self.assertRaises(ValueError):
                 sender_intervals(host.replace(old, new, 1), groups, 1)
 
+    def test_sender_checks_reported_packet_means_in_publication_order(self):
+        host = """source=1 track=3 geometry=7 rect=0,0,1000,1000
+video_sender=3 avc=1 packets=19 queue_us=18000 target_kbps=1801 tick_ms=1
+op=7 source=1 geom=7 action=wheel ok=1 target=1
+video_sender=3 avc=1 packets=21 queue_us=30000 target_kbps=3200 tick_ms=1001
+video_sender=3 avc=1 packets=21 queue_us=30000 target_kbps=2300 tick_ms=2002
+video_sender=3 avc=1 packets=25 queue_us=40000 target_kbps=2500 tick_ms=3002"""
+        rows = [{"track": 3, "packetSendMs": 6.0004999, "encoderKbps": 3199.5},
+                {"track": 3, "encoderKbps": 2300},
+                {"track": 3, "packetSendMs": 2.5, "encoderKbps": 2500.49}]
+
+        def check(items):
+            text = 'compare-start "single"\n' + "".join(
+                f"wheel-update balanced single {i} {json.dumps(item)}\n"
+                for i, item in enumerate(items))
+            return sender_intervals(host, [{"codec": "H264"}], 1, text)[0]
+
+        self.assertEqual(check(rows)["viewer"],
+                         dict(delay_samples=2, target_samples=3, peak_interval_mean_ms=6))
+        self.assertNotIn("viewer", check([{"track": 3}]))
+        self.assertEqual(check(rows[::2])["viewer"]["target_samples"], 2)
+        for bad in (rows[::-1], rows + rows[-1:], rows[1:2],
+                    [dict(rows[0], packetSendMs=6.00051)],
+                    [dict(rows[0], encoderKbps=3199.49)],
+                    [dict(rows[0], track=4)], [dict(rows[0], track=3.0)],
+                    [dict(rows[0], packetSendMs=True)], [dict(rows[0], encoderKbps=None)],
+                    [dict(rows[0], packetSendMs=float("nan"))],
+                    [rows[0], dict(rows[1], packetSendMs=0), rows[-1]]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check(bad)
+
     def test_sender_pipeline_tracks_async_stalls_without_asserting_losses(self):
         host = """source=1 track=3 geometry=7
 video_sender=3 avc=0 captured=4 pushed=3 repeated=0 encoded=2 sent=1 packets=10 queue_us=2000 target_kbps=4800 tick_ms=1000

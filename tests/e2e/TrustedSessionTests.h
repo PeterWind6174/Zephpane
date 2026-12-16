@@ -1192,6 +1192,9 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
           trace[key] = current[key];
         for (auto key : {"hostCpu", "macCpu", "mbps", "kbps", "fps"})
           trace[key] = v.video()[key];
+        for (auto key : {"packetSendMs", "encoderKbps", "track"})
+          if (current.contains(key))
+            trace[key] = current[key];
         qInfo().noquote() << "wheel-update" << profile << mode << continuous.elapsed()
                           << QJsonDocument(QJsonObject::fromVariantMap(trace))
                                  .toJson(QJsonDocument::Compact);

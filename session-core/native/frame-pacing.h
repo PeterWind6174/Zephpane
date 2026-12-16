@@ -1,9 +1,31 @@
 #pragma once
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 
 namespace zeph {
+// WebRTC accounts for local delay when it hands a packet to the socket.
+// Keep a baseline per publication. This is a delay per transmitted packet,
+// independent of the number of frames and the arrival time of the report.
+class PacketSendDelay {
+  uint64_t packets{};
+  double totalMs{-1};
+
+public:
+  double observe(uint64_t sent, double delayMs) {
+    if (!sent || !std::isfinite(delayMs) || delayMs < 0) {
+      *this = {};
+      return -1;
+    }
+    const bool comparable = totalMs >= 0 && sent > packets && delayMs >= totalMs;
+    const double average = comparable ? (delayMs - totalMs) / double(sent - packets) : -1;
+    packets = sent;
+    totalMs = delayMs;
+    return average;
+  }
+};
+
 // Estimate *extra* time spent in transit since a track's fastest delivery.
 // Differences cancel the random RTP origin and the two machines' clock
 // offsets. A new sink, a discontinuity or a long idle period starts clean.

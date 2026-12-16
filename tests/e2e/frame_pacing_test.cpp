@@ -1,8 +1,34 @@
 #include "frame-pacing.h"
 #include <deque>
 #include <iostream>
+#include <limits>
 
 namespace {
+bool packetSendDelay() {
+  zeph::PacketSendDelay a, b;
+  // Two independent intervals from the Windows sender in the stutter trial.
+  if (a.observe(3642, 26478) != -1 || b.observe(10, 10) != -1 ||
+      std::abs(a.observe(3949, 122429) - 312.54397) > .001 ||
+      std::abs(a.observe(4347, 559977) - 1099.36683) > .001 ||
+      b.observe(15, 15) != 1)
+    return false;
+  // No transmission is not evidence of zero queueing. A real zero delta
+  // with new packets is, and missing or reset counters cannot bridge gaps.
+  if (b.observe(15, 15) != -1 || b.observe(19, 15) != 0 ||
+      b.observe(20, 2) != -1 || b.observe(25, 7) != 1 ||
+      b.observe(5, 20) != -1 || b.observe(6, 20.5) != .5)
+    return false;
+  for (double gap : {-1., std::numeric_limits<double>::quiet_NaN(),
+                     std::numeric_limits<double>::infinity()}) {
+    if (a.observe(4400, gap) != -1 || a.observe(4410, 670000) != -1 ||
+        a.observe(4420, 670100) != 10)
+      return false;
+  }
+  const auto big = std::numeric_limits<uint64_t>::max();
+  return b.observe(0, 0) == -1 && b.observe(big - 3, 400) == -1 &&
+         b.observe(big, 406) == 2 && b.observe(1, 407) == -1;
+}
+
 bool captureOrder() {
   for (int size = 0; size <= 32; ++size) {
     std::deque<int> tracks;
@@ -234,6 +260,8 @@ bool isolatedRecovery() {
 int main() {
   using namespace zeph;
   using namespace std::chrono_literals;
+  if (!packetSendDelay())
+    return 22;
   if (!isolatedRecovery())
     return 17;
   if (!scrollBurst())

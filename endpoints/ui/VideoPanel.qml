@@ -217,7 +217,9 @@ Box {
                 text: d.t("主进程 CPU · 单核 100% · 最近 90 个样本","主程序 CPU · 單核 100% · 最近 90 個樣本","Main processes · 100% per core · Last 90 samples") }
         }
         ZText { d: panel.d; muted: true; px: 12; wrap: true; Layout.fillWidth: true
-            text: d.t("每秒采集 / 编码 / 接收 / 解码 / 提交图层。时间为累计帧均值。","每秒擷取 / 編碼 / 接收 / 解碼 / 提交圖層。耗時為累計幀平均。","Capture / encode / receive / decode / layer updates per second. Times are cumulative frame averages.") }
+            text: d.t("每秒采集 / 编码 / 接收 / 解码 / 提交图层。编解码耗时为累计每帧平均值，发送排队为本次采样的每包平均值。",
+                      "每秒擷取 / 編碼 / 接收 / 解碼 / 提交圖層。編解碼耗時為累計每幀平均值，傳送排隊為本次取樣的每個封包平均值。",
+                      "Capture / encode / receive / decode / layer updates per second. Encode and decode times are cumulative averages per frame. Send queue time is per packet for the latest interval.") }
         Repeater {
             model: panel.rows.length
             Rectangle {
@@ -250,6 +252,14 @@ Box {
                            d.t("平均缓冲 ","平均緩衝 ","Avg. jitter buffer ") + panel.num(stream.row.bufferMs,1) + " ms  ·  " +
                            d.t("最近报告丢包率 ","最近回報封包遺失率 ","Last reported packet loss ") +
                            panel.packetLoss(stream.row.lost) }
+                    ZText { d: panel.d; Layout.fillWidth: true; px: 12; muted: true; wrap: true
+                        objectName: "streamSendDelay" + stream.index
+                        visible: !stream.row.fixed && (stream.row.packetSendMs !== undefined ||
+                                                       stream.row.encoderKbps !== undefined)
+                        text: d.t("发送前每包平均排队 ","傳送前每包平均排隊 ","Avg. send queue per packet ") +
+                            panel.num(stream.row.packetSendMs,1) + " ms  ·  " +
+                            d.t("编码目标 ","編碼目標 ","Encoder target ") +
+                            panel.num(stream.row.encoderKbps,0) + " kbps" }
                     ZText { d: panel.d; Layout.fillWidth: true; px: 12; muted: true; wrap: true
                         visible: stream.row.excessPeakMs !== undefined
                         text: d.t("本次采样积压峰值 ","本次取樣積壓峰值 ","Peak excess delay this interval ") +

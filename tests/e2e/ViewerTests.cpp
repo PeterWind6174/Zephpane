@@ -220,11 +220,12 @@ private slots:
     auto item = [&](const char *name) {
       return w->findChild<QQuickItem *>(name);
     };
-    auto visual = [&](auto &&self, QQuickItem *p, const QString &name) -> QQuickItem * {
-      if (p->objectName() == name && p->isVisible())
+    auto visual = [&](auto &&self, QQuickItem *p, const QString &name,
+                      bool onlyVisible = true) -> QQuickItem * {
+      if (p->objectName() == name && (!onlyVisible || p->isVisible()))
         return p;
       for (auto *child : p->childItems())
-        if (auto *result = self(self, child, name))
+        if (auto *result = self(self, child, name, onlyVisible))
           return result;
       return nullptr;
     };
@@ -589,6 +590,23 @@ private slots:
     checkLoss(2, "—");
     checkLoss(1. / 256, "0.4%");
     checkLoss(QVariant{}, "—");
+    auto sendLabel = [&] {
+      return visual(visual, w->contentItem(), "streamSendDelay0", false);
+    };
+    QTRY_VERIFY(sendLabel() && !sendLabel()->isVisible());
+    v.videoView["rows"] = QVariantList{QVariantMap{{"packetSendMs", 1099.367},
+                                                 {"encoderKbps", 852.0}}};
+    Q_EMIT v.videoChanged();
+    QTRY_VERIFY(sendLabel() && sendLabel()->isVisible());
+    QTRY_VERIFY(sendLabel()->property("text").toString().contains("1099.4 ms"));
+    QVERIFY(sendLabel()->property("text").toString().endsWith("852 kbps"));
+    v.videoView["rows"] = QVariantList{QVariantMap{{"encoderKbps", 490.0}}};
+    Q_EMIT v.videoChanged();
+    QTRY_VERIFY(sendLabel() && sendLabel()->isVisible() &&
+                sendLabel()->property("text").toString().contains("— ms"));
+    v.videoView["rows"] = QVariantList{QVariantMap{{"packetSendMs", 0.0}, {"fixed", true}}};
+    Q_EMIT v.videoChanged();
+    QTRY_VERIFY(sendLabel() && !sendLabel()->isVisible());
     v.videoView.remove("rows");
     Q_EMIT v.videoChanged();
     const auto report = v.diagnostics();

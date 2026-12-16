@@ -100,6 +100,10 @@ python3 -B tests/e2e/check_trusted_live.py --single-use viewer.log host.log prob
 
 检查发送端排队时，在 Windows 主机进程启用 `ZP_TRACE_TIMING=1`，在上述滚动命令后追加 `--sender`。局域网的十次重连与仅本次授权均可使用，静置、连续前台输入和设备页测试不适用。按输入对应的来源、几何版本与视频轨道分别检查发送计数。首次滚动前后分别报告每个采样区间内累计排队时间增量除以发包增量所得均值的最大值。计数异步返回，不能把一个区间的均值当作某一帧的延迟，也不能将同一区间提交数与编码数之差当作丢帧数。
 
+诊断页按轨道显示“发送前每包平均排队”和“编码目标”。前一项来自相邻报告的 `totalPacketSendDelay` 与 `packetsSent` 增量，单位为毫秒，后一项是编码器报告的 `targetBitrate` 换算的 kbps。两项均可缺省。首个区间、未发送新包或切换线路时不把缺数显示成 0。历史中的 `peakPacketSendMs` 只取同次采样内仍在播放、可见的各轨道区间均值中最大的一项。见 [W3C 出站 RTP 统计定义](https://www.w3.org/TR/webrtc-stats/#dom-rtcoutboundrtpstreamstats-totalpacketsenddelay)。
+
+新版滚动实测日志含这些字段时，`--sender` 还会按轨道和时间顺序交叉核对 Mac 读数与 Windows 发送计数，允许 Windows 日志累计时间取整到微秒、目标码率取整到 kbps。结果中 `sender.viewer` 记录成功配对的样本数与均值峰值。老版本没有这些字段，仍可校验发送端计数，不能将该结果算成双端读数一致。
+
 可先运行 `viewer_test scrollSampleTags` 核对两排互补编号。实机每组的 `wheel-quality` 按最先失败的检查统计尺寸无效、颜色不明确、上下不互补、前缀错误与其他不可读图层，同时记录最长连续不可读数。四个相邻采样点都能读出同一个编号时只加到 `nearby`，不补帧、不替换中心采样、不改变延迟分位数。日志只保留这些计数，不写图像或像素。局域网与中继的检查都要求各组完整且分类合计等于 `unreadable`。旧版整场没有该记录时按旧格式核对。
 
 只观察前台、无需保存设备时，可以在以上单次配置中加 `ZP_TEST_PAIR_OBSERVE_SECONDS=3600 QTEST_FUNCTION_TIMEOUT=4500000`。Windows 使用 `desktop_probe.exe 15ac01 --compare-soak`，会在 190 分钟后自动退出。三份日志用 `check_trusted_live.py --single-use --observe 3600` 核对。仅操作这一个样本，按秒记录 Windows 前台标记与 Mac 图层。外部失焦、暂停或操作版本改变立即停止，不与模拟失焦、模拟停顿、重新选窗混用。用户正在使用桌面时不要启动此测试。

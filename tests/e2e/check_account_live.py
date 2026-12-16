@@ -180,7 +180,8 @@ def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=
             durations = switch_timings(viewer, pc, switches)
             rows_office, rendered = office_motion(viewer, pc, route, office, count, switches)
             if sender:
-                for row, sample in zip(rows_office, sender_intervals(pc, rows_office, office[2])):
+                counters = sender_intervals(pc, rows_office, office[2], viewer)
+                for row, sample in zip(rows_office, counters):
                     row["sender"] = sample
             count += office[0] * (office[1] + 6)
         writes = re.findall(r"action=text ok=(\d) target=(\d+)", pc)

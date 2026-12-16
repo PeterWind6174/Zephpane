@@ -183,6 +183,7 @@ struct Live {
   double inputToFrame{-1};
   zeph::PointerTrace nextPush;
   zeph::CapturePacing pacing;
+  zeph::PacketSendDelay sendDelay;
   zeph::ScrollBurst scrolling;
   bool reduced{};
   uint64_t delayReports{};
@@ -718,6 +719,7 @@ class Host {
     l.inputToFrame = -1;
     l.nextPush = {};
     l.pacing = {};
+    l.sendDelay = {};
     l.cadence = {};
     l.scrolling = {};
     l.reduced = false;
@@ -2171,6 +2173,7 @@ class Host {
       l.cadence = {};
       if (level < 2) {
         l.pacing = {};
+        l.sendDelay = {};
         l.scrolling = {};
       }
       if (!level) {
@@ -2277,11 +2280,19 @@ class Host {
                  JsonValue::CreateBooleanValue(l.softwareFallback));
       num(row, L"target", l.interest ? l.target : 0u);
       row.Insert(L"configured", JsonValue::CreateBooleanValue(l.configured));
+      bool measured = false;
       for (auto &m : stats)
         if (m.track == l.track) {
-          if (l.interest >= 2)
+          if (l.interest >= 2) {
             timing.sender(m, l.avc, l.reduced, l.target, l.captures, l.pushed,
                           l.repeated);
+            measured = true;
+            const double mean = l.sendDelay.observe(m.packets, m.packetDelayMs);
+            if (mean >= 0 && mean <= 60000)
+              num(row, L"packetSendMs", mean);
+            if (m.targetKbps > 0 && m.targetKbps <= 64000)
+              num(row, L"encoderKbps", m.targetKbps);
+          }
           num(row, L"encoded", m.frames);
           num(row, L"sent", m.delivered);
           num(row, L"bytes", m.bytes);
@@ -2296,6 +2307,8 @@ class Host {
           str(row, L"limited", to_hstring(m.limited));
           break;
         }
+      if (!measured)
+        l.sendDelay = {};
       rows.Append(row);
       if (rows.Size() >= 96)
         break;
@@ -3419,6 +3432,8 @@ public:
         }
         if (e.kind == zeph::Event::Route) {
           std::cout << "ICE " << e.text << "\n";
+          for (auto &[_, l] : live)
+            l.sendDelay = {};
           changeVideo();
         }
         if (e.kind == zeph::Event::Pair) {
