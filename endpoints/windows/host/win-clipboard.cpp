@@ -3,6 +3,7 @@
 #include <array>
 #include <cstring>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <winrt/base.h>
 using namespace zeph;
 
@@ -213,6 +214,36 @@ public:
     return c;
   } catch (...) {
     return {};
+  }
+  bool writePaths(const std::vector<std::string> &paths, uint64_t expected) override try {
+    if (!expected || !marker || !local || paths.empty() || paths.size() > 32)
+      return false;
+    std::wstring names;
+    for (auto &value : paths) {
+      std::filesystem::path file{std::wstring(winrt::to_hstring(value))};
+      if (!file.is_absolute() || file.native().find(L'\0') != std::wstring::npos ||
+          file.native().size() > 32766)
+        return false;
+      names += file.native();
+      names.push_back(L'\0');
+    }
+    names.push_back(L'\0');
+    DROPFILES header{};
+    header.pFiles = sizeof(header);
+    header.fWide = TRUE;
+    std::vector<uint8_t> data(sizeof(header) + names.size() * sizeof(wchar_t));
+    std::memcpy(data.data(), &header, sizeof(header));
+    std::memcpy(data.data() + sizeof(header), names.data(), data.size() - sizeof(header));
+    DWORD one = 1;
+    Payload files(CF_HDROP, data.data(), data.size());
+    Payload tag(marker, &one, sizeof(one)), protect(local, &one, sizeof(one));
+    if (!files.data || !tag.data || !protect.data)
+      return false;
+    Open access(owner);
+    return access.ok && lockedSequence() == expected && EmptyClipboard() &&
+           tag.send() && protect.send() && files.send();
+  } catch (...) {
+    return false;
   }
   bool write(const Clip &c, uint64_t expected) override try {
     occupied = false;

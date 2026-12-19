@@ -118,6 +118,7 @@ struct Exchange::Impl {
     Time::time_point expires;
   };
   std::deque<Receipt> receipts;
+  std::string pasteTicket;
   struct Recovery {
     std::string path;
     std::unique_ptr<ZpRecycle, decltype(&zp_recycle_free)> item{
@@ -940,6 +941,43 @@ uint64_t Exchange::submit(FileJob job) {
   p->pending.emplace_back(++p->next, std::move(job));
   p->wake.notify_all();
   return p->next;
+}
+bool Exchange::beginPaste(const std::string &ticket) {
+  if (!p->host || p->stopped || !granted(p->rights, Input | ClipFile | fileRights) ||
+      ticket.size() != 32 || ticket.find_first_not_of("0123456789abcdef") != ticket.npos)
+    return false;
+  std::lock_guard guard(p->lock);
+  p->pasteTicket.clear();
+  if (zp_files_mkdir(p->root.get(), "Clipboard") ||
+      zp_files_create_folder(p->root.get(), ("Clipboard/" + ticket).c_str()))
+    return false;
+  p->pasteTicket = ticket;
+  return !p->stopped;
+}
+std::vector<std::string> Exchange::takePaste(
+    const std::string &ticket, const std::vector<std::string> &names) {
+  if (!p->host || p->stopped || names.empty() || names.size() > 32)
+    return {};
+  std::lock_guard guard(p->lock);
+  if (ticket.empty() || ticket != p->pasteTicket)
+    return {};
+  p->pasteTicket.clear();
+  const auto parent = "Clipboard/" + ticket;
+  Listing listing;
+  if (zp_files_list(p->root.get(), parent.c_str(), false, Listing::visit, &listing) ||
+      listing.full || names.size() != listing.entries.size())
+    return {};
+  std::set<std::string> actual;
+  for (auto &e : listing.entries)
+    actual.insert(e.path);
+  std::vector<std::string> paths;
+  for (const auto &name : names) {
+    if (!valid(name) || name.find('/') != name.npos ||
+        !actual.erase(parent + "/" + name))
+      return {};
+    paths.push_back(parent + "/" + name);
+  }
+  return p->stopped ? std::vector<std::string>{} : paths;
 }
 bool Exchange::claimUpload(const std::string &path, const std::string &sha256) {
   if (!p->host || !digest(sha256) || !valid(path))

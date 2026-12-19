@@ -13,15 +13,18 @@
 
 namespace zeph { struct FileResult; }
 class TransferCenter;
+QStringList pastedPaths(zeph::ClipboardDevice *device, uint64_t expected);
 std::optional<zeph::Clip> dropImage(const QByteArray &bytes);
 std::unique_ptr<zeph::ClipboardDevice> macClipboard(const QString &folder);
 #ifdef ZP_FIXTURE_BINARY
 bool isolatedClipboardCheck();
 QStringList isolatedFiles(zeph::ClipboardDevice *device);
+bool copyFixtureFiles(zeph::ClipboardDevice *device, const QStringList &paths);
 bool clipboardImageCodecCheck();
 #endif
 class DataControls final : public QObject {
   Q_OBJECT
+  friend class DocumentCenter;
   Q_PROPERTY(QVariantMap tunnel READ tunnel NOTIFY portsChanged)
   Q_PROPERTY(QVariantMap clip READ clip NOTIFY clipboardChanged)
 public:

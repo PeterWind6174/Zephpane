@@ -2237,6 +2237,16 @@ static zk::Chord chord(NSEvent *e) {
       return;
     if ((input.mods & zk::command) && [self.held containsObject:@(key->vk)])
       return;
+    if (key->vk == 'V' && key->mods == zk::control &&
+        [self.config[@"filePaste"] boolValue]) {
+      auto board = NSPasteboard.generalPasteboard;
+      if ([board.types containsObject:NSPasteboardTypeFileURL] &&
+          ![board.types containsObject:@"org.zephpane.clipboard.received"]) {
+        if (!e.isARepeat)
+          [self action:@"pasteRequest" extras:@{@"board": @(board.changeCount + 1)}];
+        return;
+      }
+    }
     [pressedCodes addIndex:e.keyCode];
     [self syncModifiers:key->mods];
     [self key:key->vk down:YES];

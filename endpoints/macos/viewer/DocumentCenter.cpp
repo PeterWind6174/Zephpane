@@ -6,6 +6,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QRegularExpression>
 #include <QSet>
 #include <QUuid>
@@ -333,6 +334,8 @@ void DocumentCenter::dismiss() {
   emit offerChanged();
 }
 void DocumentCenter::reset() {
+  cancelPaste();
+  supportsPaste = false;
   opening.clear();
   dismiss();
   docs.clear();
@@ -484,6 +487,8 @@ void DocumentCenter::open(Document &d) {
   }
 }
 void DocumentCenter::reply(const QJsonObject &j) {
+  if (paste.op && paste.op == uint64_t(j["op"].toInteger()))
+    return pasteReply(j);
   if (j["action"] != "openDocument" || j["op"].toInteger() <= 0)
     return;
   for (auto &d : docs) {
@@ -540,6 +545,18 @@ bool DocumentCenter::publish(QString key, QString digest) {
   return true;
 }
 void DocumentCenter::finish(const FileResult &r) {
+  if (paste.jobs.remove(r.id)) {
+    if (r.status || r.actual != r.job.target || !currentPaste())
+      return cancelPaste();
+    if (paste.jobs.isEmpty()) {
+      paste.request["action"] = "pasteFiles";
+      paste.committing = true;
+      paste.op = v.send(paste.request);
+      if (!paste.op)
+        cancelPaste();
+    }
+    return;
+  }
   for (auto &d : docs) {
     if (r.job.op == FileOp::RestoreLocal && r.job.selection && !r.status &&
         !r.conflict && d.grant == r.job.selection && !d.job) {
@@ -585,6 +602,98 @@ void DocumentCenter::finish(const FileResult &r) {
     emit changed();
     return;
   }
+}
+bool DocumentCenter::acceptsPaste() const {
+  auto s = v.dataControls.clipboardStatus();
+  return supportsPaste && v.personalControl() && !v.suspended && !v.hiddenView &&
+         !v.isPreview && v.peer && granted(v.rights, fileRights | Input | ClipFile) &&
+         s.ready && (s.rights & ClipFile) && (s.mode & ToHost);
+}
+bool DocumentCenter::currentPaste() const {
+  auto &data = v.dataControls;
+  return paste.board && acceptsPaste() && paste.epoch == v.epoch &&
+         paste.generation == v.viewerGeneration && paste.input == v.inputVersion &&
+         paste.clip == data.clipboardStatus().epoch && data.clipboardDevice &&
+         paste.board == data.clipboardDevice->sequence();
+}
+void DocumentCenter::cancelPaste() {
+  if (!paste.board)
+    return;
+  auto old = std::exchange(paste, Paste{});
+  if (v.fileCenter.exchange)
+    for (auto id : old.jobs)
+      v.fileCenter.exchange->cancel(id);
+  emit directResult("error");
+}
+bool DocumentCenter::pasteFromFinder(const QJsonObject &source, uint64_t sequence) {
+  if (!acceptsPaste() || !sequence || paste.board || v.fileCenter.syncId)
+    return false;
+  auto &data = v.dataControls;
+  auto paths = pastedPaths(data.clipboardDevice.get(), sequence);
+  if (paths.isEmpty() || paths.size() > 32)
+    return false;
+  // Accept only local Finder URLs, and only at this exact copy revision.
+  // The peer gets an opaque ticket and leaf names, never source directories.
+  Paste next;
+  const auto ticket = opaque();
+  QJsonArray names;
+  QSet<QString> unique;
+  for (auto path : paths) {
+    QFileInfo info(path);
+    auto name = info.fileName();
+    auto key = name.normalized(QString::NormalizationForm_C).toCaseFolded();
+    if (unique.contains(key) || !safe(path) || !info.isReadable() ||
+        info.isSymLink() || info.isBundle() || info.canonicalFilePath() != path ||
+        (!info.isFile() && !info.isDir()) || name.startsWith('.') ||
+        !zp_file_valid(name.toUtf8().constData()))
+      return false;
+    FileJob job{FileOp::Upload, name.toStdString(),
+                ("Clipboard/" + ticket + "/" + name).toStdString(), info.isDir()};
+    job.selection.reset(zp_files_new(info.absolutePath().toUtf8().constData(), ZP_FILE_READ),
+                        zp_files_free);
+    if (!job.selection)
+      return false;
+    next.uploads << std::move(job);
+    names.append(name);
+    unique.insert(key);
+  }
+  if (!v.fileCenter.start())
+    return false;
+  next.board = sequence;
+  next.epoch = v.epoch;
+  next.generation = v.viewerGeneration;
+  next.input = v.inputVersion;
+  next.clip = data.clipboardStatus().epoch;
+  next.request = {{"action", "beginPaste"}, {"ticket", ticket},
+                  {"id", source["id"]}, {"track", source["track"]},
+                  {"geometry", source["geometry"]}};
+  next.op = v.send(next.request);
+  if (!next.op)
+    return false;
+  next.request["items"] = names;
+  paste = std::move(next);
+  QTimer::singleShot(90000, this, [this, ticket] {
+    if (paste.request["ticket"] == ticket)
+      cancelPaste();
+  });
+  return true;
+}
+void DocumentCenter::pasteReply(const QJsonObject &ack) {
+  if (ack["action"] != paste.request["action"] || !ack["ok"].toBool() ||
+      !currentPaste() || !v.fileCenter.exchange)
+    return cancelPaste();
+  if (paste.committing) {
+    paste = {};
+    return;
+  }
+  paste.op = 0;
+  for (auto &job : paste.uploads) {
+    const auto id = v.fileCenter.exchange->submit(std::move(job));
+    if (!id)
+      return cancelPaste();
+    paste.jobs.insert(id);
+  }
+  paste.uploads.clear();
 }
 bool DocumentCenter::remove(QString key) {
   for (qsizetype i = 0; i < docs.size(); ++i) {

@@ -446,6 +446,7 @@ QJsonObject Viewer::agentConfiguration(const QString &app) const {
   j["manual"] = manuallyPaused();
   j["canControl"] = bool(rights & zeph::Input);
   j["canReceiveFiles"] = bool(rights & zeph::FileReceive);
+  j["filePaste"] = documentCenter.acceptsPaste();
   j["dropText"] = bool(dropCenter.formats() & zeph::ClipText);
   j["dropImage"] = bool(dropCenter.formats() & zeph::ClipImage);
   j["preview"] = isPreview;
@@ -546,6 +547,7 @@ void Viewer::applyAccess(const QJsonObject &j) {
   fileCenter.bind(peer.get(), rights, fresh && j["writeback"].toBool(), folder,
                   j["fileVersion"].toInt(), j["selectedFolder"].toBool(),
                   fresh && j["recycle"].toBool(), std::move(places));
+  documentCenter.supportsPaste = personal && j["filePaste"].toBool();
   documentCenter.supportsOpen =
       fresh && j["fileVersion"].toInt() >= 4 && j["openDocuments"].toBool();
   dataControls.bind(peer.get(), rights, folder, &settings,
@@ -679,6 +681,7 @@ void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
   scheduling = true;
   if (suspended || wasSuspended || priorVersion != inputVersion) {
     dataControls.cancelCopy();
+    documentCenter.cancelPaste();
     for (auto &[_, a] : agents)
       a->resizes.clear();
     if (pointerTarget)
@@ -1204,7 +1207,7 @@ void Viewer::readAgent(Agent &a) {
     // actions, launches and session management have separate viewer checks.
     static const QSet<QString> inputActions{
         "blur", "activate", "followFocus", "down", "up",
-        "move", "wheel",    "zoom",        "key",  "text"};
+        "move", "wheel",    "zoom",        "key",  "text", "pasteRequest"};
     const bool windowAction =
         !a.app.isEmpty() && (action == "close" || action == "maximize" ||
                              (action == "resize" && resizeToken > 0));
@@ -1217,6 +1220,14 @@ void Viewer::readAgent(Agent &a) {
       trace.record("discarded");
       continue;
     }
+    if (action == "pasteRequest") {
+      auto board = j["board"].toInteger();
+      if (board <= 0 || !documentCenter.pasteFromFinder(j, uint64_t(board)))
+        emit documentCenter.directResult("error");
+      continue;
+    }
+    if (action != "move" && action != "up")
+      documentCenter.cancelPaste();
     const bool copied = copyGesture && action == "key" &&
                         j["down"].toBool() && j["vk"].toInt() == 'C';
     trace.op = send(j);

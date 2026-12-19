@@ -94,7 +94,7 @@ void ViewerTests::testTransfer(FileTest test) {
     auto &docs = v.documentCenter;
     QJsonObject access{{"rights", int(allowed)}, {"inputVersion", 1},
                        {"fileVersion", 6}, {"writeback", true},
-                       {"fileRoots", QJsonArray{"@home", "@malformed"}}};
+                       {"fileRoots", QJsonArray{"@home", "@malformed"}}, {"filePaste", true}};
     v.applyAccess(access);
     QCOMPARE(data.clipboardStatus().mode, 0u);
     QVERIFY(model.state()["locations"].toStringList().isEmpty());
@@ -159,6 +159,59 @@ void ViewerTests::testTransfer(FileTest test) {
     QVERIFY(copied().isEmpty());
     QVERIFY(!QFileInfo::exists(staged[0]));
     QVERIFY(model.browse(true, "@home"));
+    QTRY_VERIFY(idle());
+    // Exercise the two-phase paste with a private AppKit pasteboard and
+    // the same file service as a real host. No system clipboard or keystrokes.
+    const auto project = QDir(source.path()).canonicalPath() + "/MacFolder";
+    QVERIFY(QDir().mkpath(project + "/空") && save(project + "/sample.txt", "from Mac"));
+    QVERIFY(copyFixtureFiles(localBoard, {path, project}));
+    QJsonObject target{{"id", 3}, {"geometry", 1}, {"track", 7}};
+    QVERIFY(!docs.pasteFromFinder(target, localBoard->sequence() - 1));
+    QVERIFY(docs.pasteFromFinder(target, localBoard->sequence()));
+    QVERIFY(!docs.pasteFromFinder(target, localBoard->sequence()));
+    auto receive = [&](QString action) {
+      QJsonObject found;
+      const bool arrived = QTest::qWaitFor([&] {
+        for (auto &e : host->poll()) {
+          if (e.kind != Event::Control)
+            continue;
+          auto msg = QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
+          if (msg["action"].toString() == action)
+            found = msg;
+        }
+        return !found.isEmpty();
+      }, 2800);
+      return arrived ? found : QJsonObject{};
+    };
+    auto begin = receive("beginPaste");
+    QVERIFY(!begin.isEmpty());
+    const auto ticket = begin.value("ticket").toString();
+    QVERIFY(!begin.contains("items") && !begin.contains("board"));
+    QVERIFY(exchange->beginPaste(ticket.toStdString()));
+    auto ack = [&](QJsonObject op) {
+      docs.reply({{"action", op["action"]}, {"op", op["op"]}, {"ok", true}});
+    };
+    ack(begin);
+    auto commit = receive("pasteFiles");
+    QCOMPARE(commit["ticket"].toString(), ticket);
+    QCOMPARE(commit["items"].toArray().size(), 2);
+    QVERIFY(!QJsonDocument(commit).toJson().contains(path.toUtf8()));
+    const auto picked = exchange->takePaste(ticket.toStdString(), {"Note.txt", "MacFolder"});
+    QCOMPARE(picked.size(), 2u);
+    const auto folder = dir + "/" + QString::fromStdString(picked.back());
+    QVERIFY(QFileInfo(folder + "/空").isDir());
+    QFile uploaded(folder + "/sample.txt");
+    QVERIFY(uploaded.open(QIODevice::ReadOnly));
+    QCOMPARE(uploaded.readAll(), "from Mac");
+    uploaded.close();
+    ack(commit);
+    QTRY_VERIFY(idle());
+    QVERIFY(docs.pasteFromFinder(target, localBoard->sequence()));
+    auto stale = receive("beginPaste");
+    QVERIFY(!stale.isEmpty());
+    QVERIFY(copyFixtureFiles(localBoard, {path}));
+    ack(stale);
+    QVERIFY(!model.hasWork());
     QTRY_VERIFY(idle());
     const QList<QUrl> urls{QUrl::fromLocalFile(path)};
     docs.receiveFiles(urls);

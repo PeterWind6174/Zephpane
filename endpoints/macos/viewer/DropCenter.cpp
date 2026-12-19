@@ -113,7 +113,7 @@ unsigned DropCenter::formats() const {
 void DropCenter::refresh() {
   if (fileSession && (!fileActive() || fileEpoch != v.epoch))
     cancelDownloads();
-  const auto next = formats();
+  const auto next = formats() | (v.documentCenter.acceptsPaste() ? uint32_t(ClipFile) : 0u);
   if (announced != next) {
     announced = next;
     for (auto &[_, agent] : v.agents)

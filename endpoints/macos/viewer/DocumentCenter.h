@@ -5,6 +5,7 @@
 #include <QList>
 #include <QObject>
 #include <QTimer>
+#include <QSet>
 #include <QUrl>
 #include <QVariantMap>
 class Viewer;
@@ -34,7 +35,10 @@ public:
   void reset();
   void finish(const zeph::FileResult &result);
   void reply(const QJsonObject &ack);
-  bool supportsOpen{};
+  bool supportsOpen{}, supportsPaste{};
+  bool acceptsPaste() const;
+  bool pasteFromFinder(const QJsonObject &source, uint64_t sequence);
+  void cancelPaste();
 signals:
   void offerChanged();
   void presented();
@@ -44,6 +48,17 @@ signals:
 
 private:
   Viewer &v;
+  struct Paste {
+    uint64_t board{}, epoch{}, op{};
+    uint32_t input{}, clip{};
+    qint64 generation{};
+    QJsonObject request;
+    QList<zeph::FileJob> uploads;
+    QSet<uint64_t> jobs;
+    bool committing{};
+  } paste;
+  bool currentPaste() const;
+  void pasteReply(const QJsonObject &ack);
   struct Document {
     QString id, local, remote, mode, original, state, app, opening, incoming,
         proposed, result;

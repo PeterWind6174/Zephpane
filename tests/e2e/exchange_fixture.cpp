@@ -128,10 +128,33 @@ struct Fixture {
                             {"@disk-Q", utf8(drive.root)}, {"@unknown", utf8(drive.root)}};
                 shared = std::make_unique<Exchange>(
                     host->port(Stream::Files), true,
-                    fileRights | (pass ? uint32_t(Input) : 0u),
+                    fileRights | (pass ? uint32_t(Input | ClipFile) : 0u),
                     utf8(windows.root), true, pass != 0, places);
                 require(shared->locations().size() == (pass ? 2u : 0u),
                         "pinned personal locations");
+                require(!shared->beginPaste("../forbidden"), "ticket accepted");
+                const std::string ticket(32, 'd');
+                require(shared->beginPaste(ticket) == bool(pass), "paste authority");
+                if (pass) {
+                  auto base = windows.root / "Clipboard" / ticket;
+                  std::ofstream(base / "Note.txt") << "queued";
+                  fs::create_directory(base / "Folder");
+                  require(!shared->takePaste(std::string(32, 'e'), {"Note.txt"}).size(),
+                          "paste token confusion");
+                  require(shared->takePaste(ticket, {"Note.txt", "Folder"}).size() == 2 &&
+                              shared->takePaste(ticket, {"Note.txt", "Folder"}).empty() &&
+                              !shared->beginPaste(ticket), "paste replay");
+                  const std::string other(32, 'a');
+                  require(shared->beginPaste(other) &&
+                              shared->takePaste(other, {"../Note.txt"}).empty(),
+                          "paste containment");
+                  // Keep the original fixture's manifest counts independent.
+                  fs::remove(base / "Note.txt");
+                  fs::remove(base / "Folder");
+                  fs::remove(base);
+                  fs::remove(windows.root / "Clipboard" / other);
+                  fs::remove(windows.root / "Clipboard");
+                }
                 require(host->send(ready) && host->publish(315), "host ready");
               }
             }

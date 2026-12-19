@@ -50,6 +50,7 @@
 #include <shlobj.h>
 #include <sstream>
 #include <thread>
+#include <utility>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
@@ -385,8 +386,23 @@ class Host {
         }
     }
   }
+  struct FilePaste {
+    std::string ticket;
+    uint64_t source{}, epoch{}, version{}, board{};
+    HWND window{}, child{};
+    DWORD pid{};
+    uint32_t clipEpoch{};
+    Clock::time_point deadline{};
+  } paste;
+  bool pasteAvailable() const {
+    return linked && linkedGrant.personal() && !retained && !agentSession &&
+           !watch && !background && !transferView && !sharedFolder && files &&
+           board && clipboard && files->active() &&
+           zeph::granted(rights, zeph::Input | zeph::ClipFile | zeph::fileRights);
+  }
   unsigned clipMode = 0;
   void clearClipboardLink() {
+    paste = {};
     if (clipboard)
       clipboard->revoke();
     clipboard.reset();
@@ -701,6 +717,7 @@ class Host {
       GetWindowThreadProcessId(h, &focusPid);
   }
   void release(const char *reason, bool leftForeground = false) {
+    paste = {};
     selection.forget();
     ribbonTap = {};
     if (inputSource || !keys.empty() || !buttons.empty())
@@ -821,6 +838,7 @@ class Host {
     j.Insert(L"writeback", JsonValue::CreateBooleanValue(allowWriteback));
     num(j, L"fileVersion", 6);
     j.Insert(L"recycle", JsonValue::CreateBooleanValue(allowRecycle));
+    j.Insert(L"filePaste", JsonValue::CreateBooleanValue(pasteAvailable()));
     j.Insert(L"selectedFolder", JsonValue::CreateBooleanValue(sharedFolder));
     if (files && !files->locations().empty()) {
       JsonArray places;
@@ -1415,7 +1433,65 @@ class Host {
     l.nextPush = trace;
     return true;
   }
+  bool pasteFiles(const J &j, bool begin) {
+    auto old = std::exchange(paste, FilePaste{});
+    if (!pasteAvailable() || !focused() || !keys.empty() || !buttons.empty() ||
+        pointerKeys.any() || automation.writing() || !interactiveDesktop())
+      return false;
+    auto clip = clipboard->status();
+    const auto ticket = to_string(j.GetNamedString(L"ticket", L""));
+    GUITHREADINFO info{sizeof(info)};
+    const auto seq = board->sequence();
+    if (!clip.ready || !(clip.mode & zeph::ToHost) ||
+        !(clip.rights & zeph::ClipFile) || !seq || !GetGUIThreadInfo(0, &info) ||
+        info.hwndActive != focus || info.hwndMenuOwner || info.hwndCapture ||
+        info.hwndMoveSize)
+      return false;
+    if (begin) {
+      if (!files->beginPaste(ticket))
+        return false;
+      paste = {ticket, inputSource, epoch, gate.version(), seq, focus,
+               info.hwndFocus, focusPid, clip.epoch, Clock::now() + 90s};
+      return true;
+    }
+    if (ticket.empty() || old.ticket != ticket || old.source != inputSource ||
+        old.epoch != epoch || old.version != gate.version() || old.board != seq ||
+        old.window != focus || old.pid != focusPid || old.child != info.hwndFocus ||
+        old.clipEpoch != clip.epoch || Clock::now() > old.deadline)
+      return false;
+    auto rows = j.GetNamedArray(L"items", JsonArray{});
+    if (!rows.Size() || rows.Size() > 32)
+      return false;
+    std::vector<std::string> names;
+    for (auto item : rows) {
+      if (item.ValueType() != JsonValueType::String)
+        return false;
+      names.push_back(to_string(item.GetString()));
+    }
+    auto paths = files->takePaste(ticket, names);
+    if (paths.empty())
+      return false;
+    for (auto &item : paths)
+      item = to_string((exchangeFolder / std::wstring(to_hstring(item))).make_preferred().native());
+    if (!focused() || !beforeInjection(j) || !board->writePaths(paths, seq))
+      return false;
+    // Never replay a delayed Ctrl+V into a different control. The local
+    // desktop, clipboard and window identity are checked at both edges.
+    if (!GetGUIThreadInfo(0, &info) || info.hwndFocus != old.child ||
+        info.hwndActive != old.window || !focused() || !beforeInjection(j))
+      return false;
+    INPUT keysToSend[] = {zeph::keyInput(VK_CONTROL, true), zeph::keyInput('V', true),
+                          zeph::keyInput('V', false), zeph::keyInput(VK_CONTROL, false)};
+    const auto sent = sendRemoteInput(4, keysToSend);
+    if (sent == 2)
+      keyEvent('V', false);
+    if (sent && sent < 4)
+      keyEvent(VK_CONTROL, false);
+    return sent == 4;
+  }
   bool operate(Live &l, const J &j, std::wstring action) {
+    if (action != L"move" && action != L"pasteFiles")
+      paste = {};
     auto &s = l.source;
     const HWND h = s.window;
     if (action == L"blur") {
@@ -1893,6 +1969,8 @@ class Host {
       return false;
     if (h && IsWindowEnabled(h))
       l.closePending = false;
+    if (action == L"beginPaste" || action == L"pasteFiles")
+      return pasteFiles(j, action == L"beginPaste");
     if (action == L"text")
       return textInput(std::wstring(j.GetNamedString(L"text", L"")));
     if (action == L"key") {

@@ -87,6 +87,11 @@ public:
   Exchange(const Exchange &) = delete;
   Exchange &operator=(const Exchange &) = delete;
   uint64_t submit(FileJob job);
+  // A paste is confined to a fresh host-created subdirectory. Return only
+  // direct children that match the complete, authenticated batch.
+  bool beginPaste(const std::string &ticket);
+  std::vector<std::string> takePaste(const std::string &ticket,
+                                     const std::vector<std::string> &names);
   // One-shot host proof that this session just uploaded the named document.
   bool claimUpload(const std::string &path, const std::string &sha256);
   void pause(bool);
