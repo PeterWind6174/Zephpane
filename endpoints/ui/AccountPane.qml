@@ -16,8 +16,8 @@ ColumnLayout {
     // in-flight press when its route changes or becomes unavailable.
     readonly property string actions: JSON.stringify(devices.map(m => [
         dataView.device, dataView.extended, m.device, m.public_key, m.binding,
-        m.state, m.trusted, m.canInput, m.view, m.validUntil, m.extraAccess,
-        m.lan ? [m.lan.key, m.lan.canInput, m.lan.validUntil, m.lan.extraAccess] : []
+        m.state, m.trusted, m.canInput, m.canPersonal, m.view, m.validUntil, m.extraAccess,
+        m.lan ? [m.lan.key, m.lan.canInput, m.lan.personal, m.lan.validUntil, m.lan.extraAccess] : []
     ]))
     property string candidate: ""
     property string details: ""
@@ -54,7 +54,7 @@ ColumnLayout {
     ServiceLogin { d: account.d; target: account.s; visible: !account.s.busy }
     ServiceSummary { d: account.d; target: account.s; info: account.dataView; visible: account.online }
     ZText {
-        d: account.d; visible: !!account.dataView.key; wrap: true; Layout.fillWidth: true; px: 12
+        d: account.d; visible: !!account.dataView.key && (!account.online || !!account.details || !!account.candidate); wrap: true; Layout.fillWidth: true; px: 12
         text: "Mac   ·   " + (account.dataView.key || ""); font.family: "Menlo"
     }
     Repeater {
@@ -77,7 +77,10 @@ ColumnLayout {
             readonly property string destination: identity + "/" + (useLocal ? lan.key : "service") + "/" + preferred
             readonly property string identity: modelData.device + "/" + modelData.public_key
             readonly property bool expanded: account.details === identity
-            property string preferred: modelData.view === "desktop" ? "desktop" : "standard"
+            property string preferred: modelData.view === "desktop" ? "desktop"
+                                       : personal && modelData.view === "hd" ? "hd" : "standard"
+            readonly property string alternate: preferred === "desktop" ? "standard" : "desktop"
+            readonly property bool quickViews: personal && canControl && actionable
             readonly property bool personal: useLocal ? !!lan.personal : !!modelData.canPersonal
             readonly property bool hdRequested: !personal && preferred === "hd" && (useLocal || !!account.dataView.extended)
             function toggleDetails() {
@@ -105,7 +108,9 @@ ColumnLayout {
                         : d.t("在线 · 仅观看","上線 · 僅觀看","Online · View only")
                 ZButton {
                     d: account.d; small: true; visible: !row.pending
-                    text: row.expanded ? d.t("收起","收合","Less") : d.t("详情","詳細資料","Details")
+                    text: row.quickViews ? "" : row.expanded ? d.t("收起","收合","Less") : d.t("详情","詳細資料","Details")
+                    glyph: row.quickViews ? (row.expanded ? "down" : "info") : ""
+                    hint: d.t("设备详情","裝置詳細資料","Device details")
                     onClicked: row.toggleDetails()
                 }
                 DeviceButton {
@@ -117,13 +122,22 @@ ColumnLayout {
                     onChosen: row.request(true, false)
                 }
                 DeviceButton {
+                    objectName: "accountAlternate" + row.index
+                    target: "connect/" + row.identity + "/" + (row.useLocal ? row.lan.key : "service") + "/" + row.alternate
+                    visible: row.quickViews; small: true
+                    enabled: account.available && row.quickViews
+                    text: d.viewAction(row.alternate)
+                    onChosen: account.s.connectHome(row.modelData.binding || "", row.lan.key || "",
+                                                     row.useLocal ? "lan" : "service", false, row.alternate, false)
+                }
+                DeviceButton {
                     objectName: "accountChoose" + row.index
                     target: (row.pending ? "review/" : "connect/") + row.destination
                     small: true; primary: row.actionable && row.canControl
                     visible: row.pending || row.actionable
                     text: row.pending ? d.t("核对身份","核對身分","Verify")
                         : !row.canControl || row.hdRequested ? d.t("申请控制","申請控制","Request control")
-                        : d.t("控制","控制","Control")
+                        : row.quickViews ? d.viewAction(row.preferred) : d.t("控制","控制","Control")
                     enabled: account.available && (row.pending || row.actionable)
                     onChosen: {
                         if (row.pending) account.candidate = row.identity

@@ -344,6 +344,8 @@ private Q_SLOTS:
           window, Qt::LeftButton, {},
           item->mapToScene(item->boundingRect().center()).toPoint());
     };
+    auto *quickAccount = window->findChild<QQuickItem *>("openAccountFromDevices");
+    QVERIFY(quickAccount && quickAccount->isVisible() && quickAccount->isEnabled());
     click("controlPreview");
     auto *notice = window->findChild<QQuickItem *>("workspaceNotice");
     QVERIFY(notice && notice->isVisible());
@@ -491,6 +493,7 @@ private Q_SLOTS:
       state["assist"] = QJsonObject{{"code", QString(16, 'S')}};
       server->update(state);
       QTRY_VERIFY(form.item("helpCode")->isVisible());
+      QVERIFY(form.item("serverDevice")->isVisible());
       QVERIFY(!form.item("keepOnline")->isVisible());
       const auto cancelTicket = server->ticket();
       QVERIFY(!server->command("cancel_assist", cancelTicket).isEmpty());

@@ -31,6 +31,11 @@ QtObject {
     readonly property color lead: dark ? "#254565" : "#e3f0ff"
     readonly property color end: dark ? "#1e343c" : "#e3f8f7"
     function t(c: string, tw: string, en: string): string { return lang === "en" ? en : lang === "zh-Hant" ? tw : c }
+    function viewAction(view: string): string {
+        if (view === "desktop") return t("整屏","整個桌面","Desktop")
+        if (view === "hd") return t("高清融合","高畫質融合","HD Fusion")
+        return t("融合","融合","Fusion")
+    }
     function trustLabel(until: real): string {
         if (until === -1) return t("长期信任","長期信任","Trusted until revoked")
         if (!(until > 0)) return t("信任已过期","信任已到期","Trust expired")

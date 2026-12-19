@@ -8,6 +8,7 @@ PageFlow {
     readonly property Design ui: d
     readonly property var s: ui.session
     property bool listen: false
+    property bool manual: false
     property bool watchNew: false
     property string detailsKey: ""
     property string chosenView: ""
@@ -33,7 +34,7 @@ PageFlow {
     // Recreate buttons only when their target or action changes. A status
     // update from a signed LAN beacon must not cancel a press or steal focus.
     readonly property string cardActions: !localList ? "[]" : JSON.stringify(
-        filtered.map(m => [m.key, m.direct, m.canInput, m.saved, m.view, m.listen]))
+        filtered.map(m => [m.key, m.direct, m.canInput, m.saved, m.personal, m.view, m.listen]))
     Timer {
         interval: 1000
         repeat: true; triggeredOnStart: true
@@ -97,7 +98,7 @@ PageFlow {
     }
     function focusAddress() {
         if (s.busy || s.connected) return
-        adding = true
+        adding = manual = true
         accountMode = false
         contentY = 0
         address.forceActiveFocus()
@@ -108,7 +109,7 @@ PageFlow {
         function onChanged() {
             if (!home.s.connected) home.editing = false
             else {
-                home.adding = false
+                home.adding = home.manual = home.listen = false
                 home.watchNew = false
                 home.detailsKey = ""
                 home.chosenView = ""
@@ -153,8 +154,9 @@ PageFlow {
                     home.s.findHosts(false)
                     home.adding = home.accountMode = false
                 } else {
-                    home.focusAddress()
-                    if (!home.listen) home.s.findHosts(true)
+                    home.manual = home.listen = home.accountMode = false
+                    home.adding = true
+                    home.contentY = 0
                 }
             }
         }
@@ -263,30 +265,81 @@ PageFlow {
             ZChoice {
                 d: home.ui
                 enabled: !home.s.busy
-                current: home.useService ? "service" : home.listen
-                options: [[false, d.t("附近设备","附近裝置","Nearby")], [true, d.t("反向连接","反向連線","Reverse")], ["service", d.t("自建服务","自建服務","Server")]]
+                current: home.useService
+                options: [[false, d.t("附近设备","附近裝置","Nearby")], [true, d.t("账号与协助","帳號與協助","Account & help")]]
                 onPicked: value => {
-                    home.accountMode = value === "service"
-                    if (home.accountMode) {
-                        home.s.findHosts(false)
-                        return
-                    }
-                    if (home.listen !== value) {
-                        home.s.findHosts(false)
-                        home.listen = value
-                        address.text = value ? home.s.localAddress : ""
-                        home.focusAddress()
-                    }
+                    home.accountMode = value
+                    if (value) home.s.findHosts(false)
                 }
             }
         }
         AccountPane { d: home.ui; visible: home.useService && !home.s.opening }
         RowLayout {
-            visible: !home.useService
+            visible: !home.s.busy && !home.useService
+            ZText {
+                d: home.ui; Layout.fillWidth: true; wrap: true; muted: true
+                text: home.s.finding ? d.t("正在查找同一网络下的 Windows…","正在尋找同一網路中的 Windows…","Looking for PCs on this network…")
+                    : home.s.nearby.length ? d.t("选择电脑后输入 6 位码，或在 Windows 点允许。","選擇電腦後輸入 6 位碼，或在 Windows 按允許。","Choose a PC, then enter its six-digit code or click Allow on Windows.")
+                    : d.t("在 Windows 打开「允许本机被控」。","在 Windows 開啟「允許控制本機」。","Turn on remote access on Windows.")
+            }
+            ZButton {
+                d: home.ui; small: true; glyph: "refresh"; visible: !home.listen
+                text: home.s.finding ? d.t("停止","停止","Stop") : d.t("重新查找","重新尋找","Scan again")
+                onClicked: home.s.findHosts(!home.s.finding)
+            }
+        }
+        Repeater {
+            model: home.s.nearby
+            delegate: ZButton {
+                required property string modelData
+                d: home.ui; visible: !home.listen && !home.s.busy && !home.useService
+                glyph: "pc"; text: modelData + d.t("  ·  开始配对","  ·  開始配對","  ·  Pair")
+                onClicked: {
+                    address.text = modelData
+                    home.pair()
+                }
+            }
+        }
+        RowLayout {
+            visible: !home.s.busy && !home.useService
+            ZButton {
+                objectName: "manualPairing"; d: home.ui; quiet: true; small: true
+                text: d.t("手动连接","手動連線","Manual connection")
+                glyph: home.manual ? "down" : "chevron"
+                onClicked: {
+                    if (home.manual) {
+                        home.manual = home.listen = false
+                        address.clear()
+                    } else home.focusAddress()
+                }
+            }
+            Item { Layout.fillWidth: true }
+            ZChoice {
+                d: home.ui; current: home.watchNew
+                options: [[false, d.t("远程控制","遠端控制","Control")], [true, d.t("仅观看","僅觀看","View only")]]
+                onPicked: value => home.watchNew = value
+            }
+        }
+        RowLayout {
+            visible: home.manual && !home.s.busy && !home.useService
+            ZChoice {
+                d: home.ui; current: home.listen
+                options: [[false, d.t("输入地址","輸入位址","Enter address")], [true, d.t("反向连接","反向連線","Reverse")]]
+                onPicked: value => {
+                    if (home.listen === value) return
+                    home.s.findHosts(false)
+                    home.listen = value
+                    address.text = value ? home.s.localAddress : ""
+                    home.focusAddress()
+                }
+            }
+        }
+        RowLayout {
+            visible: !home.useService && (home.manual || home.s.busy)
             spacing: 8
             ZInput {
                 id: address
-                objectName: "pairAddress"
+                objectName: "pairAddress"; visible: home.manual
                 d: home.ui; glyph: "link"; code: true
                 Layout.fillWidth: true
                 enabled: !home.s.busy
@@ -295,9 +348,6 @@ PageFlow {
                 placeholderText: home.listen ? "Mac IPv4:48730" : "Windows IPv4:48730"
                 onAccepted: home.pair()
             }
-            ZButton { d: home.ui; visible: !home.listen && !home.s.busy; glyph: "search"
-                text: home.s.finding ? d.t("停止查找","停止尋找","Stop") : d.t("查找附近设备","尋找附近裝置","Find nearby")
-                onClicked: home.s.findHosts(!home.s.finding) }
             ZButton { d: home.ui; glyph: "copy"; hint: d.t("复制本机地址","複製本機位址","Copy Mac address"); visible: home.listen; enabled: !!address.text; onClicked: home.copyAddress() }
             ZButton {
                 d: home.ui
@@ -311,36 +361,12 @@ PageFlow {
         }
         ZText {
             d: home.ui; muted: true; px: 12; wrap: true; Layout.fillWidth: true
-            visible: !home.s.busy && !home.useService
-            text: home.listen
-                ? d.t("点「等待连接」，在 Windows 端输入上方地址。核对两组代码后在两端确认。","點「等候連線」，在 Windows 端輸入上方位址。核對兩組代碼後在兩端確認。","Select Listen, then enter this address on Windows. Check both codes and approve on both devices.")
-                : home.s.finding ? d.t("正在查找附近的 Windows，最多 12 秒。选中后可用六位码配对。","正在尋找附近的 Windows，最多 12 秒。選取後可用六位碼配對。","Looking for nearby PCs for 12 seconds. Choose one to pair.")
-                : d.t("在 Windows 打开「允许本机被控」，从下方选择电脑，或输入地址。","在 Windows 開啟「允許控制本機」，從下方選取電腦，或輸入位址。","Turn on remote access on Windows. Choose a PC below or enter its address.")
-        }
-        RowLayout {
-            visible: !home.s.busy && !home.useService
-            ZText { d: home.ui; Layout.fillWidth: true; strong: true; text: d.t("连接方式","連線方式","Access") }
-            ZChoice {
-                d: home.ui; current: home.watchNew
-                options: [[false, d.t("远程控制","遠端控制","Control")], [true, d.t("仅观看","僅觀看","View only")]]
-                onPicked: value => home.watchNew = value
-            }
+            visible: home.manual && home.listen && !home.s.busy && !home.useService
+            text: d.t("点「等待连接」，在 Windows 输入上方地址。","按「等候連線」，在 Windows 輸入上方位址。","Click Listen, then enter this address on Windows.")
         }
         DirectAccess {
             objectName: "usePairKey"
             visible: !home.s.busy && !home.useService && !on
-        }
-        Repeater {
-            model: home.s.nearby
-            delegate: ZButton {
-                required property string modelData
-                d: home.ui; visible: !home.listen && !home.s.busy && !home.useService
-                glyph: "pc"; text: modelData + d.t("  ·  开始配对","  ·  開始配對","  ·  Pair")
-                onClicked: {
-                    address.text = modelData
-                    home.pair()
-                }
-            }
         }
         ZText {
             d: home.ui; strong: true; color: home.s.busy ? d.accent : d.danger
@@ -517,7 +543,10 @@ PageFlow {
             readonly property bool expanded: home.detailsKey === modelData.key
             readonly property bool idle: home.canBrowse && !home.s.connected
             readonly property string view: expanded && home.chosenView ? home.chosenView
-                                           : modelData.view === "desktop" ? "desktop" : "standard"
+                                           : modelData.view === "desktop" ? "desktop"
+                                           : modelData.personal && modelData.view === "hd" ? "hd" : "standard"
+            readonly property bool quickViews: !!modelData.personal && !!modelData.canInput && !!modelData.direct
+            readonly property string alternate: view === "desktop" ? "standard" : "desktop"
             readonly property bool fresh: view === "hd" && !modelData.personal
             function reveal() {
                 detailsButton.forceActiveFocus(Qt.TabFocusReason)
@@ -532,7 +561,9 @@ PageFlow {
                 if (!modelData.direct) {
                     home.listen = false
                     address.text = ""
-                    home.focusAddress()
+                    home.adding = true
+                    home.manual = false
+                    home.contentY = 0
                     home.watchNew = watch
                     home.s.findHosts(true)
                     return
@@ -547,14 +578,14 @@ PageFlow {
                 onActivated: device.toggleDetails()
                 subtitle: (device.modelData.online ? d.t("在线","線上","Online") :
                            device.modelData.group || "Windows") + "   ·   " +
-                    (device.modelData.saved ? d.t("已信任","已信任","Trusted") :
+                    (device.modelData.personal ? d.t("我的设备","我的裝置","My device") : device.modelData.saved ? d.t("已信任","已信任","Trusted") :
                                               d.t("需确认","需確認","Approval required")) +
                     "   ·   " + (device.view === "desktop" ? d.t("整屏","整個桌面","Desktop") :
                         device.view === "hd" ? d.t("高清融合","高畫質融合","HD Fusion") : d.t("标准融合","標準融合","Fusion"))
                 ZButton {
                     id: detailsButton; d: home.ui; objectName: "deviceDetails"
                     glyph: device.expanded ? "down" : "info"
-                    text: home.width > 650 ? (device.expanded ? d.t("收起","收合","Less") : d.t("详情","詳情","Details")) : ""
+                    text: home.width > 650 && !device.quickViews ? (device.expanded ? d.t("收起","收合","Less") : d.t("详情","詳情","Details")) : ""
                     small: true; selected: device.expanded; quiet: !selected
                     hint: d.t("设备详情与视图","裝置詳細資料與檢視","Device details and view")
                     onClicked: device.toggleDetails()
@@ -566,11 +597,17 @@ PageFlow {
                     onClicked: device.connectTo(true, false)
                 }
                 ZButton {
+                    d: home.ui; objectName: "alternateView"; small: d.pref.listMode
+                    visible: device.quickViews; enabled: device.idle
+                    text: d.viewAction(device.alternate)
+                    onClicked: home.s.connectDevice(device.modelData.key, false, device.alternate, false)
+                }
+                ZButton {
                     d: home.ui; objectName: "controlDevice"; small: d.pref.listMode
                     primary: true; enabled: device.idle && (!!device.modelData.direct || !home.serverOnline)
                     text: !device.modelData.direct ? d.t("查找设备","尋找裝置","Find device")
                            : device.fresh || !device.modelData.canInput ? d.t("申请控制","申請控制","Request control")
-                           : d.t("远程控制","遠端控制","Control")
+                           : device.quickViews ? d.viewAction(device.view) : d.t("远程控制","遠端控制","Control")
                     onClicked: device.connectTo(false, !device.modelData.canInput)
                 }
             }
@@ -605,14 +642,20 @@ PageFlow {
                 ZText {
                     objectName: "deviceSavedExtras"
                     d: home.ui; muted: true; wrap: true; px: 12; Layout.fillWidth: true
-                    visible: !!device.modelData.saved && !!device.modelData.extraAccess
+                    visible: !!device.modelData.saved && !device.modelData.personal && !!device.modelData.extraAccess
                     text: d.t("已记住的额外权限  ·  ","已記住的額外權限  ·  ","Saved extras  ·  ")
                           + d.savedExtras(device.modelData.extraAccess || 0)
                 }
                 ZText {
+                    d: home.ui; muted: true; px: 12; wrap: true; Layout.fillWidth: true
+                    visible: device.quickViews
+                    text: device.modelData.agentAllowed ? d.t("上次连接时允许 AI Agent，可在 Windows 设备详情中关闭。","上次連線時允許 AI Agent，可在 Windows 裝置詳細資料中關閉。","AI Agent was allowed last time. Manage it in Windows device details.")
+                          : d.t("AI Agent 默认关闭，可在 Windows 设备详情中开启。","AI Agent 預設關閉，可在 Windows 裝置詳細資料中開啟。","AI Agent is off by default. Enable it in Windows device details.")
+                }
+                ZText {
                     objectName: "previousHdHint"
                     d: home.ui; muted: true; px: 12; wrap: true; Layout.fillWidth: true
-                    visible: device.modelData.view === "hd" && !home.chosenView && !!device.modelData.saved
+                    visible: !device.modelData.personal && device.modelData.view === "hd" && !home.chosenView && !!device.modelData.saved
                     text: d.previousHd
                 }
                 RowLayout {
@@ -645,7 +688,7 @@ PageFlow {
                 RowLayout {
                     ZButton {
                         d: home.ui; glyph: "shield"; small: true; enabled: device.idle
-                        visible: !!device.modelData.saved && !!device.modelData.direct
+                        visible: !!device.modelData.saved && !device.modelData.personal && !!device.modelData.direct
                         text: d.t("申请本次额外权限","申請本次其他權限","Request extra permissions")
                         onClicked: device.connectTo(false, true)
                     }

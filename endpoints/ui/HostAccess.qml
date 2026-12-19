@@ -22,7 +22,7 @@ PageFlow {
         if (s.local.trustFailed)
             return ui.t("读取授权记录失败，请在设备页刷新。","讀取授權記錄失敗，請在裝置頁重新整理。","Could not read permissions. Refresh the list in Devices.")
         if (s.local.folderSelected)
-            return ui.t("本次使用了个人目录。恢复默认交换目录后才能无人值守。",
+            return ui.t("已为临时协助单独选择目录。恢复默认目录即可待命。",
                         "本次使用了個人目錄。還原預設交換目錄後才能無人值守。",
                         "Restore the default Exchange folder to enable unattended access.")
         if (s.local.confirmEach)
@@ -49,9 +49,9 @@ PageFlow {
             ? ui.t("此账号还没有无人值守授权。先在 Mac 发起连接，核对代码后在这里允许。",
                    "此帳號還沒有無人值守授權。先在 Mac 發起連線，核對代碼後在此允許。",
                    "No unattended access on this account. Connect from the Mac, compare codes and approve here.")
-            : ui.t("没有有效的局域网授权。请添加 Mac 并核对两端代码。",
-                   "沒有有效的區域網路授權。請新增 Mac 並核對兩端代碼。",
-                   "No current LAN access. Add a Mac and compare the codes on both devices.")
+            : ui.t("没有有效的局域网授权。请添加 Mac 并配对。",
+                   "沒有有效的區域網路授權。請新增 Mac 並配對。",
+                   "No current LAN access. Pair a Mac to get started.")
     }
     readonly property string guidance: {
         if (s.agentStatus === 2)
@@ -79,14 +79,12 @@ PageFlow {
         switch (phase) {
         case "retrying": return ui.t("暂时不能接入。局域网恢复可用后会自动重试，你也可以暂停接入。","暫時無法接入。區域網路可用後會自動重試，你也可以暫停接入。","This PC is unavailable. Zephpane will retry automatically. You can suspend access at any time.")
         case "waiting": return s.adding
-            ? ui.t("两分钟内可在新 Mac 上查找此电脑。核对两组代码后才允许连接。","兩分鐘內可在新 Mac 上尋找此電腦。核對兩組代碼後才允許連線。","Find this PC on the new Mac within two minutes. Compare both codes before you allow it.")
+            ? ui.t("两分钟内可在附近设备找到此电脑。输入 6 位码，或在这里点允许。","兩分鐘內可在附近裝置找到這部電腦。輸入 6 位碼，或在此按允許。","Find this PC in Nearby within two minutes. Enter the six-digit code or click Allow here.")
             : s.standby
             ? permissionHint
             : !s.announcing
-            ? ui.t("在 Mac 的设备页输入下方地址，再核对两组代码。","在 Mac 的裝置頁輸入下方位址，再核對兩組代碼。","Enter the address below in Devices on your Mac and check both codes.")
-            : ui.t("在 Mac 上查找附近设备。下次要直接连接，请先打开「在这台 Mac 上记住配对」。",
-                   "在 Mac 上尋找附近裝置。下次要直接連線，請先開啟「在這部 Mac 上記住配對」。",
-                   "Find this PC on the Mac. For direct access next time, turn on “Remember pairings on this Mac” before pairing.")
+            ? ui.t("在 Mac 的「手动连接」输入下方地址。","在 Mac 的「手動連線」輸入下方位址。","Enter this address in Manual connection on your Mac.")
+            : ui.t("在 Mac 查找附近设备，选择这台电脑。","在 Mac 尋找附近裝置，選取這部電腦。","Choose this PC in Nearby on your Mac.")
         case "connecting": return ui.t("请保持 Mac 上的 Zephpane 打开，等待连接。","請保持 Mac 上的 Zephpane 開啟，等候連線。","Keep Zephpane open on the Mac while connecting.")
         case "verify": return ui.t("请核对两端显示的代码，在本机的连接请求中选择本次权限。","請核對兩端顯示的代碼，在本機連線要求中選擇本次權限。","Check both codes, then choose permissions in the connection request on this PC.")
         case "desktopAway": return ui.t("画面与输入已暂停。回到原桌面并在 Mac 确认后才能继续。","畫面與輸入已暫停。回到原桌面並在 Mac 確認後才能繼續。","Video and input are paused. Return to the same desktop and confirm on the Mac to continue.")
@@ -294,8 +292,8 @@ PageFlow {
                 : access.s.standby
                 ? d.t("已开启。可在设备页查看或撤销已保存的权限。","已啟用。可在裝置頁查看或撤銷已儲存的權限。","Enabled. Review or revoke saved access in Devices.")
                 : access.s.local.folderSelected
-                ? d.t("个人目录只允许本次使用。恢复默认交换目录后可以待命。","個人目錄僅限本次使用。還原預設交換目錄後可待命。","Switch back to Exchange before enabling unattended access.")
-                : d.t("添加 Mac 后，核对代码并勾选「允许此 Mac 无人值守连接」。下次可直接从 Mac 连接。","新增 Mac 後，核對代碼並選擇「允許此 Mac 無人值守連線」。下次可直接從 Mac 連線。","Add a Mac, verify both codes and allow unattended access. Connect directly from that Mac next time.")
+                ? d.t("临时协助选定的目录仅限本次。恢复默认目录即可待命。","個人目錄僅限本次使用。還原預設交換目錄後可待命。","Switch back to Exchange before enabling unattended access.")
+                : d.t("配对时保留「记住这台 Mac」，下次就能直接连接。","配對時保留「記住這部 Mac」，下次就能直接連線。","Keep this Mac remembered during pairing to connect directly next time.")
         }
         ZToggle {
             objectName: "confirmEach"

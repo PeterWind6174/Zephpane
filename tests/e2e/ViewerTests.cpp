@@ -262,7 +262,13 @@ private slots:
     QTRY_COMPARE(dataPage->property("tab").toInt(), 0);
     click("nav0");
     QVERIFY(item("pairAddress") && item("togglePairing"));
+    QVERIFY(!item("pairAddress")->isVisible());
+    click("manualPairing");
     QTRY_VERIFY(item("pairAddress")->isVisible());
+    click("manualPairing");
+    QTRY_VERIFY(!item("pairAddress")->isVisible());
+    QTest::keyClick(w, Qt::Key_L, Qt::ControlModifier);
+    QTRY_VERIFY(item("pairAddress")->hasActiveFocus());
     auto *dashboard = item("dashboard");
     QVERIFY(dashboard);
     auto *savePair = item("usePairKey");
@@ -298,8 +304,10 @@ private slots:
     QJsonObject row{{"device", host},  {"public_key", key},
                     {"name", "PC"},    {"state", "pending"},
                     {"online", false}, {"paused", false}};
+    bool personalAccount = false;
     auto update = [&] {
       QJsonObject online{{"device", viewer},
+                         {"personalDevices", personalAccount},
                          {"key", QString(43, 'A')},
                          {"state", "online"},
                          {"devices", QJsonArray{row}}};
@@ -404,8 +412,20 @@ private slots:
     update();
     click("accountDevice0Heading");
     QTRY_VERIFY(pane->property("details").toString().isEmpty());
+    QVERIFY(!visual(visual, w->contentItem(), "accountAlternate0"));
+    personalAccount = true;
+    update();
+    auto shortcut = [&] {
+      return visual(visual, w->contentItem(), "accountAlternate0");
+    };
+    QTRY_VERIFY(shortcut() && shortcut()->isEnabled());
+    QVERIFY(shortcut()->property("target").toString().endsWith("/desktop"));
+    auto *quick = visual(visual, w->contentItem(), "accountChoose0");
+    QVERIFY(quick && quick->property("target").toString().endsWith("/standard"));
+    QVERIFY(visual(visual, w->contentItem(), "accountWatch0"));
     row["paused"] = true;
     update();
+    QTRY_VERIFY(!shortcut());
     QVERIFY(!v.currentAccountTarget(connectTo));
     v.accountStatus(R"({"state":"offline"})");
     QVERIFY(!v.currentAccountTarget(assist) &&
@@ -559,6 +579,9 @@ private slots:
     click("togglePairing");
     QTRY_VERIFY(item("lanDevices")->isVisible());
     click("togglePairing");
+    QTRY_VERIFY(item("manualPairing")->isVisible());
+    QVERIFY(!item("pairAddress")->isVisible());
+    click("manualPairing");
     QTRY_VERIFY(item("pairAddress")->isVisible());
     click("togglePairing");
     QTRY_VERIFY(!item("pairAddress")->isVisible());

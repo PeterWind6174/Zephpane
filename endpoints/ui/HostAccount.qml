@@ -137,10 +137,15 @@ Popup {
                     }
                 }
                 ColumnLayout {
-                    Layout.fillWidth: true; visible: !!panel.info.key && !panel.incoming && !panel.server.reviewing
-                    ZText { d: panel.d; strong: true; text: d.t("本机 ID 与公钥","本機 ID 與公鑰","This PC’s ID and public key") }
+                    Layout.fillWidth: true; visible: !!panel.info.key && !panel.incoming && !panel.server.reviewing &&
+                                                     (!panel.online || !!panel.info.pendingKey || !!panel.info.code)
+                    ZText {
+                        d: panel.d; strong: true
+                        text: panel.online && !panel.info.pendingKey ? d.t("本机 ID","本機 ID","This PC’s ID")
+                            : d.t("本机 ID 与公钥","本機 ID 與公鑰","This PC’s ID and public key")
+                    }
                     Identity { objectName: "serverDevice"; text: panel.info.device || "" }
-                    Identity { text: panel.info.key || ""; muted: true }
+                    Identity { visible: !panel.online || !!panel.info.pendingKey; text: panel.info.key || ""; muted: true }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true; visible: !!panel.info.pendingKey

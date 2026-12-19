@@ -134,18 +134,25 @@ ApplicationWindow {
                         d: design; eyebrow: "WINDOWS  /  " + root.stateText
                         title: root.sharing ? d.t("正在共享此电脑","正在共享這部電腦","Sharing this PC") : d.t("在 Mac 上使用 Windows","在 Mac 上使用 Windows","Use Windows on your Mac")
                         summary: root.occupied ? access.guidance : d.t("在 Mac 上操作这台电脑的应用或整个桌面。自己的设备可以直接连接，临时协助由你确认。","在 Mac 上操作這部電腦的應用程式或整個桌面。自己的裝置可直接連線，臨時協助由你確認。","Share apps or the desktop with a Mac. Connect your devices or approve temporary help.")
-                        wideActions: d.lang === "en"
+                        wideActions: true
                         ZButton {
-                            objectName: "accessPage"; d: design; glyph: "shield"; primary: true
+                            objectName: "accessPage"; d: design; glyph: "shield"
+                            primary: root.signedIn || root.session.busy && !root.session.idleStandby
                             text: root.signedIn ? (root.session.server.status.pendingKey
                                     ? d.t("核对新设备","核對新裝置","Review device")
                                     : d.t("账号与协助","帳號與協助","Account & help"))
-                                  : root.session.busy ? d.t("查看连接","檢視連線","Session details") : d.pages[5].label
+                                  : root.session.busy && !root.session.idleStandby ? d.t("查看连接","檢視連線","Session details") : d.t("接入设置","接入設定","Access settings")
                             onClicked: root.signedIn ? serverPanel.open() : root.navigate(5)
                         }
                         ZButton {
+                            objectName: "openAccountFromDevices"; d: design; glyph: "link"; primary: true
+                            visible: !root.signedIn && (!root.session.busy || root.session.idleStandby || root.phase === "retrying")
+                            text: d.t("账号与协助","帳號與協助","Account & help")
+                            onClicked: root.session.showServer()
+                        }
+                        ZButton {
                             objectName: "controlPreview"; d: design; glyph: "pc"
-                            text: d.t("控制其他设备","控制其他裝置","Control a device")
+                            hint: d.t("控制其他设备","控制其他裝置","Control a device")
                             onClicked: notification.showMessage(design.comingSoon)
                         }
                     }
