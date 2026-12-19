@@ -1,4 +1,5 @@
 #include "quick-workspace.h"
+#include <utility>
 #include "quick-tray.h"
 #include "session-recovery.h"
 #include "trust-store.h"
@@ -119,11 +120,21 @@ void HostWorkspaceModel::initializeDesktop(bool fromLogin) {
     });
     refresh();
     if (fromLogin && home.prefs.closeToTray && tray->available() &&
-        ((home.prefs.standby && resumable()) || account.automatic()))
+        ((home.prefs.standby && canListen()) || account.automatic()))
       window->hide();
   }
   if (account.automatic() && settingsCurrent() && account.startSaved(true))
     return;
+  // Initial foreground launch only. Never undo a user's explicit stop, an
+  // existing restricted configuration or a failed sign-in on upgrade.
+  std::error_code ec;
+  if (!fromLogin && !home.recovered && !home.folder && !account.hasLogin() &&
+      account.serviceProfile().isEmpty() && deviceChoices.isEmpty() &&
+      !config.value("trustFailed").toBool() &&
+      !std::filesystem::exists(home.state / L"workspace.dat", ec) && !ec) {
+    allowRemote(true);
+    return;
+  }
   arm();
 }
 void HostWorkspaceModel::reportInterruption(bool restarted) {
@@ -158,7 +169,7 @@ void HostWorkspaceModel::updateRecovery() {
   // never signs in, requests pairing or carries a permission into a new run.
   const bool enabled = !exiting && launched && tray && run && !home.folder &&
                        home.prefs.recoverCrash && !recoveryDelayed &&
-                       ((home.prefs.standby && resumable()) || account.automatic());
+                       ((home.prefs.standby && canListen()) || account.automatic());
   if (!enabled) {
     recoveryCheck.stop();
     recovery.reset();
@@ -253,6 +264,9 @@ bool HostWorkspaceModel::resumable() const {
       return true;
   return false;
 }
+bool HostWorkspaceModel::canListen() const {
+  return !config.value("trustFailed").toBool() && (home.prefs.nearby || resumable());
+}
 void HostWorkspaceModel::retryAfter(int ms) {
   retry.start(ms);
   Q_EMIT activityChanged();
@@ -267,7 +281,7 @@ void HostWorkspaceModel::arm() {
   if (!settingsCurrent() || !home.prefs.standby)
     return;
   refresh();
-  if (!resumable())
+  if (!canListen())
     return;
   const auto local = endpoint();
   if (local.empty()) {
@@ -287,7 +301,7 @@ bool HostWorkspaceModel::ready(bool enabled) {
     stop();
     return true;
   }
-  if (!editable() || !run || (enabled && (!resumable() || home.folder)))
+  if (!editable() || !run || (enabled && (!canListen() || home.folder)))
     return false;
   if (enabled && account.automatic() && !account.loginOption("automatic", false))
     return false;
@@ -300,6 +314,67 @@ bool HostWorkspaceModel::ready(bool enabled) {
   if (enabled)
     arm();
   return true;
+}
+bool HostWorkspaceModel::allowRemote(bool enabled) {
+  if (exiting || !run || enteringService)
+    return false;
+  if (!enabled) {
+    resumeNearby = false;
+    if (account.active()) {
+      account.suspend();
+      account.cancel(); // keep the protected receipt, unlike Sign out
+      hold = true;
+      return !account.automatic();
+    }
+    if (busy()) {
+      stop();
+      return true;
+    }
+    return ready(false);
+  }
+  if (!editable() || !settingsCurrent() || home.folder ||
+      config.value("trustFailed").toBool())
+    return false;
+  if (account.hasLogin() && !home.prefs.standby) {
+    if (!account.automatic() && !account.loginOption("automatic", true))
+      return false;
+    hold = false;
+    return account.startSaved(false);
+  }
+  auto options = home.prefs;
+  options.nearby = options.standby = true;
+  if (!persist(std::move(options)))
+    return false;
+  hold = false;
+  arm();
+  return standby();
+}
+void HostWorkspaceModel::beginServiceForm() {
+  enteringService = false;
+  if (!exiting && (account.active() || openServer()))
+    Q_EMIT serverFormReady();
+}
+void HostWorkspaceModel::showServer() {
+  if (exiting || enteringService)
+    return;
+  resumeNearby = false;
+  if (idleStandby() || retrying()) {
+    // Release the LAN worker first. A queued local form never reuses a
+    // half-open connection or carries a pending decision into the lobby.
+    if (task.valid() && home.stage != Stage::Waiting)
+      return;
+    resumeNearby = enteringService = true;
+    stop();
+    if (busy())
+      return;
+  }
+  beginServiceForm();
+}
+void HostWorkspaceModel::cancelServerForm() {
+  if (!std::exchange(resumeNearby, false) || exiting || busy() ||
+      account.active() || home.account || !editable())
+    return;
+  ready(true);
 }
 QString HostWorkspaceModel::build() const { return QStringLiteral(ZP_BUILD); }
 bool HostWorkspaceModel::contrast() const {
@@ -572,7 +647,7 @@ bool HostWorkspaceModel::changeTrust(const QString &ticket, std::optional<bool> 
   }
   if (busy()) {
     loadDevices();
-    if (!home.account && !resumable())
+    if (!home.account && !canListen())
       stop();
   } else {
     refresh();
@@ -944,7 +1019,11 @@ void HostWorkspaceModel::tick() {
     }
     if (!returning || wasSharing || cancelled)
       Q_EMIT notice(result ? "failed" : "ended");
-    if (home.prefs.standby && !hold && resumable()) {
+    if (enteringService) {
+      beginServiceForm();
+      return;
+    }
+    if (home.prefs.standby && !hold && canListen()) {
       failures = result && !wasSharing ? std::min(5, failures + 1) : 0;
       retryAfter(failures ? 500 << failures : 250);
     }
@@ -982,7 +1061,7 @@ void HostWorkspaceModel::tick() {
   if (standby() && !home.cancel && stage == Stage::Waiting &&
       GetTickCount64() >= nextCheck) {
     nextCheck = GetTickCount64() + 5000;
-    if (home.address != endpoint() || !resumable()) {
+    if (home.address != endpoint() || !canListen()) {
       rebind = true;
       home.cancel = true;
     }

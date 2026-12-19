@@ -37,12 +37,26 @@ PageFlow {
         onTriggered: home.s.observeDevices(true)
         onRunningChanged: if (!running && home.s) home.s.observeDevices(false)
     }
+    // Listen once when the nearby picker appears. The viewer enforces
+    // the same bounded scan and subnet checks as an explicit refresh.
+    readonly property bool showNearby: visible && !!Window.window && Window.window.visible &&
+        showPairing && !listen && !useService && !s.busy && !s.connected
+    Timer {
+        interval: 120; running: home.showNearby
+        onTriggered: if (!home.s.finding) home.s.findHosts(true)
+    }
+    // Ending a scan emits changed(), which also invalidates useService.
+    // Defer the close until the current binding pass has completed.
+    function stopHiddenScan() {
+        if (!showNearby && s && s.finding) s.findHosts(false)
+    }
+    onShowNearbyChanged: if (!showNearby) Qt.callLater(stopHiddenScan)
     component DirectAccess: ZToggle {
         d: home.ui; Layout.fillWidth: true
         text: d.t("在这台 Mac 上记住配对","在這部 Mac 上記住配對","Remember pairings on this Mac")
         caption: !on
             ? d.t("关闭时仅连接一次。如需下次直接控制，请先开启。身份密钥将存入钥匙串。","關閉時僅連線一次。若下次要直接控制，請先開啟。身分金鑰會存入鑰匙圈。","Off means one-time access. Turn this on before pairing to store this Mac’s identity in Keychain.")
-            : d.t("身份密钥保存在钥匙串中。下一步在 Windows 打开「允许此 Mac 无人值守连接」，以后就能直接连接。","身分金鑰儲存在鑰匙圈中。接著在 Windows 開啟「允許此 Mac 無人值守連線」，以後就能直接連線。","Save this Mac’s identity in Keychain. For direct access next time, also allow unattended connections on Windows.")
+            : d.t("配对密钥已保存在钥匙串中。","配對密鑰已儲存在鑰匙圈。","Your pairing key stays in Keychain.")
         on: !!d.pref.lanKey && !!d.pref.rememberDevices
         onUpdateValue: value => {
             if (value) home.s.setPreference("rememberDevices", true)
@@ -300,7 +314,7 @@ PageFlow {
             text: home.listen
                 ? d.t("点「等待连接」，在 Windows 端输入上方地址。核对两组代码后在两端确认。","點「等候連線」，在 Windows 端輸入上方位址。核對兩組代碼後在兩端確認。","Select Listen, then enter this address on Windows. Check both codes and approve on both devices.")
                 : home.s.finding ? d.t("正在查找附近的 Windows，最多 12 秒。选中后可用六位码配对。","正在尋找附近的 Windows，最多 12 秒。選取後可用六位碼配對。","Looking for nearby PCs for 12 seconds. Choose one to pair.")
-                : d.t("在 Windows 选择「允许本机被控」→「添加 Mac」。选择下方设备，或手动输入 Windows 地址。","在 Windows 選擇「允許控制本機」→「新增 Mac」。選擇下方裝置，或輸入 Windows 位址。","On Windows choose Allow access → Add Mac. Select a nearby device or enter its address.")
+                : d.t("在 Windows 打开「允许本机被控」，从下方选择电脑，或输入地址。","在 Windows 開啟「允許控制本機」，從下方選取電腦，或輸入位址。","Turn on remote access on Windows. Choose a PC below or enter its address.")
         }
         RowLayout {
             visible: !home.s.busy && !home.useService
@@ -313,7 +327,7 @@ PageFlow {
         }
         DirectAccess {
             objectName: "usePairKey"
-            visible: !home.s.busy && !home.useService
+            visible: !home.s.busy && !home.useService && !on
         }
         Repeater {
             model: home.s.nearby

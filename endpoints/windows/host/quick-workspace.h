@@ -96,6 +96,9 @@ public:
   Q_INVOKABLE void dismissInterruption();
   Q_INVOKABLE void cancelPairing();
   Q_INVOKABLE bool ready(bool enabled);
+  Q_INVOKABLE bool allowRemote(bool enabled);
+  Q_INVOKABLE void showServer();
+  Q_INVOKABLE void cancelServerForm();
   Q_INVOKABLE bool toTray();
   Q_INVOKABLE void quit();
   void initializeDesktop(bool fromLogin);
@@ -125,6 +128,7 @@ public:
   Q_INVOKABLE void refresh();
   Q_INVOKABLE void copyEndpoint(const QString &address);
 Q_SIGNALS:
+  void serverFormReady();
   void recoveryChanged();
   void interruptionChanged();
   void settingsChanged();
@@ -156,7 +160,9 @@ private:
   void reportInterruption(bool restarted);
   void updateRecovery();
   bool exiting{}, autoHidden{}, rebind{}, hold{}, launched{}, pairingNearby{};
-  bool pairingOpen{};
+  bool pairingOpen{}, enteringService{}, resumeNearby{};
+  bool canListen() const;
+  void beginServiceForm();
   int failures{};
   uint64_t nextCheck{};
   QVariantMap appearance, config, incoming;

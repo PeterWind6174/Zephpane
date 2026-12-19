@@ -72,6 +72,7 @@ ApplicationWindow {
     }
     Connections {
         target: root.session
+        function onServerFormReady() { serverPanel.open() }
         function onNotice(code: string) { notification.showMessage(root.explain(code)) }
         function onSettingsChanged() { if (trusted.visible) trusted.close() }
         function onActivityChanged() {
@@ -145,6 +146,22 @@ ApplicationWindow {
                             objectName: "controlPreview"; d: design; glyph: "pc"
                             text: d.t("控制其他设备","控制其他裝置","Control a device")
                             onClicked: notification.showMessage(design.comingSoon)
+                        }
+                    }
+                    Box {
+                        d: design; inset: 14
+                        ZToggle {
+                            objectName: "allowRemoteSwitch"
+                            d: design; Layout.fillWidth: true
+                            text: d.t("允许本机被控","允許控制本機","Allow remote access")
+                            on: root.occupied && root.phase !== "stopping"
+                            enabled: root.phase !== "stopping" && !root.session.local.trustFailed &&
+                                     (!root.session.local.folderSelected || root.occupied)
+                            caption: root.session.local.confirmEach
+                              ? d.t("每次连接都需在这台电脑上确认。","每次連線都需在這部電腦上確認。","Each connection requires local confirmation.")
+                              : on ? access.permissionHint
+                              : d.t("关闭时暂停接入，保留登录和配对记录。","關閉時暫停接入，保留登入和配對記錄。","Access is paused. Sign-in and pairings are kept.")
+                            onUpdateValue: value => root.session.allowRemote(value)
                         }
                     }
                     PanelTitle {
@@ -225,7 +242,7 @@ ApplicationWindow {
                     id: access; objectName: "hostAccessPage"
                     d: design; sharing: root.sharing; stateText: root.stateText
                     onPage: value => root.navigate(value)
-                    onServerRequested: if (root.session.server.active || root.session.openServer()) serverPanel.open()
+                    onServerRequested: root.session.showServer()
                     onExitRequested: root.occupied ? confirmQuit.open() : root.session.quit()
                 }
             }

@@ -40,7 +40,9 @@ Popup {
     }
     onAboutToHide: {
         leaving = true
+        const cancelled = !staying && phase === "form"
         if (!staying) server.cancel()
+        if (cancelled) d.session.cancelServerForm()
         login.clearFields()
         scroll.contentY = 0
     }

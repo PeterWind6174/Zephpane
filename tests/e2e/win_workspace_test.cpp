@@ -1885,10 +1885,53 @@ private Q_SLOTS:
     QVERIFY(loadTrust(home.state).entries.empty());
     QVERIFY(!HostOptions::load(home.state).standby);
   }
+  void firstLaunchAndPause() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    const auto state = folder.path().toStdWString();
+    for (int pass = 0; pass < 2; ++pass) {
+      Workspace home(state);
+      std::atomic<int> starts{};
+      HostWorkspaceModel session(home, [&] {
+        ++starts;
+        home.waitForPair();
+        while (!home.cancel)
+          std::this_thread::sleep_for(5ms);
+        return 0;
+      }, {}, [] { return L"127.0.0.1:48730"; });
+      QQmlApplicationEngine engine;
+      QVERIFY(session.load(engine));
+      Form form{qobject_cast<QQuickWindow *>(engine.rootObjects().first())};
+      session.initializeDesktop(false);
+      if (pass == 1) {
+        QVERIFY(!session.busy() && !home.prefs.standby);
+        form.click("allowRemoteSwitch");
+      }
+      QTRY_VERIFY(session.idleStandby());
+      QVERIFY(home.prefs.nearby && !session.resumable());
+      QVERIFY(loadTrust(home.state).entries.empty());
+      QVERIFY(form.item("allowRemoteSwitch")->property("on").toBool());
+      QVERIFY(session.setPreference("confirmEach", true));
+      QVERIFY(home.localApproval);
+      session.showServer();
+      QTRY_VERIFY(session.server()->active() && !session.busy());
+      auto *dialog = form.w->findChild<QObject *>("accountDialog");
+      QTRY_VERIFY(dialog && dialog->property("visible").toBool());
+      QTest::keyClick(form.w, Qt::Key_Escape);
+      QTRY_VERIFY(!session.server()->active() && session.idleStandby());
+      QCOMPARE(starts.load(), 2);
+      form.click("allowRemoteSwitch");
+      QTRY_VERIFY(!session.busy());
+      QVERIFY(!HostOptions::load(home.state).standby);
+      QVERIFY(loadTrust(home.state).entries.empty());
+    }
+  }
   void pairingFromDevices() {
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
     Workspace home(folder.path().toStdWString());
+    // An existing workspace with access explicitly stopped must stay off.
+    QVERIFY(home.prefs.store(home.state));
     std::wstring local = L"127.0.0.1:48730";
     std::atomic<int> starts{};
     HostWorkspaceModel session(home, [&] {

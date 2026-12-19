@@ -715,7 +715,7 @@ INT_PTR CALLBACK home(HWND h, UINT msg, WPARAM w, LPARAM param) noexcept {
   }
 }
 // Send a fixed LAN hint on the interface the host explicitly selected.
-// Only the explicit pairing screen sends the anonymous legacy add hint.
+// Public discovery carries only the endpoint. Trusted-only mode keeps the signed hint.
 bool announce(const std::wstring &address, const zeph::DeviceKey *key = nullptr,
               bool standby = false) {
   const auto colon = address.find(L':');
@@ -855,7 +855,7 @@ bool Workspace::discover() const {
     return false;
   const auto key = loadHostKey(state);
   return announce(address, key.get(),
-                  trustedOnly && !acceptingPair(GetTickCount64()));
+                  trustedOnly && !prefs.nearby && !acceptingPair(GetTickCount64()));
 }
 bool Workspace::show() {
   paired();

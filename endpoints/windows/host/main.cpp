@@ -3502,6 +3502,7 @@ public:
           pairingInvited = workspace && workspace->trustedOnly &&
                            workspace->takePairing(GetTickCount64());
           canOfferNearby = !account && workspace && workspace->unified &&
+                           (!workspace->trustedOnly || options.nearby || pairingInvited) &&
                            !workspace->folder && peer.localNetwork();
           if (canOfferNearby)
             pairBinding = e.text;
@@ -3690,6 +3691,9 @@ public:
           std::cout << (expired ? "consent=expired\n" : "consent=denied\n");
           // The confirmed, authenticated peer opted into a terminal result.
           // No capabilities, device metadata or window records are sent.
+          if (account && !account->temporary() && account->personal() &&
+              workspace && !workspace->cancel)
+            workspace->returnAccount = true;
           if (confirmed && supportsConsentResult)
             peer.finish(expired ? R"({"type":"consentExpired"})"
                                 : R"({"type":"consentDenied"})");

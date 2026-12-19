@@ -25,6 +25,12 @@ PageFlow {
             return ui.t("本次使用了个人目录。恢复默认交换目录后才能无人值守。",
                         "本次使用了個人目錄。還原預設交換目錄後才能無人值守。",
                         "Restore the default Exchange folder to enable unattended access.")
+        if (s.local.confirmEach)
+            return ui.t("每次连接都需要你在这里点允许。","每次連線都需要你在這裡點允許。","Each connection requires your confirmation here.")
+        if (hosted && s.server.status.personalDevices)
+            return ui.t("在 Mac 登录同一账号，选择这台电脑即可连接。","在 Mac 登入同一帳號，選擇這部電腦即可連線。","Sign in on your Mac with the same account and select this PC.")
+        if (s.standby && s.local.nearby && !s.standbyGrants.control && !s.standbyGrants.watch)
+            return ui.t("在 Mac 的附近设备里选中这台电脑，输入六位码或在这里点允许。","在 Mac 的附近裝置裡選取這部電腦，輸入六位碼或在這裡點允許。","Choose this PC in Nearby on your Mac. Enter the six digits or choose Allow here.")
         const control = s.standbyGrants.control
         const watch = s.standbyGrants.watch
         if (control > 0 && watch > 0)
@@ -257,16 +263,16 @@ PageFlow {
         d: access.ui; visible: !access.s.busy || access.s.idleStandby || access.phase === "retrying"
         DeviceRow {
             d: access.ui; glyph: "link"; objectName: "hostServer"
-            interactive: !access.s.busy
+            interactive: !access.s.busy || access.s.idleStandby || access.phase === "retrying"
             onActivated: access.serverRequested()
             title: d.t("自建服务与协助","自建服務與協助","Server & assistance")
             subtitle: access.hosted
                 ? d.t("查看设备身份、批准申请或生成一次性协助码","檢視裝置身分、核准申請或產生單次協助碼","Review identities, approve devices or create a one-time code")
                 : access.s.standby
-                ? d.t("先暂停局域网接入，再打开自建服务。","先暫停區域網路接入，再開啟自建服務。","Suspend LAN access before opening your server.")
+                ? d.t("登录账号后可在外网连接，关闭登录页会返回局域网。","登入帳號後可從外網連線，關閉登入頁會返回區域網路。","Sign in for internet access. Close the form to return to LAN.")
                 : d.t("使用自己的服务器或一次性协助码","使用自己的伺服器或單次協助碼","Use your server or a one-time code")
             ZButton {
-                objectName: "openServer"; enabled: !access.s.busy
+                objectName: "openServer"; enabled: !access.s.busy || access.s.idleStandby || access.phase === "retrying"
                 d: access.ui; text: d.t("打开","開啟","Open"); glyph: "arrow"
                 onClicked: access.serverRequested()
             }
