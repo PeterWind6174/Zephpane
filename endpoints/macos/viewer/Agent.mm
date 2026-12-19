@@ -1,6 +1,7 @@
 // Each process owns the NSWindows of exactly one remote app. The parent
 // alone owns the WebRTC session. Pipes close when either process exits.
 #include "AccessibilityRefresh.h"
+#include "ActivationIntent.h"
 #include "CaptionGesture.h"
 #include "CursorStyle.h"
 #include "FrameMemory.h"
@@ -128,6 +129,11 @@ enum class DeskKey : NSInteger {
   Switch,
   Tasks
 };
+@protocol SurfaceFocus <NSObject>
+- (void)surfacePressed:(NSWindow *)window;
+- (void)surfaceBecameKey:(NSWindow *)window;
+- (void)surfaceMinimized:(NSWindow *)window;
+@end
 @interface Surface : NSView <NSTextInputClient, NSWindowDelegate,
                              NSMenuItemValidation, RemoteAccessibilityOwner>
 - (void)desktopKey:(NSMenuItem *)sender;
@@ -158,6 +164,7 @@ enum class DeskKey : NSInteger {
 @property(nonatomic, strong) NSTextField *waiting;
 @property(nonatomic, strong) NSTimer *resizeTimer;
 @property(nonatomic, copy) void (^afterPress)(void);
+@property(nonatomic, weak) id<SurfaceFocus> focusOwner;
 @property(nonatomic) BOOL ready, applying, localDrag, pendingFocus;
 @property(nonatomic) NSPoint lastMouse, pan, caret;
 @property(nonatomic) CGFloat zoom, scale, wheelX, wheelY, pinch;
@@ -1480,6 +1487,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   [self reportInterest];
 }
 - (void)windowDidMiniaturize:(NSNotification *)n {
+  [self.focusOwner surfaceMinimized:self.window];
   [self discardNodes];
   [self clearPointer];
   [self reportInterest];
@@ -1488,6 +1496,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   [self reportInterest];
 }
 - (void)windowDidBecomeKey:(NSNotification *)n {
+  [self.focusOwner surfaceBecameKey:self.window];
   if ([self.config[@"clickToResume"] boolValue] || [self.config[@"paused"] boolValue])
     [self refreshNoticeForKey:YES];
   [self reportInterest];
@@ -1553,6 +1562,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     if ((self.pressedButtons & mask) || [self.config[@"paused"] boolValue] ||
         ![self.config[@"canControl"] boolValue])
       return;
+    [self.focusOwner surfacePressed:self.window];
     self.pressedButtons |= mask;
     if (button)
       ++otherGestures[button];
@@ -2505,9 +2515,13 @@ static zk::Chord chord(NSEvent *e) {
 #ifdef ZP_AX_FIXTURE
 #include "../../../tests/e2e/ClickFixture.h"
 #endif
-@interface Agent : NSObject <NSApplicationDelegate>
-@property(nonatomic) BOOL confirmingActivation;
-@property(nonatomic) long long activationOp;
+static zeph::ActivationIntent::Target activationTarget(NSDictionary *row) {
+  return {[row[@"id"] longLongValue], [row[@"epoch"] longLongValue],
+          [row[@"track"] longLongValue]};
+}
+@interface Agent : NSObject <NSApplicationDelegate, SurfaceFocus> {
+  zeph::ActivationIntent wake;
+}
 @property(nonatomic, copy) NSDictionary *options;
 @property(nonatomic, strong) NSImage *remoteIcon;
 @property(nonatomic, weak) RemoteWindow *recent;
@@ -2524,7 +2538,7 @@ static zk::Chord chord(NSEvent *e) {
   if (!owner || owner == child || child.parentWindow != owner ||
       ![self.options[@"canControl"] boolValue] ||
       [self.options[@"clickToResume"] boolValue] ||
-      [self.options[@"paused"] boolValue] || self.confirmingActivation)
+      [self.options[@"paused"] boolValue] || wake.waiting())
     return NO;
   auto parent = (Surface *)owner.contentView;
   auto view = (Surface *)child.contentView;
@@ -2603,12 +2617,34 @@ static zk::Chord chord(NSEvent *e) {
   NSNumber *key = ((Surface *)candidate.contentView).meta[@"id"];
   return key && self.windows[key] == candidate ? (RemoteWindow *)candidate : nil;
 }
+- (void)surfacePressed:(NSWindow *)window {
+  auto s = (Surface *)[self registeredWindow:window].contentView;
+  if (s)
+    wake.select(activationTarget(s.meta), NSApp.active);
+}
+- (void)surfaceMinimized:(NSWindow *)window {
+  auto s = (Surface *)[self registeredWindow:window].contentView;
+  if (wake.concerns([s.meta[@"id"] longLongValue]))
+    wake.cancel();
+}
+- (void)surfaceBecameKey:(NSWindow *)window {
+  RemoteWindow *w = [self registeredWindow:window];
+  if (!w || NSApp.hidden || w.miniaturized)
+    return;
+  const auto target = activationTarget(((Surface *)w.contentView).meta);
+  const auto op = wake.observe(target, w.keyWindow && NSApp.keyWindow == w,
+                               NSApp.active);
+  if (op)
+    fprintf(stderr, "confirmed_activation op=%lld id=%lld key=1 active=1\n",
+            op, target.id);
+}
 - (void)focus:(RemoteWindow *)w {
   Surface *s = (Surface *)[self registeredWindow:w].contentView;
   if (!s || [s isDesktop] || s.pointerHeld || s.localDrag ||
       [s.meta[@"restricted"] boolValue])
     return;
   self.recent = w;
+  wake.select(activationTarget(s.meta), NSApp.active);
   s.activationAt = CACurrentMediaTime();
   if (s.ready)
     [s action:@"activate" extras:@{}];
@@ -2616,6 +2652,7 @@ static zk::Chord chord(NSEvent *e) {
     s.pendingFocus = YES;
 }
 - (void)applicationDidHide:(NSNotification *)n {
+  wake.cancel();
   for (NSWindow *window in self.windows.allValues)
     [(Surface *)window.contentView reportInterest];
 }
@@ -2624,17 +2661,18 @@ static zk::Chord chord(NSEvent *e) {
     [(Surface *)window.contentView reportInterest];
 }
 - (void)applicationDidBecomeActive:(NSNotification *)n {
-  if (self.confirmingActivation) {
-    self.confirmingActivation = NO;
+  if (wake.consumeActivation()) {
+    [self surfaceBecameKey:NSApp.keyWindow];
     return;
   }
   // Bringing the application back to the front can happen without a click,
   // for example when a temporary pause window closes.
-  if (![self.options[@"clickToResume"] boolValue] && ![self followDialog])
+  if (!NSApp.hidden && ![self.options[@"paused"] boolValue] &&
+      ![self.options[@"clickToResume"] boolValue] && ![self followDialog])
     [self focus:(RemoteWindow *)NSApp.keyWindow];
 }
 - (void)applicationDidResignActive:(NSNotification *)n {
-  self.confirmingActivation = NO;
+  wake.cancel();
 }
 - (void)closeRemote:(id)sender {
   RemoteWindow *w = [self registeredWindow:NSApp.keyWindow];
@@ -2892,6 +2930,11 @@ static zk::Chord chord(NSEvent *e) {
     if (![self.options[@"inputVersion"] isEqual:j[@"inputVersion"]] ||
         [j[@"paused"] boolValue])
       self.closing = nil;
+    if ([self.options[@"inputVersion"] longLongValue] != [j[@"inputVersion"] longLongValue] ||
+        [self.options[@"viewerGeneration"] longLongValue] != [j[@"viewerGeneration"] longLongValue] ||
+        [self.options[@"canControl"] boolValue] != [j[@"canControl"] boolValue] ||
+        [j[@"paused"] boolValue] || [j[@"clickToResume"] boolValue])
+      wake.cancel();
     self.options = j;
     if (updateMenu)
       [self installMenu];
@@ -2922,6 +2965,8 @@ static zk::Chord chord(NSEvent *e) {
     return;
   }
   if ([t isEqual:@"remove"]) {
+    if (wake.concerns(key.longLongValue))
+      wake.cancel();
     const BOOL next = w && w == self.closing.firstObject &&
                       self.closeUntil >= CACurrentMediaTime();
     RemoteWindow *owner = w.dialogOwner;
@@ -2955,18 +3000,22 @@ static zk::Chord chord(NSEvent *e) {
     Surface *s = (Surface *)w.contentView;
     s.pendingFocus = NO;
     s.activationAt = CACurrentMediaTime();
-    self.confirmingActivation = !NSApp.active;
-    self.activationOp = [j[@"op"] longLongValue];
+    const long long op = [j[@"op"] longLongValue];
+    wake.begin(activationTarget(s.meta), op, NSApp.active);
     [NSApp activate];
     [w makeKeyAndOrderFront:nil];
-    long long op = self.activationOp;
+    [self surfaceBecameKey:w];
+    // Sample the original deadline for diagnostics only. A slow AppKit
+    // handoff must not grant a fresh request to change Windows focus.
     dispatch_after(
         dispatch_time(DISPATCH_TIME_NOW, 160 * NSEC_PER_MSEC),
         dispatch_get_main_queue(), ^{
-          if (self.activationOp == op && self.windows[key] == w) {
-            self.confirmingActivation = NO;
+          if (self->wake.pending(op) && self.windows[key] == w) {
+            [self surfaceBecameKey:w];
+            if (!self->wake.pending(op))
+              return;
             fprintf(stderr,
-                    "confirmed_activation op=%lld id=%lld key=%d active=%d\n",
+                    "activation_pending op=%lld id=%lld key=%d active=%d\n",
                     op, [key longLongValue], w.keyWindow, NSApp.active);
           }
         });
@@ -3000,6 +3049,11 @@ static zk::Chord chord(NSEvent *e) {
   }
   if (![t isEqual:@"source"])
     return;
+  wake.invalidate(activationTarget(j));
+  if (wake.concerns(key.longLongValue) &&
+      [((Surface *)w.contentView).meta[@"restricted"] boolValue] !=
+          [j[@"restricted"] boolValue])
+    wake.cancel();
   BOOL activated =
       [j[@"activeDialog"] boolValue] &&
       ![((Surface *)w.contentView).meta[@"activeDialog"] boolValue];
@@ -3009,6 +3063,7 @@ static zk::Chord chord(NSEvent *e) {
     BOOL desktop = [j[@"app"] length] == 0;
     w = makeRemoteWindow(desktop, NSMakeRect(80, 80, 450, 280));
     Surface *s = [[Surface alloc] initWithFrame:w.contentView.bounds];
+    s.focusOwner = self;
     w.contentView = s;
     w.delegate = s;
     [s configure:self.options ?: @{}];

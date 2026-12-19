@@ -2,8 +2,8 @@ from contextlib import redirect_stderr
 from io import StringIO
 import unittest
 
-from check_trusted_live import (compare_block, continuity, cuts, device_page, parse_args,
-                                passive_session, single_use, verify)
+from check_trusted_live import (activation_receipts, compare_block, continuity, cuts, device_page,
+                                parse_args, passive_session, single_smoke, single_use, verify)
 
 
 class PassiveObserver(unittest.TestCase):
@@ -200,7 +200,7 @@ class PassiveObserver(unittest.TestCase):
                 passive_session(mac, invalid, probe, 12)
 
 
-def example(idle):
+def example(idle, *, smoke=False):
     """Small fixture using the same three independent log formats as the live run."""
     mac, pc, probe = [], [], []
     tick = 1000
@@ -212,6 +212,9 @@ def example(idle):
         pc.append(f"op={op} source={source} geom=1 action={name} ok={int(ok)} "
                   f"target={source if ok else 0} epoch=19")
         mac.append(f'op {op} "{name}" {str(ok).lower()} source {source}')
+        if smoke and name == "activate":
+            mac[-1] += f" target {source}"
+            mac.append(f"activation-yield {op} false")
 
     def mark(key):
         nonlocal tick
@@ -242,7 +245,7 @@ def example(idle):
     mac += ["viewer input waiting for link true", "viewer input waiting for link false",
             "heartbeat-recovery hold-ms 1902 return-ms 321 generations 1 3 stale-input-blocked true"]
     initial = True
-    for profile in ("balanced", "balanced", "smooth"):
+    for profile in (("balanced",) if smoke else ("balanced", "balanced", "smooth")):
         mac.append(f'compare-profile "{profile}"')
         for mode in ("single", "desktop", "multi", "desktop"):
             if not initial:
@@ -262,18 +265,22 @@ def example(idle):
                 mac += [f"idle-still-start {idle} track 5",
                         f"idle-still-finish {idle*1000} max-probe-gap 1902 timeouts 0",
                         "idle-still-first-ms 56 ack-ms 6"]
-            for n in range(-4, 2):
+            samples = 10 if smoke else 2
+            for n in range(-4, samples):
                 mark("L")
                 mac.append(f'compare "{mode}" {n} layer {60+n} ack 6 dispatch 50')
-            mac.append(f'compare-summary "{mode}" 2 p50 60 p95 61 max 61')
+            mac.append(f'compare-summary "{mode}" {samples} p50 {60+(samples-1)//2} '
+                       f'p95 {59+samples} max {59+samples}')
             mark("W")
-            for n in (1, 2, 3):
+            wheels = 30 if smoke else 3
+            for n in range(1, wheels+1):
                 action("wheel")
                 probe.append(f"wheel={n} delta=-120 tick={tick}")
                 tick += 10
                 if n != 2:
                     mac.append(f'wheel-layer "{mode}" {n} latency 44 sent {10*n} layer {10*n+44}')
-            mac.append(f'wheel-summary "{mode}" events 3 hz 100 frames 2 fps 50 unreadable 0 '
+            fps = 100 * (wheels - 2) / (wheels - 1)
+            mac.append(f'wheel-summary "{mode}" events {wheels} hz 100 frames {wheels-1} fps {fps:g} unreadable 0 '
                        'repeated 0 p50 44 p95 44 max 44')
             mark("V")
             initial = False
@@ -312,8 +319,8 @@ class TrustedLiveTest(unittest.TestCase):
                 compare_block(broken, "single", 2, 30)
 
     @staticmethod
-    def single_logs():
-        mac, pc, probe = example(0)
+    def single_logs(*, smoke=False):
+        mac, pc, probe = example(0, smoke=smoke)
         mac = ('ICE "host/udp A:111 -> B:211"\ntest PAIR example\nlan-single-use approved\n' +
                mac[mac.index("compare-profile "):].replace(
                    "PASS   :", "lan-single-use closed\nPASS   :") +
@@ -322,6 +329,26 @@ class TrustedLiveTest(unittest.TestCase):
               "grants=15\nconsent=approved\n" +
               pc.split("paused=0 manual=0 link=0\n")[-1])
         return mac, pc, probe
+
+    def test_smoke_requires_real_activation_and_cannot_replace_full_run(self):
+        mac, pc, probe = self.single_logs(smoke=True)
+        ops = [line.split()[1] for line in mac.splitlines() if line.startswith("activation-yield")]
+        console = "".join(f"confirmed_activation op={op} id=9 key=1 active=1\n" for op in ops)
+        result = single_smoke(mac, pc, probe, console)
+        self.assertEqual((result["confirmed_activations"], result["wheels"]), (2, 120))
+        with self.assertRaises(ValueError):
+            single_use(mac, pc, probe, samples=10, wheels=30)
+        with self.assertRaises(ValueError):
+            single_smoke(*self.single_logs(), console)
+        for bad in ("", console * 2, console.replace("active=1", "active=0"),
+                    console.replace("key=1", "key=0"), console.replace("id=9", "id=1"),
+                    "\n".join(reversed(console.splitlines()))):
+            with self.assertRaises(ValueError):
+                activation_receipts(mac, bad, 2)
+        for flags in (["--smoke"], ["--single-use", "--smoke"],
+                      ["--smoke", "--activation-log", "console"]):
+            with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                parse_args(["mac", "host", "probe", *flags])
 
     def test_single_use_motion_cannot_report_trusted_reconnects(self):
         mac, pc, probe = self.single_logs()

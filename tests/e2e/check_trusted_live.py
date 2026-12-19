@@ -554,7 +554,31 @@ def verify(mac, host, probe, idle=0, samples=50, wheels=240, *, sender=False):
                          sender_host=pc if sender else None)
 
 
-def verify_motion(viewer, probe, idle, samples, wheels, acks, result, *, sender_host=None):
+def activation_receipts(viewer, console, count):
+    """Match the viewer's explicit selections with real key windows, in order."""
+    accepted = re.findall(r'\bop (\d+) "activate" true source (\d+) target (\d+)\b', viewer)
+    expected = [(op, src) for op, src, dst in accepted if src == dst and int(src)]
+    yielded = re.findall(r'\bactivation-yield (\d+) (?:true|false)\b', viewer)
+    local = re.findall(r'\bconfirmed_activation op=(\d+) id=(\d+) key=1 active=1\b', console)
+    require(len(expected) == len(accepted) == count and
+            len(set(yielded)) == count and yielded == [op for op, _ in expected] and
+            viewer.count("activation-yield ") == console.count("confirmed_activation ") == count and
+            local == expected, "missing, extra or mismatched activation")
+    return count
+
+
+def single_smoke(mac, host, probe, console):
+    """L1 has its own fixed sizes. Never infer them from an incomplete L2 log."""
+    body = single_body(mac, host)
+    result = verify_motion(body, probe, 0, 10, 30, operations(body, host),
+                           dict(route="host/udp", single_use=True, level="L1"),
+                           smoke=True)
+    result["confirmed_activations"] = activation_receipts(body, console, 2)
+    return result
+
+
+def verify_motion(viewer, probe, idle, samples, wheels, acks, result, *, sender_host=None,
+                  smoke=False):
     if idle:
         start = re.findall(r"idle-still-start (\d+) track \d+", viewer)
         finish = re.findall(r"idle-still-finish (\d+) max-probe-gap (\d+) timeouts (\d+)", viewer)
@@ -570,8 +594,10 @@ def verify_motion(viewer, probe, idle, samples, wheels, acks, result, *, sender_
     else:
         require("idle-still" not in viewer, "specify the idle interval")
     profiles = cuts(viewer, r"compare-profile ")
-    require([p.splitlines()[0] for p in profiles] ==
-            ['compare-profile "balanced"'] * 2 + ['compare-profile "smooth"'],
+    expected = ['compare-profile "balanced"'] if smoke else (
+        ['compare-profile "balanced"'] * 2 + ['compare-profile "smooth"'])
+    require([p.splitlines()[0] for p in profiles] == expected,
+            "expected one balanced smoke run" if smoke else
             "expected two balanced runs and one smooth run")
     rows, actions, rendered = [], [], []
     for profile in profiles:
@@ -825,6 +851,10 @@ def parse_args(argv=None):
                         help="Mac log, Windows host log, Windows probe log")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--device-page", action="store_true")
+    group.add_argument("--smoke", action="store_true",
+                       help="L1: one balanced series, 10 markers and 30 wheels per view")
+    parser.add_argument("--activation-log", type=Path,
+                        help="match every selection with the real Mac agent key window")
     parser.add_argument("--single-use", action="store_true")
     parser.add_argument("--sender", action="store_true",
                         help="require matching ZP_TRACE_TIMING counters for each scroll group")
@@ -843,6 +873,10 @@ def parse_args(argv=None):
     parser.add_argument("--reselect", action="store_true",
                         help="check new target selections after a pause in an observation")
     args = parser.parse_args(argv)
+    if args.smoke and (not args.single_use or not args.activation_log or args.sender):
+        parser.error("--smoke requires --single-use and --activation-log, without --sender")
+    if args.activation_log and (not args.single_use or args.observe or args.passive):
+        parser.error("--activation-log requires a single-use motion run")
     if args.sender and (args.observe is not None or args.passive is not None or args.device_page):
         parser.error("--sender requires a scroll comparison")
     if args.observe is not None and args.observe not in OBSERVE_SECONDS:
@@ -873,9 +907,15 @@ def main():
         elif args.passive is not None:
             report = passive_session(*texts, args.passive, require_gap=args.require_gap,
                                      after_gap=args.after_gap, after_gap_keys=args.after_gap_keys)
+        elif args.smoke:
+            report = single_smoke(*texts, args.activation_log.read_text(errors="replace"))
         elif args.single_use:
+            texts = tuple(texts)
             report = single_use(*texts, observe=args.observe, progress=args.progress,
                                 sender=args.sender)
+            if args.activation_log:
+                report["confirmed_activations"] = activation_receipts(
+                    texts[0], args.activation_log.read_text(errors="replace"), 6)
         elif args.observe:
             report = continuity(*texts, args.observe, args.reselect, strict=True)
         else:
