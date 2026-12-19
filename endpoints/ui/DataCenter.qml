@@ -10,6 +10,22 @@ Item {
     readonly property var f: d.session.transfers
     readonly property var info: f.state
     property int tab: 0
+    readonly property bool browsePersonal: visible && tab === 0 && !!info.allowed &&
+                                           !!info.locations?.length && !info.open
+    onBrowsePersonalChanged: if (browsePersonal) Qt.callLater(startPersonal)
+    function startPersonal(): void {
+        if (browsePersonal && !info.error) f.start()
+    }
+    onVisibleChanged: if (!visible) tools.close()
+    component ToolEntry: ZButton {
+        required property int page
+        d: dataPage.d; quiet: true; start: true; Layout.fillWidth: true
+        selected: dataPage.tab === page
+        onClicked: {
+            tools.close()
+            dataPage.tab = page
+        }
+    }
     Connections {
         target: dataPage.d.session.documents
         function onShowDocuments() { dataPage.tab = 6 }
@@ -26,6 +42,7 @@ Item {
         target: dataPage.d.session.drops
         function onShowClipboard() { dataPage.tab = 2 }
     }
+    signal devices()
     signal toast(string text)
     function bytes(n: real): string {
         let i = 0
@@ -92,7 +109,7 @@ Item {
             Layout.fillWidth: true
             ZChoice {
                 d: dataPage.d; current: dataPage.tab
-                options: [[0,d.t("文件","檔案","Files")],[1,d.t("本次记录","本次記錄","History")],[2,d.t("剪贴板","剪貼簿","Clipboard")],[3,"TCP"],[4,d.t("声音","音訊","Sound")]]
+                options: [[0,d.t("浏览","瀏覽","Browse")],[1,d.t("传输队列","傳輸佇列","Transfers")]]
                 onPicked: value => dataPage.tab = value
             }
             Item { Layout.fillWidth: true }
@@ -102,13 +119,31 @@ Item {
                 text: "Finder"; hint: d.t("在 Finder 中打开","在 Finder 中開啟","Show in Finder")
                 onClicked: if (!dataPage.f.reveal()) dataPage.toast(dataPage.reason(-3))
             }
-            ZButton { d: dataPage.d; visible: dataPage.tab === 0 && dataPage.info.open && dataPage.info.compare
-                objectName: "foldersButton"
-                text: d.t("同步","同步","Sync")
-                onClicked: dataPage.tab = 5 }
-            ZButton { d: dataPage.d; visible: dataPage.tab === 0 && dataPage.info.upload
-                text: d.t("文档","文件","Documents"); small: true; glyph: "doc"
-                onClicked: dataPage.tab = 6 }
+            ZButton {
+                id: more; d: dataPage.d; objectName: "fileTools"; glyph: "down"; small: true
+                text: [d.t("工具","工具","Tools"), d.t("工具","工具","Tools"),
+                       d.t("剪贴板","剪貼簿","Clipboard"), "TCP", d.t("声音","音訊","Sound"),
+                       d.t("同步","同步","Sync"), d.t("文档","文件","Documents")][dataPage.tab]
+                selected: dataPage.tab > 1 || tools.opened
+                onClicked: tools.visible ? tools.close() : tools.open()
+                Popup {
+                    id: tools; objectName: "fileToolsMenu"
+                    x: more.width - width; y: more.height + 6; width: 212
+                    padding: 7; focus: true
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                    background: Rectangle { color: dataPage.d.panel; border.color: dataPage.d.line; radius: 12 }
+                    contentItem: ColumnLayout {
+                        spacing: 3
+                        ToolEntry { page: 2; glyph: "copy"; text: d.t("剪贴板","剪貼簿","Clipboard") }
+                        ToolEntry { page: 4; glyph: "speaker"; objectName: "soundTool"; text: d.t("声音","音訊","Sound") }
+                        ToolEntry { page: 3; glyph: "link"; text: d.t("端口转发","連接埠轉送","Port forwarding") }
+                        ToolEntry { page: 5; glyph: "refresh"; objectName: "foldersButton"
+                            text: d.t("同步文件夹","同步資料夾","Sync folders")
+                            enabled: !!dataPage.info.open && !!dataPage.info.compare }
+                        ToolEntry { page: 6; glyph: "doc"; text: d.t("文档","文件","Documents") }
+                    }
+                }
+            }
             ZButton { d: dataPage.d; visible: dataPage.tab === 1; enabled: dataPage.f.history.length > 0
                 text: d.t("清空记录","清除記錄","Clear list"); onClicked: dataPage.f.clearHistory() }
         }
@@ -133,14 +168,16 @@ Item {
                     Glyph { anchors.centerIn: parent; name: "transfer"; size: 30; ink: dataPage.d.accent } }
                 ZText { d: dataPage.d; px: 19; strong: true; Layout.alignment: Qt.AlignHCenter
                     text: dataPage.info.selectedFolder ? d.t("Windows 已选定本次共享目录","Windows 已選取本次共享目錄","Windows selected a shared folder")
-                        : d.t("两台电脑，两个交换目录","兩台電腦，兩個交換目錄","A folder on each computer") }
+                        : !dataPage.d.session.connected ? d.t("连接后浏览文件","連線後瀏覽檔案","Connect to browse files")
+                        : d.t("在两台电脑间传输文件","在兩部電腦間傳送檔案","Transfer files between devices") }
                 ZText { d: dataPage.d; wrap: true; muted: true; horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true
                     text: dataPage.info.allowed ? d.t("仅传输所选文件与目录。重名文件保留两份，重新选择中断的任务可校验续传。","只傳送選取的檔案與目錄。同名檔案保留兩份，重新選取可續傳。","Only the items you select are copied. Both copies are kept on a name conflict. Select the same file again to resume.")
-                        : d.t("在 Windows 连接时选择文件权限。默认使用 Exchange，也可以在连接前选择本次共享目录。切换画面不影响传输。","請在 Windows 連線時選取檔案權限。預設使用 Exchange，也可以先選取本次共享目錄。切換畫面不影響傳送。","Choose file access on Windows. Use Exchange or select one shared folder before connecting. Transfers continue across view changes.") }
+                        : dataPage.d.session.connected ? d.t("当前连接未授权文件访问。","目前連線未授權檔案存取。","File access is off for this session.")
+                        : d.t("打开一台自己的 Windows 设备，即可浏览、发送和取回文件。","開啟自己的 Windows 裝置即可瀏覽、傳送及取回檔案。","Connect to your Windows PC to browse, send and receive files.") }
                 ZButton { d: dataPage.d; objectName: "startFiles"; primary: true; Layout.topMargin: 7; Layout.alignment: Qt.AlignHCenter
-                    enabled: dataPage.info.allowed
-                    text: d.t("打开传输中心","開啟傳輸中心","Open transfers")
-                    onClicked: dataPage.f.start() }
+                    enabled: dataPage.info.allowed || !dataPage.d.session.connected
+                    text: dataPage.d.session.connected ? d.t("浏览文件","瀏覽檔案","Browse files") : d.t("选择设备","選取裝置","Choose device")
+                    onClicked: dataPage.d.session.connected ? dataPage.f.start() : dataPage.devices() }
             }
         }
         RowLayout {

@@ -95,9 +95,9 @@ OSStatus paletteKey(EventHandlerCallRef, EventRef event, void *context) {
         item(tr(@"放回所有窗口", @"放回所有視窗", @"Restore window layout"),
              Restore);
     }
-    item(tr(@"传输与声音", @"傳輸與聲音", @"Transfers & sound"), Transfer);
+    item(tr(@"文件", @"檔案", @"Files"), Transfer);
     if (v.grants() & zeph::Inspect) {
-      item(tr(@"Agent 中心", @"Agent 中心", @"Agent center"), Automation);
+      item(@"AI Agent", Automation);
       item(v.agentsPaused()
                ? tr(@"恢复 Agent", @"恢復 Agent", @"Resume agents")
                : tr(@"暂停所有 Agent", @"暫停所有 Agent", @"Pause all agents"),

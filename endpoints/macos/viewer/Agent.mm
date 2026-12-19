@@ -2414,8 +2414,8 @@ static zk::Chord chord(NSEvent *e) {
                           keyEquivalent:@""];
     entry.submenu = keys;
   }
-  item(4, @"传输与声音…", @"傳輸與音訊…", @"Transfers & sound…");
-  item(2, @"Agent 中心…", @"Agent 中心…", @"Agent center…");
+  item(4, @"文件…", @"檔案…", @"Files…");
+  item(2, @"AI Agent…", @"AI Agent…", @"AI Agent…");
   [menu addItem:NSMenuItem.separatorItem];
   if (self.floating) {
     item(20, @"浮栏放到底部", @"浮動列置於底部", @"Show toolbar at bottom");

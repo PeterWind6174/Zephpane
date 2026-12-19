@@ -29,9 +29,9 @@ Rectangle {
         Layout.leftMargin: 12; Layout.rightMargin: 12
         glyph: bar.d.pages[slot].icon
         text: bar.compact ? "" : name
-        hint: name + (Qt.platform.os === "osx" ? "   ⌘" : "   Ctrl+") + (slot === 3 ? "," : slot === 4 ? 4 : slot === 5 ? 5 : slot + 1)
+        hint: name + (Qt.platform.os === "osx" ? "   ⌘" : "   Ctrl+") + (bar.d.primaryPages.indexOf(slot) + 1)
         showHint: bar.compact
-        quiet: true; start: !bar.compact; selected: bar.section === slot
+        quiet: true; start: !bar.compact; selected: (bar.section === 5 ? 0 : bar.section) === slot
         glyphSize: 19
         onClicked: bar.navigate(slot)
     }
@@ -49,10 +49,9 @@ Rectangle {
             ZText { d: bar.d; text: "Zephpane"; visible: !bar.compact; px: 19; strong: true }
         }
         Nav { slot: 0 }
-        Nav { slot: 5 }
         Nav { slot: 1 }
-        Nav { slot: 2 }
         Nav { slot: 4 }
+        Nav { slot: 2 }
         Item { Layout.fillHeight: true }
         ZButton {
             objectName: "stopSharing"

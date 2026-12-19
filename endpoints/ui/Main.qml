@@ -42,6 +42,7 @@ ApplicationWindow {
     function navigate(page: int) {
         if (page === 10) { commands.open(); return }
         if (page < 0 || page >= pages.length) return
+        if (page === 4) dataPage.tab = 0
         section = page
         if (page === 1 && session.fusion) apps.focusQuery()
     }
@@ -58,11 +59,11 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+,"; onActivated: root.navigate(3) }
     Shortcut { sequence: "Ctrl+1"; onActivated: root.navigate(0) }
     Shortcut { sequence: "Ctrl+2"; onActivated: root.navigate(1) }
-    Shortcut { sequence: "Ctrl+3"; onActivated: root.navigate(2) }
-    Shortcut { sequence: "Ctrl+4"; onActivated: root.navigate(4) }
+    Shortcut { sequence: "Ctrl+3"; onActivated: root.navigate(4) }
+    Shortcut { sequence: "Ctrl+4"; onActivated: root.navigate(2) }
     Shortcut { sequence: "Ctrl+L"; onActivated: { root.navigate(0); dashboard.focusAddress() } }
     Shortcut { sequence: "Ctrl+F"; onActivated: root.navigate(root.session.fusion ? 1 : 10) }
-    Shortcut { sequence: "Ctrl+5"; onActivated: root.navigate(5) }
+    Shortcut { sequence: "Ctrl+5"; onActivated: root.navigate(3) }
     RowLayout {
         anchors.fill: parent; spacing: 0
         WorkspaceSidebar {
@@ -79,7 +80,9 @@ ApplicationWindow {
                 status: design.state()
                 statusColor: root.session.paused ? design.warning : root.session.connected ? design.success : design.dim
                 showShortcuts: root.session.shortcuts.length > 0
+                onShowAccess: root.navigate(5)
                 onManageShortcuts: shelf.openFor("")
+                onBack: root.navigate(0)
                 onSearch: commands.open()
             }
             StackLayout {
@@ -88,8 +91,14 @@ ApplicationWindow {
                 Dashboard { id: dashboard; d: design; onPage: value => root.navigate(value); onToast: message => root.toast(message) }
                 AppLibrary { id: apps; d: design; onPage: value => root.navigate(value); onToast: message => root.toast(message) }
                 AgentCenter { d: design; onToast: message => root.toast(message) }
-                Preferences { d: design }
-                DataCenter { d: design; onToast: message => root.toast(message) }
+                Preferences {
+                    d: design
+                    onAccountSettings: {
+                        root.navigate(0)
+                        if (!root.session.connected) dashboard.showAccount()
+                    }
+                }
+                DataCenter { id: dataPage; d: design; onDevices: root.navigate(0); onToast: message => root.toast(message) }
                 PageFlow {
                     d: design
                     DeviceBanner {

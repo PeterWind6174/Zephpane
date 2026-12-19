@@ -6,6 +6,8 @@ PageFlow {
     id: options
     required property int page
     signal manageApps()
+    signal accountSettings()
+    signal accessSettings()
     readonly property Design ui: d
     readonly property var s: ui.session
     readonly property var local: s.local
@@ -22,6 +24,25 @@ PageFlow {
         ZChoice {
             d: options.ui; current: options.ui.pref[line.setting]; options: line.items
             onPicked: value => options.s.setPreference(line.setting, value)
+        }
+    }
+    Box {
+        d: options.ui; visible: options.page === 3
+        PanelTitle { d: options.ui; glyph: "shield"; text: d.t("账号与访问","帳號與存取","Account & access") }
+        RowLayout {
+            ZButton {
+                objectName: options.page === 3 ? "accountSettings" : ""
+                d: options.ui; glyph: "link"
+                text: d.t("账号与临时协助","帳號與臨時協助","Account & help")
+                enabled: !options.s.busy || options.s.idleStandby || options.s.phase === "retrying"
+                onClicked: options.accountSettings()
+            }
+            ZButton {
+                objectName: options.page === 3 ? "accessSettings" : ""
+                d: options.ui; glyph: "prefs"
+                text: d.t("接入与安全","接入與安全","Access & security")
+                onClicked: options.accessSettings()
+            }
         }
     }
     ZText {
@@ -103,7 +124,7 @@ PageFlow {
         PanelTitle { d: options.ui; glyph: "folder"; text: d.t("文件目录","檔案目錄","File folder") }
         ZText {
             d: options.ui; wrap: true; muted: true; Layout.fillWidth: true
-            text: d.t("默认使用 Exchange。自选文件夹仅限一次连接，发送、接收与写回分别授权。","預設使用 Exchange。自選資料夾僅限單次連線，傳送、接收與寫回分別授權。","Exchange is the default. A chosen folder lasts one session. Sending, receiving and writing back require separate permissions.")
+            text: d.t("本人设备可以浏览个人文件夹和本机磁盘。临时协助默认使用 Exchange，也可单独选择一个文件夹。","本人裝置可以瀏覽個人資料夾和本機磁碟。臨時協助預設使用 Exchange，也可單獨選擇一個資料夾。","Your devices can browse your home folder and local disks. Temporary sessions use Exchange or one folder you choose.")
         }
         RowLayout {
             ZText { d: options.ui; text: d.windowsFolder; Layout.fillWidth: true; strong: true }
@@ -117,14 +138,6 @@ PageFlow {
                 text: d.t("选择文件夹","選取資料夾","Choose folder")
                 onClicked: options.s.openLocal("folder")
             }
-        }
-    }
-    Box {
-        d: options.ui; visible: options.page === 4
-        PanelTitle { d: options.ui; glyph: "speaker"; text: d.t("本次连接的权限","本次連線的權限","Session permissions") }
-        ZText {
-            d: options.ui; Layout.fillWidth: true; wrap: true; muted: true
-            text: d.t("配对时可单独允许剪贴板、文件和系统声音。断开后只保留你为该设备保存的授权。端口转发需要每次确认。","配對時可分別允許剪貼簿、檔案和系統聲音。中斷後只保留你為該裝置儲存的授權。連接埠轉送需要每次確認。","Choose clipboard, files and audio during pairing. Only access saved for this device carries over. Port forwarding needs approval each time.")
         }
     }
     ZText { d: options.ui; px: 12; muted: true; visible: options.page === 3; text: "Zephpane   ·   " + options.s.build }

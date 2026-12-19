@@ -40,8 +40,10 @@ Popup {
                     d.t("仅观看","僅觀看","View only"))
             }
         }
-        for (const page of pages)
+        for (const index of d.primaryPages.concat([5])) {
+            const page = pages[index]
             add("p" + page.id, page.icon, page.label, page.keys, "page", page.id)
+        }
         return list.slice(0, 120)
     }
     readonly property var results: visible ? actions() : []

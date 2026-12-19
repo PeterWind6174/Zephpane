@@ -242,11 +242,24 @@ private slots:
           w, Qt::LeftButton, {},
           target->mapToScene(target->boundingRect().center()).toPoint());
     };
-    click("nav5");
+    click("accessPage");
+    QTRY_COMPARE(w->property("section").toInt(), 5);
     click("hostPreview");
     QVERIFY(item("workspaceNotice"));
     QTRY_VERIFY(item("workspaceNotice")->isVisible());
     QVERIFY(!v.busy() && !v.connected());
+    click("backToDevices");
+    QTRY_COMPARE(w->property("section").toInt(), 0);
+    click("nav4");
+    auto *dataPage = item("dataPage");
+    QVERIFY(dataPage && dataPage->isVisible());
+    QCOMPARE(dataPage->property("tab").toInt(), 0);
+    click("fileTools");
+    click("soundTool");
+    QTRY_COMPARE(dataPage->property("tab").toInt(), 4);
+    click("nav0");
+    click("nav4");
+    QTRY_COMPARE(dataPage->property("tab").toInt(), 0);
     click("nav0");
     QVERIFY(item("pairAddress") && item("togglePairing"));
     QTRY_VERIFY(item("pairAddress")->isVisible());

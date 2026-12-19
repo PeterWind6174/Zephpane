@@ -11,9 +11,23 @@ RowLayout {
     property bool showShortcuts: false
     signal manageShortcuts()
     signal search()
+    signal back()
     Layout.leftMargin: 29; Layout.rightMargin: 29; Layout.preferredHeight: 80
     spacing: 13
+    ZButton {
+        objectName: "backToDevices"; d: header.d; glyph: "back"; quiet: true
+        visible: header.section === 5
+        hint: d.t("返回设备","返回裝置","Back to devices")
+        onClicked: header.back()
+    }
     ZText { objectName: "sectionHeading"; d: header.d; text: header.d.pages[header.section].label; strong: true; px: 23; Layout.fillWidth: true }
+    ZButton {
+        objectName: d.hostSide ? "" : "accessPage"; d: header.d; glyph: "shield"; quiet: true
+        visible: !d.hostSide && header.section === 0
+        hint: d.pages[5].label
+        onClicked: header.showAccess()
+    }
+    signal showAccess()
     Rectangle {
         objectName: "workspaceStatus"
         implicitWidth: statusLine.implicitWidth + 24; implicitHeight: 29; radius: 15

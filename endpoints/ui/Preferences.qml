@@ -26,6 +26,20 @@ PageFlow {
             onPicked: value => prefs.update(line.setting, value)
         }
     }
+    signal accountSettings()
+    Box {
+        d: prefs.ui
+        PanelTitle {
+            d: prefs.ui; glyph: "link"
+            text: d.t("账号与自建服务","帳號與自架服務","Account & server")
+            ZButton {
+                objectName: "accountSettings"; d: prefs.ui; small: true
+                text: d.t("管理","管理","Manage")
+                enabled: !prefs.ui.session.busy || prefs.ui.session.selfHosted
+                onClicked: prefs.accountSettings()
+            }
+        }
+    }
     VideoPanel { d: prefs.ui }
     Box {
         d: prefs.ui

@@ -66,12 +66,14 @@ QtObject {
     }
     readonly property string windowsFolder: (hostSide ? session.local.folderSelected : session.transfers.state.selectedFolder) ? t("本次共享目录","本次共享目錄","Shared folder") : "Exchange"
     readonly property string comingSoon: t("正在开发中","開發中","In development")
+    // Stable IDs are also used by native menu actions and persisted links.
+    readonly property var primaryPages: [0, 1, 4, 2, 3]
     readonly property var pages: [
         {id: 0, icon: "devices", label: t("设备","裝置","Devices"), keys: "shebei lianjie connect network 配对网络"},
         {id: 1, icon: "grid", label: t("应用","應用程式","Apps"), keys: "yingyong qidongqi windows launcher 窗口启动器"},
-        {id: 2, icon: "agent", label: t("Agent 中心","Agent 中心","Agent center"), keys: "mcp ax access shouquan agent pause 授权"},
+        {id: 2, icon: "agent", label: "AI Agent", keys: "mcp ax access shouquan agent pause 授权"},
         {id: 3, icon: "prefs", label: t("设置","設定","Settings"), keys: "shezhi pianhao yuyan 显示输入法键盘画质 about language appearance shortcuts"},
-        {id: 4, icon: "transfer", label: t("传输与声音","傳輸與聲音","Transfers & sound"), keys: "chuanshu wenjian jian tie ban yinpin file clipboard sound audio port tcp"},
+        {id: 4, icon: "folder", label: t("文件","檔案","Files"), keys: "chuanshu wenjian jian tie ban yinpin file clipboard sound audio port tcp 传输声音剪贴板"},
         {id: 5, icon: "shield", label: t("允许本机被控","允許控制本機","Allow access"), keys: "beikong host share 共享 被控"}
     ]
     readonly property string modeTitle: !hostSide && session.fusion ? t("返回整屏", "返回整個桌面", "Return to desktop")

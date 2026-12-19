@@ -103,9 +103,9 @@ ApplicationWindow {
     NavShortcut { sequence: "Ctrl+,"; onActivated: root.navigate(3) }
     NavShortcut { sequence: "Ctrl+1"; onActivated: root.navigate(0) }
     NavShortcut { sequence: "Ctrl+2"; onActivated: root.navigate(1) }
-    NavShortcut { sequence: "Ctrl+3"; onActivated: root.navigate(2) }
-    NavShortcut { sequence: "Ctrl+4"; onActivated: root.navigate(4) }
-    NavShortcut { sequence: "Ctrl+5"; onActivated: root.navigate(5) }
+    NavShortcut { sequence: "Ctrl+3"; onActivated: root.navigate(4) }
+    NavShortcut { sequence: "Ctrl+4"; onActivated: root.navigate(2) }
+    NavShortcut { sequence: "Ctrl+5"; onActivated: root.navigate(3) }
     NavShortcut { sequence: "Ctrl+L"; onActivated: { root.navigate(5); access.focusAddress() } }
     RowLayout {
         anchors.fill: parent; spacing: 0
@@ -122,6 +122,7 @@ ApplicationWindow {
             WorkspaceHeader {
                 d: design; section: root.section; status: root.stateText
                 statusColor: root.held || root.serverOffline || root.phase === "retrying" ? design.warning : root.sharing ? design.success : root.occupied ? design.accent : design.dim
+                onBack: root.navigate(0)
                 onSearch: commands.open()
             }
             StackLayout {
@@ -132,7 +133,7 @@ ApplicationWindow {
                     DeviceBanner {
                         d: design; eyebrow: "WINDOWS  /  " + root.stateText
                         title: root.sharing ? d.t("正在共享此电脑","正在共享這部電腦","Sharing this PC") : d.t("在 Mac 上使用 Windows","在 Mac 上使用 Windows","Use Windows on your Mac")
-                        summary: root.occupied ? access.guidance : d.t("在 Mac 上操作这台电脑的应用或整个桌面。由你决定每次共享的范围。","在 Mac 上操作這部電腦的應用程式或整個桌面。由你決定每次共享的範圍。","Share apps or the desktop with a Mac. Choose what to allow for each session.")
+                        summary: root.occupied ? access.guidance : d.t("在 Mac 上操作这台电脑的应用或整个桌面。自己的设备可以直接连接，临时协助由你确认。","在 Mac 上操作這部電腦的應用程式或整個桌面。自己的裝置可直接連線，臨時協助由你確認。","Share apps or the desktop with a Mac. Connect your devices or approve temporary help.")
                         wideActions: d.lang === "en"
                         ZButton {
                             objectName: "accessPage"; d: design; glyph: "shield"; primary: true
@@ -181,7 +182,7 @@ ApplicationWindow {
                             d: design; small: true; glyph: "plus"; primary: !root.session.resumable
                             visible: !root.occupied || (root.session.idleStandby && !root.session.adding)
                             text: d.t("添加 Mac","新增 Mac","Add a Mac")
-                            hint: d.t("允许在局域网查找这台电脑，配对前仍需核对代码","允許在區域網路尋找這部電腦，配對前仍須核對代碼","Make this PC discoverable on the LAN. Verify both codes before pairing.")
+                            hint: d.t("在同一网络中用 6 位码或点一下允许完成配对","在同一網路用 6 位碼或按一下允許完成配對","Pair on this network using the six-digit code or Allow.")
                             onClicked: {
                                 root.navigate(5)
                                 access.addMac()
@@ -201,7 +202,7 @@ ApplicationWindow {
                             ZText {
                                 d: design; Layout.fillWidth: true; muted: true; wrap: true
                                 text: root.session.local.trustFailed ? root.explain("trust") :
-                                      d.t("还没有受信任的 Mac。首次连接时核对两组代码，再选择是否允许无人值守。","還沒有受信任的 Mac。首次連線時核對兩組代碼，再選擇是否允許無人值守。","No trusted Macs. Verify both codes before allowing unattended access.")
+                                      d.t("在 Mac 的「附近设备」中选择这台电脑。用 6 位码配对，或在这里点「允许」。","在 Mac 的「附近裝置」選取這部電腦。用 6 位碼配對，或在此按「允許」。","Find this PC in Nearby on your Mac. Enter the six-digit code or click Allow here.")
                             }
                         }
                     }
@@ -236,7 +237,11 @@ ApplicationWindow {
                 }
                 HostOptionsPage { d: design; page: 1; onManageApps: appScope.edit(false) }
                 HostOptionsPage { d: design; page: 2; onManageApps: appScope.edit(true) }
-                HostOptionsPage { d: design; page: 3 }
+                HostOptionsPage {
+                    d: design; page: 3
+                    onAccessSettings: root.navigate(5)
+                    onAccountSettings: root.signedIn ? serverPanel.open() : root.session.showServer()
+                }
                 HostOptionsPage { d: design; page: 4 }
                 HostAccess {
                     id: access; objectName: "hostAccessPage"

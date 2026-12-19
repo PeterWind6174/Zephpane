@@ -115,6 +115,7 @@ inline void checkWorkspaceNavigation(QQuickWindow *window) {
     QCoreApplication::sendEvent(window, &move);
   };
   QCOMPARE(window->property("section").toInt(), 0);
+  QVERIFY2(!nav(5), "Host controls belong to the Devices detail page");
   for (int page : {1, 3}) {
     auto *button = nav(page);
     QVERIFY(button);
@@ -142,7 +143,7 @@ inline void checkWorkspaceNavigation(QQuickWindow *window) {
     window->resize(width, 555);
     QTRY_COMPARE(window->property("compact").toBool(), width == 812);
     int last = 0;
-    for (int page : {0, 5, 1, 2, 4, 3}) {
+    for (int page : {0, 1, 4, 2, 3}) {
       auto *button = nav(page);
       QVERIFY(button);
       QTRY_COMPARE(button->property("text").toString().isEmpty(), width == 812);
@@ -155,6 +156,11 @@ inline void checkWorkspaceNavigation(QQuickWindow *window) {
       QTRY_COMPARE(window->property("section").toInt(), page);
       QTRY_VERIFY(button->property("selected").toBool());
     }
+  }
+  for (const auto &[key, page] : std::initializer_list<std::pair<Qt::Key, int>>{
+           {Qt::Key_3, 4}, {Qt::Key_4, 2}, {Qt::Key_5, 3}}) {
+    QTest::keyClick(window, key, Qt::ControlModifier);
+    QTRY_COMPARE(window->property("section").toInt(), page);
   }
   // The palette and the navigation pane share shortcut keys. A command
   // being edited must not silently change the page underneath it.
@@ -318,15 +324,15 @@ inline void checkHoverTransition(QQuickWindow *window, QQuickItem *button,
             << middle << excursion;
   }
   QTRY_COMPARE(bg->property("color").value<QColor>().alpha(), 0);
-  if (pixels && button->objectName() == "nav5") {
+  if (pixels && button->objectName() == "nav4") {
     // Enter from a sibling, traverse icon and text, and leave through the
     // opposite edge. A fresh event over a child must not restart the fill.
     const auto sibling = [&](int slot) {
       return window->findChild<QQuickItem *>("nav" + QString::number(slot));
     };
-    QVERIFY(sibling(0) && sibling(1));
+    QVERIFY(sibling(1) && sibling(2));
     for (int pass = 0; pass < 2; ++pass) {
-      auto *from = sibling(pass);
+      auto *from = sibling(1 + pass);
       hover(from->mapToScene(from->boundingRect().center()));
       QTRY_VERIFY(from->property("hoverActive").toBool());
       QTRY_COMPARE(bg->property("color").value<QColor>().alpha(), 0);
@@ -399,7 +405,7 @@ void checkWorkspaceSizes(QQuickWindow *window, Set pref) {
               (nativeHoverRun() || qEnvironmentVariableIntValue("ZP_TEST_HOVER_PIXELS") == 1) &&
               QString(theme) != "system";
           window->setProperty("section", pixels ? 2 : 0);
-          for (int slot : {5, 0, 1, 3}) {
+          for (int slot : {4, 0, 1, 3}) {
             checkHoverTransition(window, item("nav" + QString::number(slot)),
                                  theme, pixels);
             if (QTest::currentTestFailed())
@@ -408,7 +414,14 @@ void checkWorkspaceSizes(QQuickWindow *window, Set pref) {
               break;
           }
         }
-        for (int page : {0, 5, 1, 2, 4, 3}) {
+        window->setProperty("section", 5);
+        QTRY_VERIFY(item("nav0")->property("selected").toBool());
+        auto *back = item("backToDevices");
+        QVERIFY(back && back->isVisible());
+        QTRY_VERIFY(!heading->property("truncated").toBool());
+        QVERIFY(!heading->property("text").toString().isEmpty());
+        ++checked;
+        for (int page : {0, 1, 4, 2, 3}) {
           QQuickItem *nav = item("nav" + QString::number(page));
           QVERIFY(nav);
           window->setProperty("section", page);

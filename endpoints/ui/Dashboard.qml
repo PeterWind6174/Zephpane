@@ -11,6 +11,11 @@ PageFlow {
     property bool watchNew: false
     property string detailsKey: ""
     property string chosenView: ""
+    function showAccount(): void {
+        s.findHosts(false)
+        accountMode = true
+        contentY = 0
+    }
     property bool accountMode: false
     readonly property bool useService: s.selfHosted || (accountMode && !s.busy)
     readonly property bool serverOnline: useService && s.account.state === "online"
@@ -157,11 +162,7 @@ PageFlow {
             d: home.ui; small: true; glyph: "link"; objectName: "openAccount"
             visible: !home.s.connected && !home.showPairing
             text: d.t("自建服务","自建服務","Server")
-            onClicked: {
-                home.s.findHosts(false)
-                home.accountMode = true
-                home.contentY = 0
-            }
+            onClicked: home.showAccount()
         }
     }
     ZText {
