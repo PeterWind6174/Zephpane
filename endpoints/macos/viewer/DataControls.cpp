@@ -1,9 +1,14 @@
 #include "DataControls.h"
 #include "TransferCenter.h"
 #include "policy.h"
+#include <QDir>
+#include <QFileInfo>
+#include <utility>
 using namespace zeph;
 
 DataControls::DataControls(TransferCenter &files) : files(files) {
+  connect(&files, &TransferCenter::closed, this, &DataControls::cancelCopy);
+  connect(&files, &TransferCenter::completed, this, &DataControls::copyFinished);
   timer.setInterval(15);
   connect(&timer, &QTimer::timeout, this, &DataControls::update);
   refreshClipboard();
@@ -38,6 +43,7 @@ void DataControls::bind(Peer *peer, uint32_t rights, QString folder,
   }
   const bool clipChanged = (grant & clipboardRights) != (scope & clipboardRights);
   if (clipChanged) {
+    cancelCopy();
     clipboard.reset();
     clipboardDevice.reset();
   }
@@ -59,6 +65,8 @@ void DataControls::bind(Peer *peer, uint32_t rights, QString folder,
 }
 void DataControls::close() {
   timer.stop();
+  cancelCopy();
+  pasted.reset();
   tcp.reset();
   checked = false;
   owner = manuallyConfigured = false;
@@ -91,6 +99,7 @@ bool DataControls::synchronize(int mode, int formats, bool rich) {
     if (!clipboard->configure(unsigned(mode), uint32_t(formats), rich))
       return false;
     manuallyConfigured = true;
+    cancelCopy();
     refreshClipboard();
     return true;
   } catch (...) {
@@ -114,7 +123,8 @@ std::optional<Clip> DataControls::dragDelivery() {
 }
 void DataControls::refreshClipboard() {
   const auto s = clipboardStatus();
-  QVariantMap next{{"personal", owner}, {"grants", int(scope & clipboardRights)},
+  QVariantMap next{{"staging", !copy.jobs.isEmpty()}, {"pastedFiles", bool(pasted)},
+                   {"personal", owner}, {"grants", int(scope & clipboardRights)},
                    {"ready", s.ready},
                    {"canDrag", clipboard && clipboardDevice &&
                                    clipboard->hasDelivery(*clipboardDevice)},
@@ -152,8 +162,11 @@ void DataControls::update() {
   if (clipboard) {
     auto old = clipboard->status();
     if (!clipboard->poll(*clipboardDevice)) {
+      cancelCopy();
       clipboard.reset();
       clipboardDevice.reset();
+    } else if (owner) {
+      acceptCopy();
     }
     if (!clipboard || old != clipboard->status() ||
         clipView["canDrag"].toBool() !=
@@ -161,6 +174,104 @@ void DataControls::update() {
         clipView.value("files").toInt() != int(clipboard->files().size()))
       refreshClipboard();
   }
+}
+
+// Start only for a current keyboard copy on a trusted surface. A clipboard
+// advertisement alone cannot initiate a download or change the pasteboard.
+void DataControls::expectCopy() {
+  cancelCopy();
+  const auto s = clipboardStatus();
+  if (!owner || !clipboardDevice || !s.ready || !(s.mode & ToViewer) ||
+      !(s.rights & ClipFile))
+    return;
+  copy.waiting = QDeadlineTimer(6000);
+  copy.sequence = clipboardDevice->sequence();
+  copy.received = s.received;
+  copy.epoch = s.epoch;
+}
+void DataControls::cancelCopy() {
+  auto ids = std::exchange(copy.jobs, {});
+  copy = {};
+  if (files.exchange)
+    for (const auto id : ids)
+      files.exchange->cancel(id);
+  if (!ids.isEmpty())
+    refreshClipboard();
+}
+void DataControls::acceptCopy() {
+  const auto sequence = clipboardDevice->sequence();
+  if (pasted && sequence != pastedSequence) {
+    pasted.reset();
+    refreshClipboard();
+  }
+  if (!copy.sequence)
+    return;
+  auto s = clipboard->status();
+  if (sequence != copy.sequence || !s.ready || s.epoch != copy.epoch ||
+      (copy.jobs.isEmpty() && copy.waiting.hasExpired()))
+    return cancelCopy();
+  if (s.received == copy.received)
+    return;
+  auto incoming = clipboard->files();
+  if (!copy.jobs.isEmpty() || !clipboard->fromHost() || incoming.empty() ||
+      incoming.size() > 32 || files.syncId || files.hasWork() || !files.start())
+    return cancelCopy();
+  auto staging = std::make_shared<QTemporaryDir>();
+  if (!staging->isValid())
+    return cancelCopy();
+  auto dir = QDir(staging->path()).canonicalPath();
+  if (dir.isEmpty())
+    return cancelCopy();
+  copy.folder = staging;
+  copy.received = s.received;
+  copy.waiting = QDeadlineTimer(0);
+  QSet<QString> used;
+  for (const auto &item : incoming) {
+    auto name = QString::fromStdString(item).section('/', -1);
+    const auto folded = name.normalized(QString::NormalizationForm_C).toCaseFolded();
+    if (name.isEmpty() || name.startsWith('.') || used.contains(folded) ||
+        folded.endsWith(".app") || folded.endsWith(".pkg"))
+      return cancelCopy();
+    used.insert(folded);
+    FileJob job{FileOp::Download, item, name.toStdString()};
+    job.clipboardBudget = (512u * 1024 * 1024) / incoming.size();
+    job.selection.reset(zp_files_new(dir.toUtf8().constData(), ZP_FILE_CREATE),
+                        [staging](ZpFiles *grant) { zp_files_free(grant); });
+    if (!job.selection)
+      return cancelCopy();
+    auto id = files.exchange->submit(std::move(job));
+    if (!id)
+      return cancelCopy();
+    copy.jobs.insert(id);
+    copy.paths.push_back((dir + "/" + name).toStdString());
+  }
+  refreshClipboard();
+}
+void DataControls::copyFinished(const FileResult &r) {
+  if (!r.job.clipboardBudget || !copy.jobs.remove(r.id))
+    return;
+  if (r.status || r.actual != r.job.target || !owner || !clipboard || !clipboardDevice ||
+      copy.sequence != clipboardDevice->sequence() ||
+      copy.epoch != clipboard->status().epoch || copy.received != clipboard->status().received) {
+    cancelCopy();
+    refreshClipboard();
+    return;
+  }
+  if (!copy.jobs.isEmpty())
+    return;
+  bool valid = true;
+  for (const auto &path : copy.paths) {
+    const auto value = QString::fromStdString(path);
+    QFileInfo live(value);
+    valid &= !live.isSymLink() && !live.isBundle() && live.canonicalFilePath() == value;
+  }
+  if (valid && clipboardDevice->writePaths(copy.paths, copy.sequence)) {
+    pasted = copy.folder;
+    pastedSequence = clipboardDevice->sequence();
+    clipboard->clearFiles();
+  }
+  copy = {};
+  refreshClipboard();
 }
 
 void DataControls::readPorts() {

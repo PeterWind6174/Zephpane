@@ -93,6 +93,7 @@ class Board final : public ClipboardDevice {
   HWND owner;
   bool occupied{};
   std::filesystem::path root;
+  std::map<std::string, std::string> locations;
   UINT marker = format(L"Zephpane received v1"),
        local = format(L"ExcludeClipboardContentFromMonitorProcessing"),
        history = format(L"CanIncludeInClipboardHistory"),
@@ -106,7 +107,7 @@ class Board final : public ClipboardDevice {
     if (!count || count > 256)
       return {};
     Clip item;
-    std::wstring prefix = root.wstring() + L"\\";
+    auto prefix = root.wstring() + L"\\";
     for (UINT i = 0; i < count; ++i) {
       auto n = DragQueryFileW(handle, i, nullptr, 0);
       if (!n || n > 32766)
@@ -115,11 +116,27 @@ class Board final : public ClipboardDevice {
       if (n != DragQueryFileW(handle, i, path.data(), n + 1))
         return {};
       path.resize(n);
-      if (path.size() <= prefix.size() ||
-          CompareStringOrdinal(path.c_str(), int(prefix.size()), prefix.c_str(),
-                               int(prefix.size()), TRUE) != CSTR_EQUAL)
+      auto relativeTo = [&](const std::wstring &dir) {
+        return path.size() > dir.size() &&
+            CompareStringOrdinal(path.c_str(), int(dir.size()), dir.c_str(),
+                                 int(dir.size()), TRUE) == CSTR_EQUAL;
+      };
+      size_t matched = relativeTo(prefix) ? prefix.size() : 0;
+      std::wstring alias;
+      if (!matched) {
+        for (const auto &[key, remote] : locations) {
+          std::wstring dir(winrt::to_hstring(remote));
+          if (!dir.ends_with(L'\\'))
+            dir.push_back(L'\\');
+          if (dir.size() > matched && relativeTo(dir)) {
+            matched = dir.size();
+            alias = std::wstring(winrt::to_hstring(key)) + L"/";
+          }
+        }
+      }
+      if (!matched)
         return {};
-      auto relative = path.substr(prefix.size());
+      auto relative = alias + path.substr(matched);
       std::replace(relative.begin(), relative.end(), L'\\', L'/');
       item.files.push_back(winrt::to_string(relative));
     }
@@ -129,7 +146,9 @@ class Board final : public ClipboardDevice {
   }
 
 public:
-  Board(HWND h, const std::filesystem::path &dir) : owner(h), root(dir) {}
+  Board(HWND h, const std::filesystem::path &dir,
+        const std::map<std::string, std::string> &places)
+      : owner(h), root(dir), locations(places) {}
   uint64_t sequence() const override {
     if (auto revision = GetClipboardSequenceNumber())
       return revision;
@@ -260,6 +279,7 @@ public:
 };
 } // namespace
 std::unique_ptr<ClipboardDevice>
-windowsClipboard(HWND owner, const std::filesystem::path &folder) {
-  return std::make_unique<Board>(owner, folder);
+windowsClipboard(HWND owner, const std::filesystem::path &folder,
+                 const std::map<std::string, std::string> &locations) {
+  return std::make_unique<Board>(owner, folder, locations);
 }

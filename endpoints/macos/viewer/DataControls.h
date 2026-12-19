@@ -2,17 +2,22 @@
 #include "clipboard.h"
 #include "peer.h"
 #include "tcp.h"
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
+#include <QTemporaryDir>
 #include <QObject>
 #include <QSettings>
+#include <QSet>
 #include <QTimer>
 #include <QVariantMap>
 
+namespace zeph { struct FileResult; }
 class TransferCenter;
 std::optional<zeph::Clip> dropImage(const QByteArray &bytes);
 std::unique_ptr<zeph::ClipboardDevice> macClipboard(const QString &folder);
 #ifdef ZP_FIXTURE_BINARY
 bool isolatedClipboardCheck();
+QStringList isolatedFiles(zeph::ClipboardDevice *device);
 bool clipboardImageCodecCheck();
 #endif
 class DataControls final : public QObject {
@@ -34,6 +39,11 @@ public:
   Q_INVOKABLE bool pasteFiles();
   zeph::ClipboardStatus clipboardStatus() const;
   bool submitDrop(zeph::Clip item, uint32_t generation);
+  void expectCopy();
+  void cancelCopy();
+#ifdef ZP_FIXTURE_BINARY
+  zeph::ClipboardDevice *isolatedBoard() { return clipboardDevice.get(); }
+#endif
   std::optional<zeph::Clip> dragDelivery();
 signals:
   void clipboardChanged();
@@ -65,6 +75,18 @@ private:
   void readPorts();
   void pollPorts();
   QVariantMap clipView;
+  struct FinderCopy {
+    QDeadlineTimer waiting{0};
+    uint64_t sequence{}, received{};
+    uint32_t epoch{};
+    std::shared_ptr<QTemporaryDir> folder;
+    QSet<uint64_t> jobs;
+    std::vector<std::string> paths;
+  } copy;
+  std::shared_ptr<QTemporaryDir> pasted;
+  uint64_t pastedSequence{};
+  void acceptCopy();
+  void copyFinished(const zeph::FileResult &item);
   void refreshClipboard();
   void update();
 };

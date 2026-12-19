@@ -2044,7 +2044,10 @@ static int virtualKey(NSEvent *e) {
 - (void)key:(int)vk down:(BOOL)down {
   if (!vk)
     return;
-  [self action:@"key" extras:@{@"vk" : @(vk), @"down" : @(down)}];
+  if (down && vk == 'C' && [self.held containsObject:@17])
+    [self action:@"key" extras:@{@"vk": @(vk), @"down": @YES, @"copyGesture": @YES}];
+  else
+    [self action:@"key" extras:@{@"vk" : @(vk), @"down" : @(down)}];
   if (down)
     [self.held addObject:@(vk)];
   else

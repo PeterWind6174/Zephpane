@@ -43,6 +43,9 @@ struct FileJob {
   // Opaque, host-generated, limited to a single file within one session.
   std::string recycleKey;
   bool newFolder{};
+  // An intentional copy to Finder may discover item type on the worker.
+  // Bound the entire staged item, including nested directories.
+  uint64_t clipboardBudget{};
 };
 struct FileProgress {
   uint64_t id{}, bytes{}, total{}, resumed{}, files{};

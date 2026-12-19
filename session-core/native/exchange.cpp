@@ -458,7 +458,9 @@ struct Exchange::Impl {
     expect(digest(current.digest));
     if (!current.job.expected.empty() && current.digest != current.job.expected)
       throw Problem{ZP_FILE_CHANGED};
-    if (size > maxSize)
+    const auto budget = current.job.clipboardBudget;
+    if (size > maxSize || (budget && (current.progress.bytes > budget ||
+                                     size > budget - current.progress.bytes)))
       throw Problem{ZP_FILE_LIMIT};
     ZpTransfer *opened = nullptr;
     check(zp_file_receive(selectedOrRoot(), path.c_str(), size,
@@ -726,7 +728,19 @@ struct Exchange::Impl {
     publish();
   }
   void request() {
-    const auto &job = current.job;
+    auto &job = current.job;
+    if (job.clipboardBudget) {
+      requireRight(rights, FileSend);
+      auto slash = job.source.rfind('/');
+      const auto dir = slash == job.source.npos ? "" : job.source.substr(0, slash);
+      const auto rows = remoteList(dir, false);
+      auto row = std::ranges::find(rows, job.source, &FileEntry::path);
+      if (row == rows.end())
+        throw Problem{ZP_FILE_MISSING};
+      if (row->size > job.clipboardBudget)
+        throw Problem{ZP_FILE_LIMIT};
+      job.directory = row->directory;
+    }
     if (isBin(job.op))
       return requestBin();
     if (job.op == FileOp::PublishLocal) {
@@ -780,6 +794,9 @@ struct Exchange::Impl {
         current.progress.total += entry.size;
       }
     }
+    if (job.clipboardBudget && (current.progress.total > job.clipboardBudget ||
+                                entries.size() > 4096))
+      throw Problem{ZP_FILE_LIMIT};
     copy(down, true, job.source, job.target);
     for (auto &entry : entries)
       copy(down, entry.directory, entry.path,
@@ -850,6 +867,9 @@ const std::vector<std::string> &Exchange::locations() const {
 Exchange::~Exchange() = default;
 uint64_t Exchange::submit(FileJob job) {
   if (p->host || p->stopped)
+    return 0;
+  if (job.clipboardBudget && (job.op != FileOp::Download || !job.selection ||
+                              job.clipboardBudget > 512u * 1024 * 1024))
     return 0;
   if (job.newFolder && job.op != FileOp::RemoteFolder &&
       job.op != FileOp::LocalFolder)

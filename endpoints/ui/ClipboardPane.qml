@@ -27,6 +27,10 @@ PageFlow {
         formats = value ? formats | bit : formats & ~bit
         if (sessionInfo.mode) apply(sessionInfo.mode)
     }
+    ZText { d: pane.d; Layout.fillWidth: true; muted: true; wrap: true
+        visible: !!pane.sessionInfo.staging || !!pane.sessionInfo.pastedFiles
+        text: pane.sessionInfo.staging ? d.t("正在准备文件…","正在準備檔案…","Preparing files…")
+            : d.t("可以在访达中粘贴了","可以在 Finder 中貼上了","Ready to paste in Finder") }
     Box {
         d: pane.d
         PanelTitle { d: pane.d; glyph: "copy"; text: d.t("同步方向","同步方向","Direction")

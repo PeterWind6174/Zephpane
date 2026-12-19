@@ -136,6 +136,29 @@ public:
       return c;
     }
   }
+  bool writePaths(const std::vector<std::string> &paths, uint64_t expected) override {
+    @autoreleasepool {
+      if (!expected || paths.empty() || paths.size() > 32)
+        return false;
+      NSMutableArray *rows = [NSMutableArray array];
+      for (auto &p : paths) {
+        auto name = [NSString stringWithUTF8String:p.c_str()];
+        if (!name.isAbsolutePath)
+          return false;
+        auto url = [NSURL fileURLWithPath:name];
+        NSPasteboardItem *row = [NSPasteboardItem new];
+        if (![row setString:@"1" forType:marker] ||
+            ![row setString:@"1" forType:tempType] ||
+            ![row setString:url.absoluteString forType:NSPasteboardTypeFileURL])
+          return false;
+        [rows addObject:row];
+      }
+      if (sequence() != expected)
+        return false;
+      [pasteboard clearContents];
+      return [pasteboard writeObjects:rows];
+    }
+  }
   bool write(const Clip &clip, uint64_t expected) override {
     @autoreleasepool {
       if (!clip.valid())
@@ -202,6 +225,20 @@ std::unique_ptr<zeph::ClipboardDevice> macClipboard(const QString &folder) {
 #endif
 }
 #ifdef ZP_FIXTURE_BINARY
+QStringList isolatedFiles(zeph::ClipboardDevice *device) {
+  @autoreleasepool {
+    auto board = dynamic_cast<Board *>(device);
+    if (!board)
+      return {};
+    auto pb = board->isolatedBoard();
+    auto files = [pb readObjectsForClasses:@[ NSURL.class ]
+                                  options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    QStringList result;
+    for (NSURL *url in files)
+      result << QString::fromNSString(url.path);
+    return result;
+  }
+}
 bool clipboardImageCodecCheck() {
   @autoreleasepool {
     for (unsigned width : {120u, 1200u}) {

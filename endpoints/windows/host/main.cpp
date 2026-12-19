@@ -395,6 +395,7 @@ class Host {
     clipMode = 0;
   }
   std::filesystem::path exchangeFolder;
+  zeph::FileRoots fileLocations;
   bool allowWriteback = false, allowRecycle = false;
   bool allowDocuments{}, sharedFolder{};
   struct Opening {
@@ -512,10 +513,13 @@ class Host {
             !retained && !agentSession && !watch && !chosen &&
             (linkedGrant.options & zeph::LocalGrant::Browse) &&
             zeph::granted(rights, zeph::fileRights | zeph::Input);
+        const auto places = browse ? personalFileRoots() : zeph::FileRoots{};
         files = std::make_unique<zeph::Exchange>(
             peer.port(zeph::Stream::Files), true, rights,
             to_string(dir.wstring()), allowWriteback, allowRecycle,
-            browse ? personalFileRoots() : zeph::FileRoots{});
+            places);
+        for (const auto &alias : files->locations())
+          fileLocations.emplace(alias, places.at(alias));
         exchangeFolder = dir;
         sharedFolder = chosen;
       } catch (...) {
@@ -535,7 +539,7 @@ class Host {
   void beginClipboard() {
     if (rights & zeph::clipboardRights) {
       try {
-        board = windowsClipboard(panel.clipboardOwner(), exchangeFolder);
+        board = windowsClipboard(panel.clipboardOwner(), exchangeFolder, fileLocations);
         clipboard = std::make_unique<zeph::ClipboardSync>(
             peer.port(zeph::Stream::Clipboard), true, rights);
       } catch (...) {
@@ -556,6 +560,7 @@ class Host {
     if (files)
       files->revoke();
     files.reset();
+    fileLocations.clear();
     exchangeFolder.clear();
     sharedFolder = false;
     rights &= ~zeph::dataRights;
@@ -571,6 +576,7 @@ class Host {
       if (rights & zeph::ClipFile)
         clearClipboardLink();
       files.reset();
+      fileLocations.clear();
       exchangeFolder.clear();
       sharedFolder = false;
       allowDocuments = false;

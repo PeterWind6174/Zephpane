@@ -14,8 +14,8 @@ struct Clip {
   std::string text, html, rtf;
   uint32_t width{}, height{};
   Bytes bgra;
-  // Only names inside Exchange. The transfer center requests file contents
-  // after Paste, never because a file was copied.
+  // Wire names are grant-relative, including any negotiated volume aliases.
+  // Only the local device adapter deals in native filesystem paths.
   std::vector<std::string> files;
   uint32_t right() const;
   bool valid() const;
@@ -63,6 +63,11 @@ public:
   // failed open before any mutation may be retried.
   virtual bool write(const Clip &clip, uint64_t expected) = 0;
   virtual bool busy() const { return false; }
+  // Already staged local paths only. Never interpret a peer-supplied name as
+  // an absolute path or write native file URLs via write(Clip).
+  virtual bool writePaths(const std::vector<std::string> &, uint64_t) {
+    return false;
+  }
   // Only for an intentional drag of our last delivered text/image on the
   // receiving machine. Never substitute the general clipboard reader.
   virtual std::optional<Clip> readDelivery() { return {}; }

@@ -678,6 +678,7 @@ void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
     layoutDue = QDeadlineTimer(900);
   scheduling = true;
   if (suspended || wasSuspended || priorVersion != inputVersion) {
+    dataControls.cancelCopy();
     for (auto &[_, a] : agents)
       a->resizes.clear();
     if (pointerTarget)
@@ -1084,6 +1085,7 @@ void Viewer::readAgent(Agent &a) {
     const bool fresh =
         packet.take("viewerGeneration").toInteger(-1) == viewerGeneration;
     const auto resizeToken = packet.take("resizeToken").toInteger();
+    const bool copyGesture = packet.take("copyGesture").toBool();
     const auto &j = packet;
 #ifdef ZP_FIXTURE_BINARY
     if (j["type"] == "fixtureCheckReadback") {
@@ -1215,7 +1217,11 @@ void Viewer::readAgent(Agent &a) {
       trace.record("discarded");
       continue;
     }
+    const bool copied = copyGesture && action == "key" &&
+                        j["down"].toBool() && j["vk"].toInt() == 'C';
     trace.op = send(j);
+    if (trace.op && copied && personalControl())
+      dataControls.expectCopy();
     if (action == "resize") {
       // Keep the local request number out of the wire protocol. Each
       // window may independently time out and start a new edge drag.
