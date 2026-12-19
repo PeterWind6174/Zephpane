@@ -25,6 +25,7 @@
 #include "trust-store.h"
 #include "uia/uia.h"
 #include "video-policy.h"
+#include "video-trace.h"
 #include "win-clipboard.h"
 #include "win-sound.h"
 #include "window-change.h"
@@ -185,7 +186,7 @@ struct Live {
   zeph::CapturePacing pacing;
   zeph::PacketSendDelay sendDelay;
   zeph::ScrollBurst scrolling;
-  bool reduced{};
+  bool reduced{}, localTail{};
   uint64_t delayReports{};
   std::string cornerInsets;
   uint64_t captures{}, pushed{}, repeated{};
@@ -723,6 +724,7 @@ class Host {
     l.cadence = {};
     l.scrolling = {};
     l.reduced = false;
+    l.localTail = false;
     l.delayReports = 0;
     l.cornerInsets.clear();
     l.target = 0;
@@ -2102,6 +2104,7 @@ class Host {
     if (action == L"verifyStill") {
       zeph::StillId key{number(j, L"track"), number(j, L"serial")};
       if (detail && detail->confirm(key)) {
+        zeph::traceVideo("still", " track=", key.track, " rev=", key.revision);
         auto result = message(L"still");
         num(result, L"track", key.track);
         num(result, L"serial", key.revision);
@@ -2171,6 +2174,7 @@ class Host {
       const auto before = l.interest;
       l.interest = unsigned(level);
       l.cadence = {};
+      l.localTail = false;
       if (level < 2) {
         l.pacing = {};
         l.sendDelay = {};
@@ -2443,6 +2447,12 @@ class Host {
         fps = std::max(std::min(policy.hz, 24u), fps);
       fps = l.pacing.limit(fps, now);
       l.target = fps;
+      const bool afterInput = l.avc && front && l.interest >= 2 &&
+                              now < l.responsiveUntil && fps >= 30;
+      if (l.localTail && (!afterInput || !peer.localNetwork() || paced)) {
+        l.localTail = false;
+        l.repeat = l.lastFrame + zeph::videoRepeatDelay(starting, paced, false);
+      }
       auto r = l.source.rect;
       auto width = r.right - r.left, height = r.bottom - r.top;
       try {
@@ -2456,6 +2466,7 @@ class Host {
           if (firstReadback < 0)
             peer.startup().mark(firstReadback);
           ++l.captures;
+          zeph::traceVideo("capture", " track=", l.track, " n=", l.captures);
           // Polling an empty pool must not spend a frame interval.
           l.cadence.captured(now, fps);
           if (l.source.window)
@@ -2476,6 +2487,8 @@ class Host {
             l.operated = {};
           }
           peer.push(l.track, width, height, pixels, stride, reduce);
+          zeph::traceVideo("push", " track=", l.track, " n=", l.captures,
+                           " fps=", fps, " resumed=", resumed);
           l.reduced = reduce;
           if (firstSubmit < 0)
             peer.startup().mark(firstSubmit);
@@ -2503,22 +2516,24 @@ class Host {
           l.lastFrame = Clock::now();
           // Never reissue input. A newer captured image always supersedes
           // the retry, and existing backlog or an exact still suppresses it.
-          const bool afterInput = l.avc && peer.nonLocalUdp() && front &&
-                                  l.interest >= 2 && now < l.responsiveUntil &&
-                                  fps >= 30;
-          const auto delay = zeph::videoRepeatDelay(
-              starting, paced, resumed && l.interest >= 2, afterInput);
+          const auto delay = zeph::firstVideoRepeat(
+              starting, paced, resumed && l.interest >= 2, afterInput,
+              peer.localNetwork(), peer.nonLocalUdp());
           l.repeat = l.lastFrame + delay;
+          l.localTail = delay == zeph::localTailDelay;
         } else if (l.presented && (now >= l.repeat || (l.reduced && !reduce))) {
           // A held, lossless image is already native. Never replace it with
           // a stale repeat, even if its video preview was downscaled.
           if (!detail || !detail->stats(l.track).held) {
             l.reduced = l.reduced && reduce;
             peer.repeat(l.track, l.reduced);
+            zeph::traceVideo("repeat", " track=", l.track, " n=", l.captures,
+                             " local_tail=", l.localTail);
             ++l.repeated;
           } else {
             l.reduced = false;
           }
+          l.localTail = false;
           l.repeat =
               Clock::now() + zeph::videoRepeatDelay(starting, paced, false);
         } else if (!l.presented && now - l.lastFrame > 3s) {
@@ -2984,6 +2999,7 @@ class Host {
             if (l.operated == Clock::time_point{} || now >= l.responsiveUntil)
               l.operated = now;
             l.scrolling.input(action == L"wheel", now);
+            zeph::traceVideo("input", " track=", l.track, " op=", op);
             l.responsiveUntil = now + 450ms;
           }
         } else if (edge)

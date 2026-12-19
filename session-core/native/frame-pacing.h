@@ -134,6 +134,19 @@ inline std::chrono::milliseconds videoRepeatDelay(bool starting, bool paced,
   return starting ? (paced ? 300ms : 125ms) : 700ms;
 }
 
+// Just beyond a 30 Hz capture interval. A newer image supersedes this timer.
+inline constexpr std::chrono::milliseconds localTailDelay{42};
+
+// Use only on a new source image. An ordinary repeat must not arm another
+// short retry. The sender calls this after applying the current pacing cap.
+inline std::chrono::milliseconds
+firstVideoRepeat(bool starting, bool paced, bool resumed, bool recent,
+                 bool local, bool nonLocalUdp) {
+  if (recent && local && !starting && !paced && !resumed)
+    return localTailDelay;
+  return videoRepeatDelay(starting, paced, resumed, recent && nonLocalUdp);
+}
+
 // Keep repeatable background order (including staggered first frames).
 // The callback still checks the capture deadline and visibility, and must
 // not remove entries while iterating.

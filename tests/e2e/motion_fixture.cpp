@@ -86,14 +86,17 @@ struct Producer {
           "no change");
       check(resumed == (current > 1), "incorrect resume");
       peer.push(track, width, height, bytes.data(), width * 4);
-      next = FrameClock::now() + videoRepeatDelay(false, false, resumed);
+      // Use the LAN AVC scheduling policy on the first, non-resume change.
+      // The loopback transport can run with libvpx on a single machine.
+      next = FrameClock::now() +
+             firstVideoRepeat(false, false, resumed, current == 1, true, false);
     } else if (ev.text.starts_with("{v ")) {
       auto key = parse(ev.text);
       check(out->confirm(key) && peer.send(control('c', key)), "confirm");
     } else if (ev.text == "{done}") {
       auto s = out->stats(track);
       check(current == turns && s.commits == turns && s.changes == turns &&
-                s.held && repeats >= turns - 1,
+                s.held && repeats >= turns,
             "sender totals");
       check(peer.finish("{bye}"), "host close");
       std::cout << "motion=host changes=" << current << " repeats=" << repeats
@@ -201,6 +204,12 @@ struct Consumer {
       check(n <= step, "future frame");
       if (!step || n != step)
         continue;
+      // Simulate losing exactly the last preview before the source goes
+      // silent. No second input, refresh, or subsequent dirty rectangle.
+      if (step == 1 && !firstBlocked) {
+        ++firstBlocked;
+        continue;
+      }
       if (held.track) {
         ++blocked;
         ++firstBlocked;

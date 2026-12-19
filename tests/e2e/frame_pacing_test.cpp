@@ -304,6 +304,19 @@ int main() {
     if (videoRepeatDelay(true, true, resumed) != 300ms ||
         videoRepeatDelay(false, true, resumed) != 700ms)
       return 15;
+  // Input at 0, changed WGC image at 30 ms, a missing preview and 25 ms
+  // from the next submission to presentation. No new input or OS frames.
+  const auto retry = firstVideoRepeat(false, false, false, true, true, false);
+  if (retry <= 34ms || 30ms + retry + 25ms > 100ms ||
+      firstVideoRepeat(false, true, false, true, true, false) != 700ms ||
+      firstVideoRepeat(true, false, false, true, true, false) != 125ms ||
+      firstVideoRepeat(false, false, true, true, true, false) != 100ms ||
+      firstVideoRepeat(false, false, false, false, true, false) != 700ms ||
+      firstVideoRepeat(false, false, false, true, false, true) != 160ms ||
+      firstVideoRepeat(false, false, false, true, false, false) != 700ms) {
+    std::cerr << "silent LAN tail retry=" << retry.count() << "ms\n";
+    return 20;
+  }
   FrameBacklog age;
   uint32_t rtp = UINT32_MAX - 17;
   int64_t now = 10;

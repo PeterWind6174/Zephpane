@@ -5,6 +5,7 @@
 #include "modules/video_coding/include/video_codec_interface.h"
 #include "modules/video_coding/include/video_error_codes.h"
 #include "video-policy.h"
+#include "video-trace.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -255,6 +256,8 @@ class HardwareEncoder final : public w::VideoEncoder {
     info.codecType = w::kVideoCodecH264;
     info.codecSpecific.H264 = {w::H264PacketizationMode::NonInterleaved,
                                w::kNoTemporalIdx, false, idr};
+    traceVideo("encoded", " rtp=", token.rtp, " bytes=", view.length,
+               " key=", idr, " bps=", rate, " fps=", fps);
     if (output->OnEncodedImage(image, &info).error !=
         w::EncodedImageCallback::Result::OK)
       throw HRESULT(E_FAIL);
@@ -397,6 +400,8 @@ public:
     pending.push_back({timestamp, frame.timestamp_us() / 1000,
                        frame.ntp_time_ms(), frame.rtp_timestamp()});
     wait(false);
+    traceVideo("return", " rtp=", frame.rtp_timestamp(),
+               " pending=", pending.size());
     first = false;
     return WEBRTC_VIDEO_CODEC_OK;
   } catch (HRESULT status) {
@@ -408,8 +413,13 @@ public:
   void SetRates(const RateControlParameters &p) override {
     auto next = p.bitrate.get_sum_bps();
     paused = !next;
-    if (!paused && next != rate && set(CODECAPI_AVEncCommonMeanBitRate, next))
-      rate = next;
+    if (!paused && next != rate) {
+      const bool applied = set(CODECAPI_AVEncCommonMeanBitRate, next);
+      if (applied)
+        rate = next;
+      traceVideo("rate", " requested=", next, " applied=", applied,
+                 " bps=", rate, " fps_request=", p.framerate_fps);
+    }
   }
   EncoderInfo GetEncoderInfo() const override {
     EncoderInfo info;
