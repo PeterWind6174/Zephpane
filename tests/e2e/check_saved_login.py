@@ -52,6 +52,11 @@ def saved(binary, host, qt_bin, viewer):
             fixture = mac(viewer, args) if viewer else workspace(host, qt_bin, args)
             client = stack.enter_context(fixture)
             expect(client, role, rb"fixture-saved")
+            if info.get("persistent_device") and info.get("personal_devices"):
+                with contextlib.closing(sqlite3.connect(
+                        f"file:{directory / 'state.sqlite'}?mode=ro", uri=True)) as db:
+                    until, = db.execute("SELECT expires FROM remembered_devices").fetchone()
+                    require(until == 253402300799, "personal receipt still expires after 30 days")
         expect(client, role, rb"fixture-offline", timeout=30)
         with instance(binary, directory, port=port) as req:
             current = req("/v1/info")

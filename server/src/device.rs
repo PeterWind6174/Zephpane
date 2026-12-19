@@ -2,7 +2,7 @@ use crate::{
     auth::Account,
     crypto::{Proof, decode, exact, hash, matches_hash, random},
     error::*,
-    service::{GRANT_TTL, REMEMBER_LIMIT, RENEWAL_LIMIT, Service},
+    service::{GRANT_TTL, REMEMBER_LIMIT, RENEWAL_LIMIT, Service, UNTIL_REVOKED},
     session::{Request, Scopes},
     storage::audit,
 };
@@ -88,6 +88,8 @@ enum Command {
         name: String,
         #[serde(default)]
         remember_hash: Option<String>,
+        #[serde(default)]
+        until_revoked: bool,
     },
     Resume {
         account: String,
@@ -223,6 +225,7 @@ impl Service {
             public_key,
             name,
             remember_hash,
+            until_revoked,
             ..
         } = cmd
         else {
@@ -236,6 +239,7 @@ impl Service {
         }
         let personal = account.device_key.is_some();
         if account.expires <= at
+            || (until_revoked && (!personal || remember_hash.is_none()))
             || account
                 .device_key
                 .as_ref()
@@ -315,22 +319,27 @@ impl Service {
             "DELETE FROM remembered_devices WHERE device=? OR expires<=?",
             params![device.id, at],
         )?;
-        let limit = if let Some(digest) = remember_hash {
+        let renew_until = if let Some(digest) = remember_hash {
+            let end = if until_revoked {
+                UNTIL_REVOKED
+            } else {
+                at + REMEMBER_LIMIT
+            };
             tx.execute(
                 "INSERT INTO remembered_devices(device,digest,issued,expires) VALUES(?,?,?,?)",
-                params![device.id, digest, at, at + REMEMBER_LIMIT],
+                params![device.id, digest, at, end],
             )?;
             audit(&tx, at, "remembered", &device.id)?;
-            REMEMBER_LIMIT
+            end
         } else {
-            RENEWAL_LIMIT
+            at + RENEWAL_LIMIT
         };
         tx.commit()?;
         if personal {
             self.accounts.remove(&hash(bearer));
         }
         self.end_for(&device.id, at)?;
-        self.issue(&device, at, at + limit)
+        self.issue(&device, at, renew_until)
     }
 
     /// Refresh only an existing active device. No account login token,

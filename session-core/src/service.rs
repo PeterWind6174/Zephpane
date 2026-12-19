@@ -57,6 +57,15 @@ fn personal_intent(request: &J, temporary: bool, requested: u32) -> R<bool> {
     guard(!personal || (!temporary && requested & AGENT_CONNECT == 0))?;
     Ok(personal)
 }
+const UNTIL_REVOKED: i64 = 253_402_300_799;
+fn permitted_renewal(info: &J, issued: i64, expires: i64, until: i64) -> bool {
+    expires <= until
+        && (until <= issued.saturating_add(30 * 86400)
+            || (info["personal_devices"] == true
+                && info["persistent_device"] == true
+                && until == UNTIL_REVOKED))
+}
+
 const MAX_SDP: usize = 16384 - 28;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -479,8 +488,12 @@ impl ClientState {
             let until = integer(&proof["renew_until"])?;
             guard(
                 reply["renew_until"] == until
-                    && until >= integer(&proof["expires"])?
-                    && until <= integer(&proof["issued"])? + 30 * 86400
+                    && permitted_renewal(
+                        &self.info,
+                        integer(&proof["issued"])?,
+                        integer(&proof["expires"])?,
+                        until,
+                    )
                     && (self.device.is_null() || self.device["renew_until"] == until),
             )?;
         }
@@ -545,6 +558,9 @@ impl ClientState {
             let mut command = json!({"op":"enroll","public_key":public,"account":hash(token.as_bytes()),"name":name});
             if let Some(digest) = &remember_hash {
                 command["remember_hash"] = json!(digest);
+                if personal && self.info["persistent_device"] == true {
+                    command["until_revoked"] = json!(true);
+                }
             }
             let signed = self.sign(command)?;
             let reg = self
@@ -984,6 +1000,7 @@ impl ClientState {
       "incoming":incoming,"devices":devices,"nodes":state["nodes"],"assist":self.public_status});
         if self.remembered {
             status["loginUntil"] = self.device["renew_until"].clone();
+            status["persistentLogin"] = json!(self.device["renew_until"] == UNTIL_REVOKED);
         }
         if request_ended || self.previous != status {
             let mut event = status.clone();
@@ -1340,6 +1357,18 @@ pub unsafe extern "C" fn zp_service_poll(broker: &Service, ptr: *mut u8, capacit
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn persistent_login_is_opt_in_and_must_match_the_signed_marker() {
+        let info = json!({"personal_devices":true, "persistent_device":true});
+        let legacy = json!({"personal_devices":true});
+        let at = 1_700_000_000;
+        assert!(permitted_renewal(&legacy, at, at + 120, at + 30 * 86400));
+        assert!(!permitted_renewal(&legacy, at, at + 120, UNTIL_REVOKED));
+        assert!(!permitted_renewal(&info, at, at + 120, at + 30 * 86400 + 1));
+        assert!(!permitted_renewal(&info, at, at + 120, UNTIL_REVOKED - 1));
+        assert!(!permitted_renewal(&info, at, at + 120, at + 119));
+        assert!(permitted_renewal(&info, at, at + 120, UNTIL_REVOKED));
+    }
     #[test]
     fn saved_login_cannot_be_mixed_with_password_or_enrollment() {
         let id = b64([3; 18]);

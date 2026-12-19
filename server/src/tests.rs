@@ -435,6 +435,57 @@ fn remembered_login_needs_the_enrolled_key_and_live_boot() {
 }
 
 #[test]
+fn personal_receipt_requires_both_proofs_and_survives_day_thirty() {
+    let (_scratch, mut s) = fixture();
+    let at = now().unwrap();
+    let (host, other) = pair(&mut s, at);
+    let public = encode(host.key.public_key().as_ref());
+    let mut account = Account {
+        id: crate::device::Device::by_id(&s.store.db, &host.id)
+            .unwrap()
+            .user,
+        login: "synthetic".into(),
+        admin: false,
+        device_key: None,
+        expires: at + 90,
+    };
+    let ticket = format!("r1.{}", random::<32>().unwrap());
+    let login = random::<32>().unwrap();
+    let proof = |s: &Service, digest: Option<String>| {
+        signed(
+            &host.key,
+            json!({"v":1,"instance":s.store.issuer.id,"boot":s.boot,
+            "at":at,"nonce":random::<18>().unwrap(),
+            "command":{"op":"enroll","public_key":public,"account":hash(&login),
+            "name":"Synthetic","remember_hash":digest,"until_revoked":true}}),
+        )
+    };
+    let bad = proof(&s, Some(hash(&ticket)));
+    assert!(s.enroll(&bad, &account, &login, at).is_err());
+    account.device_key = Some(public.clone());
+    let missing = proof(&s, None);
+    assert!(s.enroll(&missing, &account, &login, at).is_err());
+    let enrolled = proof(&s, Some(hash(&ticket)));
+    let granted = s.enroll(&enrolled, &account, &login, at).unwrap();
+    assert_eq!(granted["renew_until"], service::UNTIL_REVOKED);
+    assert_eq!(granted["expires"], at + GRANT_TTL);
+    let later = at + 365 * 86400;
+    let bad = device_login(&s, &other, &ticket, later, None);
+    assert!(s.resume(&bad, &ticket, later).is_err());
+    let valid = device_login(&s, &host, &ticket, later, None);
+    let renewed = s.resume(&valid, &ticket, later).unwrap();
+    assert_eq!(renewed["expires"], later + GRANT_TTL);
+    assert_eq!(renewed["renew_until"], service::UNTIL_REVOKED);
+    assert!(s.authorize(&ticket, true).is_err());
+    host.run(&mut s, later, json!({"op":"pause","paused":true}))
+        .unwrap();
+    host.run(&mut s, later, json!({"op":"pause","paused":false}))
+        .unwrap();
+    let rejected = device_login(&s, &host, &ticket, later, None);
+    assert!(s.resume(&rejected, &ticket, later).is_err());
+}
+
+#[test]
 fn remembered_login_rotation_expiry_and_revocation() {
     let (_scratch, mut s) = fixture();
     let at = now().unwrap();

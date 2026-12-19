@@ -68,12 +68,16 @@ inline void checkServiceLogin(QQuickItem *form, bool host) {
   auto *submit = field("serverSubmit"), *secret = field("serverSecret");
   auto *node = field("serverNode"), *rights = field("serverRights");
   QVERIFY(submit && secret && node && rights);
-  QVERIFY(field("rememberLogin") && !form->property("keep").toBool());
+  QVERIFY(field("rememberLogin") && form->property("keep").toBool());
   QVERIFY(!field("resumeLogin")->isVisible());
-  form->setProperty("keep", true);
+  QVERIFY(!field("automaticService")->isVisible() && !rights->isVisible());
+  QVERIFY(form->property("automatic").toBool());
+  form->setProperty("advanced", true);
   QCOMPARE(field("automaticService")->isVisible(), host);
   form->setProperty("keep", false);
   QCOMPARE(rights->isVisible(), !host);
+  form->setProperty("advanced", false);
+  QVERIFY(!rights->isVisible());
   QVERIFY(secret->property("echoMode").toInt() != 0);
   QVERIFY(secret->property("inputMethodHints").toInt() & Qt::ImhSensitiveData);
   QVERIFY(!submit->isEnabled() && !node->isVisible());

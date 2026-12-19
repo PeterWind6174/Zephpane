@@ -8,13 +8,22 @@ if(WIN32)
   set(rustlib zephpane_session.lib)
   # MSVC installations with only localized diagnostics can produce a
   # /showIncludes prefix Ninja cannot parse. Never link a stale project ABI.
-  file(GLOB_RECURSE native_headers CONFIGURE_DEPENDS
-    "endpoints/windows/host/*.h" "endpoints/ui/*.h" "session-core/native/*.h" "tests/e2e/*.h"
+  # Preserve the fallback by dependency direction. Shipping code does
+  # not include test fixtures. Transport has no platform header dependency.
+  file(GLOB_RECURSE shared_headers CONFIGURE_DEPENDS "session-core/native/*.h")
+  file(GLOB_RECURSE platform_headers CONFIGURE_DEPENDS
+    "endpoints/windows/host/*.h" "endpoints/ui/*.h"
     "endpoints/macos/viewer/Viewport.h" "endpoints/macos/viewer/CaptionGesture.h"
     "endpoints/macos/viewer/AccessibilityRefresh.h")
-  file(GLOB_RECURSE native_sources CONFIGURE_DEPENDS
-    "endpoints/windows/host/*.cpp" "session-core/native/*.cpp" "tests/e2e/*.cpp")
-  set_property(SOURCE ${native_sources} APPEND PROPERTY OBJECT_DEPENDS "${native_headers}")
+  file(GLOB_RECURSE fixture_headers CONFIGURE_DEPENDS "tests/e2e/*.h")
+  file(GLOB_RECURSE shared_sources CONFIGURE_DEPENDS "session-core/native/*.cpp")
+  file(GLOB_RECURSE platform_sources CONFIGURE_DEPENDS "endpoints/windows/host/*.cpp")
+  file(GLOB_RECURSE fixture_sources CONFIGURE_DEPENDS "tests/e2e/*.cpp")
+  set_property(SOURCE ${shared_sources} ${platform_sources} ${fixture_sources}
+    APPEND PROPERTY OBJECT_DEPENDS "${shared_headers}")
+  set_property(SOURCE ${platform_sources} ${fixture_sources}
+    APPEND PROPERTY OBJECT_DEPENDS "${platform_headers}")
+  set_property(SOURCE ${fixture_sources} APPEND PROPERTY OBJECT_DEPENDS "${fixture_headers}")
 else()
   set(rustlib libzephpane_session.a)
 endif()

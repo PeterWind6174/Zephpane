@@ -372,8 +372,11 @@ void QuickAccount::update(const QJsonObject &event) {
       clear("storage");
       return;
     }
-    if (liveSaved)
+    if (liveSaved) {
       view["loginUntil"] = loginUntil;
+      view["persistentLogin"] = event["persistentLogin"].toBool();
+    }
+    view["personalDevices"] = event["personalDevices"].toBool();
     view["key"] = key;
     view["device"] = device;
     if (state == "online") {

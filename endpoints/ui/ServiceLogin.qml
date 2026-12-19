@@ -9,9 +9,9 @@ ColumnLayout {
     required property var target
     property string mode: "auto"
     property bool advanced: false
-    property bool keep: false
+    property bool keep: true
     property bool saveAddress: true
-    property bool automatic: false
+    property bool automatic: true
     property bool retry: true
     property bool importing: false
     property bool invalid: false
@@ -56,8 +56,8 @@ ColumnLayout {
         node.clear()
         linkInput.clear()
         mode = "auto"
-        importing = invalid = extended = automatic = advanced = keep = false
-        saveAddress = retry = true
+        importing = invalid = extended = advanced = false
+        automatic = keep = saveAddress = retry = true
     }
     function submit() {
         if (!visible || !signIn.enabled) return
@@ -133,8 +133,8 @@ ColumnLayout {
         ZToggle {
             d: login.d; Layout.fillWidth: true; on: login.keep
             objectName: "rememberLogin"
-            text: d.t("保持登录 30 天","保持登入 30 天","Stay signed in for 30 days")
-            onUpdateValue: value => { login.keep = value; if (value) login.saveAddress = true; else login.automatic = false }
+            text: d.t("在此设备上保持登录","在此裝置上保持登入","Stay signed in on this device")
+            onUpdateValue: value => { login.keep = login.automatic = value; if (value) login.saveAddress = true }
         }
         ZButton {
             d: login.d; quiet: true; small: true; objectName: "serviceAdvanced"
@@ -146,10 +146,10 @@ ColumnLayout {
         }
     }
     ZToggle {
-        d: login.d; visible: login.keep && d.hostSide; Layout.fillWidth: true
+        d: login.d; visible: login.advanced && login.keep && d.hostSide; Layout.fillWidth: true
         objectName: "automaticService"; on: login.automatic
         text: d.t("下次启动时自动待命","下次啟動時自動待命","Automatically go online at launch")
-        caption: d.t("只有已授权的 Mac 可以直接控制。","只有已授權的 Mac 可以直接控制。","Only previously authorized Macs can control this PC directly.")
+        caption: d.t("我的设备可直接连接。可在设置中要求每次确认。","我的裝置可直接連線。可在設定中要求每次確認。","My devices can connect directly. Enable confirmation for each connection in Settings.")
         onUpdateValue: value => login.automatic = value
     }
     ZChoice {
@@ -172,10 +172,10 @@ ColumnLayout {
         onUpdateValue: value => login.retry = value
     }
     ZToggle {
-        objectName: "serverRights"; visible: !login.d.hostSide
+        objectName: "serverRights"; visible: login.advanced && !login.d.hostSide
         d: login.d; Layout.fillWidth: true; on: login.extended
         text: d.t("请求扩展权限","要求額外權限","Request additional access")
-        caption: d.t("默认仅申请办公四项。扩展包括 Agent、高清、传输、声音和端口，需在 Windows 逐项允许。临时协助禁用 Agent。","預設僅要求辦公四項。擴充包括 Agent、高清、傳輸、音訊和連接埠，須在 Windows 逐項允許。臨時協助停用 Agent。","Default access covers desktop, fusion, input and launch. Windows must approve each additional right for Agent, HD, data, audio and ports. Temporary assistance excludes Agent.")
+        caption: d.t("仅用于临时协助和旧版服务。由 Windows 选择本次授予的额外权限。","僅用於臨時協助和舊版服務。由 Windows 選擇本次授予的額外權限。","For temporary assistance and older servers. The PC chooses any extra permissions for this session.")
         onUpdateValue: value => login.extended = value
     }
     ZButton {

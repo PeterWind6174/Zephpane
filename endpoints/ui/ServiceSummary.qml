@@ -9,7 +9,7 @@ ColumnLayout {
     required property var info
     readonly property var profile: target.serviceProfile || ({})
     readonly property string link: profile.link || ""
-    readonly property string expiry: info.loginUntil
+    readonly property string expiry: !info.persistentLogin && info.loginUntil
         ? Qt.formatDateTime(new Date(Number(info.loginUntil) * 1000), "yyyy-MM-dd hh:mm") : ""
     property bool expanded: false
     Layout.fillWidth: true
@@ -19,8 +19,9 @@ ColumnLayout {
         Layout.fillWidth: true
         ZText {
             d: summary.d; muted: true; wrap: true; Layout.fillWidth: true; px: 12
-            text: summary.expiry
-                ? d.t("保持登录至 ","保持登入至 ","Signed in until ") + summary.expiry
+            text: summary.info.persistentLogin
+                ? d.t("已保持登录，可随时退出","已保持登入，可隨時登出","Signed in until you sign out")
+                : summary.expiry ? d.t("保持登录至 ","保持登入至 ","Signed in until ") + summary.expiry
                 : d.t("仅本次登录","僅此次登入","This sign-in only")
         }
         ZButton {
