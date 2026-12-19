@@ -22,7 +22,7 @@
 #include <iostream>
 class ViewerTests : public QObject {
   Q_OBJECT
-  enum class FileTest { Local, LiveRead, LocalEdit, LiveEdit };
+  enum class FileTest { Local, LiveRead, LocalEdit, LiveEdit, Personal };
   void checkDualCard(Viewer &, const QString &binding, const QString &lan,
                      const QByteArray &beacon, bool viewOnly);
   void testTransfer(FileTest test);
@@ -729,6 +729,7 @@ private slots:
     QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
   }
   void transferCenter();
+  void personalTransfer();
   void silentOutput() {
     if (qEnvironmentVariableIsSet("ZP_TEST_AUDIO_DEVICE"))
       QVERIFY(silentQueueCheck());

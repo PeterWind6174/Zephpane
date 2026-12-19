@@ -6,6 +6,7 @@
 // Directory, writeback, cancel and revoke with a genuine Viewer and DTLS
 // connection. For liveFiles the only allowed target is a fresh test folder.
 #include "WritebackTests.h"
+void ViewerTests::personalTransfer() { testTransfer(FileTest::Personal); }
 void ViewerTests::transferCenter() { testTransfer(FileTest::Local); }
 void ViewerTests::liveFiles() { testTransfer(FileTest::LiveRead); }
 void ViewerTests::scopedWriteback() { testTransfer(FileTest::LocalEdit); }
@@ -68,6 +69,93 @@ void ViewerTests::testTransfer(FileTest test) {
   v.confirmPeer();
   auto grant =
       uint32_t(standard | fileRights | Forward | Audio | ClipText | ClipImage);
+  if (test == FileTest::Personal) {
+    const uint32_t allowed = standard | fileRights | clipboardRights;
+    QTemporaryDir profile, source;
+    QVERIFY(profile.isValid() && source.isValid());
+    const auto dir = QDir(files.path()).canonicalPath();
+    const auto home = QDir(profile.path()).canonicalPath();
+    const auto path = QDir(source.path()).canonicalPath() + "/Note.txt";
+    QVERIFY(save(path, "original") && save(home + "/Example.txt", "example"));
+    exchange = std::make_unique<Exchange>(host->port(Stream::Files), true,
+        allowed, dir.toStdString(), true, false, FileRoots{{"@home", home.toStdString()}});
+    MemoryBoard board;
+    ClipboardSync bridge(host->port(Stream::Clipboard), true, allowed);
+    QTimer pump;
+    bool failed = false;
+    connect(&pump, &QTimer::timeout, [&] {
+      failed |= !bridge.poll(board);
+    });
+    pump.start(5);
+    QVERIFY(host->send(
+        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":15})"));
+    QTRY_VERIFY(v.connected());
+    auto &data = v.dataControls;
+    auto &docs = v.documentCenter;
+    QJsonObject access{{"rights", int(allowed)}, {"inputVersion", 1},
+                       {"fileVersion", 6}, {"writeback", true},
+                       {"fileRoots", QJsonArray{"@home", "@malformed"}}};
+    v.applyAccess(access);
+    QCOMPARE(data.clipboardStatus().mode, 0u);
+    QVERIFY(model.state()["locations"].toStringList().isEmpty());
+    v.personalPair = v.remembered = true;
+    v.applyAccess(access);
+    QCOMPARE(model.state()["locations"].toStringList(), QStringList{"@home"});
+    QTRY_VERIFY_WITH_TIMEOUT(data.clipboardStatus().ready, 1500);
+    QCOMPARE(data.clipboardStatus().mode, uint32_t(BothWays));
+    QCOMPARE(data.clipboardStatus().rights, uint32_t(clipboardRights));
+    QCOMPARE(board.writes, 0);
+    QVERIFY(v.dropCenter.fromSurface({{"kind", "text"}, {"value", "explicit drop"}}, {}));
+    QVERIFY(v.dropCenter.offer().isEmpty());
+    QTRY_COMPARE(board.writes, 1);
+    QCOMPARE(board.item.text, "explicit drop");
+    QVERIFY(!failed);
+    QVERIFY(model.start());
+    auto idle = [&] { return !model.state()["loading"].toBool() && !model.hasWork(); };
+    QTRY_VERIFY(idle());
+    QVERIFY(model.browse(true, "@home"));
+    QTRY_VERIFY(idle());
+    QCOMPARE(model.remote().size(), 1);
+    QCOMPARE(model.remote().first().toMap()["name"].toString(), "Example.txt");
+    QVERIFY(!model.compareFolders());
+    const QList<QUrl> urls{QUrl::fromLocalFile(path)};
+    docs.receiveFiles(urls);
+    QTRY_VERIFY(!docs.offer().isEmpty());
+    QVERIFY(docs.items().isEmpty());
+    docs.dismiss();
+    QSignalSpy popups(&docs, &DocumentCenter::presented);
+    QVERIFY(docs.preview(urls));
+    QVERIFY(docs.offer().isEmpty());
+    QCOMPARE(popups.size(), 0);
+    auto first = [&] { return docs.items().value(0).toMap(); };
+    QTRY_COMPARE(first()["phase"].toString(), "sent");
+    const auto key = first()["id"].toString();
+    QCOMPARE(first()["target"].toString(), "@home/Note.txt");
+    QVERIFY(save(home + "/Note.txt", "update"));
+    QVERIFY(docs.retrieve(key));
+    QTRY_COMPARE(first()["phase"].toString(), "saved");
+    auto read = [](QString p) {
+      QFile f(p);
+      return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+    };
+    QCOMPARE(read(path), "update");
+    QVERIFY(save(path, "local") && save(home + "/Note.txt", "remote"));
+    QVERIFY(docs.retrieve(key));
+    QTRY_COMPARE(first()["phase"].toString(), "conflict");
+    QCOMPARE(read(path), "local");
+    QCOMPARE(read(first()["result"].toString()), "remote");
+    QVERIFY(data.synchronize(0, 0, false));
+    v.applyAccess(access);
+    QCOMPARE(data.clipboardStatus().mode, 0u);
+    v.newApproval = true;
+    v.applyAccess(access);
+    QVERIFY(model.state()["locations"].toStringList().isEmpty());
+    QVERIFY(docs.preview(urls));
+    QVERIFY(!docs.offer().isEmpty());
+    v.disconnectHost();
+    QVERIFY(docs.items().isEmpty());
+    return;
+  }
   if (edit) {
     if (host) {
       exchange = std::make_unique<Exchange>(

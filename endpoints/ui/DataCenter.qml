@@ -13,6 +13,14 @@ Item {
     Connections {
         target: dataPage.d.session.documents
         function onShowDocuments() { dataPage.tab = 6 }
+        function onDirectResult(phase: string) {
+            if (phase === "conflict")
+                dataPage.toast(dataPage.d.t("原件已更改，已保留两份","原檔已變更，已保留兩份","The original changed. Both copies were kept."))
+            else if (phase === "error")
+                dataPage.toast(dataPage.d.t("传输未完成，请在文档中查看","傳送未完成，請在文件中查看","Transfer failed. Check Documents."))
+            else if (phase === "saved")
+                dataPage.toast(dataPage.d.t("已写回 Mac","已寫回 Mac","Saved to Mac"))
+        }
     }
     Connections {
         target: dataPage.d.session.drops

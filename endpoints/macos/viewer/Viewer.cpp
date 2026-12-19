@@ -537,8 +537,7 @@ void Viewer::applyAccess(const QJsonObject &j) {
   const bool fresh = (!quickPair || personalPair) && !watchOnly && !agentLink;
   if (!zeph::granted(rights, zeph::Layout))
     layoutChoices.clear();
-  const bool personal = personalPair && remembered && !watchOnly && !agentLink &&
-                        !newApproval;
+  const bool personal = personalControl();
   QStringList places;
   if (personal && j["fileRoots"].toArray().size() <= 27) {
     for (const auto &id : j["fileRoots"].toArray())
@@ -1119,7 +1118,7 @@ void Viewer::readAgent(Agent &a) {
         QList<QUrl> list;
         for (auto url : urls)
           list << QUrl(url.toString(), QUrl::StrictMode);
-        documentCenter.inspect(list, a.app);
+        documentCenter.inspect(list, a.app, {}, true);
       }
       continue;
     }

@@ -80,7 +80,7 @@ void DocumentCenter::receiveFiles(QList<QUrl> urls) {
         }
       }
       if (marker.isEmpty()) {
-        preview(files);
+        inspect(files);
       } else if (!v.requestShortcut(marker, files) && !files.isEmpty() &&
                  review.isEmpty()) {
         report("shortcut");
@@ -199,7 +199,7 @@ void DocumentCenter::report(QString error) {
   emit presented();
 }
 bool DocumentCenter::preview(QList<QUrl> urls) {
-  return inspect(std::move(urls));
+  return inspect(std::move(urls), {}, {}, true);
 }
 bool DocumentCenter::canOpen(QString app) const {
   return supportsOpen && v.connected() && v.isFusion && !v.hiddenView &&
@@ -210,7 +210,7 @@ bool DocumentCenter::canOpen(QString app) const {
          v.apps.value(app)["documents"].toBool();
 }
 bool DocumentCenter::inspect(QList<QUrl> urls, QString app,
-                             QString pinnedDevice) {
+                             QString pinnedDevice, bool explicitDrop) {
   if (!v.dropCenter.offer().isEmpty())
     return false;
   if (!review.isEmpty()) {
@@ -307,6 +307,17 @@ bool DocumentCenter::inspect(QList<QUrl> urls, QString app,
             {"epoch", qulonglong(v.epoch)},
             {"viewerGeneration", v.viewerGeneration},
             {"inputVersion", v.inputVersion}};
+  if (explicitDrop && pinnedDevice.isEmpty() && v.personalControl()) {
+    // Finder open events and shortcuts still enter review. Only an actual
+    // local drop chooses a delivery and may skip the extra sheet.
+    review["direct"] = true;
+    if (saved.isEmpty() && edit)
+      mode = "edit";
+    auto token = review.value("token").toString();
+    if (accept(token, mode, selected, false, recursive))
+      return true;
+    return fail("busy");
+  }
   emit offerChanged();
   emit v.showWorkspace(4);
   emit presented();
@@ -335,6 +346,7 @@ QVariantList DocumentCenter::items() const {
                            {"path", d.local},
                            {"target", d.remote},
                            {"mode", d.mode},
+                           {"direct", d.direct},
                            {"phase", d.state},
                            {"status", d.error},
                            {"folder", d.folder},
@@ -377,9 +389,13 @@ bool DocumentCenter::accept(QString token, QString mode, QString app,
   }
   // Capture the chosen directory identities once. The file worker verifies
   // them again on use. Only deliberately chosen editing keeps a writable
-  // handle, and publishing an edit is a second, separately reviewed action.
+  // handle. A selected app can open only this session's verified upload in
+  // Exchange. A drop onto the Files pane uses its explicit destination.
+  const bool direct = review.value("direct").toBool() && v.personalControl();
   QList<Document> ready;
   QString dir = x.panes[1].directory;
+  if (!app.isEmpty() && x.places.contains(dir.section('/', 0, 0)))
+    dir.clear();
   if (mode == "temporary")
     dir = below(dir, "Temporary/" + opaque().left(12));
   if (review.value("recursive").toBool() && mode != "temporary")
@@ -403,6 +419,7 @@ bool DocumentCenter::accept(QString token, QString mode, QString app,
       return false;
     d.id = opaque();
     d.mode = mode;
+    d.direct = direct;
     d.folder = p.folder;
     d.app = app;
     d.state = "sending";
@@ -427,7 +444,7 @@ bool DocumentCenter::accept(QString token, QString mode, QString app,
     }
     docs.prepend(std::move(d));
   }
-  if (!setting.isEmpty() && v.trusted()) {
+  if (!direct && !setting.isEmpty() && v.trusted()) {
     if (remember)
       v.settings.setValue(setting,
                           QVariantMap{{"mode", mode}, {"handler", code(app)}});
@@ -437,7 +454,8 @@ bool DocumentCenter::accept(QString token, QString mode, QString app,
   dismiss();
   x.update();
   emit changed();
-  emit showDocuments();
+  if (!direct)
+    emit showDocuments();
   return true;
 }
 void DocumentCenter::open(Document &d) {
@@ -547,6 +565,10 @@ void DocumentCenter::finish(const FileResult &r) {
       d.incoming = QString::fromStdString(r.actual);
       d.proposed = QString::fromStdString(r.digest);
       d.state = d.proposed == d.original ? "same" : "review";
+      if (d.direct && d.state == "review" && v.personalControl() &&
+          d.epoch == v.epoch && d.inputVersion == v.inputVersion &&
+          d.viewerGeneration == v.viewerGeneration && publish(d.id, d.proposed))
+        return;
     } else if (r.job.op == FileOp::PublishLocal) {
       d.result = below(QFileInfo(d.local).absolutePath(),
                        QString::fromStdString(r.actual));
@@ -558,6 +580,8 @@ void DocumentCenter::finish(const FileResult &r) {
         d.state = "saved";
       }
     }
+    if (d.direct)
+      emit directResult(d.state);
     emit changed();
     return;
   }

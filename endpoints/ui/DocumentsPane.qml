@@ -64,7 +64,8 @@ ColumnLayout {
                     visible: record.row.mode === "edit"
                     enabled: !record.row.busy && !panel.center.info.syncing
                     ZButton { d: panel.d; small: true; visible: record.row.phase !== "conflict"; objectName: "retrieveDoc"
-                        text: d.t("取回副本","取回副本","Retrieve copy")
+                        text: record.row.direct ? d.t("取回并写回","取回並寫回","Save to Mac")
+                            : d.t("取回副本","取回副本","Retrieve copy")
                         onClicked: if (!panel.api.retrieve(record.row.id)) panel.center.toast(panel.center.reason(-5)) }
                     ZButton { d: panel.d; small: true; visible: !!record.row.incoming
                         text: d.t("在 Finder 中查看","在 Finder 中檢視","Show in Finder")

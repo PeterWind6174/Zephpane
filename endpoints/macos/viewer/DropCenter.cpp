@@ -139,6 +139,8 @@ bool DropCenter::review(Clip data, QString app) {
       !(data.right() & formats()) || !data.valid() ||
       (!app.isEmpty() && v.filtered(app)))
     return false;
+  if (v.personalControl())
+    return v.dataControls.submitDrop(std::move(data), v.dataControls.clipboardStatus().epoch);
   session = v.epoch;
   input = v.inputVersion;
   permission = v.dataControls.clipboardStatus().epoch;

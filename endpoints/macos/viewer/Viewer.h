@@ -171,6 +171,9 @@ public:
     return peer && !peerKey.isEmpty() && !confirmedPair;
   }
   bool trusted() const { return connected() && remembered; }
+  bool personalControl() const {
+    return trusted() && personalPair && !watchOnly && !agentLink && !newApproval;
+  }
   bool verifyingSaved() const { return !connected() && quickPair; }
   QString localKey() const { return keyHint; }
   Q_INVOKABLE void confirmPeer();

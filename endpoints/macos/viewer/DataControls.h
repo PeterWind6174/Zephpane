@@ -59,7 +59,7 @@ private:
   QString device;
   std::unique_ptr<zeph::PortSharing> tcp;
   QVariantMap portView;
-  bool checked{};
+  bool checked{}, owner{}, manuallyConfigured{};
   void refreshPorts();
   void storePorts();
   void readPorts();

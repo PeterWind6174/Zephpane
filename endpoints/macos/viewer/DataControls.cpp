@@ -13,10 +13,11 @@ void DataControls::bind(Peer *peer, uint32_t rights, QString folder,
                         QSettings *store, QString key, bool personal) {
   uint32_t grant = peer ? sanitize(rights) & dataRights : 0;
   if (connection != peer || root != folder || preferences != store ||
-      device != key)
+      device != key || owner != personal)
     close();
   else if (grant == scope)
     return;
+  owner = personal;
   if (!connection && peer) {
     preferences = store;
     device = key;
@@ -35,13 +36,20 @@ void DataControls::bind(Peer *peer, uint32_t rights, QString folder,
       }
     }
   }
-  if ((grant & clipboardRights) != (scope & clipboardRights)) {
+  const bool clipChanged = (grant & clipboardRights) != (scope & clipboardRights);
+  if (clipChanged) {
     clipboard.reset();
     clipboardDevice.reset();
   }
   connection = peer;
   scope = grant;
   root = folder;
+  // A device grant may start synchronization once. A UI choice, including
+  // "Off", wins across renegotiations and switches of desktop mode.
+  if (clipChanged && personal && !manuallyConfigured && (grant & clipboardRights)) {
+    synchronize(BothWays, int(grant & clipboardRights), false);
+    manuallyConfigured = false;
+  }
   refreshPorts();
   if (scope)
     timer.start();
@@ -53,6 +61,7 @@ void DataControls::close() {
   timer.stop();
   tcp.reset();
   checked = false;
+  owner = manuallyConfigured = false;
   preferences = nullptr;
   device.clear();
   rules.clear();
@@ -71,14 +80,17 @@ bool DataControls::synchronize(int mode, int formats, bool rich) {
     return false;
   try {
     if (!clipboard) {
-      if (!mode)
+      if (!mode) {
+        manuallyConfigured = true;
         return true;
+      }
       clipboardDevice = macClipboard(root);
       clipboard = std::make_unique<ClipboardSync>(
           connection->port(Stream::Clipboard), false, scope);
     }
     if (!clipboard->configure(unsigned(mode), uint32_t(formats), rich))
       return false;
+    manuallyConfigured = true;
     refreshClipboard();
     return true;
   } catch (...) {
@@ -102,7 +114,7 @@ std::optional<Clip> DataControls::dragDelivery() {
 }
 void DataControls::refreshClipboard() {
   const auto s = clipboardStatus();
-  QVariantMap next{{"grants", int(scope & clipboardRights)},
+  QVariantMap next{{"personal", owner}, {"grants", int(scope & clipboardRights)},
                    {"ready", s.ready},
                    {"canDrag", clipboard && clipboardDevice &&
                                    clipboard->hasDelivery(*clipboardDevice)},

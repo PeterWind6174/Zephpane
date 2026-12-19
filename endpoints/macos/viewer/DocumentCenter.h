@@ -17,7 +17,8 @@ public:
   QVariantMap offer() const { return review; }
   QVariantList items() const;
   Q_INVOKABLE bool preview(QList<QUrl> urls);
-  bool inspect(QList<QUrl> urls, QString app = {}, QString pinnedDevice = {});
+  bool inspect(QList<QUrl> urls, QString app = {}, QString pinnedDevice = {},
+               bool explicitDrop = false);
   void receiveFiles(QList<QUrl> urls);
   bool offerShortcut(QVariantMap shortcut, QList<QUrl> urls);
   Q_INVOKABLE bool connectForReview(QString ticket);
@@ -39,6 +40,7 @@ signals:
   void presented();
   void changed();
   void showDocuments();
+  void directResult(QString phase);
 
 private:
   Viewer &v;
@@ -50,7 +52,7 @@ private:
     uint32_t inputVersion{};
     qint64 viewerGeneration{};
     int error{};
-    bool folder{};
+    bool folder{}, direct{};
   };
   struct Pick {
     QString path, name, parent;
