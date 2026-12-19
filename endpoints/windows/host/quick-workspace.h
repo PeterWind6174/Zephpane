@@ -162,6 +162,7 @@ private:
     int64_t since;
     int days;
     bool account{};
+    uint32_t options{};
   };
   QHash<QString, SavedDevice> deviceChoices;
   bool dialog{};

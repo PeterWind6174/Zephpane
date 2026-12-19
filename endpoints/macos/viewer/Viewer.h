@@ -425,6 +425,7 @@ private:
   int trustDays{};
   quint32 trustScope{};
   bool watchOnly{}, newApproval{}, retainable{}, legacyScope{}, presented{};
+  bool personalPair{};
   QString requestedView, hostAddress;
   struct LastPresence {
     qint64 stamp{};

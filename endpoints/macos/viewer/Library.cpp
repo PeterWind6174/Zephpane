@@ -103,9 +103,12 @@ void Viewer::describeReceipt(QVariantMap &row, const QVariantMap &receipt,
   const zeph::LocalGrant grant{
       receipt.value("trustScope", zeph::standard).toUInt(),
       receipt.value("trustSince").toLongLong(),
-      receipt.value("trustDays", zeph::LocalGrant::defaultDays).toInt()};
+      receipt.value("trustDays", zeph::LocalGrant::defaultDays).toInt(),
+      receipt.value("personal").toBool() ? uint32_t(zeph::LocalGrant::Personal) : 0u};
   const auto until = grant.validUntil(now);
   row["validUntil"] = qint64(until);
+  row["personal"] = until && grant.personal();
+  row["agentAllowed"] = until && grant.agentEnabled();
   row["extraAccess"] = until ? grant.rights & zeph::optionalSavedRights : 0u;
 }
 QVariantList Viewer::devices() const {
@@ -301,6 +304,7 @@ void Viewer::saveDevice(QString label, QString group) {
     item["trustSince"] = trustSince;
     item["trustDays"] = trustDays;
     item["trustScope"] = trustScope;
+    item["personal"] = remembered && personalPair;
     if (!hostAddress.isEmpty())
       item["hostEndpoint"] = hostAddress;
   }
@@ -405,6 +409,7 @@ void Viewer::expiredPair() {
       item.remove("trustSince");
       item.remove("trustDays");
       item.remove("trustScope");
+      item.remove("personal");
       item.remove("keyHint");
       if (!selfHosted())
         presence.remove(deviceKey());

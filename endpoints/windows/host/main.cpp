@@ -996,6 +996,8 @@ class Host {
       if (linked) {
         num(j, L"trustDays", linkedGrant.days);
         num(j, L"trustScope", linkedGrant.rights);
+        if (linkedGrant.personal())
+          j.Insert(L"personal", JsonValue::CreateBooleanValue(true));
         if (!routeProof.empty())
           str(j, L"routeProof", to_hstring(routeProof));
       }
@@ -3510,7 +3512,7 @@ public:
                             : std::filesystem::path{},
                         workspace && workspace->unified ? &workspace->consent
                                                         : nullptr,
-                        known.rights != 0);
+                        known.rights != 0 || (account && account->personal()));
           std::cout << "consent=pending\n";
         }
         if (e.kind == zeph::Event::Control && !approved) {
@@ -3538,6 +3540,30 @@ public:
           const bool fresh = rememberMac && confirm.GetNamedBoolean(L"fresh", false);
           if (quickRequested || fresh)
             linkedGrant = permission();
+          if (account && account->personal()) {
+            // Do not grant from a roster or an incoming request. Wait for
+            // a signed pair on the approved DTLS connection, then re-read
+            // the local policy in case of a concurrent revocation.
+            if (!quickRequested || !supportsPulse || fresh || agentMask ||
+                !confirm.GetNamedBoolean(L"personal", false) ||
+                !workspace->unified || account->temporary() ||
+                account->peerIdentity() != peer.remoteKey())
+              return 1;
+            std::lock_guard lock(workspace->trustMutex);
+            auto trust = loadTrust(workspace->state, domain);
+            const auto now = zeph::utcSeconds();
+            auto result = trust.personalOffer(trustId(), now);
+            if (!result.rights || (account->ceiling() & ~result.rights) ||
+                (watch && (account->ceiling() & ~zeph::viewingRights))) {
+              peer.finish(R"({"type":"pairRequired"})");
+              return 0;
+            }
+            if (!trust.entries.contains(trustId()) &&
+                (!trust.rememberPersonal(trustId(), result, now) ||
+                 !saveTrust(workspace->state, trust, domain)))
+              return 1;
+            linkedGrant = result;
+          }
           if (agentMask) {
             if (!quickRequested || fresh || watch || !supportsPulse ||
                 !workspace || !workspace->unified || initialView != L"standard" ||
@@ -3623,7 +3649,7 @@ public:
             std::lock_guard guard(workspace->trustMutex);
             auto trust = loadTrust(workspace->state, domain);
             if (!trust.remember(trustId(), rights, zeph::utcSeconds(),
-                                approval.days(), approval.persist()) ||
+                                approval.days(), approval.persist(), bool(account)) ||
                 !saveTrust(workspace->state, trust, domain))
               return 1;
             linkedGrant = trust.entries.at(trustId());
@@ -3656,10 +3682,16 @@ public:
           }
           fusion = !(rights & zeph::Desktop) ||
                    (preferFusion && (rights & zeph::Fusion));
-          allowWriteback = !watch && !fastEntry && approval.writeback();
-          allowRecycle = !watch && fileVersion >= 6 && !fastEntry &&
-                         approval.recycle();
-          allowDocuments = !watch && !fastEntry && approval.openDocuments();
+          const auto extras = fastEntry && !agentSession && !watch
+                                  ? linkedGrant.options : 0u;
+          allowWriteback = !watch && zeph::granted(rights, zeph::fileRights) &&
+              (fastEntry ? bool(extras & zeph::LocalGrant::WriteBack) : approval.writeback());
+          allowRecycle = !watch && fileVersion >= 6 &&
+              zeph::granted(rights, zeph::fileRights) &&
+              (fastEntry ? bool(extras & zeph::LocalGrant::Recycle) : approval.recycle());
+          allowDocuments = !watch &&
+              zeph::granted(rights, zeph::Fusion | zeph::Launch | zeph::Input | zeph::FileReceive) &&
+              (fastEntry ? bool(extras & zeph::LocalGrant::OpenDocuments) : approval.openDocuments());
           if (workspace && workspace->folder && fileVersion < 5) {
             rights &= ~(zeph::fileRights | zeph::ClipFile);
             allowDocuments = allowWriteback = allowRecycle = false;

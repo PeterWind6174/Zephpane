@@ -167,7 +167,16 @@ bool Viewer::acceptKey(QString code) {
     emit changed();
     return false;
   }
-  quickPair = known && !newApproval;
+  const bool ownerTicket = selfHosted() && service && service->personal();
+  if (ownerTicket && (!persistentKey || newApproval || agentLink ||
+                      expectedKey != key || (known && !stored.value("personal").toBool()))) {
+    disconnectHost();
+    note = "设备身份与本次连接不一致";
+    emit changed();
+    return false;
+  }
+  personalPair = ownerTicket || (known && stored.value("personal").toBool());
+  quickPair = (known || ownerTicket) && !newApproval;
   retainable = known && newApproval;
   legacyScope = known && !stored.contains("trustScope");
   trustSince = known ? stored["trustSince"].toLongLong() : 0;
@@ -198,6 +207,8 @@ void Viewer::confirmPeer() {
   desktopWaitOffered = quickPair && !watchOnly && !newApproval && !agentLink &&
                        !legacyScope && persistentKey && (trustScope & zeph::Input) &&
                        !(trustScope & ~zeph::standard);
+  if (personalPair && !agentLink)
+    confirm["personal"] = true;
   if (desktopWaitOffered)
     confirm["desktopWait"] = 1;
   if (newApproval && !watchOnly && documentCenter.requestingFiles())
@@ -261,6 +272,9 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
         (!saved || service->temporary() || trustRecord().isEmpty() ||
          service->binding() != expectedBinding.toStdString()))))
     return false;
+  const bool personal = reset.value("personal").toBool();
+  if ((personal && !saved) || (saved && personal != personalPair))
+    return false;
   if (saved) {
     // Older hosts saved only office grants for 30 days. A quick entry
     // must never extend the local expiry or silently widen the scope.
@@ -272,14 +286,21 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
     const auto now = zeph::utcSeconds();
     // A one-time grant for a known device can keep its original receipt.
     // It cannot renew its lifetime, nor add the temporary privileges to it.
-    const bool reuse = quick || retained || !pairAlias.isEmpty();
+    // A new signed owner connection may learn a changed Windows policy.
+    // A recovery or view switch must still match the original receipt.
+    const bool refreshOwner = personal && quick && !recovery && !agentLink &&
+        pairAlias.isEmpty() && service && service->personal();
+    const bool reuse = !refreshOwner && (quick || retained || !pairAlias.isEmpty());
     const bool narrowed = legacyScope && pairAlias.isEmpty() &&
                           !(scope & ~trustScope);
-    zeph::LocalGrant receipt{scope, reuse ? trustSince : now, days};
-    if (!receipt.valid(now) || (!reuse && (scope & ~granted)) ||
+    zeph::LocalGrant receipt{scope, reuse ? trustSince : now, days,
+        personal ? uint32_t(zeph::LocalGrant::Personal) : 0u};
+    if (!receipt.valid(now) || (!reuse && !refreshOwner && (scope & ~granted)) ||
         (reuse && (days != trustDays || (!narrowed && scope != trustScope))) ||
         (quick && !agentLink && (granted & ~scope)))
       return false;
+    if (refreshOwner && !trustSince)
+      trustSince = now;
     trustDays = days;
     trustScope = scope;
   }
@@ -294,7 +315,7 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
   if (selfHosted()) {
     device = "service:" + accountDomain + ":" + peerKey;
     if (!agentLink && remembered && prefs.value("rememberDevices").toBool()) {
-      QVariantMap receipt{{"trusted", true}, {"trustScope", trustScope},
+      QVariantMap receipt{{"trusted", true}, {"personal", personalPair}, {"trustScope", trustScope},
                                 {"trustSince", trustSince}, {"trustDays", trustDays},
                                 {"profile", accountDomain}, {"publicKey", peerKey},
                                 {"keyHint", keyHint}, {"view", requestedView}};
@@ -334,7 +355,8 @@ bool Viewer::activeTrust(const QVariantMap &item, qint64 now) {
   qint64 since = item.value("trustSince").toLongLong();
   zeph::LocalGrant grant{
       item.value("trustScope", zeph::standard).toUInt(), since,
-      item.value("trustDays", zeph::LocalGrant::defaultDays).toInt()};
+      item.value("trustDays", zeph::LocalGrant::defaultDays).toInt(),
+      item.value("personal").toBool() ? uint32_t(zeph::LocalGrant::Personal) : 0u};
   return item.value("trusted").toBool() && grant.valid(now);
 }
 
@@ -729,7 +751,7 @@ void Viewer::openLogin(QString password, bool restoring) {
       const auto &p = loginAttempt->profile;
       QJsonObject cfg{{"origin", p.origin}, {"pin", p.pin}, {"login", p.login},
                       {"mode", p.mode}, {"node", p.node},
-                      {"rights", qint64(p.extended ? zeph::knownRights : zeph::standard)}};
+                      {"rights", qint64(zeph::knownRights)}};
       if (restoring) {
         cfg["device"] = loginAttempt->device;
         cfg["resume"] = QString::fromLatin1(loginAttempt->receipt);
@@ -956,6 +978,9 @@ void Viewer::accountCommand(QVariantMap args) {
     args.remove("fresh");
     args.remove("view");
     args.remove("limit");
+    args.remove("personal");
+    if (!accountExtended)
+      args["limit"] = zeph::standard;
     expectedKey.clear();
     expectedBinding.clear();
     if (!args.contains("code")) {
@@ -977,15 +1002,23 @@ void Viewer::accountCommand(QVariantMap args) {
       const auto scope = receipt.value("trustScope").toUInt();
       if (requestedView.isEmpty() && !receipt.isEmpty())
         requestedView = receipt.value("view").toString();
+      const bool owner = accountInfo.value("personalDevices").toBool() &&
+                         prefs.value("rememberDevices").toBool() &&
+                         !extended && !agentLink &&
+                         (receipt.isEmpty() || receipt.value("personal").toBool());
       // Explicitly requesting control on a view-only pairing must prompt
       // the host, even on a standard login. Never request all extended
       // rights just to move a window to the HD display.
-      if (!extended && (hd || (requestControl && !(scope & zeph::Input)))) {
+      if (owner) {
+        newApproval = false;
+        args["personal"] = true;
+        args["limit"] = zeph::personalRights | zeph::interactiveAgent;
+      } else if (!extended && (hd || (requestControl && !(scope & zeph::Input)))) {
         newApproval = true;
         args["limit"] = uint32_t(zeph::standard | (hd ? zeph::Layout : 0u));
       } else if (!newApproval && !receipt.isEmpty()) {
         watchOnly |= !(scope & zeph::Input);
-        args["limit"] = scope;
+        args["limit"] = accountExtended ? scope : (scope & zeph::standard);
       }
     }
     if (agentLink) {
@@ -1025,6 +1058,9 @@ void Viewer::refreshAccountTrust() {
     const auto expiry = row["validUntil"].toLongLong();
     if (expiry > 0 && (!accountExpiry || expiry < accountExpiry))
       accountExpiry = expiry;
+    row["canPersonal"] = accountInfo.value("personalDevices").toBool() &&
+                         prefs.value("rememberDevices").toBool() &&
+                         row.value("state") == "active" && !row.value("paused").toBool();
     row["trusted"] = expiry != 0;
     if (expiry && row.value("online").toBool() && row.value("state") == "active") {
       const auto storage = "serviceCards/" + row.value("binding").toString();

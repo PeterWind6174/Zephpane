@@ -324,6 +324,8 @@ uint32_t QuickAccount::trustedLimit(const QJsonObject &incoming) const {
     return 0;
   std::lock_guard guard(home.trustMutex);
   const auto trust = loadTrust(home.state, TrustDomain::Account);
+  if (incoming["personal"].toBool())
+    return trust.personalLimit(binding, zeph::utcSeconds(), requested, mask);
   // This only opens the signed signaling path. The media peer must still
   // produce the one-use nonce over its new authenticated control channel.
   if (requested & zeph::AgentConnect) {

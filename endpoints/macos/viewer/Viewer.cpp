@@ -226,6 +226,7 @@ void Viewer::closeSession(bool staySignedIn) {
   pairAlias.clear();
   trustSince = 0;
   trustDays = trustScope = 0;
+  personalPair = false;
   watchOnly = newApproval = retainable = legacyScope = presented = false;
   requestedView.clear();
   hostAddress.clear();
@@ -531,7 +532,7 @@ void Viewer::applyAccess(const QJsonObject &j) {
   auto folder = QDir::home().canonicalPath() +
                 "/Library/Application Support/Zephpane/Exchange";
 #endif
-  const bool fresh = !quickPair && !watchOnly;
+  const bool fresh = (!quickPair || personalPair) && !watchOnly && !agentLink;
   if (!zeph::granted(rights, zeph::Layout))
     layoutChoices.clear();
   fileCenter.bind(peer.get(), rights, fresh && j["writeback"].toBool(), folder,

@@ -25,7 +25,7 @@ class ServiceClient {
                                                               zp_service_free};
   std::unique_ptr<DeviceKey> key;
   ServiceRoute route;
-  bool host{}, allowed{}, attached{}, temp{}, canReturn{};
+  bool host{}, allowed{}, attached{}, temp{}, owner{}, canReturn{};
   std::string pairBinding;
   uint32_t rights{};
   std::vector<uint8_t> bytes = std::vector<uint8_t>(128 * 1024);
@@ -51,10 +51,11 @@ class ServiceClient {
         rights != sanitize(rights) || !(rights & (Desktop | Fusion)))
       return false;
     row = line();
-    if (row != "0" && row != "1")
+    if (row != "0" && row != "1" && row != "2")
       return false;
     temp = row == "1";
-    if (temp && (rights & agentRights))
+    owner = row == "2";
+    if ((temp && (rights & agentRights)) || (owner && (rights & AgentConnect)))
       return false;
     pairBinding = std::string(line());
     Bytes32 digest{};
@@ -147,6 +148,7 @@ public:
   }
   uint32_t ceiling() const { return rights; }
   bool temporary() const { return temp; }
+  bool personal() const { return owner; }
   const std::string &binding() const { return pairBinding; }
   std::string peerIdentity() const {
     return allowed ? hex(route.remoteDevice.data(), route.remoteDevice.size())
@@ -180,6 +182,7 @@ public:
     route = std::move(nextRoute);
     std::fill(bytes.begin(), bytes.end(), 0);
     reason.clear();
+    owner = false;
     pairBinding.clear();
     rights = 0;
     attached = allowed = false;

@@ -1336,6 +1336,32 @@ private Q_SLOTS:
       QVERIFY_EXCEPTION_THROWN(loadTrust(home.state), std::runtime_error);
     }
   }
+  void personalTrustRoundTripAndRefusal() {
+    using namespace zeph;
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    const std::string key(64, 'B'), old(64, 'E');
+    const auto now = utcSeconds();
+    for (auto domain : {TrustDomain::Lan, TrustDomain::Account}) {
+      LocalTrust saved;
+      QVERIFY(saved.remember(old, Desktop, now, 7));
+      auto grant = LocalGrant::owner(now);
+      QVERIFY(grant.setAgent(true));
+      QVERIFY(saved.rememberPersonal(key, grant, now));
+      QVERIFY(saveTrust(home.state, saved, domain));
+      auto loaded = loadTrust(home.state, domain);
+      QVERIFY(loaded.entries == saved.entries);
+      QVERIFY(!loaded.personalOffer(old, now).rights);
+      loaded.revoke(key, domain == TrustDomain::Account);
+      QVERIFY(saveTrust(home.state, loaded, domain));
+      loaded = loadTrust(home.state, domain);
+      QVERIFY(!loaded.allows(key, now));
+      if (domain == TrustDomain::Account)
+        QVERIFY(!loaded.personalOffer(key, now).rights);
+      QVERIFY(loaded.allows(old, now) == Desktop);
+    }
+  }
   void independentAccountTrust() {
     using namespace zeph;
     constexpr auto hosted = TrustDomain::Account;
@@ -1355,6 +1381,19 @@ private Q_SLOTS:
                        {"temporary", false}, {"requested", int(standard)},
                        {"mask", int(standard)}};
     QCOMPARE(serviceModel->trustedLimit(intent), standard);
+    {
+      auto owner = intent;
+      owner["personal"] = true;
+      owner["requested"] = owner["mask"] = int(personalRights | interactiveAgent);
+      QCOMPARE(serviceModel->trustedLimit(owner), 0u); // limited legacy device
+      owner["binding"] = QString(64, 'C');
+      QCOMPARE(serviceModel->trustedLimit(owner), personalRights);
+      owner["temporary"] = true;
+      QCOMPARE(serviceModel->trustedLimit(owner), 0u);
+      owner["temporary"] = false;
+      owner["mask"] = int(Desktop);
+      QCOMPARE(serviceModel->trustedLimit(owner), 0u);
+    }
     intent["mask"] = int(Desktop);
     QCOMPARE(serviceModel->trustedLimit(intent), uint32_t(Desktop));
     // The server cannot hide a request for *any* extra permission by

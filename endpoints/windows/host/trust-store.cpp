@@ -46,17 +46,25 @@ zeph::LocalTrust loadTrust(const fs::path &state, TrustDomain domain) {
   std::string line;
   if (!std::getline(entries, line) ||
       (domain == TrustDomain::Account
-           ? line != "ZP-SERVICE-1"
-           : line != "ZP-LAN-2" && line != "ZP-LAN-3"))
+           ? line != "ZP-SERVICE-1" && line != "ZP-SERVICE-2"
+           : line != "ZP-LAN-2" && line != "ZP-LAN-3" && line != "ZP-LAN-4"))
     throw std::runtime_error("unsupported local trust file");
   const bool legacy = line == "ZP-LAN-2";
+  const bool extended = line == "ZP-LAN-4" || line == "ZP-SERVICE-2";
   while (std::getline(entries, line)) {
+    if (extended && domain == TrustDomain::Account && line.starts_with("!")) {
+      const auto key = line.substr(1);
+      if (!zeph::deviceId(key) || trust.entries.contains(key) ||
+          !trust.blocked.insert(key).second || trust.blocked.size() > 4096)
+        throw std::runtime_error("invalid account refusal");
+      continue;
+    }
     std::istringstream row(line);
     zeph::LocalGrant grant;
     std::string key;
     if (!(row >> key >> grant.rights >> grant.since) ||
         (legacy ? !!(grant.rights & ~zeph::standard) : !(row >> grant.days)) ||
-        !row.eof() ||
+        (extended && !(row >> grant.options)) || !row.eof() || trust.blocked.contains(key) ||
         !zeph::deviceId(key) || !grant.valid(grant.since) ||
         !trust.entries.emplace(key, grant).second || trust.entries.size() > 32)
       throw std::runtime_error("invalid local trust record");
@@ -66,13 +74,28 @@ zeph::LocalTrust loadTrust(const fs::path &state, TrustDomain domain) {
 bool saveTrust(const fs::path &state, const zeph::LocalTrust &trust,
                TrustDomain domain) {
   std::ostringstream data;
-  if (trust.entries.size() > 32)
+  if (trust.entries.size() > 32 || trust.blocked.size() > 4096 ||
+      (!trust.blocked.empty() && domain != TrustDomain::Account))
     return false;
-  data << (domain == TrustDomain::Account ? "ZP-SERVICE-1\n" : "ZP-LAN-3\n");
+  const bool extended = !trust.blocked.empty() ||
+      std::any_of(trust.entries.begin(), trust.entries.end(),
+                  [](const auto &e) { return e.second.options != 0; });
+  if (domain == TrustDomain::Account)
+    data << (extended ? "ZP-SERVICE-2\n" : "ZP-SERVICE-1\n");
+  else
+    data << (extended ? "ZP-LAN-4\n" : "ZP-LAN-3\n");
+  for (const auto &key : trust.blocked) {
+    if (!zeph::deviceId(key) || trust.entries.contains(key))
+      return false;
+    data << '!' << key << '\n';
+  }
   for (auto &[k, g] : trust.entries) {
     if (!zeph::deviceId(k) || !g.valid(g.since))
       return false;
-    data << k << ' ' << g.rights << ' ' << g.since << ' ' << g.days << '\n';
+    data << k << ' ' << g.rights << ' ' << g.since << ' ' << g.days;
+    if (extended)
+      data << ' ' << g.options;
+    data << '\n';
   }
   return writePrivate(trustPath(state, domain), data.str());
 }

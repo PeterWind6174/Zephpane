@@ -120,6 +120,8 @@ enum Command {
         host: String,
         #[serde(default)]
         code: Option<String>,
+        #[serde(default)]
+        personal: bool,
         scopes: Scopes,
         fingerprint: String,
         key_exchange: String,
@@ -454,11 +456,15 @@ impl Service {
             Command::Connect {
                 host,
                 code,
+                personal,
                 scopes,
                 fingerprint,
                 key_exchange,
             } => {
                 exact::<32>(&key_exchange)?;
+                if personal && (code.is_some() || scopes.contains("agent.connect")) {
+                    return Err(DENIED);
+                }
                 return self.connect(
                     &actor,
                     Request {

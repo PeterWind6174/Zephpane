@@ -45,6 +45,18 @@ const SCOPES: [&str; 17] = [
 ];
 const STANDARD: u32 = 15;
 const AGENTS: u32 = 0x1f0;
+const AGENT_CONNECT: u32 = 0x100;
+
+// This flag is part of the signed viewer request. Never derive it from the
+// device list, the server's "trusted" hint or an unauthenticated message.
+fn personal_intent(request: &J, temporary: bool, requested: u32) -> R<bool> {
+    let Some(value) = request.get("personal") else {
+        return Ok(false);
+    };
+    let personal = value.as_bool().ok_or(INVALID)?;
+    guard(!personal || (!temporary && requested & AGENT_CONNECT == 0))?;
+    Ok(personal)
+}
 const MAX_SDP: usize = 16384 - 28;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -595,6 +607,10 @@ impl ClientState {
         }
         let mut request = json!({"op":"connect","host":cmd["host"],"key_exchange":x.public,
         "fingerprint":self.fingerprint,"scopes":scopes(mask)});
+        if personal_intent(cmd, !code.is_empty(), mask)? {
+            guard(self.info["personal_devices"] == true && !x.peer.is_null())?;
+            request["personal"] = J::Bool(true);
+        }
         if !code.is_empty() {
             request["code"] = json!(code);
         }
@@ -707,6 +723,7 @@ impl ClientState {
         };
         let request = peer_command(&s["request"], viewer, &self.info)?;
         let requested = rights(&request["scopes"])?;
+        let personal = personal_intent(&request, temporary, requested)?;
         let mask = rights(&s["scopes"])?;
         guard(
             request["op"] == "connect"
@@ -725,7 +742,7 @@ impl ClientState {
                 if self.incoming.is_null() {
                     timing(self.host, "incoming-verified");
                 }
-                self.incoming = json!({"id":sid,"temporary":temporary,"device":other["device"],
+                self.incoming = json!({"id":sid,"temporary":temporary,"personal":personal,"device":other["device"],
                     "public_key":other["public_key"],"binding":pair,"scopes":s["scopes"],
                     "requested":requested,"mask":mask,"request":request});
             } else {
@@ -800,7 +817,12 @@ impl ClientState {
                 }
             }
             record.extend_from_slice(
-                format!("\n{mask}\n{}\n{pair}\n{}\n", u8::from(temporary), self.mode).as_bytes(),
+                format!(
+                    "\n{mask}\n{}\n{pair}\n{}\n",
+                    if personal { 2 } else { u8::from(temporary) },
+                    self.mode
+                )
+                .as_bytes(),
             );
             if !self.node.is_empty() {
                 let resp = self
@@ -958,6 +980,7 @@ impl ClientState {
             "online"
         };
         let mut status = json!({"state":phase,"device":self.device["device"],"key":self.device["public_key"],
+      "personalDevices":self.info["personal_devices"] == true,
       "incoming":incoming,"devices":devices,"nodes":state["nodes"],"assist":self.public_status});
         if self.remembered {
             status["loginUntil"] = self.device["renew_until"].clone();
@@ -1418,6 +1441,16 @@ mod tests {
         viewer["public_key"] = json!(b64([6; 31]));
         assert!(binding(&info, &user, &host, &viewer).is_err());
     }
+    #[test]
+    fn personal_requests_cannot_mix_assistance_and_agent_handoffs() {
+        let direct = json!({"personal":true});
+        assert!(personal_intent(&direct, false, STANDARD).unwrap());
+        assert!(!personal_intent(&json!({"trusted":true}), false, STANDARD).unwrap());
+        assert!(personal_intent(&direct, true, STANDARD).is_err());
+        assert!(personal_intent(&direct, false, STANDARD | AGENT_CONNECT).is_err());
+        assert!(personal_intent(&json!({"personal":1}), false, STANDARD).is_err());
+    }
+
     #[test]
     fn requested_ceiling_can_only_reduce_a_visual_session() {
         assert_eq!(limited(31, &json!({})).unwrap(), 31);

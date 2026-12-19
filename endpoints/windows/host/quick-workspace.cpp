@@ -234,7 +234,7 @@ QVariantMap HostWorkspaceModel::standbyGrants() const {
       !config.value("trustFailed").toBool() &&
       (hosted ? !busy() : idleStandby())) {
     for (const auto &row : deviceChoices) {
-      const zeph::LocalGrant grant{row.rights, row.since, row.days};
+      const zeph::LocalGrant grant{row.rights, row.since, row.days, row.options};
       if (row.account != hosted || !grant.valid(now) ||
           (hosted && !account.listedForDisplay(row.key)))
         continue;
@@ -421,9 +421,10 @@ void HostWorkspaceModel::loadDevices() {
           earliestExpiry = until;
         const auto ticket = QUuid::createUuid().toString(QUuid::WithoutBraces);
         deviceChoices.insert(ticket, SavedDevice{key, grant.rights, grant.since,
-                                                 grant.days, hosted});
+                                                 grant.days, hosted, grant.options});
         rows.push_back(QVariantMap{
             {"ticket", ticket}, {"account", hosted},
+            {"personal", grant.personal()}, {"agentAllowed", grant.agentEnabled()},
             {"name", "Mac  ·  " + QString::fromStdString(key.substr(0, 16)) +
                          QStringLiteral("…") + QString::fromStdString(key.substr(58))},
             {"days", days}, {"validUntil", qint64(until)},
@@ -535,8 +536,9 @@ bool HostWorkspaceModel::revokeTrust(const QString &ticket) {
     auto current = loadTrust(home.state, domain);
     auto it = current.entries.find(choice.key);
     if (it != current.entries.end() && it->second.rights == choice.rights &&
-        it->second.since == choice.since && it->second.days == choice.days) {
-      current.revoke(choice.key);
+        it->second.since == choice.since && it->second.days == choice.days &&
+        it->second.options == choice.options) {
+      current.revoke(choice.key, choice.account);
       saved = saveTrust(home.state, current, domain);
       if (saved)
         home.agentInvite = {};
