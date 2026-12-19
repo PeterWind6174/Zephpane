@@ -185,6 +185,7 @@ struct Live {
   zeph::PointerTrace nextPush;
   zeph::CapturePacing pacing;
   zeph::PacketSendDelay sendDelay;
+  zeph::SendWindow sendWindow;
   zeph::ScrollBurst scrolling;
   bool reduced{}, localTail{};
   uint64_t delayReports{};
@@ -721,6 +722,7 @@ class Host {
     l.nextPush = {};
     l.pacing = {};
     l.sendDelay = {};
+    l.sendWindow = {};
     l.cadence = {};
     l.scrolling = {};
     l.reduced = false;
@@ -2039,7 +2041,7 @@ class Host {
   }
   unsigned profile{}, customFps = 30, customKbps = 6000;
   bool useDetail = true, macBattery{}, detailEnabled{};
-  Clock::time_point nextReport{}, powerCheck{};
+  Clock::time_point nextReport{}, nextSendSample{}, powerCheck{};
   void changeVideo() {
     SYSTEM_POWER_STATUS power{};
     auto onBattery = GetSystemPowerStatus(&power) && power.ACLineStatus == 0;
@@ -2178,6 +2180,7 @@ class Host {
       if (level < 2) {
         l.pacing = {};
         l.sendDelay = {};
+        l.sendWindow = {};
         l.scrolling = {};
       }
       if (!level) {
@@ -2222,10 +2225,36 @@ class Host {
       detailEnabled = false;
       send(message(L"detailReset"));
     }
+    if (now < nextReport && now < nextSendSample)
+      return;
+    // Query only while the user is operating the active publication or
+    // while its queue is draining. Do not send extra reports to the viewer.
+    auto active = live.find(inputSource);
+    const bool monitor = active != live.end() && active->second.track &&
+                         active->second.interest >= 2 &&
+                         (now < active->second.responsiveUntil ||
+                          active->second.pacing.sendingSlowly(now));
+    if (!monitor && now < nextReport)
+      return;
+    nextSendSample = now + zeph::SendWindow::period;
+    auto stats = peer.statistics();
+    if (monitor) {
+      auto &l = active->second;
+      for (auto &m : stats) {
+        if (m.track != l.track)
+          continue;
+        const auto mean =
+            l.sendWindow.observe(m.packets, m.packetDelayMs, m.sampled, now);
+        l.pacing.sender(mean, now);
+        if (mean >= 0)
+          zeph::traceVideo("queue", " track=", l.track, " ms=", mean,
+                           " cap=", l.pacing.limit(policy.hz, now));
+        break;
+      }
+    }
     if (now < nextReport)
       return;
     nextReport = now + 1s;
-    auto stats = peer.statistics();
     auto report = message(L"videoStats");
     if (firstSubmit >= 0) {
       const auto &p = peer.startup();
@@ -2417,7 +2446,8 @@ class Host {
       if (!l.cadence.due(now)) {
         // A 60 Hz monitor can fill both WGC buffers between balanced
         // frames. Keep the newest one without an extra copy or encode.
-        if (!l.source.window && l.interest >= 2 && now < l.responsiveUntil &&
+        if ((!l.source.window || l.pacing.sendingSlowly(now)) &&
+            l.interest >= 2 && now < l.responsiveUntil &&
             policy.hz >= 30 && (peer.localNetwork() || peer.nonLocalUdp()) &&
             l.pacing.limit(policy.hz, now) <= 30) {
           try {
@@ -3448,8 +3478,11 @@ public:
         }
         if (e.kind == zeph::Event::Route) {
           std::cout << "ICE " << e.text << "\n";
-          for (auto &[_, l] : live)
+          for (auto &[_, l] : live) {
             l.sendDelay = {};
+            l.sendWindow = {};
+            l.pacing.sender(0, Clock::now());
+          }
           changeVideo();
         }
         if (e.kind == zeph::Event::Pair) {

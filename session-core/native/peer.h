@@ -26,6 +26,8 @@ struct StreamStats {
   uint64_t packets{};
   int64_t keyFrames{-1}, hugeFrames{-1};
   double packetDelayMs{-1}, targetKbps{-1};
+  // Host-local receipt of the asynchronous report. Not sent on the wire.
+  std::chrono::steady_clock::time_point sampled{};
 };
 struct Event {
   enum Kind { Pair, Open, Control, Route, Signal, ServiceStatus, Fault,

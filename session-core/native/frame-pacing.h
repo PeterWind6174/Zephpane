@@ -55,6 +55,25 @@ public:
 
 using FrameClock = std::chrono::steady_clock;
 
+// Foreground-only sampling uses its own baseline so the one-second
+// statistics exchanged with the viewer retain their existing meaning.
+class SendWindow {
+  PacketSendDelay delta;
+  FrameClock::time_point previous{};
+
+public:
+  static constexpr std::chrono::milliseconds period{200};
+  double observe(uint64_t packets, double delayMs, FrameClock::time_point sample,
+                 FrameClock::time_point now) {
+    if (sample <= previous || sample > now || now - sample > 2 * period)
+      return -1;
+    if (sample - previous > 2 * period)
+      delta = {};
+    previous = sample;
+    return delta.observe(packets, delayMs);
+  }
+};
+
 // Only sustained, accepted wheel input on this track can lower the
 // resolution. Keep the full captured frame for a prompt native refresh,
 // including when WGC stops delivering frames as soon as scrolling ends.
@@ -241,8 +260,27 @@ public:
 // No sleeps in the input loop. No new video track, resize or codec change.
 class CapturePacing {
   FrameClock::time_point severe{}, moderate{}, mild{};
+  FrameClock::time_point sendingUntil{};
+  unsigned sendingLimit{};
 
 public:
+  // Receiver feedback needs a decoded frame and a trip back. Packets can
+  // already be stuck locally, including while no whole frame is delivered.
+  // A local hold is independent: neither path can clear the other's signal.
+  void sender(double meanMs, FrameClock::time_point now) {
+    using namespace std::chrono_literals;
+    if (!std::isfinite(meanMs) || meanMs < 0 || meanMs > 60000)
+      return;
+    if (meanMs <= settledVideoDelayMs)
+      sendingUntil = {};
+    if (meanMs < videoDelayThresholdMs)
+      return;
+    sendingLimit = meanMs >= 360 ? 4u : meanMs >= 180 ? 8u : 15u;
+    sendingUntil = now + 500ms;
+  }
+  bool sendingSlowly(FrameClock::time_point now) const {
+    return sendingLimit && now < sendingUntil;
+  }
   void feedback(unsigned extraMs, FrameClock::time_point now) {
     using namespace std::chrono_literals;
     if (extraMs < videoDelayThresholdMs || extraMs > 5000)
@@ -263,6 +301,8 @@ public:
     return true;
   }
   unsigned limit(unsigned planned, FrameClock::time_point now) const {
+    if (sendingSlowly(now))
+      planned = std::min(planned, sendingLimit);
     return now < severe     ? std::min(planned, 8u)
            : now < moderate ? std::min(planned, 15u)
            : now < mild     ? std::min(planned, 24u)

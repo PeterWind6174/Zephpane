@@ -338,10 +338,12 @@ public:
       return std::string{};
     };
     if (sending) {
+      const auto sampled = FrameClock::now();
       for (auto *s : report->GetStatsOfType<w::RTCOutboundRtpStreamStats>()) {
         if (s->kind != "video")
           continue;
         StreamStats st;
+        st.sampled = sampled;
         auto *source =
             s->media_source_id
                 ? report->GetAs<w::RTCVideoSourceStats>(*s->media_source_id)

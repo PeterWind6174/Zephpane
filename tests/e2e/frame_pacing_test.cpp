@@ -135,15 +135,17 @@ bool cadence() {
 }
 struct Result {
   unsigned peak{}, sent{}, messages{}, recovery{}, tail{}, late{}, confirmations{};
+  unsigned wirePeak{};
 };
 struct Link {
   unsigned fps{60}, feedbackMs{8}, busyMs{30}, durationMs{2000}, serviceMs{11};
-  bool confirm{};
+  bool confirm{}, local{};
 };
 // A 60 fps capture source with a temporary 33 fps service limit. Run a
 // deterministic, FIFO path with an 8 ms control return. This is a model of a
 // saturated queue, not a measurement of WebRTC on a particular network.
-Result simulate(bool enabled, bool congestion, Link link = {}) {
+Result simulate(bool enabled, bool congestion, Link link = {},
+                unsigned endMs = 11000) {
   using namespace zeph;
   using namespace std::chrono;
   Result result;
@@ -154,9 +156,18 @@ Result simulate(bool enabled, bool congestion, Link link = {}) {
     unsigned ready, value;
   };
   std::deque<Entry> frames, control;
-  unsigned last{}, nextUs{1000000};
-  for (unsigned t = 1000; t < 11000; ++t) {
+  // 120 ticks a second represents all planned and limited frame rates.
+  unsigned last{}, nextTick{120};
+  PacketSendDelay packets;
+  uint64_t count{}, total{};
+  double pending = -1;
+  for (unsigned t = 1000; t < endMs; ++t) {
     auto now = FrameClock::time_point{} + milliseconds(t);
+    if (link.local && t % 200 == 0) {
+      // One asynchronous update behind, as in Peer::statistics().
+      pace.sender(pending, now);
+      pending = packets.observe(count, double(total));
+    }
     while (!control.empty() && control.front().ready <= t) {
       const auto delay = control.front().value;
       if (link.confirm && delay <= settledVideoDelayMs)
@@ -165,18 +176,25 @@ Result simulate(bool enabled, bool congestion, Link link = {}) {
         pace.feedback(delay, now);
       control.pop_front();
     }
-    if (t * 1000 >= nextUs) {
-      nextUs += 1000000 / pace.limit(link.fps, now);
+    if (t * 120 >= nextTick * 1000) {
+      nextTick += 120 / pace.limit(link.fps, now);
       unsigned cost = congestion && t >= 2000 && t < 2000 + link.durationMs
                           ? link.busyMs
                           : link.serviceMs;
       last = std::max(last, t) + cost;
       frames.push_back({last, t});
       ++result.sent;
-      if (t >= 10000)
+      if (t >= endMs - 1000)
         ++result.tail;
     }
     while (!frames.empty() && frames.front().ready <= t) {
+      result.wirePeak = std::max(result.wirePeak, t - frames.front().value);
+      ++count;
+      total += t - frames.front().value -
+               (congestion && frames.front().value >= 2000 &&
+                        frames.front().value < 2000 + link.durationMs
+                    ? link.busyMs
+                    : link.serviceMs);
       auto lag = measure.observe(frames.front().value * 90, t);
       frames.pop_front();
       result.peak = std::max(result.peak, lag);
@@ -191,6 +209,68 @@ Result simulate(bool enabled, bool congestion, Link link = {}) {
     }
   }
   return result;
+}
+bool localPressure() {
+  using namespace zeph;
+  using namespace std::chrono_literals;
+  const auto t = FrameClock::time_point{} + 5s;
+  SendWindow window;
+  if (window.observe(10, 100, t, t) != -1 ||
+      window.observe(15, 1800, t, t + 200ms) != -1 ||
+      window.observe(20, 500, t + 200ms, t + 400ms) != 40 ||
+      window.observe(40, 8000, t + 400ms, t + 801ms) != -1 ||
+      window.observe(50, 9000, t + 900ms, t + 850ms) != -1 ||
+      window.observe(60, 9500, t + 1s, t + 1100ms) != -1 ||
+      window.observe(65, 10000, t + 1200ms, t + 1400ms) != 100)
+    return false;
+  PacketSendDelay packets;
+  CapturePacing pace;
+  pace.sender(packets.observe(3642, 26478), t);
+  if (pace.limit(60, t) != 60)
+    return false;
+  pace.sender(packets.observe(3949, 122429), t);
+  if (pace.limit(30, t) > 15 || pace.limit(3, t) != 3)
+    return false;
+  pace.sender(packets.observe(4347, 559977), t + 200ms);
+  for (auto invalid : {packets.observe(4347, 559977), -1., 60001.,
+                       std::numeric_limits<double>::infinity(),
+                       std::numeric_limits<double>::quiet_NaN()})
+    pace.sender(invalid, t + 300ms);
+  if (pace.limit(30, t + 699ms) > 8 || pace.limit(30, t + 700ms) != 30)
+    return false;
+  pace.sender(1080, t + 1s);
+  pace.feedback(380, t + 1s);
+  pace.sender(0, t + 1100ms);
+  if (pace.sendingSlowly(t + 1100ms) || pace.limit(30, t + 1100ms) != 8)
+    return false;
+  pace.sender(1080, t + 1200ms);
+  if (!pace.recovered(0, t + 1300ms) || pace.limit(30, t + 1300ms) > 8)
+    return false;
+  unsigned faster = 0, trials = 0;
+  for (unsigned hz : {30u, 60u})
+    for (unsigned rtt : {8u, 90u, 180u, 480u})
+      for (unsigned cost : {11u, 45u, 75u, 125u, 180u}) {
+        Link link{hz, rtt, cost};
+        // With a 480 ms return trip the old 11 s run can finish before
+        // all congested frames leave the FIFO. Observe through recovery.
+        auto before = simulate(true, true, link, 26000);
+        link.local = true;
+        auto after = simulate(true, true, link, 26000);
+        ++trials;
+        faster += after.wirePeak < before.wirePeak;
+        if (after.peak > before.peak || after.late > before.late ||
+            (cost == 11 && after.sent != before.sent) ||
+            after.wirePeak > before.wirePeak || before.tail != hz ||
+            after.tail != hz) {
+          std::cerr << "sender regression " << hz << "/" << rtt << "/"
+                    << cost << " peak " << before.peak << "/" << after.peak
+                    << " late " << before.late << "/" << after.late
+                    << " tail " << before.tail << "/" << after.tail << "\n";
+          return false;
+        }
+      }
+  std::cout << "sender_models=" << trials << " lower_peak=" << faster << "\n";
+  return faster > 0;
 }
 bool isolatedRecovery() {
   using namespace zeph;
@@ -262,6 +342,8 @@ int main() {
   using namespace std::chrono_literals;
   if (!packetSendDelay())
     return 22;
+  if (!localPressure())
+    return 23;
   if (!isolatedRecovery())
     return 17;
   if (!scrollBurst())
