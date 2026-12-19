@@ -744,6 +744,7 @@ private slots:
   void scopedWriteback();
   void liveWriteback();
   void lanPairing();
+  void nearbyPairing();
   void desktopReturnGuards();
   void agentInput();
   void framePipe_data();

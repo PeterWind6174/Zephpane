@@ -299,7 +299,7 @@ PageFlow {
             visible: !home.s.busy && !home.useService
             text: home.listen
                 ? d.t("点「等待连接」，在 Windows 端输入上方地址。核对两组代码后在两端确认。","點「等候連線」，在 Windows 端輸入上方位址。核對兩組代碼後在兩端確認。","Select Listen, then enter this address on Windows. Check both codes and approve on both devices.")
-                : home.s.finding ? d.t("正在查找附近的 Windows，最多 12 秒。选中地址后仍需核对身份。","正在尋找附近的 Windows，最多 12 秒。選取位址後仍需核對身分。","Looking for nearby PCs for 12 seconds. Always verify both codes.")
+                : home.s.finding ? d.t("正在查找附近的 Windows，最多 12 秒。选中后可用六位码配对。","正在尋找附近的 Windows，最多 12 秒。選取後可用六位碼配對。","Looking for nearby PCs for 12 seconds. Choose one to pair.")
                 : d.t("在 Windows 选择「允许本机被控」→「添加 Mac」。选择下方设备，或手动输入 Windows 地址。","在 Windows 選擇「允許控制本機」→「新增 Mac」。選擇下方裝置，或輸入 Windows 位址。","On Windows choose Allow access → Add Mac. Select a nearby device or enter its address.")
         }
         RowLayout {
@@ -341,6 +341,28 @@ PageFlow {
                 width: parent.width - 24
                 anchors.centerIn: parent; horizontalAlignment: Text.AlignHCenter
                 text: d.codes; wrap: true
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true; visible: home.s.awaitingPairCode
+            ZInput {
+                id: pin; objectName: "nearbyPin"; d: home.ui; code: true
+                Layout.fillWidth: true; maximumLength: 6
+                font.pixelSize: 18
+                inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhNoPredictiveText | Qt.ImhSensitiveData
+                validator: RegularExpressionValidator { regularExpression: /[0-9]{6}/ }
+                placeholderText: d.t("6 位配对码","6 位配對碼","6-digit code")
+                onVisibleChanged: {
+                    clear()
+                    if (visible) forceActiveFocus()
+                }
+                onAccepted: { if (acceptableInput) home.s.submitPairCode(text) }
+            }
+            ZButton {
+                d: home.ui; primary: true; objectName: "confirmNearby"
+                text: d.t("配对","配對","Pair")
+                enabled: pin.acceptableInput
+                onClicked: { home.s.submitPairCode(pin.text) }
             }
         }
         RowLayout {

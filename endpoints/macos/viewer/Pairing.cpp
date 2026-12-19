@@ -20,10 +20,11 @@ bool deleteLoginReceipt(const std::string &);
 void Viewer::connectHost(QString address) { loadConnection(address, {}); }
 void Viewer::pairDevice(QString address, bool watch) {
   loadConnection(address, {}, watch,
-                 prefs["startFusion"].toBool() ? "standard" : "desktop");
+                 prefs["startFusion"].toBool() ? "standard" : "desktop", false,
+                 !address.startsWith("listen@"));
 }
 void Viewer::loadConnection(QString a, QString expected, bool watch,
-                            QString view, bool requestApproval) {
+                            QString view, bool requestApproval, bool nearby) {
   if (selfHosted())
     return;
   a = a.trimmed();
@@ -38,6 +39,7 @@ void Viewer::loadConnection(QString a, QString expected, bool watch,
   expectedKey = expected;
   watchOnly = watch;
   newApproval = requestApproval;
+  nearbyPair = nearby;
   requestedView = view;
   hostAddress.clear();
   trustDays = 0;
@@ -186,7 +188,7 @@ bool Viewer::acceptKey(QString code) {
   }
   pairTimeout = QDeadlineTimer(100000);
   note = "两组代码均与 Windows 一致后，在两端确认\n" + comparison;
-  if (quickPair)
+  if (quickPair || nearbyPair)
     confirmPeer();
   else {
     emit showWorkspace(0);
@@ -207,6 +209,10 @@ void Viewer::confirmPeer() {
   desktopWaitOffered = quickPair && !watchOnly && !newApproval && !agentLink &&
                        !legacyScope && persistentKey && (trustScope & zeph::Input) &&
                        !(trustScope & ~zeph::standard);
+  if (nearbyPair) {
+    confirm["version"] = 5;
+    confirm["pairCode"] = 1;
+  }
   if (personalPair && !agentLink)
     confirm["personal"] = true;
   if (desktopWaitOffered)
@@ -227,10 +233,32 @@ void Viewer::confirmPeer() {
     note = "操作发送失败";
   } else {
     confirmedPair = true;
-    note = quickPair ? "正在验证已配对设备\n" + comparison
+    note = nearbyPair ? "正在请求 Windows 配对"
+                     : quickPair ? "正在验证已配对设备\n" + comparison
                      : "请在 Windows 核对两组代码并允许连接\n" + comparison;
   }
   emit changed();
+}
+
+bool Viewer::submitPairCode(QString digits) {
+  auto wipe = qScopeGuard([&] { digits.fill(QChar{}); });
+  if (!peer || !awaitingPairCode() || pairTimeout.hasExpired() || digits.size() != 6)
+    return false;
+  auto local = digits.toLatin1();
+  auto erase = qScopeGuard([&] { local.fill(0); });
+  auto proof = pairCode.answer(comparison.toStdString(),
+      std::string_view(local.constData(), size_t(local.size())), pairChallenge.toStdString());
+  if (proof.empty())
+    return false;
+  const QJsonObject msg{{"action", "pairProof"}, {"proof", QString::fromStdString(proof)}};
+  if (!peer->send(QJsonDocument(msg).toJson(QJsonDocument::Compact).toStdString())) {
+    disconnectHost();
+    return false;
+  }
+  awaitingReceipt = true;
+  note = "正在验证配对码";
+  emit changed();
+  return true;
 }
 
 bool Viewer::bindDevice(const QJsonObject &reset) {
@@ -273,6 +301,16 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
          service->binding() != expectedBinding.toStdString()))))
     return false;
   const bool personal = reset.value("personal").toBool();
+  if (nearbyPair) {
+    if (awaitingReceipt || pairChallenge.isEmpty() || quick || retained ||
+        selfHosted() || agentLink || (granted & ~zeph::personalRights) ||
+        (saved && !personal) ||
+        (!saved && (granted & ~zeph::standard)))
+      return false;
+    personalPair = personal;
+    nearbyPair = false;
+    pairChallenge.clear();
+  }
   if ((personal && !saved) || (saved && personal != personalPair))
     return false;
   if (saved) {

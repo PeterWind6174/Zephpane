@@ -568,6 +568,8 @@ void HostWorkspaceModel::updateConsent() {
   if (offer && busy() && !home.cancel) {
     next = {{"ticket", QString::number(offer->id)},
             {"codes", QString::fromStdWString(offer->codes)},
+            {"pin", QString::fromStdWString(offer->pin)},
+            {"savePersonal", offer->savePersonal},
             {"maximum", offer->maximum},
             {"confirmed", offer->confirmed},
             {"account", bool(home.account)},
@@ -592,6 +594,22 @@ void HostWorkspaceModel::updateConsent() {
     }
   }
   Q_EMIT requestChanged();
+}
+bool HostWorkspaceModel::rememberNearby(const QString &ticket, bool enabled) {
+  if (!busy() || home.cancel || ticket.isEmpty() ||
+      incoming.value("ticket").toString() != ticket)
+    return false;
+  const bool ok = home.consent.setRemember(ticket.toULongLong(), GetTickCount64(), enabled);
+  updateConsent();
+  return ok;
+}
+bool HostWorkspaceModel::allowNearby(const QString &ticket) {
+  if (!busy() || home.cancel || ticket.isEmpty() ||
+      incoming.value("ticket").toString() != ticket)
+    return false;
+  const bool ok = home.consent.allowNearby(ticket.toULongLong(), GetTickCount64());
+  updateConsent();
+  return ok;
 }
 bool HostWorkspaceModel::respond(const QString &ticket,
                                  const QVariantMap &answer) {

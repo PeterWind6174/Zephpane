@@ -211,6 +211,82 @@ void ViewerTests::desktopReturnGuards() {
 
 // A real loopback Peer with synthetic IDs. No keychain, remote desktop, camera
 // or physical device credentials are touched by this test.
+void ViewerTests::nearbyPairing() {
+  using namespace zeph;
+  for (int mode = 0; mode < 5; ++mode) {
+    Viewer v;
+    v.setPreference("lanKey", true);
+    QTcpServer port;
+    QVERIFY(port.listen(QHostAddress::LocalHost));
+    const auto address = QString("127.0.0.1:%1").arg(port.serverPort());
+    port.close();
+    const bool watch = mode == 2;
+    Peer host(true, address.toStdString(), DeviceKey{});
+    PairCode code;
+    std::string binding;
+    QVector<QJsonObject> input;
+    auto poll = [&] {
+      for (const auto &event : host.poll()) {
+        if (event.kind == Event::Pair)
+          binding = event.text;
+        if (event.kind == Event::Control)
+          input.push_back(QJsonDocument::fromJson(
+              QByteArray::fromStdString(event.text)).object());
+      }
+    };
+    auto send = [&](const QJsonObject &json) {
+      return host.send(QJsonDocument(json).toJson(QJsonDocument::Compact).toStdString());
+    };
+    v.pairDevice(address, watch);
+    QVERIFY(QTest::qWaitFor([&] {poll(); return !input.empty();}, 5000));
+    QCOMPARE(input.size(), 1);
+    QCOMPARE(input.front()["version"].toInt(), 5);
+    QCOMPARE(input.front()["pairCode"].toInt(), 1);
+    QCOMPARE(input.front()["viewOnly"].toBool(), watch);
+    QVERIFY(!input.front()["quick"].toBool() && !v.awaitingPairCode() && !v.rights);
+    auto challenge = code.offer(binding, "000123");
+    QVERIFY(!challenge.empty());
+    QVERIFY(send({{"type","pairOffer"}, {"challenge",QString::fromStdString(challenge)}}));
+    QTRY_VERIFY_WITH_TIMEOUT(v.awaitingPairCode(), 4000);
+    QVERIFY(!v.status().contains("000123") && !v.checkCodes());
+    QVERIFY(!v.submitPairCode("00012"));
+    if (mode != 1) {
+      QVERIFY(v.submitPairCode(mode == 3 ? "100123" : "000123"));
+      QVERIFY(!v.submitPairCode("000123"));
+      QVERIFY(QTest::qWaitFor([&] {poll(); return input.size() == 2;}, 5000));
+      QCOMPARE(input.last()["action"].toString(), "pairProof");
+      const auto receipt = code.accept(input.last()["proof"].toString().toStdString());
+      if (mode == 3) {
+        QVERIFY(receipt.empty());
+        QVERIFY(send({{"type", "consentDenied"}}));
+        QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 3000);
+        QVERIFY(!v.trusted() && !v.rights && v.devices().empty());
+        continue;
+      }
+      QVERIFY(!receipt.empty());
+      if (mode != 4)
+        QVERIFY(send({{"type", "pairReceipt"}, {"proof",QString::fromStdString(receipt)}}));
+    }
+    const auto rights = watch ? viewingRights : personalRights;
+    QVERIFY(send({{"type","reset"}, {"epoch",1}, {"revision",1},
+      {"device","{01020304-0000-0000-0000-000000000001}"}, {"mode","desktop"},
+      {"remembered",true}, {"personal",true}, {"rights",int(rights)},
+      {"trustScope",int(rights)}, {"trustDays",-1}, {"viewOnly",watch}}));
+    if (mode == 4) {
+      QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 3000);
+      QVERIFY(!v.trusted() && !v.rights && v.devices().empty());
+      continue;
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(v.connected(), 5000);
+    QVERIFY(!v.awaitingPairCode() && v.trusted() && v.personalPair);
+    QCOMPARE(v.rights, rights);
+    QCOMPARE(v.trustDays, -1);
+    QVERIFY(Viewer::activeTrust(v.settings.value(v.trustRecord()).toMap(), utcSeconds()));
+    v.disconnectHost();
+    QVERIFY(!v.nearbyPair && !v.awaitingPairCode() && !v.rights);
+  }
+}
+
 void ViewerTests::lanPairing() {
   zeph::DeviceKey hostKey, replacement;
   QTcpServer unused;

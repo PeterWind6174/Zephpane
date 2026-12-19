@@ -15,6 +15,8 @@ public:
     std::wstring codes, folder;
     uint32_t maximum{};
     bool offerTrust{}, confirmed{}, watch{}, returning{}, hd{}, documentRequest{};
+    std::wstring pin;
+    bool savePersonal{};
   };
   struct Decision {
     uint32_t scope{};
@@ -22,6 +24,7 @@ public:
     zeph::Targets ports;
     int days = zeph::LocalGrant::defaultDays;
     uint32_t persist{};
+    bool personal{};
   };
 
 private:
@@ -71,6 +74,50 @@ public:
       request.showAfter = now;
     }
   }
+  bool nearby(uint64_t id, uint64_t now, std::wstring pin, bool persist,
+              bool watch) {
+    std::lock_guard guard(lock);
+    if (!id || request.id != id || answer || request.confirmed ||
+        now >= request.deadline || !request.folder.empty() ||
+        pin.size() != 6 || pin.find_first_not_of(L"0123456789") != pin.npos)
+      return false;
+    request.pin = std::move(pin);
+    request.codes.clear();
+    request.offerTrust &= persist;
+    request.savePersonal = request.offerTrust;
+    request.watch = watch;
+    request.confirmed = true;
+    request.maximum = zeph::sessionScope(request.maximum, watch);
+    request.showAfter = now;
+    return true;
+  }
+  bool setRemember(uint64_t id, uint64_t now, bool on) {
+    std::lock_guard guard(lock);
+    if (!id || request.id != id || request.pin.empty() || answer ||
+        !request.offerTrust || now >= request.deadline)
+      return false;
+    request.savePersonal = on;
+    return true;
+  }
+  // The local button and the authenticated code path atomically consume
+  // the very same ticket. Neither can override a refusal or change scope.
+  bool allowNearby(uint64_t id, uint64_t now) {
+    std::lock_guard guard(lock);
+    if (!id || request.id != id || request.pin.empty() || answer ||
+        !request.confirmed || now >= request.deadline)
+      return false;
+    using namespace zeph;
+    Decision result;
+    const bool keep = request.offerTrust && request.savePersonal;
+    result.scope = sessionScope(keep ? personalRights : standard, request.watch);
+    if (!granted(request.maximum, result.scope))
+      return false;
+    result.remember = result.personal = keep;
+    result.days = LocalGrant::indefinite;
+    result.writeback = result.documents = keep && !request.watch;
+    answer = std::move(result);
+    return true;
+  }
   bool submit(uint64_t id, uint64_t now, Decision choice) {
     std::lock_guard guard(lock);
     if (!id || request.id != id || answer || now >= request.deadline)
@@ -81,7 +128,7 @@ public:
       answer = Decision{}; // refusal also works before the peer confirms
       return true;
     }
-    if (!request.confirmed || now < request.showAfter ||
+    if (choice.personal || !request.pin.empty() || !request.confirmed || now < request.showAfter ||
         !(bits & viewingRights) || sanitize(bits & request.maximum) != bits ||
         ((bits & AgentConnect) &&
          (!granted(bits, agentMinimum) || !(choice.remember || request.returning) ||

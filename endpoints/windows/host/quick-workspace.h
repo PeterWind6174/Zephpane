@@ -99,6 +99,8 @@ public:
   Q_INVOKABLE void quit();
   void initializeDesktop(bool fromLogin);
   Q_INVOKABLE bool respond(const QString &ticket, const QVariantMap &answer);
+  Q_INVOKABLE bool rememberNearby(const QString &ticket, bool enabled);
+  Q_INVOKABLE bool allowNearby(const QString &ticket);
   QuickScope *scope() { return &appScope; }
   QuickAccount *server() { return &account; }
   Q_INVOKABLE bool openServer();

@@ -107,6 +107,16 @@ struct Workspace {
   // A local user may admit one new device without dropping the trusted
   // listener. This only opens the *prompt*, never any session capability.
   std::atomic<uint64_t> pairingUntil{};
+  // Network worker only. One code attempt per handshake, no more than five
+  // new prompts per minute across disconnects. Saved devices need no code.
+  std::array<uint64_t, 5> nearbyRetry{};
+  bool admitNearby(uint64_t now) {
+    auto oldest = std::min_element(nearbyRetry.begin(), nearbyRetry.end());
+    if (now < *oldest)
+      return false;
+    *oldest = now + 60000;
+    return true;
+  }
   bool acceptingPair(uint64_t now) const { return pairingUntil.load() > now; }
   bool takePairing(uint64_t now) { return pairingUntil.exchange(0) > now; }
   bool trustedOnly{}, isolated{}, recovered{};

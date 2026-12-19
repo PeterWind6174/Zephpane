@@ -22,6 +22,7 @@ Popup {
     property bool invalid: false
     readonly property int maximum: Number(offer.maximum || 0)
     readonly property bool watch: !!offer.watch
+    readonly property bool nearby: !!offer.pin
     readonly property bool canRemember: !!offer.remember
     readonly property bool canOfferHandoff: canRemember && !watch && !offer.folder && !!(maximum & 256)
     readonly property int stored: remember && canRemember ? extra & scope : 0
@@ -32,7 +33,7 @@ Popup {
     readonly property bool canEdit: (scope & 12288) === 12288
     readonly property var codes: String(offer.codes || "").split(" / ")
     anchors.centerIn: Overlay.overlay
-    width: Math.min(598, Overlay.overlay.width - 40)
+    width: Math.min(nearby ? 458 : 598, Overlay.overlay.width - 40)
     height: Math.min(Overlay.overlay.height - 48, form.implicitHeight + 46)
     padding: 22; modal: true; focus: true
     closePolicy: Popup.NoAutoClose
@@ -90,6 +91,10 @@ Popup {
     }
     function allow() {
         if (!ticket || !offer.confirmed || !(scope & 3)) return
+        if (nearby) {
+            invalid = !s.allowNearby(ticket)
+            return
+        }
         invalid = !s.respond(ticket, {
             scope: scope, days: remember && canRemember ? duration : 0,
             persist: stored, writeback: writeback && canEdit, recycle: recycle && canEdit,
@@ -129,19 +134,45 @@ Popup {
                 spacing: 4
                 ZText {
                     d: gate.d; strong: true; px: 19; Layout.fillWidth: true
-                    text: gate.watch ? d.t("Mac 请求观看","Mac 要求檢視","Mac wants to view")
+                    text: gate.nearby ? d.t("与附近的 Mac 配对","與附近的 Mac 配對","Pair with a nearby Mac")
+                                     : gate.watch ? d.t("Mac 请求观看","Mac 要求檢視","Mac wants to view")
                                      : gate.offer.documentRequest ? d.t("Mac 请求发送并打开文档","Mac 要求傳送並開啟文件","Mac requests document access")
                                      : gate.offer.hd ? d.t("Mac 请求高清融合","Mac 要求高畫質融合","Mac requests HD fusion")
                                      : d.t("来自 Mac 的连接请求","來自 Mac 的連線要求","Connection request from Mac")
                 }
                 ZText {
                     d: gate.d; muted: true; Layout.fillWidth: true; wrap: true
-                    text: d.t("请逐段比对两台设备的代码，均一致后再允许。","請逐段比對兩部裝置的代碼，均一致後再允許。","Match both groups with the Mac before allowing access.")
+                    text: gate.nearby
+                        ? d.t("在 Mac 输入下方配对码，或直接点允许。","在 Mac 輸入下方配對碼，或直接點允許。","Enter this code on your Mac or choose Allow here.")
+                        : d.t("请逐段比对两台设备的代码，均一致后再允许。","請逐段比對兩部裝置的代碼，均一致後再允許。","Match both groups with the Mac before allowing access.")
                 }
             }
             ZText { d: gate.d; text: (gate.offer.seconds || 0) + " s"; muted: true }
         }
+        Rectangle {
+            visible: gate.nearby; Layout.fillWidth: true
+            implicitHeight: 76; radius: 12; color: gate.d.faint
+            ZText {
+                objectName: "nearbyCode"; anchors.centerIn: parent
+                d: gate.d; px: 34; strong: true; font.family: "Consolas"
+                font.letterSpacing: 5
+                text: gate.nearby ? gate.offer.pin.slice(0, 3) + " " + gate.offer.pin.slice(3) : ""
+                Accessible.name: gate.d.t("配对码","配對碼","Pairing code")
+            }
+        }
+        ZToggle {
+            objectName: "rememberNearby"
+            Layout.fillWidth: true; d: gate.d
+            visible: gate.nearby && gate.canRemember
+            on: !!gate.offer.savePersonal
+            text: d.t("记住这台 Mac","記住這台 Mac","Remember this Mac")
+            caption: gate.watch ? d.t("仅允许观看。","僅允許檢視。","Allow viewing only.")
+                : on ? d.t("以后免确认，允许控制、读写文件和转发端口。AI Agent 默认关闭。","以後免確認，允許控制、讀寫檔案和轉發連接埠。AI Agent 預設關閉。","Allow future control, file access and port forwarding. AI Agent stays off.")
+                : d.t("仅本次控制，不保存设备授权。","僅本次控制，不儲存裝置授權。","Allow control once without saving access.")
+            onUpdateValue: value => { gate.s.rememberNearby(gate.ticket, value) }
+        }
         RowLayout {
+            visible: !gate.nearby
             Layout.fillWidth: true; spacing: 10
             Repeater {
                 model: 2
@@ -160,6 +191,7 @@ Popup {
         }
         Flickable {
             id: scroll; objectName: "consentScroll"
+            visible: !gate.nearby
             Layout.fillWidth: true; Layout.fillHeight: true
             Layout.minimumHeight: 90; implicitHeight: body.implicitHeight
             clip: true; contentHeight: body.implicitHeight
@@ -323,7 +355,7 @@ Popup {
         Permission {
             id: handoff
             bit: 256
-            visible: gate.canOfferHandoff && !!(gate.scope & 128)
+            visible: !gate.nearby && gate.canOfferHandoff && !!(gate.scope & 128)
             text: d.t("Agent 单次接入","Agent 單次接入","One agent connection")
             caption: !(gate.scope & 2)
                 ? d.t("需先开启窗口融合。","需先開啟視窗融合。","Enable window fusion first.")
@@ -341,6 +373,7 @@ Popup {
                 d: gate.d; Layout.fillWidth: true; wrap: true; px: 12
                 color: gate.invalid ? d.danger : gate.writeback || gate.recycle ? d.warning : d.quiet
                 text: gate.invalid ? d.t("请检查权限和端口。","請檢查權限和連接埠。","Check permissions and ports.")
+                    : gate.nearby ? d.t("只允许你认识的设备。","只允許你認識的裝置。","Only allow a Mac you recognize.")
                     : !gate.offer.confirmed ? d.t("等待 Mac 确认代码…","等候 Mac 確認代碼…","Waiting for Mac confirmation…")
                     : gate.writeback || gate.recycle
                        ? (gate.writeback && gate.recycle
@@ -361,7 +394,7 @@ Popup {
             ZButton {
                 d: gate.d; objectName: "consentAllow"; primary: true
                 enabled: !!gate.offer.confirmed && !!(gate.scope & 3)
-                text: d.t("允许连接","允許連線","Allow")
+                text: gate.nearby ? d.t("允许","允許","Allow") : d.t("允许连接","允許連線","Allow")
                 onClicked: gate.allow()
             }
         }

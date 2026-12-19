@@ -1,4 +1,5 @@
 #include "identity.h"
+#include "pair-code.h"
 #include "trust.h"
 #include "lan-presence.h"
 #include <iostream>
@@ -44,6 +45,32 @@ int main() {
   VERIFY(host.receive(v, t) && viewer.receive(u, t));
   VERIFY(host.complete() && viewer.complete());
   VERIFY(host.pairCode() == viewer.pairCode() && host.pairCode().size() == 49);
+  {
+    auto code = PairCode::generate();
+    VERIFY(code.size() == 6 && code.find_first_not_of("0123456789") == code.npos);
+    for (int mode = 0; mode < 5; ++mode) {
+      PairCode pc, mac;
+      const auto message = pc.offer(host.pairCode(), "004260");
+      VERIFY(message.size() == 64 && pc.offer(host.pairCode(), code).empty());
+      auto binding = viewer.pairCode();
+      if (mode == 2)
+        binding[0] = binding[0] == 'A' ? 'B' : 'A';
+      auto response = mac.answer(binding, mode == 1 ? "004261" : "004260", message);
+      VERIFY(response.size() == 128);
+      if (mode == 3)
+        response.pop_back();
+      auto receipt = pc.accept(response);
+      VERIFY(!receipt.empty() == (mode == 0 || mode == 4));
+      VERIFY(pc.accept(response).empty());
+      if (mode == 4)
+        receipt = response.substr(64);
+      VERIFY(mac.confirmed(receipt) == (mode == 0));
+      VERIFY(!mac.confirmed(receipt));
+    }
+    PairCode bad;
+    VERIFY(bad.offer(host.pairCode(), "12 345").empty());
+    VERIFY(bad.offer("", code).empty());
+  }
   VERIFY(host.peerKey() == b.publicId() && viewer.peerKey() == a.publicId());
   VERIFY(host.sameCertificate(s2 + s2) && !host.sameCertificate(s1));
   VERIFY(!host.receive(v, t) && !host.complete());

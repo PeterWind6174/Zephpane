@@ -11,6 +11,7 @@
 #include "frame-pacing.h"
 #include "input-pulse.h"
 #include "peer.h"
+#include "pair-code.h"
 #include "service.h"
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
@@ -56,6 +57,7 @@ class Viewer : public QObject {
   Q_PROPERTY(bool connected READ connected NOTIFY changed)
   Q_PROPERTY(bool busy READ busy NOTIFY changed)
   Q_PROPERTY(bool checkCodes READ checkCodes NOTIFY changed)
+  Q_PROPERTY(bool awaitingPairCode READ awaitingPairCode NOTIFY changed)
   Q_PROPERTY(bool verifyingSaved READ verifyingSaved NOTIFY changed)
   Q_PROPERTY(QString localKey READ localKey NOTIFY changed)
   Q_PROPERTY(bool trusted READ trusted NOTIFY changed)
@@ -172,6 +174,10 @@ public:
   bool verifyingSaved() const { return !connected() && quickPair; }
   QString localKey() const { return keyHint; }
   Q_INVOKABLE void confirmPeer();
+  bool awaitingPairCode() const {
+    return nearbyPair && !pairChallenge.isEmpty() && !awaitingReceipt && !pairVerified && !connected();
+  }
+  Q_INVOKABLE bool submitPairCode(QString digits);
   bool inBackground() const { return hiddenView; }
   bool transfersOnly() const { return fileView; }
   QString deviceName() const;
@@ -409,7 +415,7 @@ private:
   QMap<int, QString> windowKeywords;
   bool catalogDirty = false;
   void loadConnection(QString address, QString expected, bool watch = false,
-                      QString view = {}, bool requestApproval = false);
+                      QString view = {}, bool requestApproval = false, bool nearby = false);
   void saveView();
   void expiredPair();
   static QString lanAddress(const QString &address);
@@ -425,7 +431,9 @@ private:
   int trustDays{};
   quint32 trustScope{};
   bool watchOnly{}, newApproval{}, retainable{}, legacyScope{}, presented{};
-  bool personalPair{};
+  bool personalPair{}, nearbyPair{}, awaitingReceipt{}, pairVerified{};
+  QString pairChallenge;
+  zeph::PairCode pairCode;
   QString requestedView, hostAddress;
   struct LastPresence {
     qint64 stamp{};

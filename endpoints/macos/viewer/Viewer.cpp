@@ -95,7 +95,7 @@ Viewer::Viewer() {
                              {"badgeStyle", "arrow"},
                              {"hotkey", "off"},
                              {"rememberDevices", true},
-                             {"lanKey", false},
+                             {"lanKey", true},
                              {"useSystemAccent", false},
                              {"quitRemote", false},
                              {"firstLaunch", true},
@@ -226,7 +226,9 @@ void Viewer::closeSession(bool staySignedIn) {
   pairAlias.clear();
   trustSince = 0;
   trustDays = trustScope = 0;
-  personalPair = false;
+  personalPair = nearbyPair = awaitingReceipt = pairVerified = false;
+  pairChallenge.clear();
+  pairCode.clear();
   watchOnly = newApproval = retainable = legacyScope = presented = false;
   requestedView.clear();
   hostAddress.clear();
@@ -1925,6 +1927,33 @@ void Viewer::tick() {
     if (e.kind == zeph::Event::Control) {
       const auto j =
           QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
+      if (!connected() && nearbyPair && confirmedPair && j["type"] == "pairOffer") {
+        const auto challenge = j["challenge"].toString().toStdString();
+        zeph::Bytes32 message{};
+        if (service || j.size() != 2 || !pairChallenge.isEmpty() ||
+            !zeph::unhex(challenge, message.data(), message.size())) {
+          disconnectHost();
+          return;
+        }
+        pairChallenge = QString::fromStdString(challenge);
+        note = "输入 Windows 上的六位码，或在 Windows 点允许";
+        emit showWorkspace(0);
+        emit changed();
+        continue;
+      }
+      if (!connected() && nearbyPair && awaitingReceipt && j["type"] == "pairReceipt") {
+        if (j.size() != 2 || !pairCode.confirmed(j["proof"].toString().toStdString())) {
+          disconnectHost();
+          note = "配对验证失败，请重新连接";
+          emit changed();
+          return;
+        }
+        awaitingReceipt = false;
+        pairVerified = true;
+        note = "配对成功，正在连接";
+        emit changed();
+        continue;
+      }
       if (confirmedPair && !peerKey.isEmpty() && j.size() == 1 &&
           j["type"] == "desktopUnavailable") {
         return stopDesktopWait(DesktopStop::Unavailable);

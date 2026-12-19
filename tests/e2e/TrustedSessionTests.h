@@ -266,7 +266,9 @@ void ViewerTests::liveTrusted() {
     request["action"] = action;
     return v.send(request);
   };
-  v.pairDevice(address, false);
+  // Retain a deliberately manual path for testing legacy consent and
+  // short-lived grants. The two nearby flows are covered by nearbyPairing.
+  v.loadConnection(address, {}, false, "standard");
   QVERIFY2(v.busy(), qPrintable(v.status()));
   QVERIFY(QTest::qWaitFor([&] { return v.checkCodes() || !v.busy(); }, 90000));
   QVERIFY2(v.checkCodes(), qPrintable(v.status()));

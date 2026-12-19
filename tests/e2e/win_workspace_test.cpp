@@ -1311,6 +1311,40 @@ private Q_SLOTS:
     channel.confirm(b, true, false, 152);
     QVERIFY(!channel.decision(b)->scope);
   }
+  void nearbySingleDecision() {
+    using namespace zeph;
+    ConsentChannel channel;
+    for (int mode = 0; mode < 6; ++mode) {
+      const auto id = channel.begin(L"old codes", knownRights, true, L"", 1000, false);
+      QVERIFY(id && !channel.allowNearby(id, 1100));
+      QVERIFY(!channel.nearby(id, 1100, L"123", true, false));
+      QVERIFY(channel.nearby(id, 1100, L"001234", mode != 3, mode == 1));
+      auto request = channel.visible(1100);
+      QVERIFY(request && request->codes.empty() && !request->pin.empty());
+      QCOMPARE(request->savePersonal, mode != 3);
+      QVERIFY(!channel.allowNearby(id + 1, 1100));
+      ConsentChannel::Decision altered;
+      altered.scope = standard;
+      QVERIFY(!channel.submit(id, 1100, altered));
+      if (mode == 4)
+        QVERIFY(channel.submit(id, 1101, {}));
+      if (mode == 2)
+        QVERIFY(channel.setRemember(id, 1101, false));
+      const bool accepted = channel.allowNearby(id, mode == 5 ? 91000 : 1102);
+      QCOMPARE(accepted, mode < 4);
+      if (mode < 4) {
+        auto result = channel.decision(id);
+        QVERIFY(result && result->personal == (mode <= 1));
+        QCOMPARE(result->scope, mode == 0 ? personalRights :
+                 mode == 1 ? viewingRights : standard);
+        QVERIFY(!(result->scope & agentRights));
+        QCOMPARE(result->writeback, mode == 0);
+        QVERIFY(!channel.allowNearby(id, 1103));
+        QVERIFY(!channel.submit(id, 1104, {}));
+      }
+      channel.close(id);
+    }
+  }
   void trustStorage() {
     using namespace zeph;
     QTemporaryDir folder;
@@ -1489,6 +1523,67 @@ private Q_SLOTS:
     QTRY_VERIFY(!session.busy());
     QVERIFY(!session.customAccess() && !session.viewOnly());
     QCOMPARE(home.access.load(), ShareAccess::Idle);
+  }
+  void nearbyConsentUI() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    ConsentChannel::Decision result;
+    std::atomic<int> mode{};
+    HostWorkspaceModel session(home, [&] {
+      home.stage = Stage::Verify;
+      auto now = GetTickCount64();
+      auto id = home.consent.begin(L"old codes", zeph::knownRights, true,
+                                   L"", now, true);
+      if (!home.consent.nearby(id, now, L"001234", true, mode == 2))
+        return 1;
+      while (!home.cancel) {
+        if (auto choice = home.consent.decision(id)) {
+          result = *choice;
+          break;
+        }
+        std::this_thread::sleep_for(8ms);
+      }
+      home.consent.close(id);
+      return 0;
+    });
+    QQmlApplicationEngine engine;
+    QStringList warnings;
+    connect(&engine, &QQmlEngine::warnings, this, [&](const auto &list) {
+      for (const auto &e : list) warnings << e.toString();
+    });
+    QVERIFY(session.load(engine));
+    Form form{qobject_cast<QQuickWindow *>(engine.rootObjects().first())};
+    form.w->resize(812, 555);
+    QString old;
+    for (int i = 0; i < 4; ++i) {
+      mode = i;
+      QVERIFY(session.setPreference("language", i == 1 ? "en" :
+                                    i == 2 ? "zh-Hant" : "zh-Hans"));
+      QVERIFY(session.setPreference("theme", i % 2 ? "dark" : "light"));
+      QVERIFY(session.share(true, "127.0.0.1"));
+      QTRY_VERIFY(form.item("nearbyCode") && form.item("nearbyCode")->isVisible());
+      form.settle();
+      QVERIFY(!session.allowNearby(old) && !session.rememberNearby(old, false));
+      old = session.request().value("ticket").toString();
+      auto *code = form.item("nearbyCode");
+      QCOMPARE(code->property("text").toString(), QString("001 234"));
+      QVERIFY(!code->property("truncated").toBool());
+      QVERIFY(!form.item("consentCode0")->isVisible());
+      QVERIFY(!form.item("consentScroll")->isVisible());
+      QVERIFY(form.item("rememberNearby")->property("on").toBool());
+      if (i == 1) {
+        form.click("rememberNearby");
+        QTRY_VERIFY(!form.item("rememberNearby")->property("on").toBool());
+      }
+      form.click(i == 3 ? "consentDeny" : "consentAllow");
+      QTRY_VERIFY(!session.busy());
+      QCOMPARE(result.scope, i == 0 ? zeph::personalRights :
+               i == 1 ? zeph::standard : i == 2 ? zeph::viewingRights : 0u);
+      QCOMPARE(result.personal, i == 0 || i == 2);
+      QVERIFY(!session.allowNearby(old));
+    }
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
   }
   void unifiedConsent() {
     QTemporaryDir folder;

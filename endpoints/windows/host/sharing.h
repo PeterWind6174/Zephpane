@@ -271,6 +271,13 @@ public:
     if (!persistent)
       oneTime();
   }
+  bool nearby(std::wstring pin, bool persist, bool watch) {
+    return channel && channel->nearby(requestId, GetTickCount64(), std::move(pin), persist, watch);
+  }
+  bool verifiedCode() {
+    return channel && channel->allowNearby(requestId, GetTickCount64());
+  }
+  bool personal() const { return result == IDYES && chosen.personal; }
   int days() const { return chosen.days; }
   uint32_t persist() const { return chosen.persist; }
   bool remember() const {

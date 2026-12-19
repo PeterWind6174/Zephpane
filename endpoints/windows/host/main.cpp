@@ -14,6 +14,7 @@
 #include "key-input.h"
 #include "layout.h"
 #include "mouse-input.h"
+#include "pair-code.h"
 #include "peer.h"
 #include "pointer-press.h"
 #include "pointer-trace.h"
@@ -3145,6 +3146,9 @@ public:
         nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
         TIMER_MODIFY_STATE | SYNCHRONIZE)};
     LocalApproval approval;
+    zeph::PairCode pairCode;
+    std::string pairBinding;
+    bool canOfferNearby = false, pendingCode = false;
     bool confirmed = false, rememberMac = false, supportsPulse = false;
     bool supportsConsentResult = false;
     bool supportsDesktopWait = false;
@@ -3495,8 +3499,12 @@ public:
           // One local invitation opens one prompt, never an approval.
           pairingInvited = workspace && workspace->trustedOnly &&
                            workspace->takePairing(GetTickCount64());
+          canOfferNearby = !account && workspace && workspace->unified &&
+                           !workspace->folder && peer.localNetwork();
+          if (canOfferNearby)
+            pairBinding = e.text;
           if (workspace && workspace->trustedOnly && !pairingInvited &&
-              !known.rights) {
+              !known.rights && !canOfferNearby) {
             peer.finish(R"({"type":"pairRequired"})");
             return 0;
           }
@@ -3512,20 +3520,39 @@ public:
                             : std::filesystem::path{},
                         workspace && workspace->unified ? &workspace->consent
                                                         : nullptr,
-                        known.rights != 0 || (account && account->personal()));
+                        known.rights != 0 || canOfferNearby || (account && account->personal()));
           std::cout << "consent=pending\n";
         }
         if (e.kind == zeph::Event::Control && !approved) {
-          if (!approval.pending() || confirmed || e.text.size() > 512)
+          if (!approval.pending() || e.text.size() > 512)
+            return 1;
+          if (confirmed && pendingCode) {
+            pendingCode = false;
+            const auto answer = J::Parse(to_hstring(e.text));
+            if (answer.Size() != 2 || answer.GetNamedString(L"action", L"") != L"pairProof" ||
+                !peer.localNetwork() || !interactiveDesktop() || approval.expired())
+              return 1;
+            const auto receipt = pairCode.accept(to_string(answer.GetNamedString(L"proof", L"")));
+            if (receipt.empty() || !approval.verifiedCode()) {
+              peer.finish(R"({"type":"consentDenied"})");
+              return 0;
+            }
+            auto response = message(L"pairReceipt");
+            str(response, L"proof", to_hstring(receipt));
+            send(response);
+            continue;
+          }
+          if (confirmed)
             return 1;
           auto confirm = J::Parse(to_hstring(e.text));
           watch = confirm.GetNamedBoolean(L"viewOnly", false);
           const auto initialView = confirm.GetNamedString(L"view", L"desktop");
           preferFusion = initialView == L"standard" || initialView == L"hd";
           const auto agentMask = number(confirm, L"agentMask");
+          const bool nearby = number(confirm, L"pairCode") == 1;
           // Distinct versions prevent downgrades to an ordinary quick entry.
           if (confirm.GetNamedString(L"action", L"") != L"confirm" ||
-              number(confirm, L"version") != (agentMask ? 4u : watch ? 3u : 2u))
+              number(confirm, L"version") != (nearby ? 5u : agentMask ? 4u : watch ? 3u : 2u))
             return 1;
           confirmed = true;
           fileVersion = number(confirm, L"fileVersion");
@@ -3538,6 +3565,26 @@ public:
           quickRequested = rememberMac && !workspace->folder &&
                            confirm.GetNamedBoolean(L"quick", false);
           const bool fresh = rememberMac && confirm.GetNamedBoolean(L"fresh", false);
+          if (nearby) {
+            if (!canOfferNearby || !supportsPulse || !supportsConsentResult ||
+                !peer.localNetwork() || quickRequested || fresh || agentMask ||
+                !workspace->admitNearby(GetTickCount64()) || !interactiveDesktop()) {
+              peer.finish(R"({"type":"pairRequired"})");
+              return 0;
+            }
+            auto pin = zeph::PairCode::generate();
+            const auto offer = pairCode.offer(pairBinding, pin);
+            const bool shown = !offer.empty() &&
+                approval.nearby(std::wstring(pin.begin(), pin.end()), rememberMac, watch);
+            SecureZeroMemory(pin.data(), pin.size());
+            if (!shown)
+              return 1;
+            pendingCode = true;
+            auto response = message(L"pairOffer");
+            str(response, L"challenge", to_hstring(offer));
+            send(response);
+            continue;
+          }
           if (quickRequested || fresh)
             linkedGrant = permission();
           if (account && account->personal()) {
@@ -3648,9 +3695,18 @@ public:
           } else if (workspace && rememberMac && approval.remember()) {
             std::lock_guard guard(workspace->trustMutex);
             auto trust = loadTrust(workspace->state, domain);
-            if (!trust.remember(trustId(), rights, zeph::utcSeconds(),
-                                approval.days(), approval.persist(), bool(account)) ||
-                !saveTrust(workspace->state, trust, domain))
+            const auto now = zeph::utcSeconds();
+            auto owner = zeph::LocalGrant::owner(now);
+            if (watch) {
+              owner.rights = zeph::viewingRights;
+              owner.options = zeph::LocalGrant::Personal;
+            }
+            const bool saved = approval.personal()
+                ? !account && canOfferNearby && !agentSession && owner.rights == rights &&
+                      trust.rememberPersonal(trustId(), owner, now)
+                : trust.remember(trustId(), rights, now, approval.days(),
+                                 approval.persist(), bool(account));
+            if (!saved || !saveTrust(workspace->state, trust, domain))
               return 1;
             linkedGrant = trust.entries.at(trustId());
             linked = true;
@@ -3697,6 +3753,8 @@ public:
             allowDocuments = allowWriteback = allowRecycle = false;
             std::cout << "exchange=viewer-missing-shared-folder-support\n";
           }
+          pendingCode = false;
+          pairCode.clear();
           auto targets = fastEntry || watch ? zeph::Targets{} : approval.targets();
           approval.close();
           // An idle listener is not a new share. Only an authorized session
