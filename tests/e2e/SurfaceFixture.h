@@ -108,6 +108,31 @@ static int handoffGestureProbe(SurfaceProbe *s) {
     if (s.sent.count || s.wheelY || s.pinch)
       return 185;
   }
+  // Only a complete stationary primary click can retake local priority.
+  // Hover, a drag or a pause that changes during the press must not.
+  auto click = ^NSEvent *(NSEventType type, int x) {
+    return [NSEvent mouseEventWithType:type location:NSMakePoint(x, 190)
+                         modifierFlags:0 timestamp:1 windowNumber:0 context:nil
+                           eventNumber:1 clickCount:1 pressure:1];
+  };
+  auto claim = @{@"canControl": @YES, @"paused": @YES, @"canRetake": @YES};
+  s.config = claim;
+  [s mouseDown:click(NSEventTypeLeftMouseDown, 250)];
+  if (s.sent.count || s.pointerHeld)
+    return 190;
+  [s mouseUp:click(NSEventTypeLeftMouseUp, 250)];
+  if (s.sent.count != 1 || ![s.sent[0][@"action"] isEqual:@"retake"] ||
+      ![s.sent[0][@"args"][@"gesture"] unsignedLongLongValue])
+    return 191;
+  [s.sent removeAllObjects];
+  [s mouseDown:click(NSEventTypeLeftMouseDown, 250)];
+  [s mouseDragged:click(NSEventTypeLeftMouseDragged, 285)];
+  [s mouseUp:click(NSEventTypeLeftMouseUp, 250)];
+  [s mouseDown:click(NSEventTypeLeftMouseDown, 250)];
+  s.config = @{@"canControl": @YES, @"paused": @YES, @"manual": @YES};
+  [s mouseUp:click(NSEventTypeLeftMouseUp, 250)];
+  if (s.sent.count || s.pointerHeld)
+    return 192;
   // A discrete mouse wheel has no phase. Its first new notch must work.
   s.config = active;
   gesture.phase = NSEventPhaseNone;

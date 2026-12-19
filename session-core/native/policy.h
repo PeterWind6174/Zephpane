@@ -69,7 +69,7 @@ constexpr bool granted(uint32_t have, uint32_t need) {
 // Clock is monotonic milliseconds supplied by the endpoint. Change the
 // input generation on both sides of a pause so no queued action can replay.
 class ControlGate {
-  uint64_t until = 0, lastHuman = 0;
+  uint64_t until = 0, lastHuman = 0, localEvents = 0;
   static constexpr unsigned threshold = 8;
   static constexpr uint64_t motionWindowMs = 160;
   // One local timestamp per unconsumed unit of relative movement. At most
@@ -114,6 +114,7 @@ public:
       }
     }
     motion = 0;
+    ++localEvents;
     until = now + delay;
     return advance(true);
   }
@@ -150,6 +151,20 @@ public:
   }
   bool accepts(uint64_t version) const {
     return !frozen && generation == version;
+  }
+  uint64_t activitySerial() const { return localEvents; }
+  bool localHold() const { return until != 0; }
+  bool canRetake() const { return frozen && localHold() && !manual && !linkHeld; }
+  // The endpoint must first validate the complete, deliberate click on a
+  // current surface. A held local key or button always wins this race.
+  bool retake(uint64_t version, uint64_t now) {
+    if (version != generation || !canRetake() ||
+        (heldAtHandoff && heldAtHandoff()))
+      return false;
+    until = 0;
+    motion = 0;
+    human(now);
+    return advance(false);
   }
   bool paused() const { return frozen; }
   bool explicitPause() const { return manual; }

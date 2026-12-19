@@ -154,6 +154,9 @@ void Viewer::stopAgent(const QString &key) {
   agents.erase(it);
 }
 void Viewer::clear() {
+  resume = {};
+  retakeOp = 0;
+  focusProtocol = retakeOffered = false;
   releaseOnPause.clear();
   pointerTarget = 0;
   separatePointer = false;
@@ -275,7 +278,8 @@ quint64 Viewer::send(QJsonObject j) {
   // enqueue a new operation while the previous image could be frozen.
   if (viewerPulse.overdue(inputClock())) {
     const auto action = j["action"].toString();
-    if (action != "pulse" && action != "blur" && action != "agentCancel" &&
+    if (action != "pulse" && action != "blur" && action != "linkHold" &&
+        action != "agentCancel" &&
         action != "soundStop" && action != "media" && action != "visibility" &&
         action != "videoSeen" && action != "videoFallback" &&
         action != "videoDelay" && action != "report" && action != "verifyStill")
@@ -439,6 +443,7 @@ QJsonObject Viewer::agentConfiguration(const QString &app) const {
   j["inputVersion"] = qint64(inputVersion);
   j["viewerGeneration"] = viewerGeneration;
   j["paused"] = suspended;
+  j["canRetake"] = canRetake();
   j["linkPaused"] = linkPaused();
   j["clickToResume"] = needsTarget() && !suspended;
   j["localHandoff"] = reselectAfterLocal && !suspended;
@@ -519,6 +524,7 @@ void Viewer::localAction(QString kind, int id) {
 }
 void Viewer::applyAccess(const QJsonObject &j) {
   bool wasSuspended = suspended;
+  const bool wasLink = linkPause || viewerPulse.waiting();
   const auto priorVersion = inputVersion;
   const auto priorRights = rights;
   const auto ceiling = (service ? service->ceiling() : zeph::knownRights) &
@@ -554,6 +560,8 @@ void Viewer::applyAccess(const QJsonObject &j) {
                     peerKey.isEmpty() ? QString{} : deviceKey(),
                     personal);
   const bool alreadyHeld = hostPaused, wasManual = manualPause;
+  focusProtocol = j["focusVersion"].toInt() == 1;
+  retakeOffered = j["canRetake"].toBool();
   hostPaused = j["paused"].toBool();
   suspended = hostPaused || viewerPulse.waiting();
   manualPause = hostPaused && j["manual"].toBool();
@@ -610,7 +618,51 @@ void Viewer::applyAccess(const QJsonObject &j) {
     reselectAfterLocal = true;
     note = "已交还操作，请重新点击目标";
   }
+  if (hostPaused || priorVersion != inputVersion || j["selectionRequired"].toBool() ||
+      !focusProtocol || hiddenView || !(rights & zeph::Input))
+    resume = {};
+  if (wasLink && focusProtocol && !hostPaused && priorVersion != inputVersion &&
+      !watchOnly && !agentLink && !reselectAfterDesktop && !reselectAfterLocal &&
+      !j["selectionRequired"].toBool() && j.contains("resumeSource")) {
+    const int id = j["resumeSource"].toInt();
+    const auto row = sources.value(id);
+    const auto track = j["resumeTrack"].toInteger();
+    const auto geometry = j["resumeGeometry"].toInteger();
+    auto it = agents.find(row["app"].toString());
+    if (id > 0 && track > 0 && geometry > 0 && it != agents.end() &&
+        row["track"].toInteger() == track && row["geometry"].toInteger() == geometry &&
+        row["epoch"].toInteger() == qint64(epoch) && visibleSource(row) &&
+        !row["restricted"].toBool() && (rights & zeph::Input)) {
+      auto &a = *it->second;
+      a.frames.remove(track);
+      resume = {id, track, geometry, a.frameSerial, inputVersion, false};
+    }
+  }
   applyInputBoundary(wasSuspended, priorVersion);
+}
+void Viewer::resumeDisplayed(qint64 track, quint32 serial) {
+  if (!resume.id || track != resume.track || serial == resume.serial)
+    return;
+  resume.displayed = true;
+  finishResume();
+}
+void Viewer::finishResume() {
+  if (suspended || !resume.displayed)
+    return;
+  auto candidate = std::exchange(resume, {});
+  const auto row = sources.value(candidate.id);
+  if (!reselectAfterLink || reselectAfterDesktop || reselectAfterLocal ||
+      candidate.version != inputVersion || row["track"].toInteger() != candidate.track ||
+      row["geometry"].toInteger() != candidate.geometry ||
+      row["epoch"].toInteger() != qint64(epoch) || !canControlSource(row))
+    return;
+  // A displayed frame from the matching track and a new host lease are
+  // both necessary. Neither event alone can resume input.
+  reselectAfterLink = false;
+  note = isFusion ? "融合视图" : "传统桌面";
+  for (auto &[_, a] : agents)
+    configure(*a);
+  emit changed();
 }
 void Viewer::checkPulse(uint64_t now, uint64_t token, uint64_t confirmed,
                         unsigned timeoutMs, int transportDown) {
@@ -640,8 +692,8 @@ void Viewer::checkPulse(uint64_t now, uint64_t token, uint64_t confirmed,
   emit changed();
 }
 void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
-  // A heartbeat recovery restores the transport, not keyboard focus. Keep
-  // the hint across the host and local halves of the same interruption.
+  // Keep the fallback click across both halves of an interruption until
+  // Windows verifies continuity and the corresponding layer has new pixels.
   // The host keeps its selection guard through temporary permission and
   // view changes. Hiding the surface cannot count as a new selection.
   if (hiddenView || !(rights & zeph::Input)) {
@@ -666,7 +718,10 @@ void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
     // A viewer-only stall may not change the host generation. Send releases
     // now, on the ordered channel ahead of any possible future activation.
     // The surface's pipe may still contain its old blur *after* we recover.
-    const auto targets = std::exchange(releaseOnPause, {});
+    auto targets = std::exchange(releaseOnPause, {});
+    if (viewerPulse.waiting() && focusProtocol && !hostPaused &&
+        send({{"action", "linkHold"}}))
+      targets.clear();
     for (auto id : targets) {
       const auto row = sources.value(id);
       if (!row.isEmpty())
@@ -696,6 +751,7 @@ void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
       note = isFusion ? "融合视图" : "传统桌面";
   } else if (wasSuspended && !suspended)
     note = "已交还操作，请重新点击目标";
+  finishResume();
   for (auto &[_, a] : agents)
     configure(*a);
 }
@@ -1173,6 +1229,7 @@ void Viewer::readAgent(Agent &a) {
           !retiredForWake.contains(a.outstanding)) {
         a.shownTrack = a.outstanding;
         ++shown[a.shownTrack];
+        resumeDisplayed(a.shownTrack, a.frameSerial);
 #ifdef ZP_FIXTURE_BINARY
         if (layerProbe)
           layerProbe(a.shownTrack, a.probe);
@@ -1208,15 +1265,18 @@ void Viewer::readAgent(Agent &a) {
     static const QSet<QString> inputActions{
         "blur", "activate", "followFocus", "down", "up",
         "move", "wheel",    "zoom",        "key",  "text", "pasteRequest"};
+    const bool reclaim = action == "retake" && canRetake() &&
+        !row["restricted"].toBool() && visibleSource(row) &&
+        j["gesture"].toInteger() > 0 && j["button"].toInt(-1) == 0;
     const bool windowAction =
         !a.app.isEmpty() && (action == "close" || action == "maximize" ||
                              (action == "resize" && resizeToken > 0));
     if (j.contains("type") ||
-        (!windowAction && !inputActions.contains(action)) || row.isEmpty() ||
+        (!reclaim && !windowAction && !inputActions.contains(action)) || row.isEmpty() ||
         row["app"].toString() != a.app || row["track"] != j["track"] ||
         row["geometry"] != j["geometry"] || row["epoch"] != j["epoch"] ||
         j["inputVersion"].toInteger(-1) != inputVersion ||
-        !fresh || (action != "blur" && !canControlSource(row))) {
+        !fresh || (!reclaim && action != "blur" && !canControlSource(row))) {
       trace.record("discarded");
       continue;
     }
@@ -1231,6 +1291,8 @@ void Viewer::readAgent(Agent &a) {
     const bool copied = copyGesture && action == "key" &&
                         j["down"].toBool() && j["vk"].toInt() == 'C';
     trace.op = send(j);
+    if (reclaim)
+      retakeOp = trace.op;
     if (trace.op && copied && personalControl())
       dataControls.expectCopy();
     if (action == "resize") {
@@ -1800,8 +1862,15 @@ void Viewer::receive(QJsonObject j) {
     const auto action = j["action"].toString();
     const auto op = j["op"].toInteger();
     const bool ok = j["ok"].toBool();
-    if (needsTarget() && !suspended && ok && op > qint64(ignoreInputThrough) &&
-        (action == "activate" || action == "down")) {
+    const bool reclaimed = action == "retake" && retakeOp && qint64(retakeOp) == op;
+    if (reclaimed)
+      retakeOp = 0;
+    if (needsTarget() && !suspended && ok &&
+        (reclaimed || (op > qint64(ignoreInputThrough) &&
+                       (action == "activate" || action == "down")))) {
+      resume = {};
+      if (reclaimed)
+        note = isFusion ? "融合视图" : "传统桌面";
       reselectAfterLocal = reselectAfterLink = reselectAfterDesktop = false;
       for (auto &[_, agent] : agents)
         configure(*agent);

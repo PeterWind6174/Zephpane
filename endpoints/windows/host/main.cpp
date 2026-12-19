@@ -275,6 +275,13 @@ class Host {
   HostOptions options;
   zeph::ControlGate gate;
   zeph::InputPulse pulse;
+  bool focusProtocol{};
+  struct FocusHold {
+    zeph::LinkContinuity lease;
+    HWND window{}, child{};
+    DWORD pid{};
+    uint64_t epoch{}, id{}, track{}, geometry{};
+  } focusHold;
   SharingPanel panel{gate};
   std::unique_ptr<zeph::Exchange> files;
   std::unique_ptr<zeph::ClipboardDevice> board;
@@ -850,6 +857,11 @@ class Host {
              JsonValue::CreateBooleanValue(!transferView && allowDocuments &&
                                            (rights & zeph::FileReceive)));
     num(j, L"inputVersion", gate.version());
+    if (focusProtocol && !agentSession && !watch && (rights & zeph::Input) &&
+        !background && !transferView && !preview) {
+      num(j, L"focusVersion", 1);
+      j.Insert(L"canRetake", JsonValue::CreateBooleanValue(gate.canRetake()));
+    }
     // A reset or a temporary file-only view can hide both pause edges.
     // This hint only asks a viewer to select; the host enforces it below.
     if (desktopSelection.needsSelection() && !background && !transferView &&
@@ -868,7 +880,46 @@ class Host {
     str(j, L"layoutDisplay", layout.display());
     str(j, L"display", display);
   }
+  bool unchangedFocus(uint64_t now) const {
+    const auto &saved = focusHold;
+    if (!saved.lease.matches(gate, now) || !focusProtocol || !approved ||
+        background || transferView || watch || agentSession || preview ||
+        !(rights & zeph::Input) || automation.writing() ||
+        saved.epoch != epoch || !saved.window || destroyed.contains(saved.window) ||
+        destroyed.contains(saved.child) || GetForegroundWindow() != saved.window ||
+        !IsWindowVisible(saved.window) || !IsWindowEnabled(saved.window) ||
+        IsIconic(saved.window) || !interactiveDesktop())
+      return false;
+    DWORD pid{};
+    GUITHREADINFO info{sizeof(info)};
+    if (!GetWindowThreadProcessId(saved.window, &pid) || pid != saved.pid ||
+        !GetGUIThreadInfo(0, &info) || info.hwndActive != saved.window ||
+        !info.hwndFocus || info.hwndFocus != saved.child ||
+        info.hwndMenuOwner || info.hwndMoveSize || info.hwndCapture)
+      return false;
+    auto it = live.find(saved.id);
+    if (it == live.end())
+      return false;
+    const auto &l = it->second;
+    return l.track && saved.track == l.track && saved.geometry == l.geometry &&
+           l.presented && l.interest && !l.restricted.value_or(false) &&
+           (!l.source.window || (l.source.window == saved.window && current(l.source)));
+  }
   void observeHandoff() {
+    const auto now = GetTickCount64();
+    if (focusHold.window && !unchangedFocus(now))
+      focusHold = {};
+    if (focusProtocol && gate.waitingForLink() && !desktopSelection.needsSelection() &&
+        inputSource && keys.empty() && buttons.empty() && !pointerKeys.any() && focused()) {
+      auto it = live.find(inputSource);
+      GUITHREADINFO info{sizeof(info)};
+      if (it != live.end() && GetGUIThreadInfo(0, &info)) {
+        focusHold = {{}, focus, info.hwndFocus, focusPid, epoch, inputSource,
+                     it->second.track, it->second.geometry};
+        if (!focusHold.lease.begin(gate, now) || !unchangedFocus(now))
+          focusHold = {};
+      }
+    }
     if (gate.paused() && (rights & zeph::Input) && !agentSession &&
         !background && !transferView)
       desktopSelection.handoff();
@@ -891,6 +942,21 @@ class Host {
     panel.update();
     lastVersion = gate.version();
     auto state = message(L"access");
+    if (!gate.paused() && focusHold.window) {
+      if (unchangedFocus(GetTickCount64()) && panel.pollActivity() &&
+          unchangedFocus(GetTickCount64())) {
+        arm(focusHold.id, focusHold.window);
+        if (focused()) {
+          desktopSelection.accepted(L"activate");
+          auto &l = live.at(focusHold.id);
+          l.repeat = {}; // static targets also need a post-recovery frame
+          num(state, L"resumeSource", l.id);
+          num(state, L"resumeTrack", l.track);
+          num(state, L"resumeGeometry", l.geometry);
+        }
+      }
+      focusHold = {};
+    }
     stateFields(state);
     send(state);
     std::cout << "input-version=" << lastVersion << " paused=" << gate.paused()
@@ -2933,6 +2999,50 @@ class Host {
     }
     control(j);
   }
+  bool retakeClick(const J &j, uint64_t op) {
+    const auto id = number(j, L"id");
+    const auto target = live.find(id);
+    const auto activity = gate.activitySerial();
+    const auto x = j.GetNamedNumber(L"x", -1), y = j.GetNamedNumber(L"y", -1);
+    if (!(x >= 0 && y >= 0) || !std::isfinite(x) || !std::isfinite(y) ||
+        !focusProtocol || !gate.canRetake() || !grantedForClick() ||
+        !number(j, L"gesture") || number(j, L"button") != 0 ||
+        target == live.end() || !target->second.presented ||
+        target->second.restricted.value_or(false) || !target->second.interest ||
+        !buttons.empty() || !keys.empty() || !panel.pollActivity() ||
+        activity != gate.activitySerial() || !grantedForClick() ||
+        !zp_accept(state.get(), epoch, id, number(j, L"geometry"),
+                   number(j, L"track"), op) ||
+        !gate.retake(number(j, L"inputVersion"), GetTickCount64()))
+      return false;
+    // Only this complete primary click crosses the boundary. No old key,
+    // held pointer or queued drag is restamped with the new generation.
+    updateAccess("human-retake");
+    if (gate.paused() || !grantedForClick())
+      return false;
+    auto click = message(L"input");
+    num(click, L"id", id);
+    num(click, L"epoch", epoch);
+    num(click, L"inputVersion", gate.version());
+    num(click, L"gesture", number(j, L"gesture"));
+    num(click, L"count", 1);
+    click.Insert(L"x", JsonValue::CreateNumberValue(j.GetNamedNumber(L"x", -1)));
+    click.Insert(L"y", JsonValue::CreateNumberValue(j.GetNamedNumber(L"y", -1)));
+    if (!operate(target->second, click, L"down"))
+      return false;
+    if (!operate(target->second, click, L"up")) {
+      release("retake-interrupted");
+      return false;
+    }
+    desktopSelection.accepted(L"down");
+    return true;
+  }
+  bool grantedForClick() const {
+    return approved && !watch && !agentSession && !background && !transferView &&
+           !preview && (rights & zeph::Input) && !automation.writing() &&
+           !panel.requested() && (!workspace || (!workspace->cancel &&
+             !workspace->grantRevoked && workspace->pauseRequest != 1));
+  }
   void control(const J &j) {
     if (!approved || !interactiveDesktop())
       return;
@@ -2949,6 +3059,15 @@ class Host {
       if (action == L"pulse") {
         if (pulse.echo(gate, number(j, L"token"), GetTickCount64()))
           updateAccess();
+        return;
+      }
+      if (action == L"linkHold") {
+        if (focusProtocol && !agentSession && !watch && pulse.enabled() &&
+            gate.accepts(number(j, L"inputVersion"))) {
+          pulse.transport(gate, false, GetTickCount64());
+          updateAccess("viewer-link-stalled");
+          pollLink();
+        }
         return;
       }
       // A handed-off session exposes only the scoped agent API. Never
@@ -3011,7 +3130,9 @@ class Host {
       const bool staleView =
           pulse.enabled() && (gate.waitingForLink() ||
                               number(j, L"inputVersion") != gate.version());
-      if (staleView && (action == L"transferView" || action == L"background" ||
+      if (action == L"retake") {
+        ok = retakeClick(j, op);
+      } else if (staleView && (action == L"transferView" || action == L"background" ||
                         action == L"restoreAll" || action == L"mode" ||
                         action == L"display" || action == L"preview")) {
         ok = false;
@@ -3681,6 +3802,7 @@ public:
             return 1;
           confirmed = true;
           fileVersion = number(confirm, L"fileVersion");
+          focusProtocol = number(confirm, L"focusVersion") == 1;
           separatePointer = number(confirm, L"pointerVersion") == 1;
           supportsPulse = number(confirm, L"inputHeartbeat") == 1;
           supportsConsentResult = number(confirm, L"consentResult") == 1;

@@ -249,7 +249,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   NSMutableIndexSet *pressedCodes;
   zeph::CaptionGesture captionRequest;
   NSPoint lastDragInWindow;
-  bool hadDrag;
+  bool hadDrag, retaking;
   bool pendingPanel, restorePanelShadow;
   uint64_t otherGestures[5];
   zeph::PointerTrace nextLayer;
@@ -870,8 +870,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
           bool(down)};
 }
 - (void)action:(NSString *)name extras:(NSDictionary *)extras {
+  const bool take = [name isEqual:@"retake"] && [self.config[@"canRetake"] boolValue];
   if (!self.ready || (([self.meta[@"restricted"] boolValue] ||
-                       [self.config[@"paused"] boolValue] ||
+                       ([self.config[@"paused"] boolValue] && !take) ||
                        ![self.config[@"canControl"] boolValue]) &&
                       ![name isEqual:@"blur"]))
     return;
@@ -926,6 +927,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
 - (void)clearInteraction {
   self.afterPress = nil;
   deskKey = DeskKey::Default;
+  retaking = false;
   [self refreshControl];
   [self.held removeAllObjects];
   [pressedCodes removeAllIndexes];
@@ -1010,6 +1012,11 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       self.waiting.stringValue =
           word(self.config, @" Windows 已手动暂停控制 ",
                @" Windows 已手動暫停控制 ", @" Control paused on Windows ");
+    else if (held && [self.config[@"canRetake"] boolValue])
+      self.waiting.stringValue =
+          word(self.config, @" Windows 本机优先 · 点击窗口接管 ",
+               @" Windows 本機優先 · 點選視窗接管 ",
+               @" Windows has control · Click to take over ");
     else if (held)
       self.waiting.stringValue =
           word(self.config, @" Windows 本机优先 · 远程输入已暂停 ",
@@ -1623,7 +1630,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
                 (e.modifierFlags &
                  (NSEventModifierFlagControl | NSEventModifierFlagCommand))),
     @"gesture" :
-        @(click || up || drag ? (button ? otherGestures[button] : self.gesture)
+        @(click || up || drag || [name isEqual:@"retake"] ? (button ? otherGestures[button] : self.gesture)
                               : 0)
   };
   if (up && !button && !hadDrag && ![self isDesktop] &&
@@ -1719,6 +1726,12 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.pendingFocus = NO;
   self.dragStart = self.window.frame;
   self.lastMouse = self.dragPoint = eventPosition(e, self.window);
+  retaking = [self.config[@"canRetake"] boolValue] &&
+             ![self.meta[@"restricted"] boolValue] &&
+             !(e.modifierFlags & (NSEventModifierFlagControl | NSEventModifierFlagOption |
+                                  NSEventModifierFlagCommand | NSEventModifierFlagShift));
+  if (retaking)
+    return;
   if (![self isDesktop] && ([self.meta[@"restricted"] boolValue] ||
                             [self.config[@"paused"] boolValue] ||
                             ![self.config[@"canControl"] boolValue])) {
@@ -1859,6 +1872,14 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     [self pointer:e action:@"move" right:NO];
 }
 - (void)mouseUp:(NSEvent *)e {
+  if (retaking) {
+    retaking = false;
+    const auto position = eventPosition(e, self.window);
+    if (!hadDrag && [self.config[@"canRetake"] boolValue] &&
+        std::hypot(position.x - self.lastMouse.x, position.y - self.lastMouse.y) <= 3)
+      [self pointer:e action:@"retake" right:NO];
+    return;
+  }
   if (self.panning) {
     self.panning = NO;
     return;

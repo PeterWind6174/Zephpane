@@ -378,7 +378,22 @@ private:
   bool fileView = false, supportsFileView = false;
   void closeDesktop();
   bool isPreview = false, suspended = false, multi = false;
-  bool hostPaused{}, manualPause{}, linkPause{};
+  bool hostPaused{}, manualPause{}, linkPause{}, focusProtocol{}, retakeOffered{};
+  bool canRetake() const {
+    return focusProtocol && retakeOffered && hostPaused && suspended &&
+           !manualPause && !linkPause && !viewerPulse.waiting() &&
+           !reselectAfterDesktop && !hiddenView && !agentLink && !watchOnly &&
+           (rights & zeph::Input);
+  }
+  struct ResumeTarget {
+    int id{};
+    qint64 track{}, geometry{};
+    quint32 serial{}, version{};
+    bool displayed{};
+  } resume;
+  void resumeDisplayed(qint64 track, quint32 serial);
+  void finishResume();
+  quint64 retakeOp{};
   bool reselectAfterLink{};
   bool reselectAfterLocal{};
   bool reselectAfterDesktop{};

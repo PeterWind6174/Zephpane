@@ -201,7 +201,7 @@ void Viewer::confirmPeer() {
   if (!checkCodes() || pairTimeout.hasExpired())
     return;
   QJsonObject confirm{
-      {"action", "confirm"}, {"version", watchOnly ? 3 : 2}, {"fileVersion", 6},
+      {"action", "confirm"}, {"version", watchOnly ? 3 : 2}, {"fileVersion", 6}, {"focusVersion", 1},
       {"viewOnly", watchOnly}, {"fresh", newApproval}, {"retain", retainable},
       {"view", requestedView.isEmpty() ? "desktop" : requestedView},
       {"codec", codecChoice()},    {"pointerVersion", 1}, {"inputHeartbeat", 1},

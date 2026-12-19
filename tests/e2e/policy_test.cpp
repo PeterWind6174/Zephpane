@@ -357,7 +357,60 @@ static bool workerLimits() {
   return a.threads(12, 1920, 1080, 8) == 8 && a.threads(12, 1920, 1080, 1) == 1;
 }
 
+static bool smartHandoff() {
+  using namespace zeph;
+  static bool physical = false;
+  ControlGate gate(3000, [] { return physical; });
+  auto before = gate.version();
+  gate.activity(100, true);
+  auto local = gate.version();
+  if (!gate.canRetake() || gate.retake(before, 101))
+    return false;
+  physical = true;
+  if (gate.retake(local, 102) || !gate.paused())
+    return false;
+  physical = false;
+  if (!gate.retake(local, 103) || gate.accepts(local) || gate.accepts(before) ||
+      gate.retake(local, 105) || gate.agentMayWrite(110))
+    return false;
+  gate.activity(200, true);
+  gate.pause(true, 205);
+  if (gate.retake(gate.version(), 280) || !gate.explicitPause())
+    return false;
+  for (int kind = 0; kind <= 6; ++kind) {
+    ControlGate other;
+    LinkContinuity old;
+    other.holdForLink(true, 100);
+    if (!old.begin(other, 100))
+      return false;
+    if (kind == 1)
+      other.activity(200, true);
+    if (kind == 2) {
+      other.pause(true, 300);
+      other.pause(false, 310);
+    }
+    if (kind == 3)
+      other.invalidate();
+    if (kind == 4)
+      other.activity(200, false, 3); // micro-motion
+    if (kind == 5)
+      other.activity(200, false, 12);
+    if (other.retake(other.version(), 350))
+      return false;
+    const auto now = kind == 6 ? 10101 : 4100;
+    other.holdForLink(false, now);
+    if (old.matches(other, now) != (kind == 0 || kind == 4))
+      return false;
+    other.invalidate();
+    if (old.matches(other, now + 1))
+      return false;
+  }
+  return true;
+}
+
 int main() {
+  if (!smartHandoff())
+    return 106;
   if (!slidingMotion())
     return 105;
   if (!pointerPriority())

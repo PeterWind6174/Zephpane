@@ -71,6 +71,32 @@ public:
   }
 };
 
+// A candidate is valid for a single short network pause. A user event can
+// happen while the gate is already frozen, without a second version change.
+// Compare its serial as well, including on the final recovery edge.
+struct LinkContinuity {
+  uint64_t since{}, activity{};
+  uint32_t held{};
+  bool begin(const ControlGate &gate, uint64_t now) {
+    *this = {};
+    if (!gate.waitingForLink() || gate.explicitPause() || gate.localHold())
+      return false;
+    since = now;
+    held = gate.version();
+    activity = gate.activitySerial();
+    return true;
+  }
+  bool matches(const ControlGate &gate, uint64_t now) const {
+    uint32_t next = held + 1;
+    if (!next)
+      ++next;
+    return held && now >= since && now - since <= 10000 &&
+           !gate.explicitPause() && !gate.localHold() &&
+           gate.activitySerial() == activity &&
+           (gate.waitingForLink() ? gate.version() == held : gate.accepts(next));
+  }
+};
+
 // The viewer can lose all incoming traffic and never see the host pause
 // notification. Count a round trip from the time this viewer first received
 // a probe. The host confirms the echo on a later probe. No clock sync, extra

@@ -1168,6 +1168,67 @@ private slots:
     v.disconnectHost();
     QVERIFY(!v.validPointer(cursor));
   }
+  void smartHandoff() {
+    Viewer v;
+    v.timer.stop();
+    v.epoch = 7;
+    v.inputVersion = 11;
+    v.rights = zeph::standard;
+    auto config = [&] { return v.agentConfiguration({}); };
+    auto access = [&](int version, bool paused, bool link, bool manual = false) {
+      v.applyAccess({{"rights", int(zeph::standard)}, {"inputVersion", version},
+                     {"paused", paused}, {"linkPaused", link}, {"manual", manual},
+                     {"focusVersion", 1}, {"canRetake", true}});
+    };
+    access(12, true, false);
+    QVERIFY(config()["paused"].toBool());
+    QVERIFY(config()["canRetake"].toBool());
+    access(13, true, true);
+    QVERIFY(!config()["canRetake"].toBool());
+    access(14, true, false, true);
+    QVERIFY(!config()["canRetake"].toBool());
+    access(15, false, false);
+    QVERIFY(config()["clickToResume"].toBool());
+    v.retakeOp = 7;
+    v.ignoreInputThrough = 7;
+    v.receive({{"type", "ack"}, {"action", "retake"}, {"epoch", 7},
+               {"revision", 1}, {"op", 7}, {"ok", true}});
+    QVERIFY(!config()["clickToResume"].toBool());
+    auto &agent = v.agents[QString{}];
+    agent = std::make_unique<Viewer::Agent>();
+    agent->frameSerial = 10;
+    v.sources[8] = {{"id", 8}, {"track", 52}, {"geometry", 3},
+                    {"app", ""}, {"epoch", 7}};
+    auto linkBack = [&](int version, int track = 52, bool mustChoose = false) {
+      access(version, true, true);
+      v.applyAccess({{"rights", int(zeph::standard)}, {"inputVersion", version + 1},
+                     {"focusVersion", 1}, {"resumeSource", 8}, {"resumeTrack", track},
+                     {"resumeGeometry", 3}, {"selectionRequired", mustChoose}});
+    };
+    linkBack(16);
+    QVERIFY(config()["clickToResume"].toBool());
+    v.resumeDisplayed(52, 10); // old buffer, same track
+    v.resumeDisplayed(53, 11);
+    QVERIFY(config()["clickToResume"].toBool());
+    v.resumeDisplayed(52, 11);
+    QVERIFY(!config()["clickToResume"].toBool());
+    QCOMPARE(v.status(), "传统桌面");
+    linkBack(18, 51);
+    v.resumeDisplayed(52, 12);
+    QVERIFY(config()["clickToResume"].toBool());
+    linkBack(20, 52, true);
+    v.resumeDisplayed(52, 13);
+    QVERIFY(config()["clickToResume"].toBool());
+    linkBack(22);
+    v.sources[8]["geometry"] = 4;
+    v.resumeDisplayed(52, 14);
+    QVERIFY(config()["clickToResume"].toBool());
+    v.sources[8]["geometry"] = 3;
+    linkBack(24);
+    v.applyAccess({{"rights", int(zeph::Desktop)}, {"inputVersion", 26}});
+    v.resumeDisplayed(52, 15);
+    QVERIFY(!config()["canControl"].toBool() && !config()["canRetake"].toBool());
+  }
   void viewerLinkRecovery() {
     {
       Viewer preview;
