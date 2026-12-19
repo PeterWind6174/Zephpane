@@ -469,7 +469,8 @@ class Host {
     if (rights & zeph::Forward) {
       try {
         tcp = std::make_unique<zeph::PortSharing>(
-            peer.port(zeph::Stream::Tunnel), true, rights, std::move(targets));
+            peer.port(zeph::Stream::Tunnel), true, rights, std::move(targets),
+            linked && linkedGrant.personal() && !retained && !watch && !agentSession);
       } catch (...) {
         rights &= ~zeph::Forward;
       }

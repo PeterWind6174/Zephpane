@@ -71,7 +71,7 @@ struct Rule {
 } // namespace
 struct PortSharing::Impl {
   DataPort &port;
-  const bool host;
+  const bool host, owner;
   bool active = false, confirmed = false;
   Targets allowed;
   uint32_t latest = 0;
@@ -83,9 +83,11 @@ struct PortSharing::Impl {
   };
   std::deque<Envelope> queue;
   size_t buffered = 0;
-  Impl(DataPort &channel, bool host, uint32_t rights, Targets ports)
-      : port(channel), host(host), allowed(std::move(ports)) {
-    if (!granted(rights, Forward) || host == allowed.empty() ||
+  Impl(DataPort &channel, bool host, uint32_t rights, Targets ports, bool personal)
+      : port(channel), host(host), owner(personal), allowed(std::move(ports)) {
+    if (!granted(rights, Forward) ||
+        (owner && (!granted(rights, Input) || !allowed.empty())) ||
+        (!owner && host == allowed.empty()) ||
         allowed.size() > 16 || allowed.contains(0) || !port.begin())
       throw std::invalid_argument("TCP grant");
     active = true;
@@ -164,7 +166,7 @@ struct PortSharing::Impl {
         push(0, std::move(grant));
       } else {
         auto count = c.tag();
-        expect(count > 0 && count <= 16);
+        expect(owner ? count == 0 : count > 0 && count <= 16);
         for (unsigned i = 0; i < count; i++) {
           auto n = uint16_t(c.number(2));
           expect(n && allowed.insert(n).second);
@@ -181,7 +183,7 @@ struct PortSharing::Impl {
       latest = id;
       auto target = uint16_t(c.number(2));
       c.done();
-      if (!allowed.contains(target) || streams.size() >= maxPeers) {
+      if (!target || (!owner && !allowed.contains(target)) || streams.size() >= maxPeers) {
         finish(id, true);
         return;
       }
@@ -329,15 +331,19 @@ struct PortSharing::Impl {
   }
 };
 PortSharing::PortSharing(DataPort &wire, bool host, uint32_t rights,
-                         Targets allowed)
-    : p(std::make_unique<Impl>(wire, host, rights, std::move(allowed))) {}
+                         Targets allowed, bool personal)
+    : p(std::make_unique<Impl>(wire, host, rights, std::move(allowed), personal)) {}
 PortSharing::~PortSharing() = default;
 bool PortSharing::ready() const { return p->active && p->confirmed; }
 Targets PortSharing::targets() const {
   return p->confirmed ? p->allowed : Targets{};
 }
+bool PortSharing::personal() const { return ready() && p->owner; }
+bool PortSharing::permits(uint16_t target) const {
+  return target && ready() && (p->owner || p->allowed.contains(target));
+}
 TcpStatus PortSharing::start(uint32_t id, uint16_t local, uint16_t target) {
-  if (!id || !local || !ready() || p->host || !p->allowed.contains(target))
+  if (!id || !local || p->host || !permits(target))
     return TcpStatus::Denied;
   if (p->rules.contains(id))
     return TcpStatus::Busy;

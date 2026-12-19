@@ -10,7 +10,7 @@ DataControls::DataControls(TransferCenter &files) : files(files) {
   refreshPorts();
 }
 void DataControls::bind(Peer *peer, uint32_t rights, QString folder,
-                        QSettings *store, QString key) {
+                        QSettings *store, QString key, bool personal) {
   uint32_t grant = peer ? sanitize(rights) & dataRights : 0;
   if (connection != peer || root != folder || preferences != store ||
       device != key)
@@ -30,7 +30,7 @@ void DataControls::bind(Peer *peer, uint32_t rights, QString folder,
     if (grant & Forward) {
       try {
         tcp = std::make_unique<PortSharing>(peer->port(Stream::Tunnel), false,
-                                            grant);
+                                            rights, Targets{}, personal);
       } catch (...) {
       }
     }
@@ -192,7 +192,7 @@ bool DataControls::addPort(QString name, int local, int target) {
   name = name.simplified();
   if (!tcp || !tcp->ready() || name.isEmpty() || name.size() > 48 ||
       local <= 0 || local > 65535 || target <= 0 || target > 65535 ||
-      !tcp->targets().contains(uint16_t(target)) || rules.size() >= 16 ||
+      !tcp->permits(uint16_t(target)) || rules.size() >= 16 ||
       rules.contains(local))
     return false;
   rules[local] = {name, uint16_t(target), false};
@@ -219,7 +219,7 @@ bool DataControls::changePort(int local, QString action) {
   } else if (action == "automatic" || action == "manual") {
     if (!preferences || device.isEmpty())
       return false;
-    if (action == "automatic" && (!tcp || !tcp->targets().contains(r.target)))
+    if (action == "automatic" && (!tcp || !tcp->permits(r.target)))
       return false;
     r.automatic = action == "automatic";
     storePorts();
@@ -266,7 +266,7 @@ void DataControls::refreshPorts() {
                             {"local", local},
                             {"target", int(r.target)},
                             {"automatic", r.automatic},
-                            {"allowed", granted.contains(r.target)},
+                            {"allowed", tcp && tcp->permits(r.target)},
                             {"on", s.local != 0},
                             {"status", int(s.local ? s.status : r.status)},
                             {"active", int(s.active)},
@@ -276,6 +276,7 @@ void DataControls::refreshPorts() {
   }
   QVariantMap next{{"granted", bool(scope & Forward)},
                    {"ready", tcp && tcp->ready()},
+                   {"personal", tcp && tcp->personal()},
                    {"failed", bool((scope & Forward) && !tcp)},
                    {"remember", preferences && !device.isEmpty()},
                    {"targets", targets.join(", ")},

@@ -77,6 +77,7 @@ struct Consumer {
 };
 } // namespace
 int forwardingFixture(std::string address, const std::string &role) try {
+  const bool personal = role == "personal";
   check(allowedPorts(L" 3130, 8182,65535 ") == Targets{3130, 8182, 65535},
         "allow list");
   for (auto bad : {L"1,1", L"0", L"::1", L"65536", L"010", L",1", L"22,",
@@ -115,14 +116,24 @@ int forwardingFixture(std::string address, const std::string &role) try {
               denied = true;
             }
             check(denied, "no permission");
+            for (const auto [mask, owner] : {std::pair{uint32_t(Forward), true},
+                                             std::pair{uint32_t(Forward | Input), false}}) {
+              bool invalid = false;
+              try {
+                PortSharing fail(peer->port(Stream::Tunnel), true, mask, {}, owner);
+              } catch (const std::invalid_argument &) {
+                invalid = true;
+              }
+              check(invalid, "empty list cannot grant personal access");
+            }
             origin = std::make_unique<PortSharing>(
-                peer->port(Stream::Tunnel), true, Forward,
-                Targets{echo.service.boundPort()});
+                peer->port(Stream::Tunnel), true, personal ? Forward | Input : Forward,
+                personal ? Targets{} : Targets{echo.service.boundPort()}, personal);
             check(peer->send("{\"ready\":1}"), "ready");
           } else if (e.kind == Event::Control) {
             if (peer == viewer.get() && e.text == "{\"ready\":1}") {
               dest = std::make_unique<PortSharing>(peer->port(Stream::Tunnel),
-                                                   false, Forward);
+                  false, personal ? Forward | Input : Forward, Targets{}, personal);
               check(dest->start(1, 49104, 50000) == TcpStatus::Denied,
                     "preauthorization");
             } else if (peer == host.get() && e.text == "{\"revoke\":1}") {
@@ -154,7 +165,8 @@ int forwardingFixture(std::string address, const std::string &role) try {
           }
         }
     if (done) {
-      std::cout << "loopback-only TCP: allow list, busy, 3 streams, 1200000 "
+      std::cout << (personal ? "personal " : "listed ")
+                << "loopback-only TCP: busy, 3 streams, 1200000 "
                    "bytes in each direction, revoke ok\n";
       return 0;
     }
@@ -165,12 +177,14 @@ int forwardingFixture(std::string address, const std::string &role) try {
     if (dest && !closed) {
       check(dest->poll(), "viewer stream");
       if (dest->ready() && !started) {
-        auto target = *dest->targets().begin();
+        check(dest->personal() == personal && !dest->permits(0), "scope");
+        auto target = personal ? echo.service.boundPort() : *dest->targets().begin();
+        check(dest->permits(target) && dest->targets().empty() == personal, "target");
         Socket occupy;
         check(occupy.listenAt(0), "busy socket");
         auto busy = occupy.boundPort();
         check(dest->start(2, busy, target) == TcpStatus::Busy, "in use");
-        check(dest->start(2, busy, target == 65535 ? 1 : 65535) ==
+        check(dest->start(2, busy, personal ? 0 : (target == 65535 ? 1 : 65535)) ==
                   TcpStatus::Denied,
               "not approved");
         occupy.close();

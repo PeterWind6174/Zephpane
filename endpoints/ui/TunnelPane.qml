@@ -20,7 +20,7 @@ PageFlow {
         }
     }
     readonly property bool targetDenied: info.ready && target.text.length > 0 &&
-            info.allowedTargets.indexOf(target.text) < 0
+            (Number(target.text) > 65535 || (!info.personal && info.allowedTargets.indexOf(target.text) < 0))
     readonly property bool canAdd: info.ready && titleInput.text.trim().length > 0 &&
             local.acceptableInput && Number(local.text) <= 65535 &&
             target.acceptableInput && !targetDenied
@@ -37,7 +37,8 @@ PageFlow {
         PanelTitle { d: pane.d; glyph: "link"; text: d.t("本地端口转发","本機連接埠轉送","Local port forwarding"); hint: "127.0.0.1" }
         ZText {
             d: pane.d; Layout.fillWidth: true; wrap: true; muted: true
-            text: pane.info.ready ?
+            text: pane.info.personal ? d.t("我的设备 · 仅连接两端本机端口。添加规则后按需启用。","我的裝置 · 僅連線雙方本機連接埠。新增規則後按需啟用。","My device · Loopback only on both computers. Add a rule to get started.")
+                : pane.info.ready ?
                 d.t("Windows 本次允许的本机端口    ","Windows 本次允許的本機連接埠    ","Windows ports allowed this session    ") + pane.info.targets
                 : pane.info.failed ? pane.status(5)
                 : pane.info.granted ? d.t("等待端口清单…","等候連接埠清單…","Waiting for port list…")

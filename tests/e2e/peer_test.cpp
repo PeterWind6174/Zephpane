@@ -29,6 +29,8 @@ int main(int argc, char **argv) {
   if (argc == 4 && (std::string(argv[3]) == "--motion" ||
                     std::string(argv[3]) == "--motion-avc"))
     return motionFixture(address, role, std::string(argv[3]) == "--motion-avc");
+  if (argc == 4 && role == "both" && std::string(argv[3]) == "--personal-tcp")
+    return forwardingFixture(address, "personal");
   if (argc == 4 && std::string(argv[3]) == "--tcp")
     return forwardingFixture(address, role);
   std::unique_ptr<zeph::Peer> host, viewer;

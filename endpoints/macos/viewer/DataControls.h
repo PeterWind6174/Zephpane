@@ -22,7 +22,7 @@ class DataControls final : public QObject {
 public:
   explicit DataControls(TransferCenter &files);
   void bind(zeph::Peer *peer, uint32_t rights, QString root,
-            QSettings *store = nullptr, QString key = {});
+            QSettings *store = nullptr, QString key = {}, bool personal = false);
   void close();
   bool listening() const;
   void forget(const QString &key);

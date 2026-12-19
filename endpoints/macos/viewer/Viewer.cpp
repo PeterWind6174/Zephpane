@@ -543,7 +543,8 @@ void Viewer::applyAccess(const QJsonObject &j) {
   documentCenter.supportsOpen =
       fresh && j["fileVersion"].toInt() >= 4 && j["openDocuments"].toBool();
   dataControls.bind(peer.get(), rights, folder, &settings,
-                    peerKey.isEmpty() ? QString{} : deviceKey());
+                    peerKey.isEmpty() ? QString{} : deviceKey(),
+                    personalPair && remembered && !watchOnly && !agentLink && !newApproval);
   const bool alreadyHeld = hostPaused, wasManual = manualPause;
   hostPaused = j["paused"].toBool();
   suspended = hostPaused || viewerPulse.waiting();

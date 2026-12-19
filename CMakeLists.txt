@@ -73,6 +73,7 @@ add_test(NAME lossless_still_pixels COMMAND peer_test 127.0.0.1:48764 both --det
 add_test(NAME first_video_after_still COMMAND peer_test 127.0.0.1:48770 both --motion)
 add_test(NAME sound_permissions_and_loss COMMAND peer_test 127.0.0.1:48763 both --sound)
 add_test(NAME loopback_tcp_grant COMMAND peer_test 127.0.0.1:48762 both --tcp)
+add_test(NAME personal_tcp_grant COMMAND peer_test 127.0.0.1:48772 both --personal-tcp)
 add_test(NAME clipboard_scope_and_direction COMMAND peer_test 127.0.0.1:48761 both --clipboard)
 add_test(NAME exchange_resume_and_permissions COMMAND peer_test 127.0.0.1:48758 both --files)
 add_executable(identity_test tests/e2e/identity_test.cpp)
