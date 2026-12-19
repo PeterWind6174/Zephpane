@@ -11,6 +11,8 @@ use ring::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::num::NonZeroU32;
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 const KDF_ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 pub const CLIENT_PREFIX: &[u8] = b"ZP-DEVICE-V1\0";
@@ -34,20 +36,28 @@ pub fn hash(text: impl AsRef<[u8]>) -> String {
     encode(digest::digest(&digest::SHA256, text.as_ref()))
 }
 
+pub fn matches_hash(secret: &str, expected: &str) -> bool {
+    let actual = hash(secret);
+    bool::from(actual.as_bytes().ct_eq(expected.as_bytes()))
+}
+
 pub fn password(secret: &str) -> Result<String> {
     if !(12..=256).contains(&secret.chars().count()) || secret.trim().is_empty() {
         return Err(BAD);
     }
     let salt = random::<24>()?;
-    let mut derived = [0; 32];
+    let mut derived = Zeroizing::new([0u8; 32]);
     pbkdf2::derive(
         pbkdf2::PBKDF2_HMAC_SHA256,
         KDF_ROUNDS,
         salt.as_bytes(),
         secret.as_bytes(),
-        &mut derived,
+        &mut derived[..],
     );
-    Ok(format!("pbkdf2-sha256:600000:{salt}:{}", encode(derived)))
+    Ok(format!(
+        "pbkdf2-sha256:600000:{salt}:{}",
+        encode(&derived[..])
+    ))
 }
 pub fn matches_password(stored: &str, secret: &str) -> bool {
     let fields: Vec<_> = stored.split(':').collect();

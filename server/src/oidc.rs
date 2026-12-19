@@ -1,7 +1,7 @@
 //! Native system-browser OIDC. Only the native app listens on the random loopback callback.
 //! The provider is operator-configured; no client-supplied discovery, redirects or access tokens.
 use crate::{
-    crypto::hash,
+    crypto::{hash, matches_hash},
     error::*,
     storage::{now, secure_path},
 };
@@ -25,6 +25,12 @@ pub struct Settings {
     client_secret: Option<String>,
     #[serde(default)]
     private_ca: bool,
+}
+
+impl Drop for Settings {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.client_secret);
+    }
 }
 
 #[derive(Deserialize)]
@@ -180,7 +186,7 @@ impl Provider {
             .remove(&hash(&req.state))
             .ok_or(AUTH)?;
         if attempt.expires <= now()?
-            || hash(&req.verifier) != attempt.verifier_hash
+            || !matches_hash(&req.verifier, &attempt.verifier_hash)
             || req.code.is_empty()
         {
             return Err(AUTH);

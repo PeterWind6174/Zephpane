@@ -309,6 +309,36 @@ fn remember(s: &mut Service, key: &DeviceKey, at: i64) -> String {
 }
 
 #[test]
+fn disabled_account_cannot_finish_an_in_flight_login() {
+    let (_scratch, mut s) = fixture();
+    let login = "synthetic";
+    let password = random::<24>().unwrap();
+    s.store
+        .db
+        .execute(
+            "INSERT INTO users(id, login, passhash) VALUES(?,?,?)",
+            rusqlite::params![
+                random::<18>().unwrap(),
+                login,
+                crypto::password(&password).unwrap()
+            ],
+        )
+        .unwrap();
+    let body = json!({"login":login,"password":password}).to_string();
+    let check = s.prepare_credentials("login", body.as_bytes()).unwrap();
+    s.store
+        .db
+        .execute("UPDATE users SET disabled=1 WHERE login=?", [login])
+        .unwrap();
+    let result = check.evaluate().unwrap();
+    assert_eq!(
+        s.finish_credentials("login", result).unwrap_err().1,
+        "unauthorized"
+    );
+    assert!(s.accounts.is_empty());
+}
+
+#[test]
 fn personal_login_binds_a_single_new_key_and_honors_revocation() {
     let (_scratch, mut s) = fixture();
     let at = now().unwrap();
@@ -333,8 +363,11 @@ fn personal_login_binds_a_single_new_key_and_honors_revocation() {
     let login = |s: &mut Service, key: &DeviceKey| {
         let request = json!({"login":"synthetic","password":password,
             "device_key":encode(key.key.public_key().as_ref())});
+        let work = s
+            .prepare_credentials("login", request.to_string().as_bytes())
+            .unwrap();
         let result = s
-            .route("login", "", request.to_string().as_bytes())
+            .finish_credentials("login", work.evaluate().unwrap())
             .unwrap();
         assert_eq!(result["admin"], false);
         result["token"].as_str().unwrap().to_owned()

@@ -84,7 +84,8 @@ async fn run() -> Result<()> {
             let path = store.dir.join("config.json");
             let config: Config = if path.try_exists()? {
                 secure_path(&path, false)?;
-                serde_json::from_slice(&fs::read(path)?).map_err(|_| CONFIG)?
+                serde_json::from_slice(&zeroize::Zeroizing::new(fs::read(path)?))
+                    .map_err(|_| CONFIG)?
             } else {
                 Config::default()
             };

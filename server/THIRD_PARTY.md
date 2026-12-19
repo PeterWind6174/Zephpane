@@ -4,7 +4,7 @@ Zephpane 在 `server/` 下的原创代码、内置网页、示例和部署配置
 
 ## 构建输入
 
-来源为 crates.io，依赖与传递依赖的精确版本和 SHA-256 见 [Cargo.lock](Cargo.lock)。本版锁文件 SHA-256 为 `3db74c09ee34804b079cdad3767029461a9423b4090c9ac0f0014741be6439f4`。两个目标均通过 `cargo metadata --locked --offline --filter-platform` 确认平台依赖图。锁文件还包含其他平台的条件依赖。
+来源为 crates.io，依赖与传递依赖的精确版本和 SHA-256 见 [Cargo.lock](Cargo.lock)。本版锁文件 SHA-256 为 `9bf47b07afbd3439839d73b0a750e680a6b01d8cd5871a5b4a984c76392d102b`。两个目标均通过 `cargo metadata --locked --offline --filter-platform` 确认平台依赖图。锁文件还包含其他平台的条件依赖。
 
 | 直接依赖 | 固定版本 | 用途 |
 | --- | --- | --- |
@@ -16,6 +16,7 @@ Zephpane 在 `server/` 下的原创代码、内置网页、示例和部署配置
 | openidconnect | 4.1.0 | OIDC 授权码、S256 及令牌校验 |
 | reqwest | 0.12.28 | 受信 HTTPS 身份请求，禁用重定向 |
 | serde、serde_json | 1.0.230、1.0.157 | 版本化 JSON |
+| subtle、zeroize | 2.6.1、1.9.2 | 固定长度摘要比较与敏感内存清理 |
 | base64、url | 0.22.1、2.5.9 | 二进制编码、入口地址校验 |
 
 管理页未引用 CDN、外部字体或第三方脚本。客户端示例、Node 测试与 Python 冒烟脚本不需要 npm 或 pip 包。OpenSSL 命令仅在合成身份服务测试中生成临时证书。反向代理及 coturn 独立提供，示例不捆绑其二进制、镜像或证书。

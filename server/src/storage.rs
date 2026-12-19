@@ -177,7 +177,7 @@ impl Store {
             .write(true)
             .open(dir.join("lock"))?;
         lock.try_lock().map_err(|_| BUSY)?;
-        let issuer = Issuer::new(&fs::read(dir.join("signing.key"))?)?;
+        let issuer = Issuer::new(&zeroize::Zeroizing::new(fs::read(dir.join("signing.key"))?))?;
         let db = Connection::open_with_flags(
             dir.join("state.sqlite"),
             OpenFlags::SQLITE_OPEN_READ_WRITE,
@@ -229,12 +229,25 @@ impl Store {
     }
 
     pub fn backup(&self) -> Result<String> {
+        Self::snapshot(&self.dir)
+    }
+
+    pub fn snapshot(dir: &Path) -> Result<String> {
+        let path = dir.join("state.sqlite");
+        secure_path(&path, false)?;
+        let source = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let name = format!("backup-{}-{}.sqlite", now()?, random::<9>()?);
-        let target = self.dir.join(&name);
+        let target = dir.join(&name);
         private_file(&target)?;
-        self.db.backup(MAIN_DB, &target, None::<fn(_)>)?;
-        let db = Connection::open_with_flags(&target, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        version(&db)?;
-        Ok(name)
+        let result = (|| {
+            source.backup(MAIN_DB, &target, None::<fn(_)>)?;
+            let db = Connection::open_with_flags(&target, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            version(&db)?;
+            Ok(name)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(target);
+        }
+        result
     }
 }

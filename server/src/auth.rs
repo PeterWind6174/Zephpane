@@ -10,6 +10,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Clone)]
 pub struct Account {
@@ -29,6 +30,56 @@ pub struct Credentials {
     code: String,
     #[serde(default)]
     device_key: Option<String>,
+}
+
+impl Drop for Credentials {
+    fn drop(&mut self) {
+        self.password.zeroize();
+        self.code.zeroize();
+    }
+}
+
+type StoredLogin = (String, Zeroizing<String>);
+
+/// Prepared under the service lock. Nothing here can mutate a live session.
+pub struct PasswordWork {
+    login: String,
+    request: Credentials,
+    current: Option<StoredLogin>,
+    check: bool,
+}
+
+pub struct PasswordResult {
+    login: String,
+    request: Credentials,
+    verified: Option<StoredLogin>,
+    replacement: Option<Zeroizing<String>>,
+}
+
+impl PasswordWork {
+    pub fn evaluate(mut self) -> Result<PasswordResult> {
+        let mut verified = None;
+        let mut replacement = None;
+        if self.check {
+            const DUMMY: &str = "pbkdf2-sha256:600000:00000000000000000000000000000000:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+            let stored = self
+                .current
+                .as_ref()
+                .map_or(DUMMY, |(_, hash)| hash.as_str());
+            if matches_password(stored, &self.request.password) {
+                verified = self.current;
+            }
+        } else {
+            replacement = Some(Zeroizing::new(password(&self.request.password)?));
+        }
+        self.request.password.zeroize();
+        Ok(PasswordResult {
+            login: self.login,
+            request: self.request,
+            verified,
+            replacement,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -113,33 +164,69 @@ impl Service {
         Ok(value)
     }
 
-    pub fn credentials(&mut self, endpoint: &str, req: Credentials, at: i64) -> Result<Value> {
-        let login = login_name(&req.login)?;
-        if let Some(key) = &req.device_key
-            && (endpoint != "login" || exact::<32>(key)? == [0; 32])
+    fn stored_login(&self, login: &str) -> Result<Option<StoredLogin>> {
+        Ok(self.store.db.query_row(
+            "SELECT id,passhash FROM users WHERE login=? AND disabled=0 AND passhash IS NOT NULL",
+            [login], |r| Ok((r.get(0)?, Zeroizing::new(r.get(1)?))),
+        ).optional()?)
+    }
+
+    pub fn prepare_credentials(&mut self, endpoint: &str, body: &[u8]) -> Result<PasswordWork> {
+        let at = self.tick()?;
+        self.login_budget(at)?;
+        let request: Credentials = serde_json::from_slice(body)?;
+        let login = login_name(&request.login)?;
+        let check = endpoint == "login";
+        if let Some(key) = &request.device_key
+            && (!check || exact::<32>(key)? == [0; 32])
         {
             return Err(BAD);
         }
+        let current = if check {
+            self.stored_login(&login)?
+        } else {
+            // Avoid expensive derivation for bogus setup or invitation codes.
+            // Consumption (and the authoritative expiry check) is transactional.
+            let valid: bool = self.store.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM invites WHERE digest=? AND expires>? AND (id='setup')=?)",
+                params![hash(&request.code), at, endpoint=="setup"], |row| row.get(0))?;
+            if !valid {
+                return Err(AUTH);
+            }
+            None
+        };
+        Ok(PasswordWork {
+            login,
+            request,
+            current,
+            check,
+        })
+    }
+
+    pub fn finish_credentials(&mut self, endpoint: &str, result: PasswordResult) -> Result<Value> {
+        let at = self.tick()?;
+        let PasswordResult {
+            login,
+            mut request,
+            verified,
+            replacement,
+        } = result;
+        if endpoint == "login" {
+            // A concurrent revoke/reset must win, even if derivation succeeded.
+            if verified.is_none() || self.stored_login(&login)? != verified {
+                audit(&self.store.db, at, "login_failed", "")?;
+                return Err(AUTH);
+            }
+            return self.login_for(verified.ok_or(AUTH)?.0, at, request.device_key.take());
+        }
+        let pass = replacement.as_deref().ok_or(BAD)?;
         let db = &mut self.store.db;
         match endpoint {
-            "login" => {
-                let row:Option<(String,String)>=db.query_row(
-                    "SELECT id,passhash FROM users WHERE login=? AND disabled=0 AND passhash IS NOT NULL",
-                    [&login],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-                let dummy = "pbkdf2-sha256:600000:00000000000000000000000000000000:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-                if !matches_password(row.as_ref().map_or(dummy, |p| &p.1), &req.password)
-                    || row.is_none()
-                {
-                    audit(db, at, "login_failed", "")?;
-                    return Err(AUTH);
-                }
-                self.login_for(row.ok_or(AUTH)?.0, at, req.device_key)
-            }
             "setup" => {
                 let tx = db.transaction()?;
                 if tx.execute(
                     "DELETE FROM invites WHERE id='setup' AND digest=? AND expires>?",
-                    params![hash(req.code), at],
+                    params![hash(&request.code), at],
                 )? != 1
                 {
                     return Err(AUTH);
@@ -148,7 +235,6 @@ impl Service {
                     .query_row("SELECT id FROM users WHERE admin=1", [], |r| r.get(0))
                     .optional()?
                     .unwrap_or(random::<18>()?);
-                let pass = password(&req.password)?;
                 tx.execute("INSERT INTO users(id,login,passhash,admin) VALUES(?,?,?,1)
                     ON CONFLICT(id) DO UPDATE SET login=excluded.login,passhash=excluded.passhash,disabled=0,bootstrap=1",
                     params![id,login,pass]).map_err(|_|BUSY)?;
@@ -159,11 +245,11 @@ impl Service {
             }
             "register" => {
                 let tx = db.transaction()?;
-                consume(&tx, &req.code, None, at)?;
+                consume(&tx, &request.code, None, at)?;
                 let id = random::<18>()?;
                 tx.execute(
                     "INSERT INTO users(id,login,passhash) VALUES(?,?,?)",
-                    params![id, login, password(&req.password)?],
+                    params![id, login, pass],
                 )
                 .map_err(|_| BUSY)?;
                 audit(&tx, at, "registered", &id)?;
@@ -180,10 +266,10 @@ impl Service {
                     )
                     .optional()?
                     .ok_or(AUTH)?;
-                consume(&tx, &req.code, Some(&id), at)?;
+                consume(&tx, &request.code, Some(&id), at)?;
                 tx.execute(
                     "UPDATE users SET passhash=?,disabled=0,bootstrap=1 WHERE id=?",
-                    params![password(&req.password)?, id],
+                    params![pass, id],
                 )?;
                 audit(&tx, at, "password_reset", &id)?;
                 tx.commit()?;
@@ -311,15 +397,7 @@ impl Service {
             AdminCommand::Revoke { device } => self.revoke(&device, None, at)?,
             AdminCommand::End { session } => self.close(&session, at, "admin_ended")?,
             AdminCommand::Node { id, limits } => self.configure_node(&id, limits, at)?,
-            AdminCommand::Backup {} => {
-                if self.last_backup + 60 > at {
-                    return Err(LIMITED);
-                }
-                self.last_backup = at;
-                let file = self.store.backup()?;
-                audit(&self.store.db, at, "backup", &admin.id)?;
-                return Ok(json!({"file":file}));
-            }
+            AdminCommand::Backup {} => return Err(BAD), // dispatched outside the mutex
             AdminCommand::ClearAudit {} => {
                 let tx = self.store.db.transaction()?;
                 tx.execute("DELETE FROM audit", [])?;

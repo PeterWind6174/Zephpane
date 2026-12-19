@@ -1,5 +1,5 @@
 use crate::{
-    crypto::{exact, hash, turn_password},
+    crypto::{exact, hash, matches_hash, turn_password},
     error::*,
     service::Service,
     storage::audit,
@@ -16,6 +16,12 @@ pub struct Node {
     urls: Vec<String>,
     secret: String,
     report_hash: Option<String>,
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.secret);
+    }
 }
 
 impl Node {
@@ -168,7 +174,7 @@ impl Service {
             .get(id)
             .and_then(|n| n.report_hash.as_ref())
             .ok_or(AUTH)?;
-        if bearer.len() < 32 || hash(bearer) != *expected {
+        if bearer.len() < 32 || !matches_hash(bearer, expected) {
             return Err(AUTH);
         }
         let old = self.usage(id)?;

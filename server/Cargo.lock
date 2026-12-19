@@ -2782,9 +2782,11 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "subtle",
  "tokio",
  "tower-http",
  "url",
+ "zeroize",
 ]
 
 [[package]]

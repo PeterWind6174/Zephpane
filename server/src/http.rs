@@ -34,12 +34,23 @@ struct App {
     host: Arc<String>,
     requests: Arc<Semaphore>,
     sockets: Arc<Semaphore>,
+    passwords: Arc<Semaphore>,
 }
 
 impl App {
     async fn run<T: Send + 'static>(
         &self,
         op: impl FnOnce(&mut Service) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.worker(move |state| {
+            let mut s = state.lock().map_err(|_| STORE)?;
+            op(&mut s)
+        })
+        .await
+    }
+    async fn worker<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&Mutex<Service>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let permit = self
             .requests
@@ -49,8 +60,7 @@ impl App {
         let service = self.service.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let mut s = service.lock().map_err(|_| STORE)?;
-            op(&mut s)
+            op(&service)
         })
         .await
         .map_err(|_| STORE)?
@@ -122,8 +132,23 @@ async fn rpc(
         .and_then(|h| h.strip_prefix("Bearer "))
         .unwrap_or_default()
         .to_owned();
+    let token = zeroize::Zeroizing::new(token);
+    let password_slot = if matches!(endpoint.as_str(), "setup" | "login" | "register" | "reset") {
+        Some(
+            app.passwords
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| LIMITED)?,
+        )
+    } else {
+        None
+    };
     Ok(Json(
-        app.run(move |s| s.route(&endpoint, &token, &body)).await?,
+        app.worker(move |state| {
+            let _slot = password_slot;
+            Service::dispatch(state, &endpoint, &token, &body)
+        })
+        .await?,
     ))
 }
 
@@ -271,6 +296,7 @@ pub async fn serve(
         host: Arc::new(host),
         requests: Arc::new(Semaphore::new(48)),
         sockets: Arc::new(Semaphore::new(64)),
+        passwords: Arc::new(Semaphore::new(2)),
     };
     let router = Router::new()
         .route(

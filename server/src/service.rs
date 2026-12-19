@@ -1,5 +1,5 @@
 use crate::{
-    auth::{Account, AdminCommand, Credentials},
+    auth::{Account, AdminCommand},
     crypto::{Proof, encode, exact, hash, random},
     device::{Device, Grant},
     error::*,
@@ -8,7 +8,7 @@ use crate::{
     storage::{Store, audit, now},
 };
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Instant};
+use std::{collections::HashMap, sync::Mutex, time::Instant};
 
 pub const POLL_INTERVAL: i64 = 5;
 pub const HEARTBEAT_TTL: i64 = 25;
@@ -132,6 +132,46 @@ impl Service {
         )
     }
 
+    /// The HTTP worker already runs on the blocking pool. Drop the state lock
+    /// for expensive CPU or file work, never for a trust/session transition.
+    pub fn dispatch(
+        state: &Mutex<Self>,
+        endpoint: &str,
+        bearer: &str,
+        body: &[u8],
+    ) -> Result<Value> {
+        let lock = || state.lock().map_err(|_| STORE);
+        let mut service = lock()?;
+        match endpoint {
+            "setup" | "login" | "register" | "reset" => {
+                let pending = service.prepare_credentials(endpoint, body)?;
+                drop(service);
+                let checked = pending.evaluate()?;
+                lock()?.finish_credentials(endpoint, checked)
+            }
+            "admin" => {
+                let at = service.tick()?;
+                let account = service.authorize(bearer, true)?;
+                let cmd: AdminCommand = serde_json::from_slice(body)?;
+                if !matches!(cmd, AdminCommand::Backup {}) {
+                    return service.admin(cmd, &account, at);
+                }
+                if service.last_backup + 60 > at {
+                    return Err(LIMITED);
+                }
+                service.last_backup = at;
+                let dir = service.store.dir.clone();
+                drop(service);
+                let file = Store::snapshot(&dir)?;
+                let mut service = lock()?;
+                let at = service.tick()?;
+                audit(&service.store.db, at, "backup", &account.id)?;
+                Ok(json!({"file":file}))
+            }
+            _ => service.route(endpoint, bearer, body),
+        }
+    }
+
     pub fn route(&mut self, endpoint: &str, bearer: &str, body: &[u8]) -> Result<Value> {
         let at = self.tick()?;
         match endpoint {
@@ -160,11 +200,6 @@ impl Service {
                 }))?;
                 Ok(serde_json::to_value(proof)?)
             }
-            "setup" | "login" | "register" | "reset" => {
-                self.login_budget(at)?;
-                let req: Credentials = serde_json::from_slice(body)?;
-                self.credentials(endpoint, req, at)
-            }
             "logout" => {
                 #[derive(serde::Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -174,11 +209,6 @@ impl Service {
                 self.accounts.remove(&hash(bearer));
                 audit(&self.store.db, at, "logout", &account.id)?;
                 Ok(json!({"ok":true}))
-            }
-            "admin" => {
-                let account = self.authorize(bearer, true)?;
-                let cmd: AdminCommand = serde_json::from_slice(body)?;
-                self.admin(cmd, &account, at)
             }
             "enroll" if bearer.starts_with("r1.") => {
                 let proof: Proof = serde_json::from_slice(body)?;

@@ -1,6 +1,6 @@
 use crate::{
     auth::Account,
-    crypto::{Proof, decode, exact, hash, random},
+    crypto::{Proof, decode, exact, hash, matches_hash, random},
     error::*,
     service::{GRANT_TTL, REMEMBER_LIMIT, RENEWAL_LIMIT, Service},
     session::{Request, Scopes},
@@ -174,7 +174,7 @@ impl Service {
                 },
                 Some(bearer),
             ) => {
-                if *account != hash(bearer)
+                if !matches_hash(bearer, account)
                     || !envelope.device.is_empty()
                     || !envelope.grant.is_empty()
                 {
