@@ -9,6 +9,31 @@ import {DatabaseSync} from 'node:sqlite';
 import {call, Device, discover, hash, now, random, verifyGrant} from '../examples/client.mjs';
 import {cli, initialize, reject, twoDevices, secret, writePrivate} from './support.mjs';
 
+test('personal desktop login is single use and limited to the authenticating key', async (t) => {
+  const {api, info, account, setup, admin} = await initialize(t);
+  const host = new Device(info, 'Synthetic Windows');
+  const mac = new Device(info, 'Synthetic Mac');
+  const login = device => api('login', {login: setup.login, password: setup.password,
+    device_key: device.key});
+  assert.equal(info.personal_devices, true);
+  assert.equal((await host.enroll(account)).state, 'active');
+  // A pre-upgrade pending entry is upgraded only on a fresh key-bound login.
+  assert.equal((await mac.enroll(account)).state, 'pending');
+  const id = mac.id;
+  const ticket = await login(mac);
+  await reject(admin(ticket, 'overview'), 403);
+  await reject(new Device(info, 'Other').enroll(ticket), 401);
+  assert.equal((await mac.enroll(ticket)).state, 'active');
+  assert.equal(mac.id, id);
+  await reject(mac.enroll(ticket), 401);
+  assert.equal((await host.poll()).devices.find(d => d.device === id).online, true);
+  const other = new Device(info, 'Also mine');
+  assert.equal((await other.enroll(await login(other))).state, 'active');
+  await host.command({op: 'revoke', device: id});
+  await reject(mac.enroll(await login(mac)), 403);
+  await reject(mac.poll(), 401);
+});
+
 test('loopback only, instance isolation, administrator, headers, migration, recovery', async (t) => {
   const instance = await initialize(t);
   const {dir, origin, api, info, setup, account, admin, serve, stop, path} = instance;

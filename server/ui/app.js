@@ -165,6 +165,7 @@ const actions = {
   backup: ['Database backed up', '备份数据库', '備份資料庫'],
   audit_cleared: ['Activity cleared', '已清除记录', '已清除記錄'],
   first_device: ['First device enrolled', '登记首台设备', '登記首部裝置'],
+  personal_device: ['Personal device enrolled', '登录并登记个人设备', '登入並登記個人裝置'],
   remembered: ['Stay signed in enabled', '启用保持登录', '啟用保持登入'],
   device_login: ['Device signed back in', '设备恢复登录', '裝置恢復登入'],
   forgot_login: ['Saved login removed', '移除已保存的登录', '移除已儲存的登入'],

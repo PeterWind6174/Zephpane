@@ -158,6 +158,7 @@ fn pair(s: &mut Service, at: i64) -> (DeviceKey, DeviceKey) {
         id,
         login: "synthetic".to_owned(),
         admin: false,
+        device_key: None,
         expires: at + 900,
     };
     let host = DeviceKey::enroll(s, at, &account, None);
@@ -294,6 +295,7 @@ fn remember(s: &mut Service, key: &DeviceKey, at: i64) -> String {
             .user,
         login: "synthetic".into(),
         admin: false,
+        device_key: None,
         expires: at + 900,
     };
     let token = random::<32>().unwrap();
@@ -304,6 +306,66 @@ fn remember(s: &mut Service, key: &DeviceKey, at: i64) -> String {
     assert_eq!(reply["expires"], at + GRANT_TTL);
     assert!(!reply.to_string().contains(&ticket));
     ticket
+}
+
+#[test]
+fn personal_login_binds_a_single_new_key_and_honors_revocation() {
+    let (_scratch, mut s) = fixture();
+    let at = now().unwrap();
+    let (host, viewer) = pair(&mut s, at);
+    let password = random::<24>().unwrap();
+    s.store
+        .db
+        .execute(
+            "UPDATE users SET passhash=?,admin=1 WHERE login='synthetic'",
+            [crypto::password(&password).unwrap()],
+        )
+        .unwrap();
+    let new_key = DeviceKey {
+        id: String::new(),
+        key: Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+                .unwrap()
+                .as_ref(),
+        )
+        .unwrap(),
+    };
+    let login = |s: &mut Service, key: &DeviceKey| {
+        let request = json!({"login":"synthetic","password":password,
+            "device_key":encode(key.key.public_key().as_ref())});
+        let result = s
+            .route("login", "", request.to_string().as_bytes())
+            .unwrap();
+        assert_eq!(result["admin"], false);
+        result["token"].as_str().unwrap().to_owned()
+    };
+    let enroll = |s: &mut Service, key: &DeviceKey, bearer: &str| {
+        let proof = device_login(s, key, bearer, now().unwrap(), None);
+        s.route("enroll", bearer, &serde_json::to_vec(&proof).unwrap())
+    };
+    let token = login(&mut s, &new_key);
+    assert!(s.authorize(&token, true).is_err());
+    assert!(enroll(&mut s, &host, &token).is_err());
+    let reply = enroll(&mut s, &new_key, &token).unwrap();
+    assert_eq!(reply["state"], "active");
+    assert!(enroll(&mut s, &new_key, &token).is_err());
+    assert_eq!(s.info(at).unwrap()["personal_devices"], true);
+    let roster = host
+        .run(&mut s, now().unwrap(), json!({"op":"poll"}))
+        .unwrap();
+    assert!(
+        roster["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["device"] == reply["device"]
+                && d["state"] == "active"
+                && d["online"] == true)
+    );
+    s.revoke(&viewer.id, None, at).unwrap();
+    let token = login(&mut s, &viewer);
+    assert!(enroll(&mut s, &viewer, &token).is_err());
+    assert!(!s.grants.contains_key(&viewer.id));
 }
 
 #[test]

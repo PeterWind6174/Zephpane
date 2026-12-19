@@ -212,8 +212,12 @@ impl Http {
     }
     async fn call(&self, path: &str, body: Option<J>, token: Option<&str>) -> R<J> {
         let url = format!("{}{}", self.origin, path);
-        let mut req = if let Some(value) = body {
-            self.client.post(url).json(&value)
+        let mut req = if let Some(mut value) = body {
+            let request = self.client.post(url).json(&value);
+            if let Some(J::String(password)) = value.get_mut("password") {
+                password.zeroize();
+            }
+            request
         } else {
             self.client.get(url)
         };
@@ -232,7 +236,7 @@ impl Http {
                 _ => "request",
             });
         }
-        let mut bytes = Vec::new();
+        let mut bytes = Zeroizing::new(Vec::new());
         while let Some(chunk) = reply.chunk().await.map_err(|_| "network")? {
             if bytes.len() + chunk.len() > 1024 * 1024 {
                 return Err("response-size");
@@ -510,17 +514,13 @@ impl ClientState {
             return self.set_device(&reg, None);
         }
         let remember_hash = receipt.map(|secret| hash(secret.as_bytes()));
-        let mut response = self
-            .http
-            .call(
-                "/v1/login",
-                Some(json!({"login":args["login"],"password":args["password"]})),
-                None,
-            )
-            .await;
-        if let J::String(s) = &mut args["password"] {
-            s.zeroize();
+        let personal = self.info["personal_devices"] == true;
+        let mut credentials = json!({"login":args["login"]});
+        credentials["password"] = args["password"].take();
+        if personal {
+            credentials["device_key"] = json!(public);
         }
+        let mut response = self.http.call("/v1/login", Some(credentials), None).await;
         let mut login = response.as_mut().map_err(|e| *e)?.take();
         let token = match login["token"].take() {
             J::String(t) => Zeroizing::new(t),
@@ -543,13 +543,15 @@ impl ClientState {
             guard(pending.is_null() || pending == reg["device"])?;
             if reg["state"] == "active" {
                 self.set_device(&reg, Some(&login["user"]))?;
-                let _ = self
-                    .http
-                    .call("/v1/logout", Some(json!({})), Some(&token))
-                    .await;
+                if !personal {
+                    let _ = self
+                        .http
+                        .call("/v1/logout", Some(json!({})), Some(&token))
+                        .await;
+                }
                 return Ok(());
             }
-            guard(reg["state"] == "pending")?;
+            guard(!personal && reg["state"] == "pending")?;
             if pending.is_null() {
                 pending = reg["device"].clone();
                 self.io

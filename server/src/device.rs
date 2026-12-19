@@ -232,6 +232,15 @@ impl Service {
         if let Some(digest) = &remember_hash {
             exact::<32>(digest)?;
         }
+        let personal = account.device_key.is_some();
+        if account.expires <= at
+            || account
+                .device_key
+                .as_ref()
+                .is_some_and(|k| k != &public_key)
+        {
+            return Err(AUTH);
+        }
         let db = &mut self.store.db;
         let existing = db
             .query_row(
@@ -257,18 +266,29 @@ impl Service {
                     "UPDATE users SET bootstrap=0 WHERE id=? AND bootstrap=1 AND disabled=0",
                     [&account.id],
                 )? == 1;
-                let state = if first { "active" } else { "pending" };
+                let state = if first || personal {
+                    "active"
+                } else {
+                    "pending"
+                };
                 let id = random::<18>()?;
                 tx.execute(
                     "INSERT INTO devices(id,user_id,public_key,name,state) VALUES(?,?,?,?,?)",
                     params![id, account.id, public_key, name, state],
                 )?;
-                audit(&tx, at, if first { "first_device" } else { "pending" }, &id)?;
+                let event = if first {
+                    "first_device"
+                } else if personal {
+                    "personal_device"
+                } else {
+                    "pending"
+                };
+                audit(&tx, at, event, &id)?;
                 tx.commit()?;
                 Device::by_id(db, &id)?
             }
         };
-        if device.state == "pending" {
+        if device.state == "pending" && !personal {
             return Ok(json!({"state":"pending","device":device.id}));
         }
         if remember_hash.is_some() && device.paused {
@@ -277,6 +297,18 @@ impl Service {
         // A new password sign-in supersedes any previous remembered login
         // for this key, even when persistence was not selected this time.
         let tx = self.store.db.transaction()?;
+        // This exact key may have a pending request from an older client.
+        // A revoked record never reaches this branch. Keep pauses intact.
+        if device.state == "pending" {
+            if tx.execute(
+                "UPDATE devices SET state='active' WHERE id=? AND user_id=? AND state='pending'",
+                params![device.id, account.id],
+            )? != 1
+            {
+                return Err(DENIED);
+            }
+            audit(&tx, at, "personal_device", &device.id)?;
+        }
         tx.execute(
             "DELETE FROM remembered_devices WHERE device=? OR expires<=?",
             params![device.id, at],
@@ -292,6 +324,9 @@ impl Service {
             RENEWAL_LIMIT
         };
         tx.commit()?;
+        if personal {
+            self.accounts.remove(&hash(bearer));
+        }
         self.end_for(&device.id, at)?;
         self.issue(&device, at, at + limit)
     }

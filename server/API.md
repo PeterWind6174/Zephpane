@@ -5,7 +5,7 @@
 ## 最短接入流程
 
 1. 通过部署者的 HTTPS 入口读取 `GET /v1/info`。首次由用户核对 `public_key`，后续固定该实例公钥。`instance` 是其原始 32 字节的 SHA-256，`boot` 每次服务启动更换。实例身份变化时停止接入并重新确认。`GET /healthz` 只检查服务时钟与 SQLite 可读性。
-2. 调用 `POST /v1/login` 取得短期账号令牌。新设备先生成 Ed25519 密钥，带令牌和签名调用 `POST /v1/enroll`。首台返回 `active`，后续返回 `pending`。已有设备核对新公钥并签署 `approve` 后，新设备用同一密钥重新登记。
+2. 桌面应用先在本机生成或恢复 Ed25519 设备密钥。若实例声明 `personal_devices:true`，向 `POST /v1/login` 同时提交设备公钥，使用返回的专用令牌签名登记。该令牌只可登记指定公钥一次，120 秒有效，没有管理权限。同账号登记直接激活，包括此前待审批的同一把钥匙。已撤销的钥匙仍会被拒绝，暂停设置保持原样。未携带公钥的旧版登录保留首台激活、后续审批的规则。
 3. 双方每 5 秒发送签名 `poll`。控制端发送 `connect`，主机核对设备签名、公钥、现场接入状态和具体权限，再发送 `accept`。双方复核服务端签名、对方持钥证明和新协商的 DTLS 指纹，才开放获准的通道。
 4. 在授权到期前主动 `renew` 并切换到新 `grant`。授权失效、收到撤销或结束事件时，端点立即停止对应的媒体、输入和传输，释放按键。丢失心跳后不得重放旧动作。`end` 会销毁整条会话。
 
@@ -14,8 +14,9 @@ import {call, discover, Device} from './examples/client.mjs';
 
 // 两端各自执行。origin、pinnedKey 和 credentials 由调用方提供。
 const info = await discover(origin, pinnedKey);
-const account = await call(origin, '/v1/login', credentials);
 const device = new Device(info, displayName);
+const account = await call(origin, '/v1/login', info.personal_devices
+  ? {...credentials, device_key: device.key} : credentials);
 const registration = await device.enroll(account);
 if (registration.state === 'pending') {
   // 已有设备先由人核对 pending 记录中的 public_key。
@@ -54,7 +55,7 @@ await viewer.command({op: 'end', session: request.session});
 | 相对路径 | 参数与结果 |
 | --- | --- |
 | `setup` | `login,password,code`，其中 `code` 来自私有的 `setup.key`。成功即失效，返回账号令牌 |
-| `login` | `login,password`。用户名为 3～48 位 ASCII 字母、数字、点、下划线或短横线，统一小写并保留 `oidc-` 前缀给组织账号。密码 12～256 个字符 |
+| `login` | `login,password`，桌面登记另附 `device_key`（32 字节 Ed25519 公钥）。用户名为 3～48 位 ASCII 字母、数字、点、下划线或短横线，统一小写并保留 `oidc-` 前缀给组织账号。密码 12～256 个字符 |
 | `register`、`reset` | `login,password,code`。注册邀请和指定账号恢复码相互隔离，15 分钟有效且只能用一次 |
 | `oidc/start` | 本机客户端先监听随机空闲回环端口，传 `redirect_uri`，仅接受 `http://127.0.0.1:<端口>/oidc/callback` 或 `[::1]`，端口 1024～65535。返回 `url,state,verifier,expires`。仅将 `url` 交给系统浏览器，私下保存其余字段 |
 | `oidc/finish` | 核对本次系统浏览器回调的 `state` 后提交 `code,state,verifier`。新主体另传 `invite`。服务用 S256 兑换授权码，核对签名、签发者、受众、授权方、有效期、签发时间、nonce 和可用的访问令牌摘要。180 秒单次事务，失败后重新发起 |

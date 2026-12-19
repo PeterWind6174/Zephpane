@@ -1,5 +1,5 @@
 use crate::{
-    crypto::{hash, matches_password, password, random},
+    crypto::{exact, hash, matches_password, password, random},
     device::Device,
     error::*,
     relay::Limits,
@@ -17,6 +17,7 @@ pub struct Account {
     pub login: String,
     pub admin: bool,
     pub expires: i64,
+    pub device_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -26,6 +27,8 @@ pub struct Credentials {
     password: String,
     #[serde(default)]
     code: String,
+    #[serde(default)]
+    device_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -77,6 +80,10 @@ impl Service {
     }
 
     fn login_session(&mut self, id: String, at: i64) -> Result<Value> {
+        self.login_for(id, at, None)
+    }
+
+    fn login_for(&mut self, id: String, at: i64, device_key: Option<String>) -> Result<Value> {
         let db = &self.store.db;
         let (login, admin): (String, bool) = db
             .query_row(
@@ -87,7 +94,10 @@ impl Service {
             .optional()?
             .ok_or(AUTH)?;
         let token = random::<32>()?;
-        let expires = at + LOGIN_TTL;
+        // A fresh desktop login can only enroll its own signing key. Never
+        // turn it into a general admin session, even for the server owner.
+        let admin = admin && device_key.is_none();
+        let expires = at + if device_key.is_some() { 120 } else { LOGIN_TTL };
         let value = json!({"token":token,"user":id,"login":login,"admin":admin,"expires":expires});
         audit(db, at, "login", &id)?;
         self.accounts.insert(
@@ -97,6 +107,7 @@ impl Service {
                 login,
                 admin,
                 expires,
+                device_key,
             },
         );
         Ok(value)
@@ -104,6 +115,11 @@ impl Service {
 
     pub fn credentials(&mut self, endpoint: &str, req: Credentials, at: i64) -> Result<Value> {
         let login = login_name(&req.login)?;
+        if let Some(key) = &req.device_key
+            && (endpoint != "login" || exact::<32>(key)? == [0; 32])
+        {
+            return Err(BAD);
+        }
         let db = &mut self.store.db;
         match endpoint {
             "login" => {
@@ -117,7 +133,7 @@ impl Service {
                     audit(db, at, "login_failed", "")?;
                     return Err(AUTH);
                 }
-                self.login_session(row.ok_or(AUTH)?.0, at)
+                self.login_for(row.ok_or(AUTH)?.0, at, req.device_key)
             }
             "setup" => {
                 let tx = db.transaction()?;
