@@ -25,7 +25,7 @@ pub(super) struct Receipt {
 impl Receipt {
     pub fn prepare(grant: Arc<Grant>, path: &str) -> Result<Self> {
         grant.check(READ | CREATE | RECYCLE)?;
-        validate(path)?;
+        grant.leaf(path)?;
         let (parent, name) = split(path);
         let mut token = [0u8; 32];
         getrandom::fill(&mut token).map_err(|_| Error::Io)?;

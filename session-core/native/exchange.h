@@ -1,7 +1,9 @@
 #pragma once
 #include "port.h"
 #include "transfer.h"
+#include <map>
 #include <memory>
+#include <vector>
 #include <string>
 
 namespace zeph {
@@ -65,6 +67,9 @@ struct FileResult {
   std::string actual, backup, digest;
   bool conflict{};
 };
+// Host-local paths never go on the wire. Only aliases successfully pinned
+// before the file worker starts can be advertised to this peer.
+using FileRoots = std::map<std::string, std::string>;
 class Exchange {
   struct Impl;
   std::unique_ptr<Impl> p;
@@ -72,7 +77,9 @@ class Exchange {
 public:
   // Grant is host-relative: FileSend=Windows to Mac. Viewer requests only.
   Exchange(DataPort &wire, bool host, uint32_t rights, const std::string &root,
-           bool allowWriteback = false, bool allowRecycle = false);
+           bool allowWriteback = false, bool allowRecycle = false,
+           const FileRoots &locations = {});
+  const std::vector<std::string> &locations() const;
   ~Exchange();
   Exchange(const Exchange &) = delete;
   Exchange &operator=(const Exchange &) = delete;

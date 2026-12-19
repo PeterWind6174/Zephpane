@@ -105,6 +105,7 @@ struct Exchange::Impl {
   const bool host;
   const uint32_t rights;
   const bool writeback, recycle;
+  std::vector<std::string> locations;
   std::unique_ptr<ZpFiles, decltype(&zp_files_free)> root{nullptr,
                                                           zp_files_free};
   mutable std::mutex lock;
@@ -137,7 +138,7 @@ struct Exchange::Impl {
   FileResult current;
   bool inTransaction = false;
   Impl(DataPort &endpoint, bool server, uint32_t bits, const std::string &dir,
-       bool edits, bool canRecycle)
+       bool edits, bool canRecycle, const FileRoots &places)
       : wire(endpoint), host(server), rights(sanitize(bits)), writeback(edits),
         recycle(canRecycle && granted(rights, fileRights)) {
     if (!(rights & (FileSend | FileReceive)) || dir.find('\0') != dir.npos)
@@ -151,7 +152,14 @@ struct Exchange::Impl {
     if (host && recycle)
       scope |= ZP_FILE_RECYCLE;
     root.reset(zp_files_new(dir.c_str(), scope));
-    if (!root || !wire.begin())
+    if (!root || (!places.empty() && (!host || !granted(rights, fileRights | Input))))
+      throw std::invalid_argument("file locations");
+    for (const auto &[id, path] : places) {
+      if (id.find('\0') == id.npos && path.find('\0') == path.npos &&
+          zp_files_mount(root.get(), id.c_str(), path.c_str()))
+        locations.push_back(id);
+    }
+    if (!wire.begin())
       throw std::invalid_argument("exchange folder unavailable");
     try {
       thread = std::thread([this] { run(); });
@@ -832,8 +840,13 @@ struct Exchange::Impl {
   }
 };
 Exchange::Exchange(DataPort &wire, bool host, uint32_t rights,
-                   const std::string &root, bool edits, bool recycle)
-    : p(std::make_unique<Impl>(wire, host, rights, root, edits, recycle)) {}
+                   const std::string &root, bool edits, bool recycle,
+                   const FileRoots &locations)
+    : p(std::make_unique<Impl>(wire, host, rights, root, edits, recycle,
+                               locations)) {}
+const std::vector<std::string> &Exchange::locations() const {
+  return p->locations;
+}
 Exchange::~Exchange() = default;
 uint64_t Exchange::submit(FileJob job) {
   if (p->host || p->stopped)

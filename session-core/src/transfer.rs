@@ -1,4 +1,4 @@
-//! One local directory grant per peer and direction. The transport owns the
+//! Session-scoped directory grants per peer and direction. The transport owns the
 //! authenticated session, operation IDs, flow control and the user's decisions.
 //! A task borrows no C++ storage and may outlive the view that started it.
 mod ffi;
@@ -145,6 +145,9 @@ fn split(path: &str) -> (&str, &str) {
 
 struct Grant {
     root: Arc<Directory>,
+    // Populated locally before the file worker starts. A wire path can
+    // select a registered root but can never supply an OS path.
+    places: std::collections::BTreeMap<String, Arc<Directory>>,
     rights: u32,
     revoked: AtomicBool,
     // Serialize short namespace mutations with revocation. Long hashes and
@@ -167,10 +170,97 @@ impl Grant {
         }
         Ok(Arc::new(Self {
             root: Directory::root(root)?,
+            places: Default::default(),
             rights,
             revoked: AtomicBool::new(false),
             gate: Mutex::new(()),
         }))
+    }
+
+    fn mount(&mut self, id: &str, path: &Path) -> Result<()> {
+        self.check(READ | CREATE)?;
+        if !(id == "@home"
+            || matches!(
+                id.as_bytes(),
+                [b'@', b'd', b'i', b's', b'k', b'-', b'A'..=b'Z']
+            ))
+            || !path.is_absolute()
+            || path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            || self.places.contains_key(id)
+            || !matches!(self.root.info(id), Err(Error::Missing))
+        {
+            return Err(Error::Invalid);
+        }
+        #[cfg(unix)]
+        if path.parent().is_none() {
+            return Err(Error::Invalid);
+        }
+        self.places.insert(id.into(), Directory::root(path)?);
+        Ok(())
+    }
+
+    // Keep selection, read, receive, recovery and directory creation under
+    // the same checks. A recursive Exchange job must not visit other roots.
+    fn location<'a>(&self, relative: &'a str) -> Result<(&Arc<Directory>, &'a str)> {
+        if !relative.is_empty() {
+            validate(relative)?;
+        }
+        let (id, rest) = relative.split_once('/').unwrap_or((relative, ""));
+        let Some(place) = self.places.get(id) else {
+            if !self.places.is_empty()
+                && (id.eq_ignore_ascii_case("@home")
+                    || id.to_ascii_lowercase().starts_with("@disk-"))
+            {
+                return Err(Error::Denied);
+            }
+            return Ok((&self.root, relative));
+        };
+        for (depth, part) in rest.split('/').enumerate() {
+            let lower = part.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                ".ssh"
+                    | ".gnupg"
+                    | ".aws"
+                    | ".kube"
+                    | ".azure"
+                    | ".codex"
+                    | ".docker"
+                    | "appdata"
+                    | "application data"
+                    | "authorized_keys"
+                    | "$recycle.bin"
+                    | "system volume information"
+            ) || lower.starts_with("ntuser.")
+                || (id != "@home"
+                    && depth == 0
+                    && matches!(
+                        lower.as_str(),
+                        "windows"
+                            | "program files"
+                            | "program files (x86)"
+                            | "programdata"
+                            | "recovery"
+                            | "boot"
+                            | "efi"
+                            | "pagefile.sys"
+                            | "hiberfil.sys"
+                            | "swapfile.sys"
+                    ))
+            {
+                return Err(Error::Denied);
+            }
+        }
+        Ok((place, rest))
+    }
+
+    fn leaf(&self, path: &str) -> Result<()> {
+        if self.location(path)?.1.is_empty() {
+            return Err(Error::Unsafe);
+        }
+        Ok(())
     }
 
     fn check(&self, rights: u32) -> Result<()> {
@@ -195,9 +285,9 @@ impl Grant {
     fn directory(&self, relative: &str, create: bool) -> Result<Arc<Directory>> {
         self.check(if create { CREATE } else { 0 })?;
         self.root.ensure()?;
-        let mut dir = self.root.clone();
+        let (root, relative) = self.location(relative)?;
+        let mut dir = root.clone();
         if !relative.is_empty() {
-            validate(relative)?;
             for name in relative.split('/') {
                 self.check(0)?;
                 dir = match dir.child(name) {
@@ -221,7 +311,7 @@ impl Grant {
     // or recreate vanished parents. The recursive copy path uses directory().
     fn create_folder(&self, relative: &str) -> Result<()> {
         self.check(CREATE)?;
-        validate(relative)?;
+        self.leaf(relative)?;
         let (parent, name) = split(relative);
         let dir = self.directory(parent, false)?;
         let mut budget = MAX_ENTRIES;
@@ -245,9 +335,11 @@ impl Grant {
         mut visit: impl FnMut(&str, bool, u64) -> bool,
     ) -> Result<()> {
         self.check(READ)?;
-        if !relative.is_empty() {
-            validate(relative)?;
+        let (start, suffix) = self.location(relative)?;
+        if recursive && suffix.is_empty() && !relative.is_empty() {
+            return Err(Error::Denied);
         }
+        let browsing = !Arc::ptr_eq(start, &self.root);
         let mut pending = vec![relative.to_owned()];
         let mut budget = MAX_ENTRIES;
         while let Some(prefix) = pending.pop() {
@@ -259,10 +351,14 @@ impl Grant {
                     continue;
                 }
                 let path = join(&prefix, &name);
-                validate(&path)?;
+                match self.leaf(&path) {
+                    Err(Error::Denied | Error::Unsafe) => continue,
+                    other => other?,
+                }
                 let (is_dir, size) = match dir.info(&name) {
                     Ok(item) => item,
                     Err(Error::Missing | Error::Unsafe) => continue,
+                    Err(Error::Denied | Error::Busy) if browsing && !recursive => continue,
                     Err(e) => return Err(e),
                 };
                 dir.ensure()?;
@@ -362,7 +458,7 @@ pub struct ZpTransfer {
 impl ZpTransfer {
     fn send(grant: Arc<Grant>, path: &str) -> Result<Self> {
         grant.check(READ)?;
-        validate(path)?;
+        grant.leaf(path)?;
         let (parent, name) = split(path);
         let dir = grant.directory(parent, false)?;
         let mut file = dir.open(name, Open::Read)?;
@@ -397,7 +493,7 @@ impl ZpTransfer {
         base: Option<Hash>,
     ) -> Result<Self> {
         grant.check(CREATE | if base.is_some() { WRITEBACK } else { 0 })?;
-        validate(path)?;
+        grant.leaf(path)?;
         if size > i64::MAX as u64 {
             return Err(Error::Limit);
         }

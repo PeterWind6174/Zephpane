@@ -47,6 +47,7 @@
 #include <objbase.h>
 #include <optional>
 #include <psapi.h>
+#include <shlobj.h>
 #include <sstream>
 #include <thread>
 #include <winrt/Windows.Data.Json.h>
@@ -57,6 +58,30 @@ using namespace Windows::Data::Json;
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 using J = JsonObject;
+// Only the signed-in host chooses local volumes. Never follow mapped drives,
+// SUBST aliases or network shares, and never accept a path from the viewer.
+static zeph::FileRoots personalFileRoots() {
+  zeph::FileRoots places;
+  PWSTR home = nullptr;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &home)))
+    places.emplace("@home", to_string(home));
+  CoTaskMemFree(home);
+  const DWORD disks = GetLogicalDrives();
+  for (int i = 0; i < 26; ++i) {
+    if (!(disks & (1u << i)))
+      continue;
+    wchar_t drive[] = L"A:";
+    drive[0] += wchar_t(i);
+    wchar_t volume[1024]{};
+    if (!QueryDosDeviceW(drive, volume, DWORD(std::size(volume))) ||
+        !std::wstring_view(volume).starts_with(L"\\Device\\HarddiskVolume"))
+      continue;
+    auto root = std::wstring(drive) + L"\\";
+    if (GetDriveTypeW(root.c_str()) == DRIVE_FIXED)
+      places.emplace(std::string("@disk-") + char('A' + i), to_string(root));
+  }
+  return places;
+}
 // Optional local diagnostics. A delayed heartbeat can also mean the host
 // was busy, even if packets reached both machines normally. Keep names
 // constant and omit window handles, message contents and device identity.
@@ -483,9 +508,14 @@ class Host {
                                 L"Exchange";
         if (!chosen)
           std::filesystem::create_directory(dir);
+        const bool browse = linked && linkedGrant.personal() &&
+            !retained && !agentSession && !watch && !chosen &&
+            (linkedGrant.options & zeph::LocalGrant::Browse) &&
+            zeph::granted(rights, zeph::fileRights | zeph::Input);
         files = std::make_unique<zeph::Exchange>(
             peer.port(zeph::Stream::Files), true, rights,
-            to_string(dir.wstring()), allowWriteback, allowRecycle);
+            to_string(dir.wstring()), allowWriteback, allowRecycle,
+            browse ? personalFileRoots() : zeph::FileRoots{});
         exchangeFolder = dir;
         sharedFolder = chosen;
       } catch (...) {
@@ -786,6 +816,12 @@ class Host {
     num(j, L"fileVersion", 6);
     j.Insert(L"recycle", JsonValue::CreateBooleanValue(allowRecycle));
     j.Insert(L"selectedFolder", JsonValue::CreateBooleanValue(sharedFolder));
+    if (files && !files->locations().empty()) {
+      JsonArray places;
+      for (const auto &id : files->locations())
+        places.Append(JsonValue::CreateStringValue(to_hstring(id)));
+      j.Insert(L"fileRoots", places);
+    }
     j.Insert(L"openDocuments",
              JsonValue::CreateBooleanValue(!transferView && allowDocuments &&
                                            (rights & zeph::FileReceive)));

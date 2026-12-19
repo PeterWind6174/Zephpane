@@ -21,7 +21,8 @@ void TransferCenter::dismissSync() {
 }
 
 bool TransferCenter::compareFolders() {
-  if (!canCompare || !exchange || syncId || panes[0].request ||
+  if (!canCompare || places.contains(panes[1].directory) || !exchange ||
+      syncId || panes[0].request ||
       panes[1].request || !pastePending.isEmpty())
     return false;
   auto p = exchange->progress();

@@ -537,14 +537,21 @@ void Viewer::applyAccess(const QJsonObject &j) {
   const bool fresh = (!quickPair || personalPair) && !watchOnly && !agentLink;
   if (!zeph::granted(rights, zeph::Layout))
     layoutChoices.clear();
+  const bool personal = personalPair && remembered && !watchOnly && !agentLink &&
+                        !newApproval;
+  QStringList places;
+  if (personal && j["fileRoots"].toArray().size() <= 27) {
+    for (const auto &id : j["fileRoots"].toArray())
+      places << id.toString();
+  }
   fileCenter.bind(peer.get(), rights, fresh && j["writeback"].toBool(), folder,
                   j["fileVersion"].toInt(), j["selectedFolder"].toBool(),
-                  fresh && j["recycle"].toBool());
+                  fresh && j["recycle"].toBool(), std::move(places));
   documentCenter.supportsOpen =
       fresh && j["fileVersion"].toInt() >= 4 && j["openDocuments"].toBool();
   dataControls.bind(peer.get(), rights, folder, &settings,
                     peerKey.isEmpty() ? QString{} : deviceKey(),
-                    personalPair && remembered && !watchOnly && !agentLink && !newApproval);
+                    personal);
   const bool alreadyHeld = hostPaused, wasManual = manualPause;
   hostPaused = j["paused"].toBool();
   suspended = hostPaused || viewerPulse.waiting();

@@ -18,7 +18,8 @@ class TransferCenter final : public QObject {
 public:
   TransferCenter();
   void bind(zeph::Peer *peer, uint32_t rights, bool writeback, QString root,
-            int version = 0, bool selected = false, bool recycle = false);
+            int version = 0, bool selected = false, bool recycle = false,
+            QStringList locations = {});
   void close();
   bool hasWork() const;
   Q_INVOKABLE bool validFolderName(bool remote, QString parent,
@@ -90,6 +91,7 @@ private:
   QTimer tick;
   std::unique_ptr<zeph::Exchange> exchange;
   QString folder;
+  QStringList places;
   QVariantMap info;
   QVariantList recent;
   QStringList pastePending;

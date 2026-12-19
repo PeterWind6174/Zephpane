@@ -73,6 +73,21 @@ pub(super) unsafe extern "C" fn zp_files_new(
 }
 
 #[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn zp_files_mount(
+    files: Option<&mut ZpFiles>,
+    id: *const c_char,
+    root: *const c_char,
+) -> bool {
+    let Some(grant) = files.and_then(|f| Arc::get_mut(&mut f.0)) else {
+        return false;
+    };
+    let (Ok(id), Ok(root)) = (unsafe { text(id) }, unsafe { text(root) }) else {
+        return false;
+    };
+    grant.mount(id, Path::new(root)).is_ok()
+}
+
+#[unsafe(no_mangle)]
 pub(super) extern "C" fn zp_files_revoke(files: Option<&ZpFiles>) {
     if let Some(f) = files {
         f.0.revoke();

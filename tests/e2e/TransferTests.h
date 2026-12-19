@@ -124,6 +124,16 @@ void ViewerTests::testTransfer(FileTest test) {
     // A selectable root is only available on a compatible peer. Changes to
     // its scope must not carry over a previous grant or edit privilege.
     TransferCenter scope;
+    scope.bind(v.peer.get(), standard | fileRights, true, files.path(), 6,
+               false, false, {"@disk-D", "@home", "../alias", "@disk-A/",
+                              "@disk-A", "@home", "@disk-q", "@disk-中"});
+    QCOMPARE(scope.state()["locations"].toStringList(),
+             QStringList({"@home", "@disk-A", "@disk-D"}));
+    scope.bind(v.peer.get(), standard | FileSend, false, files.path(), 6,
+               false, false, {"@home"});
+    QVERIFY(scope.state()["locations"].toStringList().isEmpty());
+    scope.close();
+    QVERIFY(scope.state()["locations"].toStringList().isEmpty());
     scope.bind(v.peer.get(), standard | fileRights, true, files.path(), 4,
                true);
     QVERIFY(!scope.state()["allowed"].toBool());

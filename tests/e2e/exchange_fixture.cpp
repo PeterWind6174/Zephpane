@@ -43,7 +43,7 @@ const std::string ready = R"({"files":"ready"})", finish = R"({"files":"end"})",
 struct Fixture {
   bool asHost, asViewer;
   uint64_t size;
-  Scratch windows, mac;
+  Scratch windows, mac, profile, drive;
   std::unique_ptr<std::FILE, decltype(&std::fclose)> locked{nullptr,
                                                             std::fclose};
   DeviceKey hostKey, viewerKey;
@@ -51,9 +51,13 @@ struct Fixture {
   fs::path unicode = fs::path(u8"sheet/工程/说明.txt");
   Fixture(const std::string &role, bool large)
       : asHost(role != "viewer"), asViewer(role != "host"),
-        size(large ? GiB : 2 * 1024 * 1024), windows(asHost), mac(asViewer) {
+        size(large ? GiB : 2 * 1024 * 1024), windows(asHost), mac(asViewer),
+        profile(asHost), drive(asHost) {
     require(role == "both" || role == "viewer" || role == "host", "role");
     if (asHost) {
+      fs::create_directory(profile.root / "Documents");
+      std::ofstream(profile.root / "Documents/manual.txt") << "manual";
+      std::ofstream(drive.root / "volume.txt") << "volume";
       pattern(windows.root / "sample.bin", size, false);
       std::ofstream(windows.root / "kept.txt") << "original";
       auto inUse = windows.root / "in-use.txt";
@@ -118,9 +122,16 @@ struct Fixture {
                       "wrong device");
               old = peer->remoteKey();
               if (peer == host.get()) {
+                FileRoots places;
+                if (pass)
+                  places = {{"@home", utf8(profile.root)},
+                            {"@disk-Q", utf8(drive.root)}, {"@unknown", utf8(drive.root)}};
                 shared = std::make_unique<Exchange>(
-                    host->port(Stream::Files), true, FileSend | FileReceive,
-                    utf8(windows.root), true, pass != 0);
+                    host->port(Stream::Files), true,
+                    fileRights | (pass ? uint32_t(Input) : 0u),
+                    utf8(windows.root), true, pass != 0, places);
+                require(shared->locations().size() == (pass ? 2u : 0u),
+                        "pinned personal locations");
                 require(host->send(ready) && host->publish(315), "host ready");
               }
             }
@@ -531,6 +542,31 @@ struct Fixture {
                         readFile(mac.root / "separate.txt") == "update",
                     "wrong separate copy");
             std::cout << "in-use-read=blocked writeback=separate verified=1\n";
+            submit({FileOp::RemoteList, "@home"});
+            break;
+          case 37:
+            require(!r.status && r.entries.size() == 1 &&
+                        r.entries.front().path == "@home/Documents",
+                    "profile listing");
+            submit({FileOp::Download, "@home/Documents/manual.txt", "manual.txt"});
+            break;
+          case 38:
+            require(!r.status && readFile(mac.root / "manual.txt") == "manual",
+                    "profile download");
+            submit({FileOp::Upload, "manual.txt", "@disk-Q/manual.txt"});
+            break;
+          case 39:
+            require(!r.status && r.actual == "@disk-Q/manual.txt", "volume upload");
+            submit({FileOp::Download, r.actual, "roundtrip.txt"});
+            break;
+          case 40:
+            require(!r.status && readFile(mac.root / "roundtrip.txt") == "manual",
+                    "volume download");
+            submit({FileOp::RemoteList, "@disk-Q/Windows"});
+            break;
+          case 41:
+            require(r.status == ZP_FILE_DENIED, "system directory isolation");
+            std::cout << "locations=profile,disk transfer=bidirectional protected=blocked\n";
             closing = true;
             break;
           default:

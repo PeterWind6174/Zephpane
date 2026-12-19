@@ -24,7 +24,8 @@ TransferCenter::TransferCenter() {
   update();
 }
 void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
-                          int version, bool selected, bool recycle) {
+                          int version, bool selected, bool recycle,
+                          QStringList locations) {
   auto grant = sanitize(bits) & fileRights;
   if (!grant || !peer || (selected && version < 5)) {
     if (connection)
@@ -33,11 +34,21 @@ void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
   }
   edit = edit && grant == fileRights;
   recycle = recycle && grant == fileRights && version >= 6;
+  if (version < 6 || grant != fileRights || selected)
+    locations.clear();
+  locations.removeIf([](const QString &id) {
+    return id != "@home" && !(id.size() == 7 && id.startsWith("@disk-") &&
+        id.back() >= u'A' && id.back() <= u'Z');
+  });
+  locations.removeDuplicates();
+  locations.sort();
+  if (locations.removeOne("@home"))
+    locations.prepend("@home");
   const bool compare = version >= 2 && (grant & FileSend);
   const bool restores = version >= 3 && edit;
   if (connection == peer && grant == allowed && canEdit == edit &&
       canCompare == compare && canRestore == restores && folder == root &&
-      selectedFolder == selected && canRecycle == recycle &&
+      selectedFolder == selected && canRecycle == recycle && places == locations &&
       supportsNewFolder == (version >= 6))
     return;
   close();
@@ -48,6 +59,7 @@ void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
   canCompare = compare;
   canRestore = restores;
   selectedFolder = selected;
+  places = std::move(locations);
   supportsNewFolder = version >= 6;
   canRecycle = recycle;
   update();
@@ -59,6 +71,7 @@ void TransferCenter::close() {
     exchange->revoke();
   exchange.reset();
   folder.clear();
+  places.clear();
   connection = nullptr;
   allowed = 0;
   canEdit = canCompare = canRestore = selectedFolder = canRecycle = false;
@@ -348,6 +361,7 @@ void TransferCenter::update() {
   QVariantMap next{
       {"allowed", bool(allowed)},
       {"selectedFolder", selectedFolder},
+      {"locations", places},
       {"recycle", canRecycle},
       {"newFolder", supportsNewFolder && bool(allowed & FileReceive)},
       {"removal", removal},
@@ -355,7 +369,7 @@ void TransferCenter::update() {
       {"download", bool(allowed & FileSend)},
       {"upload", bool(allowed & FileReceive)},
       {"writeback", canEdit},
-      {"compare", canCompare},
+      {"compare", canCompare && !places.contains(panes[1].directory)},
       {"syncing", bool(syncId)},
       {"open", bool(exchange && exchange->active())},
       {"local", panes[0].directory},

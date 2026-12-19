@@ -11,6 +11,14 @@ Rectangle {
     readonly property var api: d.session.transfers
     readonly property var info: api.state
     readonly property string path: host ? info.remote : info.local
+    readonly property var locations: host && info.locations ? info.locations : []
+    readonly property string place: locations.includes(path.split("/")[0]) ? path.split("/")[0] : ""
+    readonly property string subpath: place ? path.slice(place.length + 1) : path
+    function label(id: string): string {
+        if (!host) return "Exchange"
+        if (!id) return d.windowsFolder
+        return id === "@home" ? d.t("用户目录","使用者目錄","Home") : id.slice(-1) + ":"
+    }
     readonly property bool readable: !host || info.download
     readonly property bool canCopy: host ? info.download : info.upload
     readonly property bool idle: !info.loading && !info.active && !info.pending && !info.paused && !info.mutating
@@ -51,14 +59,29 @@ Rectangle {
                 visible: pane.host ? pane.info.newFolder : pane.info.download; enabled: pane.idle
                 hint: d.t("新建文件夹","新增資料夾","New folder")
                 onClicked: action.folder(pane.path) }
-            ZButton { d: pane.d; glyph: "up"; small: true; quiet: true; enabled: pane.readable && !!pane.path && !pane.info.loading
+            ZButton { d: pane.d; glyph: "up"; small: true; quiet: true; enabled: pane.readable && !!pane.subpath && !pane.info.loading
                 hint: d.t("上级目录","上層目錄","Parent folder")
                 onClicked: pane.visit(pane.path.split("/").slice(0,-1).join("/")) }
             ZButton { d: pane.d; glyph: "refresh"; small: true; quiet: true; enabled: pane.readable && !pane.info.loading
                 hint: d.t("刷新","重新整理","Refresh"); onClicked: pane.visit(pane.path) }
         }
+        Flickable {
+            objectName: "fileLocations"
+            visible: pane.locations.length > 0
+            Layout.fillWidth: true; Layout.preferredHeight: picker.implicitHeight
+            contentWidth: picker.implicitWidth; contentHeight: picker.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds; clip: true
+            ScrollBar.horizontal: ScrollBar {}
+            ZChoice {
+                id: picker
+                d: pane.d; enabled: pane.readable && !pane.info.loading && !pane.info.syncing
+                options: [""].concat(Array.from(pane.locations)).map(id => [id,pane.label(id)])
+                current: pane.place
+                onPicked: value => pane.visit(value)
+            }
+        }
         ZText { d: pane.d; objectName: pane.host ? "remoteRootLabel" : "localRootLabel"
-            text: (pane.host ? d.windowsFolder : "Exchange") + (pane.path ? " / " + pane.path : ""); px: 12; muted: true
+            text: pane.label(pane.place) + (pane.subpath ? " / " + pane.subpath : ""); px: 12; muted: true
             Layout.fillWidth: true; elide: Text.ElideLeft }
         Rectangle { color: pane.d.line; implicitHeight: 1; Layout.fillWidth: true }
         ListView {
@@ -71,6 +94,7 @@ Rectangle {
                 width: Math.max(20, parent.width-26); anchors.centerIn: parent; wrap: true
                 text: !pane.readable ? d.t("仅允许向此目录发送文件","僅允許傳送至此目錄","Upload only. File listing is off.")
                   : pane.info.loading ? d.t("正在读取…","正在讀取…","Loading…")
+                  : pane.place ? d.t("此文件夹中没有可显示的项目","此資料夾中沒有可顯示的項目","No items to show in this folder")
                   : (pane.host ? d.t("从 Windows 共享条打开目录，添加文件后刷新。","從 Windows 共享列開啟目錄，加入檔案後重新整理。","Open the folder on the Windows sharing bar. Add files and refresh.")
                      : d.t("在 Finder 打开交换目录，添加文件后刷新。","在 Finder 開啟交換目錄，加入檔案後重新整理。","Use Show in Finder to add items, then refresh."))
             }

@@ -42,6 +42,9 @@ enum { ZP_FILE_CHUNK = 65536, ZP_FILE_DIGEST = 65 };
 // NULs before converting wire strings to C strings. Errors are negative.
 bool zp_file_valid(const char *relative);
 ZpFiles *zp_files_new(const char *absoluteRoot, uint32_t rights);
+// Local setup only. Exclusive access before starting the worker or issuing
+// any task. No wire-supplied absolute paths or additional rights.
+bool zp_files_mount(ZpFiles *, const char *id, const char *absoluteRoot);
 // May run concurrently with transfers. Revocation is permanent. Free also
 // revokes. Never free an object while another call is using that object.
 void zp_files_revoke(const ZpFiles *);

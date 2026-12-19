@@ -45,6 +45,96 @@ impl Sandbox {
 }
 
 #[test]
+fn personal_locations_have_session_scope_and_never_join_exchange_sync() {
+    let exchange = Sandbox::new();
+    let home = Sandbox::new();
+    let disk = Sandbox::new();
+    home.put("notes.txt", b"personal");
+    disk.put("notes.txt", b"drive");
+    exchange.put("notes.txt", b"inbox");
+    fs::create_dir(home.0.join(".ssh")).unwrap();
+    home.put(".ssh/secret", b"private");
+    let mut shared = exchange.grant(READ | CREATE | WRITEBACK | RECYCLE);
+    let edit = Arc::get_mut(&mut shared).unwrap();
+    assert_eq!(edit.mount("@home", Path::new("../")), Err(Error::Invalid));
+    assert_eq!(edit.mount("C:", &disk.0), Err(Error::Invalid));
+    edit.mount("@home", &home.0).unwrap();
+    edit.mount("@disk-D", &disk.0).unwrap();
+    assert!(edit.mount("@home", &disk.0).is_err());
+    let mut listed = vec![];
+    shared
+        .list("", true, |path, _, _| {
+            listed.push(path.to_string());
+            true
+        })
+        .unwrap();
+    assert_eq!(listed, ["notes.txt"]);
+    listed.clear();
+    shared
+        .list("@home", false, |path, _, _| {
+            listed.push(path.to_string());
+            true
+        })
+        .unwrap();
+    assert_eq!(listed, ["@home/notes.txt"]);
+    assert_eq!(
+        shared.list("@disk-D", true, |_, _, _| true),
+        Err(Error::Denied)
+    );
+    for path in [
+        "@home",
+        "@disk-X/x",
+        "@disk-d/x",
+        "@home/../x",
+        "@home/.SSH/key",
+        "@home/AppData/q",
+        "@disk-D/Windows/system",
+        "@disk-D/Users/a/.ssh/secret",
+        "@disk-D/ProgramData/test",
+        "@home/NTUSER.DAT",
+    ] {
+        assert!(ZpTransfer::send(shared.clone(), path).is_err(), "{path}");
+        assert!(
+            ZpTransfer::receive(shared.clone(), path, 0, digest(b""), None).is_err(),
+            "{path}"
+        );
+        assert!(shared.create_folder(path).is_err(), "{path}");
+        assert!(
+            recycle::Receipt::prepare(shared.clone(), path).is_err(),
+            "{path}"
+        );
+    }
+    let tx = ZpTransfer::send(shared.clone(), "@home/notes.txt").unwrap();
+    assert_eq!(tx.hash, digest(b"personal"));
+    shared.create_folder("@disk-D/projects").unwrap();
+    let data = b"first";
+    let mut rx = ZpTransfer::receive(
+        shared.clone(),
+        "@disk-D/projects/file.txt",
+        5,
+        digest(data),
+        None,
+    )
+    .unwrap();
+    rx.write(0, data, digest(data)).unwrap();
+    rx.finish().unwrap();
+    assert_eq!(disk.file("projects/file.txt"), data);
+    assert!(!exchange.0.join("@disk-D").exists());
+    assert_eq!(exchange.file("notes.txt"), b"inbox");
+    assert_eq!(home.file(".ssh/secret"), b"private");
+    shared.revoke();
+    assert!(ZpTransfer::send(shared.clone(), "@home/notes.txt").is_err());
+    assert!(shared.create_folder("@disk-D/projects/next").is_err());
+    let mut read_only = exchange.grant(READ);
+    assert_eq!(
+        Arc::get_mut(&mut read_only)
+            .unwrap()
+            .mount("@home", &home.0),
+        Err(Error::Denied)
+    );
+}
+
+#[test]
 fn new_folder_requires_an_unused_leaf_and_never_creates_missing_parents() {
     let dir = Sandbox::new();
     let grant = dir.grant(CREATE);
