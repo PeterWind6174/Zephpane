@@ -1396,6 +1396,52 @@ private Q_SLOTS:
       QVERIFY(loaded.allows(old, now) == Desktop);
     }
   }
+  void personalAgentSwitch() {
+    using namespace zeph;
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    const std::string key(64, 'B'), old(64, 'D'), view(64, 'E');
+    const auto now = utcSeconds();
+    for (auto domain : {TrustDomain::Lan, TrustDomain::Account}) {
+      LocalTrust initial;
+      QVERIFY(initial.rememberPersonal(key, LocalGrant::owner(now), now));
+      QVERIFY(initial.remember(old, standard, now, 7));
+      QVERIFY(initial.rememberPersonal(view, {viewingRights, now, -1,
+                                              LocalGrant::Personal}, now));
+      QVERIFY(saveTrust(home.state, initial, domain));
+    }
+    HostWorkspaceModel session(home, [] { return 0; });
+    auto ticket = [&](bool account, char first) {
+      for (auto row : session.devices()) {
+        auto device = row.toMap();
+        if (device["account"].toBool() == account &&
+            device["name"].toString().contains(QString(6, first)))
+          return device["ticket"].toString();
+      }
+      return QString{};
+    };
+    for (bool account : {false, true}) {
+      auto domain = account ? TrustDomain::Account : TrustDomain::Lan;
+      auto other = !account ? TrustDomain::Account : TrustDomain::Lan;
+      auto id = ticket(account, 'B');
+      QVERIFY(!id.isEmpty());
+      QVERIFY(!session.grantAgent(ticket(account, 'D'), true));
+      QVERIFY(!session.grantAgent(ticket(account, 'E'), true));
+      QVERIFY(session.grantAgent(id, true));
+      QVERIFY(!session.grantAgent(id, false)); // stale control
+      QCOMPARE(loadTrust(home.state, domain).allows(key, now), personalRights | interactiveAgent);
+      QCOMPARE(loadTrust(home.state, other).allows(key, now), personalRights);
+      QVERIFY(session.grantAgent(ticket(account, 'B'), false));
+      QCOMPARE(loadTrust(home.state, domain).allows(key, now), personalRights);
+      auto changed = loadTrust(home.state, domain);
+      auto previous = ticket(account, 'B');
+      changed.entries[key].since -= 5;
+      QVERIFY(saveTrust(home.state, changed, domain));
+      QVERIFY(!session.grantAgent(previous, true));
+      QCOMPARE(loadTrust(home.state, domain).allows(key, now), personalRights);
+    }
+  }
   void independentAccountTrust() {
     using namespace zeph;
     constexpr auto hosted = TrustDomain::Account;

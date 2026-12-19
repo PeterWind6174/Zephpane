@@ -43,12 +43,30 @@ Popup {
             text: trust.rights ? trust.permissions : d.t("信任已过期","信任已到期","Trust expired")
             color: trust.rights ? d.accent : d.warning
         }
+        ZToggle {
+            objectName: "allowDeviceAgent"
+            d: trust.d; Layout.fillWidth: true
+            visible: !trust.confirming && !!trust.choice.personal && !!(trust.rights & 4)
+            enabled: visible && d.session.canReview
+            text: d.t("允许 AI Agent 控制此电脑","允許 AI Agent 控制這部電腦","Allow AI Agent control of this PC")
+            caption: d.t("仅授权这台 Mac。更改会结束它的当前连接，重新连接后生效。","僅授權這部 Mac。變更會結束其目前連線，重新連線後生效。","Only for this Mac. A change ends its current session and applies on reconnect.")
+            on: !!trust.choice.agentAllowed
+            onUpdateValue: value => {
+                const ticket = trust.choice.ticket
+                trust.close()
+                trust.d.session.grantAgent(ticket, value)
+            }
+        }
         ZText {
             d: trust.d; wrap: true; muted: true; Layout.fillWidth: true
             text: trust.confirming || !trust.rights
                 ? d.t("这台 Mac 使用该授权的连接会立即断开。再次连接前，需在两端重新核对代码。",
                       "這部 Mac 使用該授權的連線會立即中斷。再次連線前，需在兩端重新核對代碼。",
                       "Any session using this grant ends immediately. Verify both codes again to reconnect.")
+                : trust.choice.personal
+                ? (trust.rights & 4
+                    ? d.t("我的设备长期有效。可使用文件、文档写回、高清融合和端口转发。","我的裝置長期有效。可使用檔案、文件寫回、高畫質融合和連接埠轉送。","This device stays paired for files, document updates, HD fusion and port forwarding.")
+                    : d.t("该设备只能观看，不能操作或访问文件。","該裝置只能檢視，不能操作或存取檔案。","This Mac can only view the screen. Input and files are unavailable."))
                 : d.t("本机待命且双方身份验证通过后，可免确认使用以上权限。Agent、端口、写回和移动到虚拟屏仍需本次授权。",
                       "本機待命且雙方身分驗證通過後，可免確認使用以上權限。Agent、連接埠、寫回和移至虛擬螢幕仍需本次授權。",
                       "While this PC is ready, both devices must verify their identities. Agent access, ports, write-back and moving windows to a virtual display require separate approval.")

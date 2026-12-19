@@ -503,7 +503,7 @@ PageFlow {
             readonly property bool idle: home.canBrowse && !home.s.connected
             readonly property string view: expanded && home.chosenView ? home.chosenView
                                            : modelData.view === "desktop" ? "desktop" : "standard"
-            readonly property bool fresh: view === "hd"
+            readonly property bool fresh: view === "hd" && !modelData.personal
             function reveal() {
                 detailsButton.forceActiveFocus(Qt.TabFocusReason)
                 home.contentY = Math.max(0, Math.min(y - 8, home.contentHeight - home.height))
@@ -522,7 +522,7 @@ PageFlow {
                     home.s.findHosts(true)
                     return
                 }
-                home.s.connectDevice(modelData.key, watch, view, freshPrompt || (!watch && fresh))
+                home.s.connectDevice(modelData.key, watch, view, freshPrompt)
             }
             DeviceRow {
                 d: home.ui
@@ -535,7 +535,7 @@ PageFlow {
                     (device.modelData.saved ? d.t("已信任","已信任","Trusted") :
                                               d.t("需确认","需確認","Approval required")) +
                     "   ·   " + (device.view === "desktop" ? d.t("整屏","整個桌面","Desktop") :
-                        device.fresh ? d.t("高清融合","高畫質融合","HD Fusion") : d.t("标准融合","標準融合","Fusion"))
+                        device.view === "hd" ? d.t("高清融合","高畫質融合","HD Fusion") : d.t("标准融合","標準融合","Fusion"))
                 ZButton {
                     id: detailsButton; d: home.ui; objectName: "deviceDetails"
                     glyph: device.expanded ? "down" : "info"
@@ -580,6 +580,8 @@ PageFlow {
                     objectName: "deviceTrustLimit"
                     d: home.ui; muted: true; wrap: true; Layout.fillWidth: true
                     text: !device.modelData.direct ? d.t("这条记录来自旧版反向连接。在 Windows 选择「添加 Mac」，即可查找并重新配对。","這筆記錄來自舊版反向連線。在 Windows 選擇「新增 Mac」即可尋找並重新配對。","This is a previous reverse connection. Choose Add Mac on Windows to pair again.")
+                        : device.modelData.personal && device.modelData.canInput ? d.t("我的设备  ·  长期有效","我的裝置  ·  長期有效","My device  ·  Until revoked") +
+                          (device.modelData.agentAllowed ? d.t("  ·  已允许 AI Agent","  ·  已允許 AI Agent","  ·  AI Agent enabled") : "")
                         : device.fresh ? d.t("移动窗口到虚拟显示器需 Windows 本次同意。仅观看时使用标准融合。","移動視窗到虛擬顯示器需 Windows 本次同意。僅觀看時使用標準融合。","Moving windows to a virtual display requires Windows approval. View only uses standard Fusion.")
                         : !device.modelData.saved ? d.t("本次需在 Windows 确认。若无法连接，请先在 Windows 选择「添加 Mac」。","本次需在 Windows 確認。若無法連線，請先在 Windows 選擇「新增 Mac」。","Windows approval required. If the PC is unavailable, choose Add Mac on Windows first.")
                         : d.trustLabel(device.modelData.validUntil || 0)

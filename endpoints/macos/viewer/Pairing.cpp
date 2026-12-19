@@ -327,7 +327,8 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
     // A new signed owner connection may learn a changed Windows policy.
     // A recovery or view switch must still match the original receipt.
     const bool refreshOwner = personal && quick && !recovery && !agentLink &&
-        pairAlias.isEmpty() && service && service->personal();
+        pairAlias.isEmpty() && !expectedKey.isEmpty() && expectedKey == peerKey &&
+        (selfHosted() ? service && service->personal() : personalPair);
     const bool reuse = !refreshOwner && (quick || retained || !pairAlias.isEmpty());
     const bool narrowed = legacyScope && pairAlias.isEmpty() &&
                           !(scope & ~trustScope);
@@ -1098,6 +1099,7 @@ void Viewer::refreshAccountTrust() {
       accountExpiry = expiry;
     row["canPersonal"] = accountInfo.value("personalDevices").toBool() &&
                          prefs.value("rememberDevices").toBool() &&
+                         (receipt.isEmpty() || receipt.value("personal").toBool()) &&
                          row.value("state") == "active" && !row.value("paused").toBool();
     row["trusted"] = expiry != 0;
     if (expiry && row.value("online").toBool() && row.value("state") == "active") {

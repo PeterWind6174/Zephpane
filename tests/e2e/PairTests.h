@@ -221,7 +221,8 @@ void ViewerTests::nearbyPairing() {
     const auto address = QString("127.0.0.1:%1").arg(port.serverPort());
     port.close();
     const bool watch = mode == 2;
-    Peer host(true, address.toStdString(), DeviceKey{});
+    DeviceKey machine;
+    Peer host(true, address.toStdString(), machine);
     PairCode code;
     std::string binding;
     QVector<QJsonObject> input;
@@ -284,6 +285,45 @@ void ViewerTests::nearbyPairing() {
     QVERIFY(Viewer::activeTrust(v.settings.value(v.trustRecord()).toMap(), utcSeconds()));
     v.disconnectHost();
     QVERIFY(!v.nearbyPair && !v.awaitingPairCode() && !v.rights);
+    if (mode != 0)
+      continue;
+    // The same paired host may change its Agent switch between sessions.
+    // Existing sessions and view switches may not acquire new rights.
+    const auto expected = QString::fromStdString(machine.publicId());
+    for (bool enabled : {true, false}) {
+      QVERIFY(port.listen(QHostAddress::LocalHost));
+      auto next = QString("127.0.0.1:%1").arg(port.serverPort());
+      port.close();
+      Peer again(true, next.toStdString(), machine);
+      v.loadConnection(next, expected, false, "hd");
+      QJsonObject request;
+      QVERIFY(QTest::qWaitFor([&] {
+        for (auto &e : again.poll())
+          if (e.kind == Event::Control)
+            request = QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
+        return !request.isEmpty();
+      }, 5000));
+      QVERIFY(request["quick"].toBool() && request["personal"].toBool());
+      QCOMPARE(request["view"].toString(), QString("hd"));
+      const auto changed = int(personalRights | (enabled ? interactiveAgent : 0u));
+      QJsonObject reset{{"type","reset"}, {"epoch",1}, {"revision",1},
+        {"device","{01020304-0000-0000-0000-000000000001}"}, {"mode","desktop"},
+        {"quickEntry",true}, {"remembered",true}, {"personal",true}, {"rights",changed},
+        {"trustScope",changed}, {"trustDays",-1}, {"viewOnly",false}};
+      QVERIFY(again.send(QJsonDocument(reset).toJson(QJsonDocument::Compact).toStdString()));
+      QTRY_VERIFY_WITH_TIMEOUT(v.connected(), 4000);
+      QCOMPARE(v.devices().first().toMap()["agentAllowed"].toBool(), enabled);
+      QCOMPARE(v.rights, uint32_t(changed));
+      if (enabled) {
+        QVERIFY(again.finish(R"({"type":"trustChanged"})"));
+        QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 4000);
+        QVERIFY(v.devices().first().toMap()["saved"].toBool());
+      } else {
+        reset["trustScope"] = reset["rights"] = int(personalRights | interactiveAgent);
+        QVERIFY(!v.bindDevice(reset));
+        v.disconnectHost();
+      }
+    }
   }
 }
 

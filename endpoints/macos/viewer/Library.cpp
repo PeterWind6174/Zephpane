@@ -273,7 +273,7 @@ void Viewer::connectHome(QString binding, QString lanKey, QString route, bool wa
           !lan.value("saved").toBool() || !lan.value("direct").toBool())
         return;
       connectDevice(lanKey, watch, view, !watch &&
-                    (fresh || view == "hd" || !lan.value("canInput").toBool()));
+                    (fresh || !lan.value("canInput").toBool()));
     } else {
       accountCommand({{"op", "connect"}, {"host", row.value("device")},
                       {"key", row.value("public_key")}, {"watch", watch},
@@ -384,9 +384,10 @@ void Viewer::connectDevice(QString key, bool watch, QString view,
     emit changed();
     return;
   }
+  const bool personal = item.value("personal").toBool() && activeTrust(item, zeph::utcSeconds());
   if (view.isEmpty()) {
     view = item.value("view", "standard").toString();
-    if (view != "desktop" && (view != "hd" || !requestApproval))
+    if (view != "desktop" && (view != "hd" || (!requestApproval && !personal)))
       view = "standard";
   }
   if (!requestApproval && activeTrust(item, zeph::utcSeconds()) &&
@@ -395,7 +396,7 @@ void Viewer::connectDevice(QString key, bool watch, QString view,
   if (watch && view == "hd")
     view = "standard";
   parkLobby();
-  loadConnection(address, identity, watch, view, requestApproval || view == "hd");
+  loadConnection(address, identity, watch, view, requestApproval || (view == "hd" && !personal));
 }
 void Viewer::expiredPair() {
   const bool active = trusted();

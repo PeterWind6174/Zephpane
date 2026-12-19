@@ -78,7 +78,8 @@ ColumnLayout {
             readonly property string identity: modelData.device + "/" + modelData.public_key
             readonly property bool expanded: account.details === identity
             property string preferred: modelData.view === "desktop" ? "desktop" : "standard"
-            readonly property bool hdRequested: preferred === "hd" && (useLocal || !!account.dataView.extended)
+            readonly property bool personal: useLocal ? !!lan.personal : !!modelData.canPersonal
+            readonly property bool hdRequested: !personal && preferred === "hd" && (useLocal || !!account.dataView.extended)
             function toggleDetails() {
                 account.details = expanded ? "" : identity
             }
@@ -98,6 +99,7 @@ ColumnLayout {
                         : !row.actionable ? d.t("离线","離線","Offline")
                         : row.useLocal ? (row.lan.online ? d.t("局域网在线","區域網路上線","LAN online") : d.t("局域网 · 上次地址","區域網路 · 上次位址","LAN · last address")) +
                             (row.canControl ? d.t(" · 已配对"," · 已配對"," · Paired") : d.t(" · 仅观看"," · 僅觀看"," · View only"))
+                        : row.personal && row.canControl ? d.t("在线 · 我的设备","上線 · 我的裝置","Online · My device")
                         : !row.modelData.trusted ? d.t("在线 · 需双方确认","上線 · 需雙方確認","Online · Approval required")
                         : row.modelData.canInput ? d.t("在线 · 已配对","上線 · 已配對","Online · Paired")
                         : d.t("在线 · 仅观看","上線 · 僅觀看","Online · View only")
@@ -195,7 +197,7 @@ ColumnLayout {
                 DeviceButton {
                     target: "fresh/" + row.destination; small: true
                     objectName: "accountFresh" + row.index
-                    visible: (row.useLocal || !!account.dataView.extended) && !!row.modelData.trusted
+                    visible: !row.personal && (row.useLocal || !!account.dataView.extended) && !!row.modelData.trusted
                     text: d.t("申请本次扩展","申請本次擴充","Request more access")
                     enabled: account.available && row.actionable
                     onChosen: row.request(false, true)
@@ -203,7 +205,7 @@ ColumnLayout {
             }
             ZText {
                 d: account.d; wrap: true; muted: true; px: 12; Layout.fillWidth: true
-                visible: row.expanded && row.actionable &&
+                visible: row.expanded && row.actionable && !row.personal &&
                          (row.preferred === "hd" || (row.preferred === "standard" && row.modelData.view === "hd"))
                 text: row.preferred !== "hd" ? d.previousHd : !row.useLocal && !account.dataView.extended
                     ? d.t("当前登录仅允许办公权限，将使用标准融合。需要高清融合时，请重新登录并允许申请扩展权限。",

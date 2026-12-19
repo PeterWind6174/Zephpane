@@ -10,6 +10,7 @@
 #include <QVariantMap>
 #include <QWindow>
 #include <future>
+#include <optional>
 class QQmlApplicationEngine;
 class HostTray;
 class SessionRecovery;
@@ -114,6 +115,7 @@ public:
   Q_INVOKABLE bool setPreference(const QString &key, const QVariant &value);
   Q_INVOKABLE bool saveMac(const QString &address);
   Q_INVOKABLE bool revokeTrust(const QString &ticket);
+  Q_INVOKABLE bool grantAgent(const QString &ticket, bool enabled);
   Q_INVOKABLE bool pairNearby();
   Q_INVOKABLE bool share(bool listen, const QString &address);
   Q_INVOKABLE void openLocal(const QString &which);
@@ -142,6 +144,7 @@ private:
   QTimer poll, announceTimer, retry, expiryTimer, recoveryCheck, agentTimer;
   int agentState{};
   void refreshAgentStatus();
+  bool changeTrust(const QString &ticket, std::optional<bool> agent);
   int64_t earliestExpiry{};
   QPointer<QWindow> window;
   std::unique_ptr<HostTray> tray;

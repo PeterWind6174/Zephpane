@@ -1960,6 +1960,12 @@ void Viewer::tick() {
       }
       if (desktopPause && j.size() == 1 && j["type"] == "desktopTimeout")
         return stopDesktopWait(DesktopStop::Timeout);
+      if (personalPair && trusted() && j.size() == 1 && j["type"] == "trustChanged") {
+        disconnectHost();
+        note = "Windows 已更改这台 Mac 的权限，重新连接后生效";
+        emit changed();
+        return;
+      }
       if (!peerKey.isEmpty() && j.size() == 1 &&
           ((!connected() && j["type"] == "pairRequired") ||
            (trusted() && j["type"] == "trustInvalid"))) {

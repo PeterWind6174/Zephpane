@@ -103,7 +103,7 @@ struct Workspace {
   std::mutex trustMutex;
   std::string grantPeer; // guarded by trustMutex
   zeph::AgentInvitation agentInvite; // guarded by trustMutex, never persisted
-  std::atomic<bool> grantRevoked{}, agentSharing{};
+  std::atomic<bool> grantRevoked{}, grantChanged{}, agentSharing{};
   // A local user may admit one new device without dropping the trusted
   // listener. This only opens the *prompt*, never any session capability.
   std::atomic<uint64_t> pairingUntil{};

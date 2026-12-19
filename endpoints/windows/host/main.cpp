@@ -3181,7 +3181,8 @@ public:
       release("trust-invalid");
       automation.cancel();
       if (supportsConsentResult && linked)
-        peer.finish(R"({"type":"trustInvalid"})");
+        peer.finish(workspace && workspace->grantChanged
+                        ? R"({"type":"trustChanged"})" : R"({"type":"trustInvalid"})");
       std::cout << "stop=trust-invalid\n";
       return 0;
     };

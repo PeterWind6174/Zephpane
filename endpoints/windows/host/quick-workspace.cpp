@@ -522,6 +522,12 @@ bool HostWorkspaceModel::saveMac(const QString &address) {
   return persist(std::move(options));
 }
 bool HostWorkspaceModel::revokeTrust(const QString &ticket) {
+  return changeTrust(ticket, std::nullopt);
+}
+bool HostWorkspaceModel::grantAgent(const QString &ticket, bool enabled) {
+  return changeTrust(ticket, enabled);
+}
+bool HostWorkspaceModel::changeTrust(const QString &ticket, std::optional<bool> agent) {
   // QML only sees an opaque reference into this exact list. A stale
   // confirmation must not revoke a newer pairing or a similar prefix.
   if (!canReview() || !deviceChoices.contains(ticket))
@@ -538,13 +544,25 @@ bool HostWorkspaceModel::revokeTrust(const QString &ticket) {
     if (it != current.entries.end() && it->second.rights == choice.rights &&
         it->second.since == choice.since && it->second.days == choice.days &&
         it->second.options == choice.options) {
-      current.revoke(choice.key, choice.account);
+      if (agent) {
+        auto &grant = it->second;
+        if (!grant.valid(zeph::utcSeconds()) || !grant.setAgent(*agent))
+          return false;
+        if (grant.rights == choice.rights)
+          return true;
+      } else {
+        current.revoke(choice.key, choice.account);
+      }
       saved = saveTrust(home.state, current, domain);
       if (saved)
         home.agentInvite = {};
       if (saved && choice.account == bool(home.account) &&
-          home.grantPeer == choice.key)
+          home.grantPeer == choice.key) {
+        // Never widen a signed live session. End just the affected stream
+        // and let its next connection negotiate the replacement policy.
+        home.grantChanged = agent.has_value();
         home.grantRevoked = true;
+      }
     }
   } catch (...) {
     saved = false;
@@ -558,7 +576,7 @@ bool HostWorkspaceModel::revokeTrust(const QString &ticket) {
   }
   if (saved)
     home.layoutRecovery.requestNow();
-  Q_EMIT notice(saved ? "revoked" : "trust");
+  Q_EMIT notice(saved ? (agent ? "saved" : "revoked") : "trust");
   return saved;
 }
 void HostWorkspaceModel::updateConsent() {
@@ -736,7 +754,7 @@ bool HostWorkspaceModel::start() {
   home.savedPair = false;
   home.returnAccount = false;
   home.grantPeer.clear();
-  home.grantRevoked = false;
+  home.grantRevoked = home.grantChanged = false;
   home.pauseRequest = -1;
   home.stage = stage = Stage::Connecting;
   try {
@@ -866,7 +884,7 @@ void HostWorkspaceModel::restore() {
   home.access = access = ShareAccess::Idle;
   home.trustedOnly = false;
   home.grantPeer.clear();
-  home.grantRevoked = false;
+  home.grantRevoked = home.grantChanged = false;
   home.pairingUntil = 0;
   pairingOpen = pairingNearby = false;
   updateConsent();
@@ -889,8 +907,8 @@ void HostWorkspaceModel::tick() {
     const bool cancelled = home.cancel && !rebind && !exiting;
     const bool wasSharing = autoHidden;
     auto login = home.account;
-    const bool returnAccount = login && home.returnAccount && !result &&
-                               !home.cancel && !home.grantRevoked;
+    const bool returnAccount = login && !result && !home.cancel &&
+        ((home.returnAccount && !home.grantRevoked) || home.grantChanged);
     const bool recoverLogin = login && !home.cancel && !home.grantRevoked &&
                               (returnAccount || result != 0);
     home.returnAccount = false;
