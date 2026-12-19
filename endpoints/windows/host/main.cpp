@@ -3149,6 +3149,7 @@ public:
     zeph::PairCode pairCode;
     std::string pairBinding;
     bool canOfferNearby = false, pendingCode = false;
+    bool localOnly = false, enrollOwner = false;
     bool confirmed = false, rememberMac = false, supportsPulse = false;
     bool supportsConsentResult = false;
     bool supportsDesktopWait = false;
@@ -3551,6 +3552,7 @@ public:
           preferFusion = initialView == L"standard" || initialView == L"hd";
           const auto agentMask = number(confirm, L"agentMask");
           const bool nearby = number(confirm, L"pairCode") == 1;
+          localOnly = workspace && workspace->unified && workspace->localApproval;
           // Distinct versions prevent downgrades to an ordinary quick entry.
           if (confirm.GetNamedString(L"action", L"") != L"confirm" ||
               number(confirm, L"version") != (nearby ? 5u : agentMask ? 4u : watch ? 3u : 2u))
@@ -3572,6 +3574,12 @@ public:
                 !workspace->admitNearby(GetTickCount64()) || !interactiveDesktop()) {
               peer.finish(R"({"type":"pairRequired"})");
               return 0;
+            }
+            if (localOnly) {
+              if (!approval.requireLocal(0, watch, rememberMac))
+                return 1;
+              send(message(L"localConfirmation"));
+              continue;
             }
             auto pin = zeph::PairCode::generate();
             const auto offer = pairCode.offer(pairBinding, pin);
@@ -3606,13 +3614,14 @@ public:
               peer.finish(R"({"type":"pairRequired"})");
               return 0;
             }
-            if (!trust.entries.contains(trustId()) &&
-                (!trust.rememberPersonal(trustId(), result, now) ||
-                 !saveTrust(workspace->state, trust, domain)))
-              return 1;
+            enrollOwner = !trust.entries.contains(trustId());
             linkedGrant = result;
           }
           if (agentMask) {
+            if (localOnly) {
+              peer.finish(R"({"type":"consentDenied"})");
+              return 0;
+            }
             if (!quickRequested || fresh || watch || !supportsPulse ||
                 !workspace || !workspace->unified || initialView != L"standard" ||
                 agentMask > zeph::knownRights ||
@@ -3639,6 +3648,14 @@ public:
                !(fresh && linkedGrant.rights))) {
             peer.finish(R"({"type":"pairRequired"})");
             return 0;
+          }
+          if (quickRequested && localOnly) {
+            const auto ceiling = account ? account->ceiling() : zeph::knownRights;
+            const auto exact = zeph::sessionScope(linkedGrant.rights & ceiling, watch);
+            if (!exact || !approval.requireLocal(exact, watch))
+              return 1;
+            if (confirm.GetNamedBoolean(L"personal", false))
+              send(message(L"localConfirmation"));
           }
           if (!quickRequested) {
             if (!keep)
@@ -3678,7 +3695,7 @@ public:
                                 : R"({"type":"consentDenied"})");
           return 0;
         }
-        if (confirmed && (approval.decision() == IDYES || quickRequested)) {
+        if (confirmed && (approval.decision() == IDYES || (quickRequested && !localOnly))) {
           if (!interactiveDesktop())
             return desktopUnavailable();
           fastEntry = quickRequested;
@@ -3690,6 +3707,21 @@ public:
           if (!(rights & (zeph::Desktop | zeph::Fusion)))
             return 1;
           if (fastEntry) {
+            if (localOnly && approval.rights() != rights)
+              return 1;
+            if (enrollOwner) {
+              // A refused or abandoned first request must leave no grant.
+              std::lock_guard lock(workspace->trustMutex);
+              auto trust = loadTrust(workspace->state, domain);
+              const auto now = zeph::utcSeconds();
+              if (!account || !account->personal() || workspace->cancel ||
+                  trust.entries.contains(trustId()) ||
+                  trust.personalOffer(trustId(), now).rights != linkedGrant.rights ||
+                  !trust.rememberPersonal(trustId(), linkedGrant, now) ||
+                  !saveTrust(workspace->state, trust, domain))
+                return 1;
+              workspace->savedPair = true;
+            }
             if (permission() != linkedGrant)
               return 1;
             linked = true;

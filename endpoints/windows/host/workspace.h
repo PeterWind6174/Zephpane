@@ -41,7 +41,7 @@ struct HostOptions {
   Language tr;
   unsigned delay = 3000;
   std::wstring theme = L"system";
-  bool compact{}, dense{};
+  bool compact{}, dense{}, confirmEach{}, nearby{};
   bool standby{}, closeToTray{true}, hideOnShare{true}, recoverCrash{};
   std::wstring mac;
   std::set<std::wstring> hide, noLaunch, agentAllow, agentDeny, agentCapture;
@@ -127,12 +127,14 @@ struct Workspace {
   bool unified{};
   std::filesystem::path state;
   HostOptions prefs;
+  std::atomic<bool> localApproval{};
   std::wstring savedMac;
   unsigned savedDelay{};
   int savedLanguage{};
   void saved() {
     savedMac = prefs.mac;
     savedDelay = prefs.delay;
+    localApproval = prefs.confirmEach;
     savedLanguage = prefs.tr.value;
   }
   bool reloadIfChanged();

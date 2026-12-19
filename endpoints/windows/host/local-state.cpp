@@ -155,6 +155,8 @@ HostOptions HostOptions::load(const fs::path &state) {
   prefs.compact = data.GetNamedBoolean(L"compact", false);
   prefs.dense = data.GetNamedBoolean(L"dense", false);
   prefs.standby = data.GetNamedBoolean(L"standby", false);
+  prefs.nearby = data.GetNamedBoolean(L"nearby", false);
+  prefs.confirmEach = data.GetNamedBoolean(L"confirmEach", false);
   prefs.recoverCrash = data.GetNamedBoolean(L"recoverCrash", false);
   prefs.closeToTray = data.GetNamedBoolean(L"closeToTray", true);
   prefs.hideOnShare = data.GetNamedBoolean(L"hideOnShare", true);
@@ -185,6 +187,8 @@ bool HostOptions::store(const fs::path &state) const {
   data.Insert(L"compact", JsonValue::CreateBooleanValue(compact));
   data.Insert(L"dense", JsonValue::CreateBooleanValue(dense));
   data.Insert(L"standby", JsonValue::CreateBooleanValue(standby));
+  data.Insert(L"nearby", JsonValue::CreateBooleanValue(nearby));
+  data.Insert(L"confirmEach", JsonValue::CreateBooleanValue(confirmEach));
   data.Insert(L"recoverCrash", JsonValue::CreateBooleanValue(recoverCrash));
   data.Insert(L"closeToTray", JsonValue::CreateBooleanValue(closeToTray));
   data.Insert(L"hideOnShare", JsonValue::CreateBooleanValue(hideOnShare));

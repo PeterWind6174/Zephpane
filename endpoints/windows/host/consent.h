@@ -16,7 +16,8 @@ public:
     uint32_t maximum{};
     bool offerTrust{}, confirmed{}, watch{}, returning{}, hd{}, documentRequest{};
     std::wstring pin;
-    bool savePersonal{};
+    bool savePersonal{}, localOnly{};
+    uint32_t fixedScope{};
   };
   struct Decision {
     uint32_t scope{};
@@ -91,9 +92,29 @@ public:
     request.showAfter = now;
     return true;
   }
+  // An optional Windows safety lock applies even to an authenticated
+  // quick entry. The user can accept or reject that exact grant only.
+  bool requireLocal(uint64_t id, uint64_t now, uint32_t scope, bool watch,
+                    bool remember = false) {
+    std::lock_guard guard(lock);
+    if (!id || request.id != id || answer || request.confirmed ||
+        now >= request.deadline || (scope && (remember ||
+        !(scope & zeph::viewingRights) || !zeph::granted(request.maximum, scope) ||
+        zeph::sessionScope(scope, watch) != scope)))
+      return false;
+    request.fixedScope = scope;
+    request.localOnly = request.confirmed = true;
+    request.codes.clear();
+    request.watch = watch;
+    request.offerTrust &= remember;
+    request.savePersonal = request.offerTrust;
+    request.maximum = zeph::sessionScope(request.maximum, watch);
+    request.showAfter = now;
+    return true;
+  }
   bool setRemember(uint64_t id, uint64_t now, bool on) {
     std::lock_guard guard(lock);
-    if (!id || request.id != id || request.pin.empty() || answer ||
+    if (!id || request.id != id || (request.pin.empty() && !request.localOnly) || answer ||
         !request.offerTrust || now >= request.deadline)
       return false;
     request.savePersonal = on;
@@ -101,15 +122,16 @@ public:
   }
   // The local button and the authenticated code path atomically consume
   // the very same ticket. Neither can override a refusal or change scope.
-  bool allowNearby(uint64_t id, uint64_t now) {
+  bool allowNearby(uint64_t id, uint64_t now, bool fromCode = false) {
     std::lock_guard guard(lock);
-    if (!id || request.id != id || request.pin.empty() || answer ||
-        !request.confirmed || now >= request.deadline)
+    if (!id || request.id != id || (request.pin.empty() && (!request.localOnly || fromCode)) ||
+        answer || !request.confirmed || now >= request.deadline)
       return false;
     using namespace zeph;
     Decision result;
     const bool keep = request.offerTrust && request.savePersonal;
-    result.scope = sessionScope(keep ? personalRights : standard, request.watch);
+    result.scope = request.fixedScope ? request.fixedScope :
+                   sessionScope(keep ? personalRights : standard, request.watch);
     if (!granted(request.maximum, result.scope))
       return false;
     result.remember = result.personal = keep;
@@ -128,7 +150,7 @@ public:
       answer = Decision{}; // refusal also works before the peer confirms
       return true;
     }
-    if (choice.personal || !request.pin.empty() || !request.confirmed || now < request.showAfter ||
+    if (choice.personal || request.localOnly || !request.pin.empty() || !request.confirmed || now < request.showAfter ||
         !(bits & viewingRights) || sanitize(bits & request.maximum) != bits ||
         ((bits & AgentConnect) &&
          (!granted(bits, agentMinimum) || !(choice.remember || request.returning) ||

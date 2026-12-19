@@ -387,7 +387,8 @@ void HostWorkspaceModel::refresh() {
             {"closeToTray", p.closeToTray},
             {"hideOnShare", p.hideOnShare},
             {"tray", tray && tray->available()},
-            {"standby", p.standby},
+            {"standby", p.standby}, {"nearby", p.nearby},
+            {"confirmEach", p.confirmEach},
             {"recoverCrash", p.recoverCrash},
             {"canLogin", !home.isolated && tray != nullptr},
             {"login", !home.isolated && tray && HostTray::atLogin()},
@@ -472,11 +473,11 @@ bool HostWorkspaceModel::persist(HostOptions options) {
 }
 bool HostWorkspaceModel::setPreference(const QString &key,
                                        const QVariant &value) {
-  // Only presentation options can change while waiting. The network
-  // worker already took a copy of HostOptions before publishing Waiting.
+  // The worker owns a snapshot of other options, but checks the atomic
+  // local-approval lock again at the authenticated request boundary.
   const bool presentation = key == "login" || key == "recoverCrash" || key == "hideOnShare" ||
                             key == "closeToTray" || key == "theme" ||
-                            key == "listMode" || key == "compact";
+                            key == "listMode" || key == "compact" || key == "confirmEach";
   if (!editable() && !(idleAccess() && presentation))
     return false;
   auto options = home.prefs;
@@ -492,6 +493,8 @@ bool HostWorkspaceModel::setPreference(const QString &key,
     options.compact = value.toBool();
   else if (key == "listMode")
     options.dense = value.toBool();
+  else if (key == "confirmEach" && value.metaType().id() == QMetaType::Bool)
+    options.confirmEach = value.toBool();
   else if (key == "recoverCrash")
     options.recoverCrash = value.toBool();
   else if (key == "closeToTray")
@@ -587,6 +590,8 @@ void HostWorkspaceModel::updateConsent() {
     next = {{"ticket", QString::number(offer->id)},
             {"codes", QString::fromStdWString(offer->codes)},
             {"pin", QString::fromStdWString(offer->pin)},
+            {"localOnly", offer->localOnly},
+            {"known", bool(offer->fixedScope)},
             {"savePersonal", offer->savePersonal},
             {"maximum", offer->maximum},
             {"confirmed", offer->confirmed},

@@ -274,8 +274,11 @@ public:
   bool nearby(std::wstring pin, bool persist, bool watch) {
     return channel && channel->nearby(requestId, GetTickCount64(), std::move(pin), persist, watch);
   }
+  bool requireLocal(uint32_t scope, bool watch, bool remember = false) {
+    return channel && channel->requireLocal(requestId, GetTickCount64(), scope, watch, remember);
+  }
   bool verifiedCode() {
-    return channel && channel->allowNearby(requestId, GetTickCount64());
+    return channel && channel->allowNearby(requestId, GetTickCount64(), true);
   }
   bool personal() const { return result == IDYES && chosen.personal; }
   int days() const { return chosen.days; }

@@ -302,7 +302,7 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
     return false;
   const bool personal = reset.value("personal").toBool();
   if (nearbyPair) {
-    if (awaitingReceipt || pairChallenge.isEmpty() || quick || retained ||
+    if (awaitingReceipt || (pairChallenge.isEmpty() && !localConfirmation) || quick || retained ||
         selfHosted() || agentLink || (granted & ~zeph::personalRights) ||
         (saved && !personal) ||
         (!saved && (granted & ~zeph::standard)))

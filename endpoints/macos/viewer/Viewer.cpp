@@ -226,7 +226,7 @@ void Viewer::closeSession(bool staySignedIn) {
   pairAlias.clear();
   trustSince = 0;
   trustDays = trustScope = 0;
-  personalPair = nearbyPair = awaitingReceipt = pairVerified = false;
+  personalPair = nearbyPair = awaitingReceipt = pairVerified = localConfirmation = false;
   pairChallenge.clear();
   pairCode.clear();
   watchOnly = newApproval = retainable = legacyScope = presented = false;
@@ -1927,7 +1927,15 @@ void Viewer::tick() {
     if (e.kind == zeph::Event::Control) {
       const auto j =
           QJsonDocument::fromJson(QByteArray::fromStdString(e.text)).object();
-      if (!connected() && nearbyPair && confirmedPair && j["type"] == "pairOffer") {
+      if (!connected() && (nearbyPair || (personalPair && quickPair)) &&
+          confirmedPair && !localConfirmation && pairChallenge.isEmpty() &&
+          j.size() == 1 && j["type"] == "localConfirmation") {
+        localConfirmation = true;
+        note = "Windows 已开启每次确认，请在那台电脑上点允许";
+        emit changed();
+        continue;
+      }
+      if (!connected() && nearbyPair && !localConfirmation && confirmedPair && j["type"] == "pairOffer") {
         const auto challenge = j["challenge"].toString().toStdString();
         zeph::Bytes32 message{};
         if (service || j.size() != 2 || !pairChallenge.isEmpty() ||

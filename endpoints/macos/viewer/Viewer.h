@@ -431,7 +431,7 @@ private:
   int trustDays{};
   quint32 trustScope{};
   bool watchOnly{}, newApproval{}, retainable{}, legacyScope{}, presented{};
-  bool personalPair{}, nearbyPair{}, awaitingReceipt{}, pairVerified{};
+  bool personalPair{}, nearbyPair{}, awaitingReceipt{}, pairVerified{}, localConfirmation{};
   QString pairChallenge;
   zeph::PairCode pairCode;
   QString requestedView, hostAddress;

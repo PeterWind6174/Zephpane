@@ -382,8 +382,10 @@ private Q_SLOTS:
     QVERIFY(session.setPreference("theme", "dark"));
     QVERIFY(session.setPreference("listMode", true));
     QVERIFY(session.setPreference("compact", true));
+    QVERIFY(!home.localApproval && !session.setPreference("confirmEach", 1));
+    QVERIFY(session.setPreference("confirmEach", true) && home.localApproval);
     auto prefs = HostOptions::load(home.state);
-    QVERIFY(prefs.dense && prefs.compact && prefs.theme == L"dark");
+    QVERIFY(prefs.confirmEach && prefs.dense && prefs.compact && prefs.theme == L"dark");
     QCOMPARE(prefs.delay, 30000u);
     QCOMPARE(prefs.tr.value, 1);
     QVERIFY(prefs.mac == L"192.168.2.30:48730");
@@ -1310,6 +1312,34 @@ private Q_SLOTS:
     QVERIFY(channel.submit(b, 151, {}));
     channel.confirm(b, true, false, 152);
     QVERIFY(!channel.decision(b)->scope);
+  }
+  void localSafetyLock() {
+    using namespace zeph;
+    ConsentChannel channel;
+    for (int i = 0; i < 5; ++i) {
+      const auto id = channel.begin(L"identity", knownRights, true, L"", 1000, true);
+      QVERIFY(id);
+      QVERIFY(!channel.requireLocal(id, 1100, personalRights, true));
+      const bool watch = i == 1;
+      const auto fixed = watch ? viewingRights : i == 0 ? personalRights : 0u;
+      QVERIFY(channel.requireLocal(id, 1100, fixed, watch, !fixed));
+      QVERIFY(!channel.nearby(id, 1100, L"012345", true, watch));
+      auto info = channel.visible(1100);
+      QVERIFY(info && info->localOnly && info->pin.empty() && info->codes.empty());
+      QVERIFY(!channel.allowNearby(id, 1100, true)); // never accept remote proof
+      ConsentChannel::Decision fake;
+      fake.scope = standard;
+      QVERIFY(!channel.submit(id, 1100, fake));
+      if (i == 3)
+        QVERIFY(channel.submit(id, 1101, {}));
+      QCOMPARE(channel.allowNearby(id, i == 4 ? 91000 : 1102), i < 3);
+      if (i < 3) {
+        auto accepted = channel.decision(id);
+        QVERIFY(accepted && accepted->scope == (watch ? viewingRights : personalRights));
+        QCOMPARE(accepted->remember, i == 2);
+      }
+      channel.close(id);
+    }
   }
   void nearbySingleDecision() {
     using namespace zeph;

@@ -292,6 +292,15 @@ PageFlow {
                 : d.t("添加 Mac 后，核对代码并勾选「允许此 Mac 无人值守连接」。下次可直接从 Mac 连接。","新增 Mac 後，核對代碼並選擇「允許此 Mac 無人值守連線」。下次可直接從 Mac 連線。","Add a Mac, verify both codes and allow unattended access. Connect directly from that Mac next time.")
         }
         ZToggle {
+            objectName: "confirmEach"
+            d: access.ui; Layout.fillWidth: true
+            enabled: !access.occupied || access.s.idleAccess
+            text: d.t("每次连接需在本机确认","每次連線需在本機確認","Confirm every connection on this PC")
+            caption: d.t("适合共用电脑。我的设备也需要你在这里点允许。","適合共用電腦。我的裝置也需要你在這裡點允許。","For shared PCs. Even your own devices must be approved here.")
+            on: !!access.s.local.confirmEach
+            onUpdateValue: value => access.s.setPreference("confirmEach", value)
+        }
+        ZToggle {
             d: access.ui; visible: access.s.server.hasLogin; Layout.fillWidth: true
             enabled: (!access.occupied || access.s.idleAccess) && !access.s.standby && !access.s.local.folderSelected
             text: d.t("启动后自动连接自建服务并待命","啟動後自動連線至自建服務並待命","Go online with my server at launch")

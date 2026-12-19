@@ -213,7 +213,7 @@ void ViewerTests::desktopReturnGuards() {
 // or physical device credentials are touched by this test.
 void ViewerTests::nearbyPairing() {
   using namespace zeph;
-  for (int mode = 0; mode < 5; ++mode) {
+  for (int mode = 0; mode < 6; ++mode) {
     Viewer v;
     v.setPreference("lanKey", true);
     QTcpServer port;
@@ -247,11 +247,17 @@ void ViewerTests::nearbyPairing() {
     QVERIFY(!input.front()["quick"].toBool() && !v.awaitingPairCode() && !v.rights);
     auto challenge = code.offer(binding, "000123");
     QVERIFY(!challenge.empty());
-    QVERIFY(send({{"type","pairOffer"}, {"challenge",QString::fromStdString(challenge)}}));
-    QTRY_VERIFY_WITH_TIMEOUT(v.awaitingPairCode(), 4000);
+    if (mode == 5) {
+      QVERIFY(send({{"type", "localConfirmation"}}));
+      QTRY_VERIFY_WITH_TIMEOUT(v.localConfirmation, 4000);
+      QVERIFY(!v.submitPairCode("000123") && !v.awaitingPairCode());
+    } else {
+      QVERIFY(send({{"type","pairOffer"}, {"challenge",QString::fromStdString(challenge)}}));
+      QTRY_VERIFY_WITH_TIMEOUT(v.awaitingPairCode(), 4000);
+    }
     QVERIFY(!v.status().contains("000123") && !v.checkCodes());
     QVERIFY(!v.submitPairCode("00012"));
-    if (mode != 1) {
+    if (mode != 1 && mode != 5) {
       QVERIFY(v.submitPairCode(mode == 3 ? "100123" : "000123"));
       QVERIFY(!v.submitPairCode("000123"));
       QVERIFY(QTest::qWaitFor([&] {poll(); return input.size() == 2;}, 5000));
