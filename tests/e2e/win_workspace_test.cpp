@@ -2104,6 +2104,45 @@ private Q_SLOTS:
       QVERIFY(loadTrust(home.state).entries.empty());
     }
   }
+  void installedNearby() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    for (int pass = 0; pass < 2; ++pass) {
+      Workspace home(folder.path().toStdWString());
+      home.managedLease = std::wstring(zeph::service::leasePrefix) +
+          QUuid::createUuid().toString(QUuid::Id128).toStdWString();
+      std::atomic<int> workers{};
+      HostWorkspaceModel session(home, [&] {
+        ++workers;
+        home.waitForPair();
+        while (!home.cancel)
+          std::this_thread::sleep_for(5ms);
+        return 0;
+      }, {}, [] { return L"127.0.0.1:48730"; });
+      QQmlApplicationEngine engine;
+      QVERIFY(session.load(engine));
+      Form form{qobject_cast<QQuickWindow *>(engine.rootObjects().first())};
+      session.initializeDesktop(true);
+      QVERIFY(!session.local()["canLogin"].toBool());
+      QVERIFY(session.local()["managed"].toBool());
+      QCOMPARE(home.prefs.standby, pass == 0);
+      QVERIFY(loadTrust(home.state).entries.empty());
+      if (!pass) {
+        QTRY_VERIFY(session.idleStandby());
+        QVERIFY(home.prefs.nearby && !session.resumable());
+        const auto connectText = form.item("connectionGuide")->property("text").toString();
+        QVERIFY(!connectText.isEmpty());
+        form.click("allowRemoteSwitch");
+        QTRY_VERIFY(form.item("connectionGuide")->property("text").toString() != connectText);
+        QTRY_VERIFY(!session.busy());
+        QCOMPARE(workers.load(), 1);
+      } else {
+        QVERIFY(!session.busy());
+        QCOMPARE(workers.load(), 0);
+        QVERIFY(!form.item("allowRemoteSwitch")->property("on").toBool());
+      }
+    }
+  }
   void pairingFromDevices() {
     QTemporaryDir folder;
     QVERIFY(folder.isValid());

@@ -214,7 +214,10 @@ ApplicationWindow {
                             EntryIcon { d: design; glyph: "devices"; size: 39 }
                             ZText {
                                 d: design; Layout.fillWidth: true; muted: true; wrap: true
+                                objectName: "connectionGuide"
                                 text: root.session.local.trustFailed ? root.explain("trust") :
+                                      root.signedIn ? d.t("在 Mac 上登录同一账号，从「设备」中选择这台电脑。","在 Mac 上登入同一帳號，從「裝置」選取這部電腦。","Sign in to the same account on your Mac and select this PC in Devices.") :
+                                      !root.occupied ? d.t("打开「允许本机被控」，然后在 Mac 上搜索附近设备。","打開「允許控制本機」，然後在 Mac 上搜尋附近裝置。","Turn on remote access, then search for nearby devices on your Mac.") :
                                       d.t("在 Mac 的「附近设备」中选择这台电脑。用 6 位码配对，或在这里点「允许」。","在 Mac 的「附近裝置」選取這部電腦。用 6 位碼配對，或在此按「允許」。","Find this PC in Nearby on your Mac. Enter the six-digit code or click Allow here.")
                             }
                         }

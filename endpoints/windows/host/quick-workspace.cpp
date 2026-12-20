@@ -126,10 +126,12 @@ void HostWorkspaceModel::initializeDesktop(bool fromLogin) {
   }
   if (account.automatic() && settingsCurrent() && account.startSaved(true))
     return;
-  // Initial foreground launch only. Never undo a user's explicit stop, an
-  // existing restricted configuration or a failed sign-in on upgrade.
+  // A fresh installation shows its workspace to the signed-in owner. It
+  // may announce for pairing, but it never pre-approves a device. A saved
+  // stop, user restriction or prior sign-in always wins over the default.
   std::error_code ec;
-  if (!fromLogin && !home.recovered && !home.folder && !account.hasLogin() &&
+  if ((!fromLogin || !home.managedLease.empty()) &&
+      !home.recovered && !home.folder && !account.hasLogin() &&
       account.serviceProfile().isEmpty() && deviceChoices.isEmpty() &&
       !config.value("trustFailed").toBool() &&
       !std::filesystem::exists(home.state / L"workspace.dat", ec) && !ec) {
