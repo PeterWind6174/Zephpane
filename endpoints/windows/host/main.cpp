@@ -3468,6 +3468,7 @@ public:
     bool confirmed = false, rememberMac = false, supportsPulse = false;
     bool supportsConsentResult = false;
     uint32_t desktopWaitProtocol = 0;
+    bool offerLockReturn = false;
     DesktopSession desktopSession;
     uint64_t fileVersion = 0;
     bool quickRequested = false, preferFusion = false, pairingInvited = false;
@@ -3515,10 +3516,22 @@ public:
     };
     auto desktopUnavailable = [&] {
       discardDesktop();
+      // Send a terminal reason only to an already connected personal viewer
+      // that negotiated it. Never infer a lock from an inaccessible desktop.
+      const bool locked = offerLockReturn && approved && fastEntry && linked &&
+          workspace && workspace->unified && !workspace->cancel &&
+          !workspace->grantRevoked && !gate.explicitPause() && !watch &&
+          !agentSession && !background && !transferView && !layout.active() &&
+          !preview && linkedGrant.personal() && desktopSession.locked() &&
+          permission() == linkedGrant &&
+          (!account || zeph::desktopAccountMatches(
+              linkedGrant.rights, account->ceiling(), account->temporary(),
+              peer.remoteKey(), account->peerIdentity()));
       if (layout.active())
         layout.onTransportLoss(restoreDelay);
       if (confirmed && supportsConsentResult)
-        peer.finish(R"({"type":"desktopUnavailable"})");
+        peer.finish(locked ? R"({"type":"desktopLocked"})"
+                           : R"({"type":"desktopUnavailable"})");
       // This only returns a valid signed device to the account lobby.
       // All media, capability grants and input versions die with this Host.
       if (!gate.explicitPause())
@@ -3901,6 +3914,8 @@ public:
           const auto waitVersion = number(confirm, L"desktopWait");
           if (waitVersion == zeph::resumeControl || waitVersion == zeph::reconnectControl)
             desktopWaitProtocol = static_cast<uint32_t>(waitVersion);
+          offerLockReturn = desktopWaitProtocol == zeph::reconnectControl &&
+                            number(confirm, L"lockReturn") == 1;
           selectCodec(confirm);
           rememberMac = canRemember && confirm.GetNamedBoolean(L"remember", false);
           quickRequested = rememberMac && !workspace->folder &&

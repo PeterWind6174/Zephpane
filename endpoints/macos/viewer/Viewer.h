@@ -50,6 +50,7 @@ class Viewer : public QObject {
   Q_PROPERTY(bool finding READ finding NOTIFY changed)
   Q_PROPERTY(QString status READ status NOTIFY changed)
   Q_PROPERTY(QString desktopState READ desktopState NOTIFY changed)
+  Q_PROPERTY(QString desktopDevice READ desktopDevice NOTIFY changed)
   Q_PROPERTY(bool desktopNeedsReconnect READ desktopNeedsReconnect NOTIFY changed)
   Q_PROPERTY(int desktopSeconds READ desktopSeconds NOTIFY desktopSecondsChanged)
   Q_PROPERTY(bool selfHosted READ selfHosted NOTIFY changed)
@@ -253,6 +254,8 @@ public:
   Q_INVOKABLE void disconnectHost();
   Q_INVOKABLE void endSession();
   Q_INVOKABLE void resumeDesktop();
+  Q_INVOKABLE void dismissDesktop();
+  QString desktopDevice() const;
   QString desktopState() const;
   bool desktopNeedsReconnect() const;
   int desktopSeconds() const { return remainingDesktopSeconds; }
@@ -608,6 +611,17 @@ private:
     QDeadlineTimer review{500};
   };
   std::optional<DesktopPause> desktopPause;
+  // A lock ends the connection. This is an expiring local shortcut, with
+  // no live peer, media, commands, credentials or reusable session ticket.
+  struct LockReturn {
+    Reconnect target;
+    QString name;
+    QDeadlineTimer review{500};
+  };
+  std::optional<LockReturn> lockReturn;
+  void rememberDesktop();
+  void offerLockReturn();
+  bool canRetryAfterLock() const;
   quint32 desktopWaitOffered{};
   int remainingDesktopSeconds{};
   void updateDesktopSeconds();

@@ -222,6 +222,8 @@ void Viewer::confirmPeer() {
     confirm["personal"] = true;
   if (desktopWaitOffered)
     confirm["desktopWait"] = int(desktopWaitOffered);
+  if (desktopWaitOffered == zeph::reconnectControl)
+    confirm["lockReturn"] = 1;
   if (newApproval && !watchOnly && documentCenter.requestingFiles())
     confirm["documentRequest"] = true;
   if (agentLink) {
@@ -1300,14 +1302,23 @@ bool Viewer::beginReconnect(const QString &failure) {
 bool Viewer::queueReconnect(Reconnect attempt) {
   if (!sameGrant(attempt))
     return false;
-  closeSession(!attempt.domain.isEmpty());
+  const bool fromLock = lockReturn.has_value();
+  if (fromLock) {
+    if (!attempt.afterDesktop || !canRetryAfterLock())
+      return false;
+    // The lock already closed the peer and returned us to the account lobby.
+    lockReturn.reset();
+  } else {
+    closeSession(!attempt.domain.isEmpty());
+  }
   if (!attempt.domain.isEmpty() && (!service || accountDomain != attempt.domain))
     return false;
   retryCooldown = QDeadlineTimer(90000);
   startConnection();
   recovery = std::move(attempt);
   recordStage("reconnect");
-  note = recovery->afterDesktop ? "桌面已恢复，正在重新核验设备"
+  note = fromLock ? "正在重新核验原设备"
+       : recovery->afterDesktop ? "桌面已恢复，正在重新核验设备"
                                 : "网络连接中断，正在重新核验设备";
   emit showWorkspace(0);
   emit changed();

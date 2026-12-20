@@ -37,6 +37,7 @@ RecentPerformance::Bucket *Viewer::recentSample() {
   return &recent.sample(connectionClock.elapsed(), isFusion, isPreview);
 }
 void Viewer::startConnection() {
+  lockReturn.reset();
   closeStatsPreview();
   documentCenter.cancelOpening();
   if (agentLink && !agentLink->requested)
@@ -57,6 +58,7 @@ void Viewer::startConnection() {
     emit videoChanged();
 }
 void Viewer::stopConnection() {
+  lockReturn.reset();
   closeStatsPreview();
   documentCenter.cancelOpening();
   recovery.reset();

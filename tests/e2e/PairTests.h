@@ -204,9 +204,13 @@ void ViewerTests::desktopReconnectProtocol() {
   using namespace zeph;
   if (QGuiApplication::platformName() != "offscreen")
     QSKIP("Protocol fixture uses the offscreen platform only");
-  enum Outcome { DesktopOk, FusionOk, Revoked, DifferentView };
-  for (const auto outcome : {DesktopOk, FusionOk, Revoked, DifferentView}) {
-    const bool fusion = outcome == FusionOk;
+  enum Outcome { DesktopOk, FusionOk, Revoked, DifferentView, LockedDesktop,
+                 LockedFusion, LockedRevoked, LockedExpired, LockedDismissed,
+                 LockedDuringWait, LockedMalformed };
+  for (const auto outcome : {DesktopOk, FusionOk, Revoked, DifferentView, LockedDesktop,
+                             LockedFusion, LockedRevoked, LockedExpired, LockedDismissed,
+                             LockedDuringWait, LockedMalformed}) {
+    const bool fusion = outcome == FusionOk || outcome == LockedFusion;
     const QString view = fusion ? "standard" : "desktop";
     QTcpServer port;
     QVERIFY(port.listen(QHostAddress::LocalHost));
@@ -241,6 +245,7 @@ void ViewerTests::desktopReconnectProtocol() {
     QTRY_VERIFY_WITH_TIMEOUT((poll(), !received.isEmpty()), 5000);
     QVERIFY(received.front()["personal"].toBool() && received.front()["quick"].toBool());
     QCOMPARE(received.front()["desktopWait"].toInt(), 2);
+    QCOMPARE(received.front()["lockReturn"].toInt(), 1);
     const auto alias = QUuid::createUuid().toString().toUpper();
     QJsonObject reset{{"type", "reset"}, {"epoch", 1}, {"revision", 1}, {"device", alias},
                       {"mode", fusion ? "fusion" : "desktop"}, {"quickEntry", true},
@@ -253,37 +258,80 @@ void ViewerTests::desktopReconnectProtocol() {
     QVERIFY(v.personalPair && v.trusted() && v.isFusion == fusion && v.agents.empty());
     // A request still waiting for permissions must not start after the switch.
     v.documentCenter.readiness.start(60000);
-    QVERIFY(send({{"type", "desktopWait"}, {"epoch", 2}, {"revision", 2},
-                  {"reconnect", true}}));
-    QTRY_COMPARE_WITH_TIMEOUT(v.desktopState(), "waiting", 4000);
-    QVERIFY(!v.documentCenter.requestingFiles());
-    QVERIFY(v.desktopNeedsReconnect() && !v.rights && !v.inputVersion);
-    const auto ticket = QUuid::createUuid().toString().toUpper();
-    QVERIFY(send({{"type", "desktopReady"}, {"epoch", 2}, {"revision", 3},
-                  {"ticket", ticket}}));
-    QTRY_COMPARE_WITH_TIMEOUT(v.desktopState(), "ready", 4000);
-    QVERIFY(v.canResumeDesktop());
-    if (outcome == Revoked) {
-      v.settings.remove(record);
-      QVERIFY(!v.canResumeDesktop());
-      v.desktopPause->review = QDeadlineTimer(0);
+    if (outcome >= LockedDesktop) {
+      if (outcome == LockedDuringWait) {
+        QVERIFY(send({{"type", "desktopWait"}, {"epoch", 2}, {"revision", 2},
+                      {"reconnect", true}}));
+        QTRY_COMPARE_WITH_TIMEOUT(v.desktopState(), "waiting", 4000);
+        v.desktopPause->grant.deadline = QDeadlineTimer(18000);
+      }
+      QJsonObject lock{{"type", "desktopLocked"}};
+      if (outcome == LockedMalformed)
+        lock["ticket"] = "untrusted";
+      QVERIFY(send(lock));
+      QTRY_VERIFY_WITH_TIMEOUT(!v.connected(), 4000);
+      QVERIFY(!v.peer && !v.recovery && !v.desktopPause && !v.activationOp &&
+              !v.rights && !v.inputVersion && !v.epoch && !v.documentCenter.requestingFiles());
+      if (outcome == LockedMalformed) {
+        QVERIFY(!v.lockReturn && !v.busy());
+        continue;
+      }
+      QCOMPARE(v.desktopState(), "locked");
+      QVERIFY(v.canRetryAfterLock() && !v.desktopDevice().isEmpty());
+      QVERIFY(v.desktopSeconds() > 0 && v.desktopSeconds() <=
+          (outcome == LockedDuringWait ? 18 : 120));
       v.tick();
-      QVERIFY(!v.connected() && !v.recovery && !v.busy());
-      continue;
+      QVERIFY(!v.recovery && !v.peer && !v.busy());
+      if (outcome == LockedRevoked)
+        v.settings.remove(record);
+      if (outcome == LockedExpired) {
+        v.lockReturn->target.deadline = QDeadlineTimer(0);
+        v.tick();
+      }
+      if (outcome == LockedDismissed)
+        v.dismissDesktop();
+      v.resumeDesktop();
+      v.resumeDesktop();
+      QVERIFY(!v.lockReturn && !v.peer);
+      if (outcome == LockedRevoked || outcome == LockedExpired || outcome == LockedDismissed) {
+        QVERIFY(!v.recovery && !v.busy());
+        continue;
+      }
+      QVERIFY(v.recovery);
+      v.timer.stop();
+    } else {
+      QVERIFY(send({{"type", "desktopWait"}, {"epoch", 2}, {"revision", 2},
+                    {"reconnect", true}}));
+      QTRY_COMPARE_WITH_TIMEOUT(v.desktopState(), "waiting", 4000);
+      QVERIFY(!v.documentCenter.requestingFiles());
+      QVERIFY(v.desktopNeedsReconnect() && !v.rights && !v.inputVersion);
+      const auto ticket = QUuid::createUuid().toString().toUpper();
+      QVERIFY(send({{"type", "desktopReady"}, {"epoch", 2}, {"revision", 3},
+                    {"ticket", ticket}}));
+      QTRY_COMPARE_WITH_TIMEOUT(v.desktopState(), "ready", 4000);
+      QVERIFY(v.canResumeDesktop());
+      if (outcome == Revoked) {
+        v.settings.remove(record);
+        QVERIFY(!v.canResumeDesktop());
+        v.desktopPause->review = QDeadlineTimer(0);
+        v.tick();
+        QVERIFY(!v.connected() && !v.recovery && !v.busy());
+        continue;
+      }
+      // Exercise the protocol method twice. No GUI event or OS input is posted.
+      v.resumeDesktop();
+      v.resumeDesktop();
+      QTRY_VERIFY_WITH_TIMEOUT((poll(), received.last()["action"] == "desktopReconnect"), 4000);
+      const QJsonObject expected{{"action", "desktopReconnect"}, {"epoch", 2},
+                                 {"ticket", ticket}};
+      QCOMPARE(received.last(), expected);
+      QVERIFY(send({{"type", "desktopReconnect"}, {"epoch", 2}, {"revision", 4},
+                    {"ticket", ticket}}));
+      QTRY_VERIFY_WITH_TIMEOUT(v.recovery.has_value(), 4000);
+      v.timer.stop();
+      poll();
+      QCOMPARE(std::count(received.cbegin(), received.cend(), expected), 1);
     }
-    // Exercise the protocol method twice. No GUI event or OS input is posted.
-    v.resumeDesktop();
-    v.resumeDesktop();
-    QTRY_VERIFY_WITH_TIMEOUT((poll(), received.last()["action"] == "desktopReconnect"), 4000);
-    const QJsonObject expected{{"action", "desktopReconnect"}, {"epoch", 2},
-                               {"ticket", ticket}};
-    QCOMPARE(received.last(), expected);
-    QVERIFY(send({{"type", "desktopReconnect"}, {"epoch", 2}, {"revision", 4},
-                  {"ticket", ticket}}));
-    QTRY_VERIFY_WITH_TIMEOUT(v.recovery.has_value(), 4000);
-    v.timer.stop();
-    poll();
-    QCOMPARE(std::count(received.cbegin(), received.cend(), expected), 1);
     QVERIFY(!v.peer && !v.desktopPause && !v.rights && !v.epoch && !v.activationOp);
     QVERIFY(v.recovery->afterDesktop && !v.recovery->attempted && v.sameGrant(*v.recovery));
     QCOMPARE(v.recovery->key, key);

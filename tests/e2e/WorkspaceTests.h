@@ -70,7 +70,19 @@ void ViewerTests::workspace() {
       }
     }
     v.desktopPause.reset();
-    emit v.changed();
+    v.lockReturn = Viewer::LockReturn{Viewer::Reconnect{}, QStringLiteral("Office PC")};
+    for (const auto &lang : {"zh-Hans", "zh-Hant", "en"}) {
+      v.setPreference("language", lang);
+      emit v.changed();
+      QTRY_COMPARE(v.desktopState(), "locked");
+      QVERIFY(go->isEnabled() && end->isEnabled() && time->isVisible());
+      QCOMPARE(v.desktopDevice(), "Office PC");
+      QCOMPARE(go->property("text").toString(), QString(lang) == "en" ? "Reconnect" :
+          QString(lang) == "zh-Hans" ? "重新连接" : "重新連線");
+      QTRY_VERIFY(go->mapToScene(QPointF(0, 0)).x() >
+                  end->mapToScene(QPointF(end->width(), 0)).x());
+    }
+    v.dismissDesktop();
     QCOMPARE(v.desktopSeconds(), 0);
     QTRY_VERIFY(!sheet->isVisible());
     // The offscreen shell has no Cocoa attachment. Mirror the explicit

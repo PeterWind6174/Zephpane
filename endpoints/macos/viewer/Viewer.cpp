@@ -1553,7 +1553,12 @@ void Viewer::pointerUpdate(const QJsonObject &j) {
 bool Viewer::desktopNeedsReconnect() const {
   return desktopPause && desktopWaitOffered == zeph::reconnectControl;
 }
+QString Viewer::desktopDevice() const {
+  return lockReturn ? lockReturn->name : deviceName();
+}
 QString Viewer::desktopState() const {
+  if (lockReturn)
+    return QStringLiteral("locked");
   if (!desktopPause)
     return {};
   if (desktopPause->submitted)
@@ -1566,8 +1571,9 @@ void Viewer::updateDesktopSeconds() {
   // Use the original monotonic deadline. Reaching "ready", redrawing the
   // sheet or waking the Mac must not grant another two minutes.
   int seconds = 0;
-  if (desktopPause && !desktopPause->submitted) {
-    const auto ms = desktopPause->grant.deadline.remainingTime();
+  if (lockReturn || (desktopPause && !desktopPause->submitted)) {
+    const auto ms = (lockReturn ? lockReturn->target : desktopPause->grant)
+                        .deadline.remainingTime();
     if (ms > 0)
       seconds = int((ms + 999) / 1000);
   }
@@ -1617,7 +1623,67 @@ void Viewer::stopDesktopWait(DesktopStop reason) {
   }
   emit changed();
 }
+void Viewer::rememberDesktop() {
+  Reconnect saved{trustRecord(), peerKey, keyHint, pairAlias, accountDomain,
+                  expectedBinding, isFusion ? "standard" : "desktop",
+                  trustScope, rights, trustSince, trustDays, false, personalPair};
+  saved.deadline = QDeadlineTimer(zeph::DesktopReturn::timeoutMs);
+  desktopPause = DesktopPause{std::move(saved), {}, false, inputVersion};
+}
+
+bool Viewer::canRetryAfterLock() const {
+  return lockReturn && !peer && !recovery && !desktopPause && !agentLink &&
+         !loadingKey && !loginAttempt && !lobby.client && !connected() &&
+         sameGrant(lockReturn->target) &&
+         (lockReturn->target.domain.isEmpty() ? !service
+            : (service && !service->temporary() && service->error().empty()));
+}
+
+void Viewer::offerLockReturn() {
+  // Only the exact personal grant we offered for a fresh handshake is
+  // eligible. A terminal event can never initiate a connection on its own.
+  if (desktopWaitOffered != zeph::reconnectControl || !connected() ||
+      !personalPair || !quickPair || !trusted() || manualPause ||
+      (desktopPause && desktopPause->submitted))
+    return stopDesktopWait(DesktopStop::Unavailable);
+  if (!desktopPause)
+    rememberDesktop();
+  if (!canResumeDesktop())
+    return stopDesktopWait(DesktopStop::Unavailable);
+  LockReturn shortcut{desktopPause->grant, deviceName()};
+  shortcut.target.afterDesktop = true;
+  recordStage("desktopUnavailable");
+  endSession();
+  lockReturn = std::move(shortcut);
+  if (!canRetryAfterLock())
+    lockReturn.reset();
+  note = "Windows 已锁屏。请在 Windows 解锁后重新连接";
+  emit showWorkspace(0);
+  emit changed();
+}
+
+void Viewer::dismissDesktop() {
+  if (lockReturn) {
+    lockReturn.reset();
+    note = "已断开";
+    emit changed();
+  } else if (desktopPause) {
+    endSession();
+  }
+}
+
 void Viewer::resumeDesktop() {
+  if (lockReturn) {
+    auto attempt = lockReturn->target;
+    attempt.delay = QDeadlineTimer(0);
+    attempt.deadline = QDeadlineTimer(35000);
+    if (!queueReconnect(std::move(attempt))) {
+      lockReturn.reset();
+      note = "未能核对原设备和权限。请重新连接";
+      emit changed();
+    }
+    return;
+  }
   if (!desktopPause || desktopPause->submitted || desktopPause->ticket.isEmpty())
     return;
   if (!canResumeDesktop())
@@ -1693,11 +1759,7 @@ bool Viewer::desktopTransition(const QJsonObject &j) {
         !zeph::canWaitForDesktop(rights, trustScope, isFusion, desktopWaitOffered,
                                  personalPair))
       return reject();
-    Reconnect saved{trustRecord(), peerKey, keyHint, pairAlias, accountDomain,
-                    expectedBinding, isFusion ? "standard" : "desktop",
-                    trustScope, rights, trustSince, trustDays, false, personalPair};
-    saved.deadline = QDeadlineTimer(zeph::DesktopReturn::timeoutMs);
-    desktopPause = DesktopPause{std::move(saved), {}, false, inputVersion};
+    rememberDesktop();
     if (!canResumeDesktop())
       return reject();
     epoch = incoming;
@@ -2067,6 +2129,16 @@ void Viewer::receive(QJsonObject j) {
 void Viewer::tick() {
   if (lobby.client && !busy())
     restoreLobby();
+  if (lockReturn && (lockReturn->target.deadline.hasExpired() ||
+                     lockReturn->review.hasExpired())) {
+    if (!canRetryAfterLock()) {
+      lockReturn.reset();
+      emit changed();
+    } else {
+      lockReturn->review = QDeadlineTimer(500);
+      updateDesktopSeconds();
+    }
+  }
   if (desktopPause) {
     if (desktopPause->grant.deadline.hasExpired())
       return stopDesktopWait(DesktopStop::Timeout);
@@ -2179,6 +2251,11 @@ void Viewer::tick() {
         note = "配对成功，正在连接";
         emit changed();
         continue;
+      }
+      if (confirmedPair && !peerKey.isEmpty() && j["type"] == "desktopLocked") {
+        if (j.size() == 1)
+          return offerLockReturn();
+        return stopDesktopWait(DesktopStop::Unavailable);
       }
       if (confirmedPair && !peerKey.isEmpty() && j.size() == 1 &&
           j["type"] == "desktopUnavailable") {

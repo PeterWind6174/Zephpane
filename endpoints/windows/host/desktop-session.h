@@ -21,7 +21,12 @@ public:
         session && WTSRegisterSessionNotification(panel, NOTIFY_FOR_THIS_SESSION))
       window = panel;
   }
-  bool unlocked() const {
+  bool unlocked() const { return matches(WTS_SESSIONSTATE_UNLOCK); }
+  bool locked() const { return matches(WTS_SESSIONSTATE_LOCK); }
+
+private:
+  // A failed query or an inactive/changed session proves neither state.
+  bool matches(LONG expected) const {
     if (!window || !IsWindow(window) || WTSGetActiveConsoleSessionId() != session)
       return false;
     LPWSTR data{};
@@ -33,7 +38,7 @@ public:
     const bool ok = size >= sizeof(WTSINFOEXW) && info->Level == 1 &&
                     info->Data.WTSInfoExLevel1.SessionId == session &&
                     info->Data.WTSInfoExLevel1.SessionState == WTSActive &&
-                    info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_UNLOCK;
+                    info->Data.WTSInfoExLevel1.SessionFlags == expected;
     WTSFreeMemory(data);
     return ok;
   }
