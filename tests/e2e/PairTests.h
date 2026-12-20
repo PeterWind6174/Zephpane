@@ -101,6 +101,60 @@ void ViewerTests::retryReceipt() {
     args["requestControl"] = true;
     QVERIFY(v.prepareAccountConnection(args));
     QVERIFY(!v.newApproval && args["personal"].toBool());
+
+    // After Windows requires a new pairing the stale receipt must not turn
+    // back into a first-time personal request. Keep the host in charge of
+    // whether either attended choice can be remembered.
+    const QString host(24, 'H');
+    const QVariantMap row{{"device", host}, {"public_key", token}, {"binding", binding},
+                          {"state", "active"}, {"online", true}};
+    const QVariantMap again{{"op", "connect"}, {"host", host}, {"key", token},
+                            {"pairAgain", binding}, {"watch", watch}};
+    auto offer = [&] {
+      v.accountDomain = "fixture";
+      v.keyHint = "this-mac";
+      v.accountInfo = {{"state", "online"}, {"device", QString(24, 'V')},
+                       {"personalDevices", true}, {"devices", QVariantList{row}}};
+      v.refreshAccountTrust();
+      return v.accountInfo.value("devices").toList().first().toMap().value("canPairAgain").toBool();
+    };
+    QVERIFY(!offer() && !v.currentAccountTarget(again));
+    v.peerKey = key;
+    v.trustSince = now;
+    v.quickPair = true;
+    v.expiredPair();
+    const auto invalid = v.settings.value(record).toMap();
+    QVERIFY(!invalid.value("trusted").toBool() && !invalid.contains("keyHint"));
+    QVERIFY(offer() && v.currentAccountTarget(again));
+    for (bool advanced : {false, true}) {
+      v.accountExtended = advanced;
+      args = again;
+      args["view"] = "hd";
+      args["personal"] = true;
+      args["limit"] = knownRights;
+      QVERIFY(v.prepareAccountConnection(args));
+      QCOMPARE(args["limit"].toUInt(), uint32_t(watch ? viewingRights : standard));
+      QVERIFY(!args.contains("pairAgain") && !args.contains("personal"));
+      QVERIFY(v.newApproval && v.watchOnly == watch && v.requestedView == "standard");
+      QVERIFY(v.expectedBinding == binding && v.expectedKey == key);
+      QCOMPARE(v.settings.value(record).toMap(), invalid);
+    }
+    args = again;
+    args["pairAgain"] = QString(64, 'B');
+    QVERIFY(!v.prepareAccountConnection(args));
+    args = again;
+    args["code"] = QString(16, 'C');
+    QVERIFY(!v.prepareAccountConnection(args));
+    v.recovery = attempt;
+    QVERIFY(!v.currentAccountTarget(again));
+    v.recovery.reset();
+    // Refuse a stale click even before the account list has refreshed.
+    v.settings.setValue(record, limited);
+    args = again;
+    QVERIFY(!v.prepareAccountConnection(args) && !offer());
+    QCOMPARE(v.settings.value(record).toMap(), limited);
+    v.settings.remove(record);
+    QVERIFY(!offer() && !v.currentAccountTarget(again));
   }
 
   Viewer v;

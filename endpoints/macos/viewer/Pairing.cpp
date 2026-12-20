@@ -985,6 +985,21 @@ void Viewer::accountError(const std::string &reason) {
     note = "自建连接失败，请检查配置和权限";
   emit changed();
 }
+// Only offer an attended re-pair for a previous record on this exact
+// account and device pair. expiredPair() strips the hint on revocation.
+// History here is a UI hint only. It can never authorize a connection.
+static bool previousAccountPair(const QSettings &settings, const QString &binding,
+                                const QString &key, const QString &domain,
+                                const QString &hint) {
+  if (domain.isEmpty() || hint.isEmpty() || !zeph::deviceId(binding.toStdString()) ||
+      !zeph::deviceId(key.toStdString()))
+    return false;
+  const auto previous = settings.value("serviceReceipts/" + binding).toMap();
+  return previous.value("profile") == domain && previous.value("publicKey") == key &&
+         (previous.value("keyHint") == hint ||
+          (previous.value("trusted") == false && !previous.contains("keyHint")));
+}
+
 bool Viewer::currentAccountTarget(const QVariantMap &args) const {
   using zeph::fields::token;
   if (accountInfo.value("state") != "online" ||
@@ -994,6 +1009,11 @@ bool Viewer::currentAccountTarget(const QVariantMap &args) const {
   const auto target =
       args.value(op == "connect" ? "host" : "device").toString();
   if (!token(target, 18) || target == accountInfo.value("device").toString())
+    return false;
+  const bool pairAgain = args.contains("pairAgain");
+  if (pairAgain && (op != "connect" || args.contains("code") || peer || recovery ||
+                    agentLink || !accountInfo.value("personalDevices").toBool() ||
+                    !prefs.value("rememberDevices").toBool()))
     return false;
   if (args.contains("code"))
     return op == "connect" && token(args.value("code").toString(), 12);
@@ -1005,6 +1025,14 @@ bool Viewer::currentAccountTarget(const QVariantMap &args) const {
     auto row = device.toMap();
     if (row.value("device") != target || row.value("public_key") != key)
       continue;
+    if (pairAgain) {
+      const auto binding = row.value("binding").toString();
+      const auto identity = accountKey(key);
+      if (args.value("pairAgain") != binding || !row.value("canPairAgain").toBool() ||
+          !accountReceipt(binding, identity).isEmpty() ||
+          !previousAccountPair(settings, binding, identity, accountDomain, keyHint))
+        return false;
+    }
     const auto state = row.value("state").toString();
     if (op == "approve")
       return state == "pending";
@@ -1031,6 +1059,10 @@ static QString accountStartView(const QVariantMap &receipt, bool startFusion) {
 }
 
 bool Viewer::prepareAccountConnection(QVariantMap &args) {
+  const bool pairAgain = args.contains("pairAgain");
+  if (pairAgain && !currentAccountTarget(args))
+    return false;
+  args.remove("pairAgain");
   startConnection();
   watchOnly = args.value("watch").toBool();
   const bool temporary = args.contains("code");
@@ -1089,7 +1121,13 @@ bool Viewer::prepareAccountConnection(QVariantMap &args) {
     // Explicitly requesting control on a view-only pairing must prompt
     // the host, even on a standard login. Never request all extended
     // rights just to move a window to the HD display.
-    if (owner) {
+    if (pairAgain) {
+      // Use the original two-code path even on an extended login. Only
+      // Windows can decide to remember the newly approved ordinary grant.
+      newApproval = true;
+      hd = false;
+      args["limit"] = zeph::standard;
+    } else if (owner) {
       // A personal grant already includes Layout. Only legacy requests
       // depend on the optional advanced permissions login.
       hd = requestedView == "hd" && !watchOnly;
@@ -1139,7 +1177,8 @@ bool Viewer::prepareAccountConnection(QVariantMap &args) {
 }
 
 void Viewer::accountCommand(QVariantMap args) {
-  if (!service || peer || !currentAccountTarget(args))
+  if (!service || peer || (args.contains("pairAgain") && !idleLobby()) ||
+      !currentAccountTarget(args))
     return;
   if (args.value("op") == "connect" && !prepareAccountConnection(args))
     return;
@@ -1160,8 +1199,9 @@ void Viewer::refreshAccountTrust() {
   auto devices = accountInfo.value("devices").toList();
   for (auto &value : devices) {
     auto row = value.toMap();
-    const auto receipt = accountReceipt(row.value("binding").toString(),
-                                        accountKey(row.value("public_key").toString()));
+    const auto binding = row.value("binding").toString();
+    const auto key = accountKey(row.value("public_key").toString());
+    const auto receipt = accountReceipt(binding, key);
     describeReceipt(row, receipt, now);
     const auto expiry = row["validUntil"].toLongLong();
     if (expiry > 0 && (!accountExpiry || expiry < accountExpiry))
@@ -1170,6 +1210,8 @@ void Viewer::refreshAccountTrust() {
                          prefs.value("rememberDevices").toBool() &&
                          (receipt.isEmpty() || receipt.value("personal").toBool()) &&
                          row.value("state") == "active" && !row.value("paused").toBool();
+    row["canPairAgain"] = row.value("canPersonal").toBool() && receipt.isEmpty() &&
+                          previousAccountPair(settings, binding, key, accountDomain, keyHint);
     row["trusted"] = expiry != 0;
     if (expiry && row.value("online").toBool() && row.value("state") == "active") {
       const auto storage = "serviceCards/" + row.value("binding").toString();

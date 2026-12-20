@@ -521,9 +521,24 @@ private slots:
     quick = visual(visual, w->contentItem(), "accountChoose0");
     QVERIFY(quick && quick->property("target").toString().endsWith("/desktop"));
     v.setPreference("startFusion", true);
+    const QString oldPair(64, 'B');
+    row["binding"] = oldPair;
+    v.keyHint = "this-mac";
+    v.settings.setValue("serviceReceipts/" + oldPair, QVariantMap{
+        {"trusted", false}, {"profile", v.accountDomain}, {"publicKey", v.accountKey(key)}});
+    update();
+    QTRY_VERIFY(!shortcut() && !visual(visual, w->contentItem(), "accountChoose0"));
+    QVERIFY(!visual(visual, w->contentItem(), "accountPairControl0"));
+    click("accountDevice0Heading");
+    QTRY_VERIFY(visual(visual, w->contentItem(), "accountPairControl0"));
+    auto *pairWatch = visual(visual, w->contentItem(), "accountPairWatch0");
+    QVERIFY(pairWatch && pairWatch->isEnabled() && !v.opening());
+    QVERIFY(QMetaObject::invokeMethod(pairWatch, "click"));
+    QVERIFY(!v.opening()); // No service client behind the synthetic roster.
     row["paused"] = true;
     update();
-    QTRY_VERIFY(!shortcut());
+    QTRY_VERIFY(!shortcut() && !visual(visual, w->contentItem(), "accountPairControl0") &&
+                !visual(visual, w->contentItem(), "accountPairWatch0"));
     QVERIFY(!v.currentAccountTarget(connectTo));
     v.accountStatus(R"({"state":"offline"})");
     QVERIFY(!v.currentAccountTarget(assist) &&

@@ -16,7 +16,7 @@ ColumnLayout {
     // in-flight press when its route changes or becomes unavailable.
     readonly property string actions: JSON.stringify(devices.map(m => [
         dataView.device, dataView.extended, m.device, m.public_key, m.binding,
-        m.state, m.trusted, m.canInput, m.canPersonal, m.view, m.validUntil, m.extraAccess,
+        m.state, m.trusted, m.canInput, m.canPersonal, m.canPairAgain, m.view, m.validUntil, m.extraAccess,
         m.lan ? [m.lan.key, m.lan.canInput, m.lan.personal, m.lan.validUntil, m.lan.extraAccess] : []
     ]))
     property string candidate: ""
@@ -87,7 +87,8 @@ ColumnLayout {
                                        : personal && modelData.view === "hd" ? "hd" : "standard"
             readonly property string alternate: preferred === "desktop" ? "standard" : "desktop"
             readonly property bool quickViews: personal && canControl && actionable
-            readonly property bool personal: useLocal ? !!lan.personal : !!modelData.canPersonal
+            readonly property bool pairAgain: !useLocal && !!modelData.canPairAgain
+            readonly property bool personal: useLocal ? !!lan.personal : !!modelData.canPersonal && !pairAgain
             readonly property bool hdRequested: !personal && preferred === "hd" && (useLocal || !!account.dataView.extended)
             function toggleDetails() {
                 account.details = expanded ? "" : identity
@@ -95,6 +96,10 @@ ColumnLayout {
             function request(watch: bool, fresh: bool) {
                 account.s.connectHome(modelData.binding || "", lan.key || "",
                                       useLocal ? "lan" : "service", watch, preferred, fresh)
+            }
+            function requestPairing(watch: bool) {
+                account.s.accountCommand({op:"connect", host:modelData.device, key:modelData.public_key,
+                                          pairAgain:modelData.binding, view:preferred, watch:watch})
             }
             visible: modelData.device !== account.dataView.device && modelData.state !== "revoked"
             Layout.fillWidth: true; spacing: 6
@@ -106,6 +111,7 @@ ColumnLayout {
                 subtitle: row.pending ? d.t("等待批准","等候核准","Pending approval")
                         : row.modelData.paused ? d.t("已暂停接入","已暫停接入","Paused")
                         : !row.actionable ? d.t("离线","離線","Offline")
+                        : row.pairAgain ? d.t("在线 · 上次授权已失效","上線 · 上次授權已失效","Online · Previous access ended")
                         : row.useLocal ? (row.lan.online ? d.t("局域网在线","區域網路上線","LAN online") : d.t("局域网 · 上次地址","區域網路 · 上次位址","LAN · last address")) +
                             (row.canControl ? d.t(" · 已配对"," · 已配對"," · Paired") : d.t(" · 仅观看"," · 僅觀看"," · View only"))
                         : row.personal && row.canControl ? d.t("在线 · 我的设备","上線 · 我的裝置","Online · My device")
@@ -114,7 +120,9 @@ ColumnLayout {
                         : d.t("在线 · 仅观看","上線 · 僅觀看","Online · View only")
                 ZButton {
                     d: account.d; small: true; visible: !row.pending
-                    text: row.quickViews ? "" : row.expanded ? d.t("收起","收合","Less") : d.t("详情","詳細資料","Details")
+                    text: row.quickViews ? "" : row.expanded ? d.t("收起","收合","Less")
+                        : row.pairAgain && row.actionable ? d.t("重新配对","重新配對","Pair again")
+                        : d.t("详情","詳細資料","Details")
                     glyph: row.quickViews ? (row.expanded ? "down" : "info") : ""
                     hint: d.t("设备详情","裝置詳細資料","Device details")
                     onClicked: row.toggleDetails()
@@ -122,7 +130,7 @@ ColumnLayout {
                 DeviceButton {
                     objectName: "accountWatch" + row.index
                     target: "watch/" + row.destination
-                    visible: row.actionable; small: true; primary: !row.canControl
+                    visible: row.actionable && !row.pairAgain; small: true; primary: !row.canControl
                     enabled: account.available && row.actionable
                     text: d.t("仅观看","僅觀看","View only")
                     onChosen: row.request(true, false)
@@ -140,7 +148,7 @@ ColumnLayout {
                     objectName: "accountChoose" + row.index
                     target: (row.pending ? "review/" : "connect/") + row.destination
                     small: true; primary: row.actionable && row.canControl
-                    visible: row.pending || row.actionable
+                    visible: row.pending || (row.actionable && !row.pairAgain)
                     text: row.pending ? d.t("核对身份","核對身分","Verify")
                         : row.personal && !row.canControl ? d.t("申请本次控制","申請本次控制","Request control once")
                         : !row.canControl || row.hdRequested ? d.t("申请控制","申請控制","Request control")
@@ -212,7 +220,30 @@ ColumnLayout {
                 }
             }
             RowLayout {
-                visible: row.expanded && row.actionable
+                visible: row.expanded && row.actionable && row.pairAgain
+                ZText {
+                    d: account.d; wrap: true; Layout.fillWidth: true; px: 12
+                    text: d.t("请在两端核对代码。由 Windows 决定是否记住新授权。",
+                              "請在兩端核對代碼。由 Windows 決定是否記住新授權。",
+                              "Compare the codes on both devices. Choose on Windows whether to remember this pairing.")
+                }
+                DeviceButton {
+                    objectName: "accountPairWatch" + row.index
+                    target: "pair-watch/" + row.destination + "/" + row.modelData.binding
+                    enabled: account.available && row.actionable && row.pairAgain
+                    text: d.t("仅观看","僅觀看","View only")
+                    onChosen: row.requestPairing(true)
+                }
+                DeviceButton {
+                    objectName: "accountPairControl" + row.index; primary: true
+                    target: "pair-control/" + row.destination + "/" + row.modelData.binding
+                    enabled: account.available && row.actionable && row.pairAgain
+                    text: d.t("申请控制","申請控制","Request control")
+                    onChosen: row.requestPairing(false)
+                }
+            }
+            RowLayout {
+                visible: row.expanded && row.actionable && !row.pairAgain
                 ZChoice {
                     objectName: "accountView" + row.index
                     d: account.d; current: row.preferred
