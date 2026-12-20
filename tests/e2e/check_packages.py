@@ -35,7 +35,32 @@ def check_production_image(image):
             require(marker.encode(encoding) not in image, f"test fixture in release: {marker}")
 
 
-def inspect(zip_path, build, mac):
+def check_start_menu(bundle, prefix, required):
+    """Only legacy, pre-menu archives may omit this embedded application."""
+    helpers = prefix + "Helpers/"
+    root = "ZephpaneStart.app/Contents/"
+    executable = root + "MacOS/ZephpaneStart"
+    metadata = root + "Info.plist"
+    entries = {item.filename[len(helpers):] for item in bundle.infolist()
+               if item.filename.startswith(helpers) and not item.is_dir()}
+    if not entries:
+        require(not required, "missing Start menu helper")
+        return
+    allowed = {metadata, executable, root + "_CodeSignature/CodeResources"}
+    # ditto writes AppleDouble metadata alongside sealed files and directories.
+    paths = allowed | {str(parent) for name in allowed for parent in Path(name).parents
+                       if str(parent) != "."}
+    allowed.update(str(Path(name).with_name("._" + Path(name).name)) for name in paths)
+    require({metadata, executable} <= entries <= allowed, "unexpected Mac helper")
+    manifest = plistlib.loads(bundle.read(helpers + metadata))
+    require(manifest.get("CFBundleIdentifier") == "org.zephpane.start" and
+            manifest.get("CFBundleExecutable") == "ZephpaneStart", "Start menu identity")
+    entry = bundle.getinfo(helpers + executable)
+    require(entry.file_size and (entry.external_attr >> 16) & 0o111, "non-executable Start menu")
+    check_production_image(bundle.read(entry))
+
+
+def inspect(zip_path, build, mac, *, require_start=False):
     with zipfile.ZipFile(zip_path) as bundle:
         items = bundle.infolist()
         require(1 <= len(items) <= 3000, "entry count")
@@ -75,6 +100,7 @@ def inspect(zip_path, build, mac):
             prefix = "Zephpane.app/Contents/"
             manifest = plistlib.loads(bundle.read(prefix + "Info.plist"))
             require(manifest["CFBundleIdentifier"] == "org.zephpane.viewer", "Mac identity")
+            check_start_menu(bundle, prefix, require_start)
             executables = {"Zephpane", "ZephpaneAgent", "ZephpaneShortcut"}
             folder = prefix + "MacOS/"
             names = {item.filename.removeprefix(folder) for item in items
@@ -134,7 +160,7 @@ def check(directory, checker, seal, key):
     require(re.fullmatch(r"phase1-[a-f0-9]{12}", build), "release folder")
     mac = root / "mac/Zephpane-mac-arm64.zip"
     win = root / f"windows/Zephpane-{build}-win-x64.zip"
-    inspect(mac, build, True)
+    inspect(mac, build, True, require_start=seal)
     inspect(win, build, False)
     if seal:
         result = run(checker, "trial-seal", root, build)
