@@ -1185,6 +1185,12 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       QVector<qint64> dispatches(wheels + 1, 0);
       QVector<double> motion;
       QVector<quint64> events;
+      QEventLoop roll;
+      QMap<quint64, qint64> wheelReceipts;
+      auto finishRoll = [&] {
+        if (observed == wheels && wheelReceipts.size() == wheels)
+          roll.quit();
+      };
       v.layerProbe = [&](qint64 frame, int code) {
         if (frame != track)
           return;
@@ -1221,6 +1227,7 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
                   << "layer" << now / 1e6
                   << "pixels" << stagedWidth << stagedHeight;
           replies << now;
+          finishRoll();
         }
       };
       auto resetProbe = qScopeGuard([&] {
@@ -1230,7 +1237,6 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       QVERIFY(accepted(post(row, "text", {{"text", "W;"}})));
       QTRY_COMPARE_WITH_TIMEOUT(observed, 0, 3600);
       continuous.restart();
-      QMap<quint64, qint64> wheelReceipts;
       const bool traceTail = qEnvironmentVariable("ZP_TEST_PAIR_TAIL_REPORTS") == "1";
       SenderTailReports tail{track};
       qint64 lastTrace = v.lastHostTime;
@@ -1242,6 +1248,7 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
         wheelReceipts.insert(op, continuous.nsecsElapsed());
         if (traceTail && events.size() == wheels && op == events.last())
           tail.begin(v.lastHostTime);
+        finishRoll();
       });
       connect(&v, &Viewer::videoChanged, &next, [&] {
         const auto current = stats();
@@ -1272,7 +1279,6 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       });
       next.setSingleShot(true);
       next.setTimerType(Qt::PreciseTimer);
-      QEventLoop roll;
       connect(&next, &QTimer::timeout, &roll, [&] {
         if (!v.connected() || !ready(row) || v.suspended ||
             v.routeKind() != path || probe()["track"] != row["track"] ||
@@ -1282,8 +1288,19 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
         }
         sent << continuous.nsecsElapsed();
         events << post(row, "wheel", {{"x", 0.25}, {"y", 0.5}, {"delta", -120}});
-        if (!events.last() || events.size() == wheels) {
+        if (!events.last()) {
           roll.quit();
+          return;
+        }
+        if (events.size() == wheels) {
+          // Keep processing events as the viewer does. Switching to QtTest
+          // polling after the final post adds a sleep to both decoding and
+          // the helper's frameRead notification. Never send another wheel.
+          QTimer::singleShot(4000, &roll, [&] {
+            if (wheelReceipts.size() != wheels)
+              roll.quit();
+          });
+          QTimer::singleShot(5000, &roll, &QEventLoop::quit);
           return;
         }
         if (step) {
@@ -1313,13 +1330,13 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
         }
       }
       QCOMPARE(events.size(), wheels);
+      QCOMPARE(wheelReceipts.size(), events.size());
       for (auto event : events)
         QVERIFY(accepted(event));
-      QTRY_COMPARE_WITH_TIMEOUT(observed, wheels, 5000);
+      QCOMPARE(observed, wheels);
       // Log only synthetic scroll timings, after the visible run. A displayed
       // counter can cover several inputs. Keep the start and acknowledgement
       // of each, including inputs with no individually presented frame.
-      QCOMPARE(wheelReceipts.size(), events.size());
       for (int first = 1; first <= wheels; first += 30) {
         QStringList times;
         for (int i = first; i <= std::min(first + 29, wheels); ++i) {
@@ -1352,8 +1369,11 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
               << "p95" << motion[(motion.size() * 95 - 1) / 100]
               << "max" << motion.last()
               << "p99" << motion[(motion.size() * 99 - 1) / 100];
-      // Include sender statistics, which are polled asynchronously.
-      QTest::qWait(1150);
+      // Include asynchronous sender statistics. Continue normal event
+      // delivery during the native redraw, including after reduced previews.
+      QEventLoop settle;
+      QTimer::singleShot(1150, Qt::PreciseTimer, &settle, &QEventLoop::quit);
+      settle.exec();
       QTRY_VERIFY_WITH_TIMEOUT(nativeLayer >= 0, 3800);
       // Only an opt-in timing run may wait longer. Leave both the native
       // frame timeout and the measured presentation timestamps unchanged.
