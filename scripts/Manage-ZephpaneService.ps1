@@ -4,7 +4,7 @@
 # Repeat with -Apply to remove only those builds. Current and Previous stay.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Install','Upgrade','Rollback','Start','Stop','Status','Uninstall','Cleanup')]
+    [Parameter(Mandatory)][ValidateSet('Verify','Install','Upgrade','Rollback','Start','Stop','Status','Uninstall','Cleanup')]
     [string] $Action,
     [string] $Bundle = $PSScriptRoot,
     [string] $ManifestHash,
@@ -38,7 +38,7 @@ if ($InteractiveUninstall) {
         exit $p.ExitCode
     }
 }
-if ($Action -ne 'Status' -and (!$elevated -or $owner -notmatch '^S-1-5-21-[0-9-]+$')) {
+if ($Action -notin 'Status','Verify' -and (!$elevated -or $owner -notmatch '^S-1-5-21-[0-9-]+$')) {
     throw 'Run as the installing Windows user in an elevated terminal.'
 }
 $versions = Join-Path $base 'versions'
@@ -523,6 +523,12 @@ function Show-Installation {
         HostState=($info | Select-Object -ExpandProperty HostState -ErrorAction Ignore)
         HostPid=($info | Select-Object -ExpandProperty HostPid -ErrorAction Ignore)
     }
+}
+if ($Action -eq 'Verify') {
+    # No registration, named mutex, receipt, ACL or executable calls.
+    $m = (Open-Package).Manifest
+    [pscustomobject]@{BuildId=$m.Id; Count=$m.Files.Count; ManifestHash=$m.Hash; Verified=$true}
+    return
 }
 if ($Action -eq 'Status') { Show-Installation; return }
 # Serialize cooperating installers. Never take over an existing file tree.

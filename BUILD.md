@@ -35,9 +35,25 @@ python -B scripts/check-change.py --build-dir build/win menu
 
 ## Windows 安装服务的独立验证
 
-在 64 位 Windows PowerShell 或 pwsh 下运行 `tests\e2e\check-service-cleanup.ps1` 可单机检查版本清理。它只操作新建的合成目录，在内存中模拟服务，不需管理员权限。
+在 64 位 Windows PowerShell 或 pwsh 下运行以下离线检查。它们使用合成目录和模拟的服务状态，不需管理员权限，不安装服务。
 
-安装服务时，先用 `scripts\package-service.ps1` 指定 `-BuildDir`、同版 Qt 运行库所在的 `-Runtime` 和新的 `-OutputDirectory`。独立保存打包输出的 `ManifestHash`，使用可信构建中的管理脚本和这个校验值。以下命令在本机管理员终端运行，`$bundle` 和 `$digest` 分别为包目录和独立保存的校验值。
+```powershell
+.\tests\e2e\check-service-setup.ps1
+.\tests\e2e\check-service-start.ps1
+.\tests\e2e\check-service-cleanup.ps1
+```
+
+### 安装入口
+
+用 `scripts\package-service.ps1` 指定 `-BuildDir`、同版 Qt 运行库所在的 `-Runtime` 和新的 `-OutputDirectory`。在可信的构建机上独立保存输出的 `BuildId`、`ManifestHash`、`SetupHash` 和 `LauncherHash`。只用本机固定磁盘上的完整目录。打开安装包前，先用 `Get-FileHash` 将 `Setup-ZephpaneService.ps1` 和 `Install-ZephpaneService.cmd` 的 SHA-256 与独立记录的后两项分别核对。不要只依赖下载目录里的清单。
+
+在已核对的包目录运行 `.\Setup-ZephpaneService.ps1` 仅校验管理脚本、卸载入口、清单和所有载荷，核对输出的构建号和清单摘要。也可用可信管理脚本的 `-Action Verify -Bundle $bundle -ManifestHash $digest` 独立检查清单及载荷。两个入口都不会启动主程序或注册服务。
+
+正式安装前从托盘退出便携版，用已登录的本人管理员账号双击包内 `Install-ZephpaneService.cmd`，按 Windows 提示确认。该入口安装自动启动的 Zephpane 服务，仅托管安装账号下的普通工作台。受执行策略限制时请停止并检查来源，不要降低安全策略。卸载时双击安装目录 `%ProgramFiles%\Zephpane\Uninstall-ZephpaneService.cmd`。更新已有安装请用管理脚本的 `Upgrade`。下面的隔离试验不能双击正式安装入口。
+
+### 独立测试实例
+
+以下命令在本机管理员终端运行，`$bundle` 和 `$digest` 分别为包目录和独立保存的 `ManifestHash`。如需同时验证新安装入口，可用 `& "$bundle\Setup-ZephpaneService.ps1" -Install -TestInstance -NoStart` 代替下面的 Install 命令。两种安装命令只用其一。
 
 ```powershell
 $manage = '.\scripts\Manage-ZephpaneService.ps1'

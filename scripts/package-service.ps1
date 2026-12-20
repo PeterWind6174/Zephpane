@@ -53,4 +53,18 @@ $hash = (Get-FileHash -LiteralPath "$bundle\service.sha256").Hash.ToLowerInvaria
 foreach ($file in 'Manage-ZephpaneService.ps1','Uninstall-ZephpaneService.cmd') {
     [IO.File]::Copy("$PSScriptRoot\$file", "$bundle\$file", $false)
 }
-[pscustomobject]@{BuildId=$id; Bundle=$bundle; ManifestHash=$hash; Count=$files.Count}
+# Bind the setup entry to this build. Its independent digest must reach the
+# user via the trusted build output, never a checksum in the same directory.
+$setup = [IO.File]::ReadAllText("$PSScriptRoot\Setup-ZephpaneService.ps1")
+$setup = $setup.Replace('@BUILD@',$id).Replace('@MANIFEST@',$hash)
+foreach ($name in 'Manage-ZephpaneService.ps1','Uninstall-ZephpaneService.cmd') {
+    $setup = $setup.Replace("@$name@",(Get-FileHash -LiteralPath "$bundle\$name").Hash)
+}
+if ($setup -match '@[A-Za-z0-9.-]+@') { throw 'Unresolved installer template.' }
+[IO.File]::WriteAllText("$bundle\Setup-ZephpaneService.ps1", $setup, [Text.UTF8Encoding]::new($true))
+[IO.File]::Copy("$PSScriptRoot\Install-ZephpaneService.cmd", "$bundle\Install-ZephpaneService.cmd", $false)
+[pscustomobject]@{
+    BuildId=$id; Bundle=$bundle; ManifestHash=$hash; Count=$files.Count
+    SetupHash=(Get-FileHash -LiteralPath "$bundle\Setup-ZephpaneService.ps1").Hash
+    LauncherHash=(Get-FileHash -LiteralPath "$bundle\Install-ZephpaneService.cmd").Hash
+}
