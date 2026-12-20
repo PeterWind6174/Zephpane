@@ -81,6 +81,25 @@ void ViewerTests::retryReceipt() {
     args = connect;
     QVERIFY(!v.prepareAccountConnection(args));
     v.recovery.reset();
+
+    // A user asking to control a view-only device needs a one-time host
+    // decision. Retain both the saved restriction and the direct watch path.
+    auto limited = saved;
+    limited["trustScope"] = uint32_t(viewingRights);
+    v.settings.setValue(record, limited);
+    v.accountInfo["personalDevices"] = true;
+    args = connect;
+    args["requestControl"] = true;
+    QVERIFY(v.prepareAccountConnection(args));
+    QCOMPARE(v.newApproval, !watch);
+    QCOMPARE(args["personal"].toBool(), watch);
+    QCOMPARE(args["limit"].toUInt(), uint32_t(watch ? viewingRights : standard));
+    QCOMPARE(v.settings.value(record).toMap(), limited);
+    v.settings.setValue(record, saved);
+    args = connect;
+    args["requestControl"] = true;
+    QVERIFY(v.prepareAccountConnection(args));
+    QVERIFY(!v.newApproval && args["personal"].toBool());
   }
 
   Viewer v;

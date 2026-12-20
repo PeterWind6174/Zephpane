@@ -142,6 +142,7 @@ ColumnLayout {
                     small: true; primary: row.actionable && row.canControl
                     visible: row.pending || row.actionable
                     text: row.pending ? d.t("核对身份","核對身分","Verify")
+                        : row.personal && !row.canControl ? d.t("申请本次控制","申請本次控制","Request control once")
                         : !row.canControl || row.hdRequested ? d.t("申请控制","申請控制","Request control")
                         : row.quickViews ? d.viewAction(row.preferred) : d.t("控制","控制","Control")
                     enabled: account.available && (row.pending || row.actionable)
@@ -150,6 +151,13 @@ ColumnLayout {
                         else row.request(false, false)
                     }
                 }
+            }
+            ZText {
+                d: account.d; muted: true; wrap: true; px: 12; Layout.fillWidth: true
+                visible: row.actionable && row.personal && !row.canControl
+                text: d.t("这台设备已限制为仅观看。本次控制需要在 Windows 确认，不会改变已保存的权限。",
+                          "這部裝置已限制為僅觀看。本次控制需要在 Windows 確認，不會變更已儲存的權限。",
+                          "This device is view-only. Control requires approval on Windows for this session. Saved access won’t change.")
             }
             ZText { d: account.d; visible: row.expanded || row.pending; wrap: true; px: 11; font.family: "Menlo"; muted: true; Layout.fillWidth: true; text: row.modelData.public_key }
             ZText {

@@ -1069,7 +1069,11 @@ bool Viewer::prepareAccountConnection(QVariantMap &args) {
     const auto scope = receipt.value("trustScope").toUInt();
     if (requestedView.isEmpty() && !receipt.isEmpty())
       requestedView = receipt.value("view").toString();
-    const bool owner = accountInfo.value("personalDevices").toBool() &&
+    // A signed personal ticket is always capped at the saved rights.
+    // An explicit one-session request from a view-only card must follow
+    // the attended approval path instead, without updating that receipt.
+    const bool askForInput = requestControl && !receipt.isEmpty() && !(scope & zeph::Input);
+    const bool owner = !askForInput && accountInfo.value("personalDevices").toBool() &&
                        prefs.value("rememberDevices").toBool() &&
                        !extended && !agentLink &&
                        (receipt.isEmpty() || receipt.value("personal").toBool());
