@@ -370,7 +370,7 @@ if(APPLE)
   set_tests_properties(viewer_model_and_signed_agents appkit_shortcuts appkit_surface appkit_dock
       PROPERTIES LABELS interactive)
   add_test(NAME viewer_noninteractive COMMAND viewer_test
-      navigation localStartMenu diagnosticRetention inputStatusAndPause viewerLinkRecovery smartHandoff cursorOwnership delaySampling lateIcon frameTurns framePipe:pipe clipboardImageCodec
+      navigation localStartMenu accountViews diagnosticRetention inputStatusAndPause viewerLinkRecovery smartHandoff cursorOwnership delaySampling lateIcon frameTurns framePipe:pipe clipboardImageCodec
       mcpScopeAndRevocation repeatedWaitAndRealCollision lanPairing desktopReturnGuards officeSampleTargets
       discovery savedAccess deviceHome scopedWriteback agentInput)
   set_tests_properties(viewer_noninteractive PROPERTIES

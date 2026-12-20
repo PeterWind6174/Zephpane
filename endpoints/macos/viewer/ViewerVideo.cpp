@@ -316,7 +316,7 @@ bool Viewer::permitsStill(uint64_t track, int width, int height) const {
              row["epoch"].toInteger() == qint64(epoch) &&
              row["width"].toInt() == width && row["height"].toInt() == height &&
              it != agents.end() &&
-             it->second->process.state() == QProcess::Running &&
+             (it->second->starting || it->second->process.state() == QProcess::Running) &&
              !parked.contains(app);
     }
   return false;

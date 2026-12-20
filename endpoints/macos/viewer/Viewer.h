@@ -286,7 +286,9 @@ private:
       quint64 op{};
       qint64 token{};
     };
-    QProcess process;
+    std::unique_ptr<QTemporaryDir> staging;
+    QProcess signer, process;
+    bool starting{};
     QString app;
     zeph::FrameMemory shared;
     QMap<int, zeph::Frame> frames;

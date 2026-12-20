@@ -144,13 +144,20 @@ void Viewer::stopAgent(const QString &key) {
     return;
   if (pointerTarget && sources.value(pointerTarget)["app"].toString() == key)
     pointerTarget = 0;
+  auto &signer = it->second->signer;
+  signer.disconnect(this);
+  if (signer.state() != QProcess::NotRunning)
+    signer.kill();
   auto &p = it->second->process;
   p.disconnect(this);
-  p.closeWriteChannel();
-  if (!p.waitForFinished(150)) {
+  if (p.state() != QProcess::NotRunning)
+    p.closeWriteChannel();
+  if (p.state() != QProcess::NotRunning && !p.waitForFinished(150)) {
     p.kill();
     p.waitForFinished(1500);
   }
+  if (signer.state() != QProcess::NotRunning)
+    signer.waitForFinished(200);
   agents.erase(it);
 }
 void Viewer::clear() {
@@ -934,6 +941,10 @@ QVariantList Viewer::screens() const {
   return list;
 }
 void Viewer::write(Agent &a, QByteArray data) {
+  // Startup replays current state, not commands queued for windows or
+  // focus generations that may already have disappeared.
+  if (a.starting || a.process.state() != QProcess::Running)
+    return;
   quint32 n = qToBigEndian(quint32(data.size()));
   a.process.write(reinterpret_cast<const char *>(&n), 4);
   a.process.write(data);
@@ -946,9 +957,8 @@ void Viewer::sendIcon(Agent &a) {
 }
 Viewer::Agent *Viewer::ensureAgent(const QString &key) {
   auto it = agents.find(key);
-  const bool restarting = it != agents.end();
   if (it != agents.end()) {
-    if (it->second->process.state() != QProcess::NotRunning)
+    if (it->second->starting || it->second->process.state() != QProcess::NotRunning)
       return it->second.get();
     stopAgent(key);
   }
@@ -958,22 +968,34 @@ Viewer::Agent *Viewer::ensureAgent(const QString &key) {
                        .left(32);
   QString title = key.isEmpty() ? QStringLiteral("Windows 桌面")
                                 : apps.value(key)["title"].toString();
-  QString root = bundles.filePath(digest + ".app"),
-          contents = root + "/Contents",
-          binary = contents + "/MacOS/ZephpaneAgent";
+  const auto root = bundles.filePath(digest + ".app");
+  const auto binary = root + "/Contents/MacOS/ZephpaneAgent";
   if (!bundles.isValid()) {
     note = "临时代理目录不可用";
     emit changed();
     return nullptr;
   }
+  auto agent = std::make_unique<Agent>();
+  agent->app = key;
+  agent->starting = true;
+  Agent *a = agent.get();
+  QString unsaved;
   if (!QFileInfo::exists(binary)) {
+    a->staging = std::make_unique<QTemporaryDir>(bundles.filePath("prepare-XXXXXX"));
+    if (!a->staging->isValid()) {
+      note = "无法创建本地窗口代理目录";
+      emit changed();
+      return nullptr;
+    }
+    unsaved = a->staging->filePath(digest + ".app");
+    const auto contents = unsaved + "/Contents";
     auto executable = QCoreApplication::applicationDirPath() + "/ZephpaneAgent";
 #ifdef ZP_FIXTURE_BINARY
     if (qEnvironmentVariable("ZP_AX_TEST") == "1")
       executable = QString::fromUtf8(ZP_FIXTURE_BINARY);
 #endif
     if (!QDir().mkpath(contents + "/MacOS") ||
-        !QFile::copy(executable, binary)) {
+        !QFile::copy(executable, contents + "/MacOS/ZephpaneAgent")) {
       note = "无法创建本地窗口代理";
       emit changed();
       return nullptr;
@@ -1003,18 +1025,39 @@ Viewer::Agent *Viewer::ensureAgent(const QString &key) {
     xml.writeEndElement();
     xml.writeEndDocument();
     plist.close();
-    if (QProcess::execute("/usr/bin/codesign",
-                          {"--force", "--sign", "-", root}) != 0) {
-      note = "代理签名失败";
-      QDir(root).removeRecursively();
-      emit changed();
+    if (xml.hasError() || plist.error() != QFile::NoError)
       return nullptr;
-    }
   }
-  auto agent = std::make_unique<Agent>();
-  agent->app = key;
-  Agent *a = agent.get();
   auto &process = a->process;
+  auto failed = [this, a](const QString &reason) {
+    if (!std::exchange(a->starting, false))
+      return;
+    a->shared.closeDescriptor();
+    a->frames.clear();
+    if (pendingActivation.value("app").toString() == a->app) {
+      pendingActivation = {};
+      activationOp = 0;
+    }
+    note = reason;
+    emit changed();
+  };
+  connect(&process, &QProcess::started, this, [this, a] {
+    if (!std::exchange(a->starting, false)) {
+      a->process.kill();
+      return;
+    }
+    a->shared.closeDescriptor();
+    configure(*a);
+    sendIcon(*a);
+    for (const auto &row : std::as_const(sources))
+      if (row["app"].toString() == a->app)
+        write(*a, wire(row));
+    pump(*a);
+  });
+  connect(&process, &QProcess::errorOccurred, this, [failed, a](QProcess::ProcessError error) {
+    if (error == QProcess::FailedToStart)
+      failed(a->process.errorString());
+  });
   process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
   connect(&process, &QProcess::readyReadStandardOutput, this,
           [this, a] { readAgent(*a); });
@@ -1041,20 +1084,38 @@ Viewer::Agent *Viewer::ensureAgent(const QString &key) {
         process.failChildProcessModifier("frame memory", errno);
     });
   }
-  process.start(binary, arguments);
-  if (!process.waitForStarted(3000)) {
-    note = process.errorString();
-    emit changed();
-    return nullptr;
-  }
-  a->shared.closeDescriptor();
   agents.emplace(key, std::move(agent));
-  configure(*a);
-  sendIcon(*a);
-  if (restarting)
-    for (const auto &row : std::as_const(sources))
-      if (row["app"].toString() == key)
-        write(*a, wire(row));
+  QTimer::singleShot(6000, &process, [a, failed] {
+    if (!a->starting)
+      return;
+    if (a->signer.state() != QProcess::NotRunning)
+      a->signer.kill();
+    if (a->process.state() != QProcess::NotRunning)
+      a->process.kill();
+    failed("窗口代理启动超时");
+  });
+  if (unsaved.isEmpty()) {
+    process.start(binary, arguments);
+  } else {
+    // A canceled or failed signing job never leaves an executable in
+    // the cache. The final directory and staging area share a volume.
+    connect(&a->signer, &QProcess::errorOccurred, this, [failed](QProcess::ProcessError error) {
+      if (error == QProcess::FailedToStart)
+        failed("代理签名工具不可用");
+    });
+    connect(&a->signer, &QProcess::finished, this,
+            [a, unsaved, root, binary, arguments, failed](int code, QProcess::ExitStatus status) {
+      if (!a->starting)
+        return;
+      if (status != QProcess::NormalExit || code || !QDir().rename(unsaved, root)) {
+        failed("代理签名失败");
+        return;
+      }
+      a->staging.reset();
+      a->process.start(binary, arguments);
+    });
+    a->signer.start("/usr/bin/codesign", {"--force", "--sign", "-", unsaved});
+  }
   return a;
 }
 void Viewer::source(const QJsonObject &j) {
@@ -1400,7 +1461,8 @@ void Viewer::frame(zeph::Frame f, bool defer) {
     if (j["track"].toInteger() != qint64(f.track))
       continue;
     auto it = agents.find(j["app"].toString());
-    if (it == agents.end() || it->second->process.state() != QProcess::Running)
+    if (it == agents.end() ||
+        (!it->second->starting && it->second->process.state() != QProcess::Running))
       return;
     if (!it->second->decoded.contains(f.track)) {
       it->second->decoded.insert(f.track);

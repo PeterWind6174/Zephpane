@@ -1768,13 +1768,25 @@ private slots:
     reset(1, 1, "fusion");
     app("A", 2);
     app("B", 3);
+    QElapsedTimer dispatch;
+    dispatch.start();
     row("A", 7, 71, 4);
+    // A cold launch must yield to the event loop before signing completes.
+    qInfo() << "cold agent dispatch ms" << dispatch.nsecsElapsed() / 1000000.0;
+    auto *first = v.agents.at("A").get();
+    QVERIFY(first->process.state() != QProcess::Running);
+    QCOMPARE(v.ensureAgent("A"), first);
+    v.frame({71, 100, 80, std::vector<uint8_t>(32000)});
+    QVERIFY(first->frames.contains(7));
     row("B", 8, 81, 5);
     row("A", 9, 91, 6);
     QCOMPARE(v.agents.size(), 2U);
     QCOMPARE(v.sources.size(), 3);
     auto *a = v.agents.at("A").get();
     auto *b = v.agents.at("B").get();
+    QTRY_VERIFY_WITH_TIMEOUT(a->process.state() == QProcess::Running &&
+                             b->process.state() == QProcess::Running, 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(a->shownTrack, 71, 5000);
     QVERIFY(a->shared.data() && b->shared.data() &&
             a->shared.data() != b->shared.data());
     v.frame({71, 100, 80, std::vector<uint8_t>(31999)});
@@ -1831,8 +1843,26 @@ private slots:
     a->process.kill();
     QVERIFY(a->process.waitForFinished(3000));
     v.selectEntry({{"id", 9}, {"app", "A"}});
-    QVERIFY(v.agents.at("A")->process.state() == QProcess::Running);
-    reset(2, 9, "desktop");
+    QTRY_VERIFY_WITH_TIMEOUT(v.agents.at("A")->process.state() == QProcess::Running, 5000);
+    // Close and recreate the same app before the signer gets a single
+    // turn. A partial copy must never shadow the new signed bundle.
+    app("C", 9);
+    row("C", 10, 101, 10);
+    QVERIFY(v.agents.at("C")->starting);
+    const auto stagingPath = v.agents.at("C")->staging->path();
+    v.receive({{"type", "remove"}, {"key", "s10"}, {"epoch", 1}, {"revision", 11}});
+    QVERIFY(!v.agents.contains("C") && !QFileInfo::exists(stagingPath));
+    row("C", 11, 102, 12);
+    v.frame({102, 100, 80, std::vector<uint8_t>(32000)});
+    row("C", 11, 103, 13);
+    QVERIFY(v.agents.at("C")->frames.isEmpty());
+    v.frame({103, 100, 80, std::vector<uint8_t>(32000)});
+    QTRY_COMPARE_WITH_TIMEOUT(v.agents.at("C")->shownTrack, 103, 5000);
+    QVERIFY(!v.agents.at("C")->displayed.contains(102));
+    app("D", 14);
+    row("D", 12, 104, 15);
+    QVERIFY(v.agents.at("D")->starting);
+    reset(2, 16, "desktop");
     QVERIFY(v.agents.empty());
     QVERIFY(v.sources.isEmpty());
     QVERIFY(v.apps.isEmpty());
