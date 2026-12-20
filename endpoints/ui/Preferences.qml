@@ -86,7 +86,9 @@ PageFlow {
         }
         SwitchLine {
             setting: "rememberDevices"; text: d.t("保存最近连接的设备","儲存最近連線的裝置","Remember recent devices")
-            caption: d.t("仅保存记录不会授予控制权限。直接连接还需在 Windows 单独授权。","僅儲存記錄不會授予控制權限。直接連線還需在 Windows 個別授權。","History alone gives no access. Direct connections need separate approval on Windows.")
+            caption: d.t("历史记录本身不授予权限。开启后，同账号的「我的设备」默认可直接连接，Windows 可要求每次确认。临时协助仅限本次。",
+                         "歷史紀錄本身不授予權限。開啟後，同帳號的「我的裝置」預設可直接連線，Windows 可要求每次確認。臨時協助僅限本次。",
+                         "History alone grants no access. With this on, devices on the same account connect without a prompt by default. Windows can ask each time. Temporary assistance lasts one session.")
         }
         SwitchLine {
             setting: "lanKey"; objectName: "rememberPairings"

@@ -61,8 +61,12 @@ PageFlow {
         d: home.ui; Layout.fillWidth: true
         text: d.t("在这台 Mac 上记住配对","在這部 Mac 上記住配對","Remember pairings on this Mac")
         caption: !on
-            ? d.t("关闭时仅连接一次。如需下次直接控制，请先开启。身份密钥将存入钥匙串。","關閉時僅連線一次。若下次要直接控制，請先開啟。身分金鑰會存入鑰匙圈。","Off means one-time access. Turn this on before pairing to store this Mac’s identity in Keychain.")
-            : d.t("配对密钥已保存在钥匙串中。","配對密鑰已儲存在鑰匙圈。","Your pairing key stays in Keychain.")
+            ? d.t("关闭时仅连接一次。开启后，Mac 会使用钥匙串中的身份与局域网设备配对。",
+                  "關閉時僅連線一次。開啟後，Mac 會使用鑰匙圈中的身分與區域網路裝置配對。",
+                  "When off, access lasts one session. Turn this on to pair with nearby PCs using this Mac’s Keychain identity.")
+            : d.t("连接时，Mac 会在钥匙串中读取或创建身份密钥。要下次直接连接，请让 Windows 记住这台 Mac。",
+                  "連線時，Mac 會在鑰匙圈中讀取或建立身分金鑰。若要下次直接連線，請讓 Windows 記住這台 Mac。",
+                  "Your Mac reads or creates its identity key in Keychain when you connect. For direct access next time, let Windows remember this Mac.")
         on: !!d.pref.lanKey && !!d.pref.rememberDevices
         onUpdateValue: value => {
             if (value) home.s.setPreference("rememberDevices", true)
