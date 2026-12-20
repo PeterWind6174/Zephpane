@@ -79,6 +79,46 @@ bool scrollBurst() {
   return !reduced(at + 360ms);
 }
 
+bool nativeRetry() {
+  using namespace std::chrono_literals;
+  using namespace zeph;
+  const auto t = FrameClock::time_point{} + 30s;
+  ScrollBurst scroll;
+  auto begin = [&] {
+    scroll = {};
+    scroll.input(true, t - 310ms);
+    scroll.input(true, t - 285ms);
+    scroll.input(true, t - 260ms);
+    scroll.submitted(t, true, true);
+  };
+  begin();
+  if (scroll.takeNativeRetry(t + 159ms, true) ||
+      !scroll.takeNativeRetry(t + 160ms, true) ||
+      scroll.takeNativeRetry(t + 161ms, true))
+    return false;
+  for (int change = 0; change < 8; ++change) {
+    begin();
+    switch (change) {
+    case 0: scroll.input(true, t + 80ms); break;
+    case 1: scroll.input(false, t + 80ms); break;
+    case 2: scroll.submitted(t + 100ms, false, true); break; // a newer image
+    case 3: scroll.submitted(t, true, false); break;
+    case 4: scroll.submitted(t + 190ms, true, true); break;
+    case 5: scroll.submitted(t - 1ms, true, true); break;
+    case 6:
+      if (scroll.takeNativeRetry(t + 100ms, false))
+        return false;
+      break;
+    case 7: scroll = {}; break;
+    }
+    if (scroll.takeNativeRetry(t + 160ms, true) ||
+        scroll.takeNativeRetry(t + 350ms, true))
+      return false;
+  }
+  begin();
+  return !scroll.takeNativeRetry(t + 260ms, true);
+}
+
 bool cadence() {
   using namespace zeph;
   using namespace std::chrono;
@@ -385,6 +425,8 @@ int main() {
     return 17;
   if (!scrollBurst())
     return 21;
+  if (!nativeRetry())
+    return 25;
   if (!cadence())
     return 12;
   if (!captureOrder())

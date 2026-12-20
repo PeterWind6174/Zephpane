@@ -2749,6 +2749,11 @@ class Host {
                             l.scrolling.reduce(now, width, height,
                                                peer.nonLocalUdp(), l.avc,
                                                policy.sharp);
+        const bool restored = l.reduced && !reduce;
+        const bool canRetry = !reduce && !l.avc && !starting && !paced && front &&
+                              l.interest >= 2 && fps >= 30 && !policy.sharp &&
+                              peer.nonLocalUdp();
+        const bool nativeRetry = l.scrolling.takeNativeRetry(now, canRetry);
         bool updated = false, resumed = false;
         l.capture->frame(width, height, [&](auto pixels, int stride) {
           timing.completed("readback");
@@ -2779,6 +2784,7 @@ class Host {
           zeph::traceVideo("push", " track=", l.track, " n=", l.captures,
                            " fps=", fps, " resumed=", resumed);
           l.reduced = reduce;
+          l.scrolling.submitted(Clock::now(), restored, canRetry && !resumed);
           if (firstSubmit < 0)
             peer.startup().mark(firstSubmit);
           timing.completed("submit");
@@ -2810,21 +2816,24 @@ class Host {
               peer.localNetwork(), peer.nonLocalUdp());
           l.repeat = l.lastFrame + delay;
           l.localTail = delay == zeph::localTailDelay;
-        } else if (l.presented && (now >= l.repeat || (l.reduced && !reduce))) {
+        } else if (l.presented && (now >= l.repeat || restored || nativeRetry)) {
           // A held, lossless image is already native. Never replace it with
           // a stale repeat, even if its video preview was downscaled.
           if (!detail || !detail->stats(l.track).held) {
             l.reduced = l.reduced && reduce;
             peer.repeat(l.track, l.reduced);
+            l.scrolling.submitted(Clock::now(), restored, canRetry);
             zeph::traceVideo("repeat", " track=", l.track, " n=", l.captures,
-                             " local_tail=", l.localTail);
+                             " local_tail=", l.localTail, " native_retry=", nativeRetry);
             ++l.repeated;
           } else {
             l.reduced = false;
           }
           l.localTail = false;
-          l.repeat =
-              Clock::now() + zeph::videoRepeatDelay(starting, paced, false);
+          // Advance the next repeat, without increasing the stream's
+          // steady-state repeat budget on a quiet WAN desktop.
+          const auto base = nativeRetry && now < l.repeat ? l.repeat : Clock::now();
+          l.repeat = base + zeph::videoRepeatDelay(starting, paced, false);
         } else if (!l.presented && now - l.lastFrame > 3s) {
           stopTrack(l);
           l.retry = Clock::now() + 1s;

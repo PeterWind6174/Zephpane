@@ -7,6 +7,7 @@
 #include <thread>
 using namespace std::chrono_literals;
 int detailFixture(std::string, const std::string &);
+int previewFixture(const std::string &);
 int motionFixture(std::string, const std::string &, bool);
 int soundFixture(std::string, const std::string &);
 int forwardingFixture(std::string, const std::string &);
@@ -24,6 +25,8 @@ int main(int argc, char **argv) {
     return clipboardFixture(address, role);
   if (argc == 4 && std::string(argv[3]) == "--sound")
     return soundFixture(address, role);
+  if (argc == 4 && role == "both" && std::string(argv[3]) == "--preview")
+    return previewFixture(address);
   if (argc == 4 && std::string(argv[3]) == "--detail")
     return detailFixture(address, role);
   if (argc == 4 && (std::string(argv[3]) == "--motion" ||

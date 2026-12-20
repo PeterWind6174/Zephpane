@@ -112,12 +112,13 @@ constexpr int scrollDivisor(int width, int height) {
                                             : 2;
 }
 class ScrollBurst {
-  FrameClock::time_point previous{}, until{};
+  FrameClock::time_point previous{}, until{}, nativeRetry{};
   unsigned count{};
 
 public:
   void input(bool wheel, FrameClock::time_point now) {
     using namespace std::chrono_literals;
+    nativeRetry = {};
     if (!wheel || now < previous || (now >= until && now - previous > 60ms)) {
       *this = {};
       if (!wheel)
@@ -127,6 +128,27 @@ public:
     count = std::min(3u, count + 1);
     if (count == 3)
       until = now + 260ms;
+  }
+  // An idle capture source may produce no further frame after a reduced
+  // preview. Advance one normal repeat only on an uncongested foreground
+  // return to native size. A new input, capture or loss of eligibility
+  // supersedes it. Never catch up after a stall or re-arm on a repeat.
+  void submitted(FrameClock::time_point now, bool restored, bool eligible) {
+    using namespace std::chrono_literals;
+    nativeRetry = restored && eligible && count == 3 && now >= until &&
+                          now - until < 190ms
+                      ? now + 160ms
+                      : FrameClock::time_point{};
+  }
+  bool takeNativeRetry(FrameClock::time_point now, bool eligible) {
+    using namespace std::chrono_literals;
+    if (nativeRetry == FrameClock::time_point{})
+      return false;
+    if (eligible && now < nativeRetry)
+      return false;
+    const bool due = eligible && now - nativeRetry < 100ms;
+    nativeRetry = {};
+    return due;
   }
   bool reduce(FrameClock::time_point now, int width, int height,
               bool nonLocalUdp, bool avc, bool sharp) const {
