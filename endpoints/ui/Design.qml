@@ -154,6 +154,7 @@ QtObject {
         case "Windows 本机正在操作": return t(s,"Windows 本機正在操作","Someone is using Windows locally.")
         case "Windows 已切换桌面，共享已暂停": return t(s,"Windows 已切換桌面，分享已暫停","Windows switched desktops. Sharing is paused.")
         case "Windows 正在等待本机确认或解锁。返回桌面后请重新连接": return t(s,"Windows 正在等候本機確認或解鎖。返回桌面後請重新連線。","Windows needs confirmation or unlocking. Reconnect after returning to the desktop.")
+        case "Windows 普通桌面暂不可用。恢复后请重新连接": return t(s,"Windows 一般桌面暫時無法使用。恢復後請重新連線。","The regular Windows desktop is unavailable. Reconnect when it returns.")
         case "等待桌面恢复超时。请重新连接": return t(s,"等候桌面恢復逾時。請重新連線。","The desktop did not return in time. Reconnect to try again.")
         case "未能核对原设备和权限。请重新连接": return t(s,"無法核對原裝置及權限。請重新連線。","Could not verify the original device and permissions. Please reconnect.")
         case "Windows 已锁屏。请在 Windows 解锁后重新连接": return t(s,"Windows 已鎖定。請在 Windows 解鎖後重新連線。","Windows is locked. Unlock the PC before reconnecting.")

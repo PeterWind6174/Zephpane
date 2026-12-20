@@ -1,4 +1,5 @@
 #pragma once
+#include "desktop-return.h"
 #include "lan-presence.h"
 #include "route-card.h"
 #include <QCryptographicHash>
@@ -249,11 +250,15 @@ void ViewerTests::desktopReconnectProtocol() {
     QSKIP("Protocol fixture uses the offscreen platform only");
   enum Outcome { DesktopOk, FusionOk, Revoked, DifferentView, LockedDesktop,
                  LockedFusion, LockedRevoked, LockedExpired, LockedDismissed,
-                 LockedDuringWait, LockedMalformed };
+                 LockedDuringWait, LockedMalformed, BeforeDesktop, BeforeFusion,
+                 BeforeRevoked, BeforeMissingAlias, BeforeWatch };
   for (const auto outcome : {DesktopOk, FusionOk, Revoked, DifferentView, LockedDesktop,
                              LockedFusion, LockedRevoked, LockedExpired, LockedDismissed,
-                             LockedDuringWait, LockedMalformed}) {
-    const bool fusion = outcome == FusionOk || outcome == LockedFusion;
+                             LockedDuringWait, LockedMalformed, BeforeDesktop, BeforeFusion,
+                             BeforeRevoked, BeforeMissingAlias, BeforeWatch}) {
+    const bool fusion = outcome == FusionOk || outcome == LockedFusion || outcome == BeforeFusion;
+    const bool before = outcome >= BeforeDesktop;
+    const bool watch = outcome == BeforeWatch;
     const QString view = fusion ? "standard" : "desktop";
     QTcpServer port;
     QVERIFY(port.listen(QHostAddress::LocalHost));
@@ -284,11 +289,11 @@ void ViewerTests::desktopReconnectProtocol() {
     auto send = [&](const QJsonObject &msg) {
       return host->send(QJsonDocument(msg).toJson(QJsonDocument::Compact).toStdString());
     };
-    v.loadConnection(address, key, false, view);
+    v.loadConnection(address, key, watch, view);
     QTRY_VERIFY_WITH_TIMEOUT((poll(), !received.isEmpty()), 5000);
     QVERIFY(received.front()["personal"].toBool() && received.front()["quick"].toBool());
-    QCOMPARE(received.front()["desktopWait"].toInt(), 2);
-    QCOMPARE(received.front()["lockReturn"].toInt(), 1);
+    QCOMPARE(received.front()["desktopWait"].toInt(), watch ? 0 : 2);
+    QCOMPARE(received.front()["lockReturn"].toInt(), watch ? 0 : 1);
     const auto alias = QUuid::createUuid().toString().toUpper();
     QJsonObject reset{{"type", "reset"}, {"epoch", 1}, {"revision", 1}, {"device", alias},
                       {"mode", fusion ? "fusion" : "desktop"}, {"quickEntry", true},
@@ -296,12 +301,50 @@ void ViewerTests::desktopReconnectProtocol() {
                       {"trustScope", int(scope)}, {"trustDays", -1}, {"viewOnly", false},
                       {"manual", false}, {"background", false}, {"transferView", false},
                       {"preview", false}, {"layout", false}, {"inputVersion", 3}};
-    QVERIFY(send(reset));
-    QTRY_VERIFY_WITH_TIMEOUT(v.connected(), 5000);
-    QVERIFY(v.personalPair && v.trusted() && v.isFusion == fusion && v.agents.empty());
+    if (!before) {
+      QVERIFY(send(reset));
+      QTRY_VERIFY_WITH_TIMEOUT(v.connected(), 5000);
+      QVERIFY(v.personalPair && v.trusted() && v.isFusion == fusion && v.agents.empty());
+    }
     // A request still waiting for permissions must not start after the switch.
     v.documentCenter.readiness.start(60000);
-    if (outcome >= LockedDesktop) {
+    if (before) {
+      // No reset, no incoming GUID or permission mask. Even a signed peer
+      // cannot manufacture the local identity needed for a manual retry.
+      v.settings.setValue("identities/" + id, alias);
+      if (outcome != BeforeMissingAlias)
+        v.settings.setValue("legacy/" + QCryptographicHash::hash(
+            alias.toUtf8(), QCryptographicHash::Sha256).toHex(), key);
+      QVERIFY(send({{"type", "desktopUnavailable"}}));
+      QTRY_VERIFY_WITH_TIMEOUT(!v.peer, 4000);
+      v.tick();
+      QVERIFY(!v.recovery && !v.busy() && !v.desktopPause && !v.connected() &&
+              !v.rights && !v.inputVersion && !v.documentCenter.requestingFiles());
+      QCOMPARE(v.status().contains("普通桌面"), !watch);
+      QVERIFY(!v.status().contains("锁屏"));
+      if (watch || outcome == BeforeMissingAlias) {
+        QVERIFY(!v.lockReturn);
+        QCOMPARE(v.desktopState(), watch ? QString() : QStringLiteral("unavailableNotice"));
+        v.resumeDesktop();
+        QVERIFY(!v.peer && !v.recovery);
+        v.dismissDesktop();
+        QVERIFY(v.desktopState().isEmpty());
+        continue;
+      }
+      QCOMPARE(v.desktopState(), "unavailable");
+      QVERIFY(v.canRetryAfterLock() && v.desktopSeconds() > 0 && v.desktopSeconds() <= 120);
+      if (outcome == BeforeRevoked)
+        v.settings.remove(record);
+      v.resumeDesktop();
+      v.resumeDesktop();
+      QVERIFY(!v.lockReturn && !v.peer);
+      if (outcome == BeforeRevoked) {
+        QVERIFY(!v.recovery && !v.busy());
+        continue;
+      }
+      QVERIFY(v.recovery);
+      v.timer.stop();
+    } else if (outcome >= LockedDesktop) {
       if (outcome == LockedDuringWait) {
         QVERIFY(send({{"type", "desktopWait"}, {"epoch", 2}, {"revision", 2},
                       {"reconnect", true}}));
@@ -670,11 +713,23 @@ void ViewerTests::liveNearby() {
   };
   QTRY_VERIFY_WITH_TIMEOUT(displayed(), 15000);
   qInfo("Nearby initial grant and first picture verified");
-  for (bool watch : {true, false}) {
+  // Optional, operator-driven L1. A person at Windows owns the desktop
+  // switch and return. This test never requests elevation, interacts with
+  // another desktop, enters a credential or retains a frame.
+  const auto checkReturn = qEnvironmentVariable("ZP_TEST_PERSONAL_RETURN");
+  const bool exerciseBoth = checkReturn == "both";
+  QVERIFY(checkReturn.isEmpty() || exerciseBoth || checkReturn == "desktop" ||
+          checkReturn == "standard");
+  const bool includeDesktop = exerciseBoth || checkReturn == "desktop";
+  const QList<QString> modes = includeDesktop ? QList<QString>{"desktop", "standard"}
+                                             : QList<QString>{"watch", "standard"};
+  for (const auto &mode : modes) {
+    const bool watch = mode == "watch";
+    const bool fusion = mode == "standard";
     v.disconnectHost();
     QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 6000);
     QTest::qWait(1750); // let the remote listener re-arm
-    v.loadConnection(address, identity, watch, watch ? "desktop" : "standard");
+    v.loadConnection(address, identity, watch, fusion ? "standard" : "desktop");
     QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || v.connected() || v.checkCodes() ||
                               v.awaitingPairCode(), 20000);
     QVERIFY2(v.connected(), qPrintable(v.status()));
@@ -682,11 +737,51 @@ void ViewerTests::liveNearby() {
     QCOMPARE(v.watchOnly, watch);
     QCOMPARE(v.trustSince, since);
     QCOMPARE(v.rights, watch ? zeph::viewingRights : zeph::personalRights);
-    QCOMPARE(v.isFusion, !watch);
+    QCOMPARE(v.isFusion, fusion);
     QCOMPARE(v.routeKind(), QString("host/udp"));
     QTRY_VERIFY_WITH_TIMEOUT(displayed(), 15000);
-    qInfo() << "nearby pinned reconnect" << (watch ? "desktop-watch" : "standard-control")
+    qInfo() << "nearby pinned reconnect" << (watch ? "desktop-watch" :
+             fusion ? "standard-control" : "desktop-control")
             << "first frame received" << v.routeKind();
+    if (watch || (!exerciseBoth && checkReturn != mode))
+      continue;
+    QCOMPARE(v.desktopWaitOffered, zeph::reconnectControl);
+    const auto prior = v.epoch;
+    const auto binding = v.trustRecord();
+    const auto alias = v.pairAlias;
+    QTRY_VERIFY_WITH_TIMEOUT(!v.suspended, 7000);
+    qInfo() << "personal-await" << mode;
+    QVERIFY(QTest::qWaitFor([&] { return v.desktopPause || !v.connected(); }, 150000));
+    QVERIFY2(v.desktopPause && v.desktopNeedsReconnect(), qPrintable(v.status()));
+    QVERIFY(!v.rights && !v.inputVersion && v.epoch > prior &&
+            v.agents.empty() && v.sources.isEmpty() && v.paused() &&
+            v.broker.clients().isEmpty() && !v.send({{"action", "text"}, {"text", ""}}));
+    qInfo() << "personal-parked" << mode;
+    QVERIFY(QTest::qWaitFor([&] {
+      return !v.connected() || v.desktopState() == "ready";
+    }, 122000));
+    QVERIFY2(v.connected() && v.canResumeDesktop(), qPrintable(v.status()));
+    QElapsedTimer clock;
+    clock.start();
+    v.resumeDesktop();
+    QCOMPARE(v.desktopState(), "resuming");
+    QVERIFY(QTest::qWaitFor([&] { return v.recovery || !v.busy(); }, 6000));
+    QVERIFY2(v.recovery && v.recovery->afterDesktop && !v.rights &&
+             !v.inputVersion && !v.desktopPause && !v.epoch, qPrintable(v.status()));
+    QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.busy(); }, 35000));
+    QVERIFY2(v.connected() && !v.recovery && v.trusted() && v.quickPair &&
+             v.personalPair && !v.watchOnly && !v.agentLink, qPrintable(v.status()));
+    QCOMPARE(v.peerKey, identity);
+    QCOMPARE(v.trustRecord(), binding);
+    QCOMPARE(v.pairAlias, alias);
+    QCOMPARE(v.trustSince, since);
+    QCOMPARE(v.rights, zeph::personalRights);
+    QCOMPARE(v.routeKind(), QString("host/udp"));
+    QCOMPARE(v.isFusion, fusion);
+    QTRY_VERIFY_WITH_TIMEOUT(displayed() && !v.suspended, 15000);
+    QVERIFY(v.reselectAfterDesktop && v.needsTarget());
+    qInfo() << "personal-return" << mode << "fresh-frame-ms" << clock.elapsed()
+            << "identity=ok selection=required";
   }
   const auto sample = qEnvironmentVariable("ZP_TEST_MENU_SAMPLE");
   if (sample.isEmpty())

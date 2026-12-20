@@ -11,6 +11,9 @@ Window {
     readonly property string phase: s.desktopState || ""
     readonly property bool ready: phase === "ready"
     readonly property bool locked: phase === "locked"
+    readonly property bool notice: phase === "unavailableNotice"
+    readonly property bool unavailable: phase === "unavailable" || notice
+    readonly property bool disconnected: locked || unavailable
     readonly property bool returning: phase === "resuming"
     objectName: "desktopReturnWindow"
     transientParent: null
@@ -66,6 +69,7 @@ Window {
                 ZText {
                     d: sheet.d; px: 18; strong: true; Layout.fillWidth: true; wrap: true
                     text: sheet.locked ? d.t("Windows 已锁屏","Windows 已鎖定","Windows is locked")
+                        : sheet.unavailable ? d.t("Windows 普通桌面暂不可用","Windows 一般桌面暫時無法使用","Windows desktop unavailable")
                         : sheet.ready ? d.t("Windows 桌面已恢复","Windows 桌面已恢復","Windows is back")
                         : sheet.returning ? d.t("正在核对设备权限","正在核對裝置權限","Verifying device access")
                         : d.t("共享已暂停","分享已暫停","Sharing paused")
@@ -74,7 +78,15 @@ Window {
         }
         ZText {
             d: sheet.d; Layout.fillWidth: true; Layout.fillHeight: true; wrap: true; muted: true; px: 14
-            text: sheet.locked
+            text: sheet.notice
+                ? d.t("连接已结束。请先在 Windows 上返回普通桌面，再从设备列表重新连接。",
+                      "連線已結束。請先在 Windows 上回到一般桌面，再從裝置列表重新連線。",
+                      "Disconnected. Return to the regular desktop on the PC, then reconnect from Devices.")
+                : sheet.unavailable
+                ? d.t("请先在 Windows 上返回普通桌面，再点「重新连接」。Zephpane 会重新核对原设备和权限，并打开原来的视图。",
+                      "請先在 Windows 上回到一般桌面，再按「重新連線」。Zephpane 會重新核對原裝置與權限，並開啟原來的檢視。",
+                      "Return to the regular desktop on the PC, then select Reconnect. Zephpane will verify the same device and permissions before reopening this view.")
+                : sheet.locked
                 ? d.t("连接已结束。在 Windows 上解锁后，点「重新连接」回到原来的视图。之前的操作不会重发。",
                       "連線已結束。在 Windows 上解鎖後，按「重新連線」回到原來的檢視。之前的操作不會重送。",
                       "Disconnected. Unlock the PC, then select Reconnect to reopen the same view. Earlier input won’t be replayed.")
@@ -96,17 +108,19 @@ Window {
         RowLayout {
             Layout.fillWidth: true; spacing: 10
             ZButton {
-                objectName: "endDesktopWait"; d: sheet.d; danger: !sheet.locked
-                text: sheet.locked ? d.t("关闭","關閉","Close")
+                objectName: "endDesktopWait"; d: sheet.d; danger: !sheet.disconnected
+                primary: sheet.notice
+                text: sheet.disconnected ? d.t("关闭","關閉","Close")
                                    : d.t("结束连接","結束連線","Disconnect")
                 onClicked: sheet.s.dismissDesktop()
             }
             Item { Layout.fillWidth: true }
             ZButton {
-                objectName: "resumeDesktop"; d: sheet.d; primary: true; enabled: sheet.ready || sheet.locked
+                objectName: "resumeDesktop"; d: sheet.d; primary: true; enabled: sheet.ready || sheet.disconnected
+                visible: !sheet.notice
                 glyph: sheet.ready ? "play" : ""
                 text: sheet.returning ? d.t("正在恢复…","正在恢復…","Resuming…")
-                    : sheet.locked || (sheet.ready && sheet.s.desktopNeedsReconnect) ? d.t("重新连接","重新連線","Reconnect")
+                    : sheet.disconnected || (sheet.ready && sheet.s.desktopNeedsReconnect) ? d.t("重新连接","重新連線","Reconnect")
                     : !sheet.ready ? d.t("等待桌面恢复","等候桌面恢復","Waiting for desktop")
                     : sheet.s.fusion ? d.t("继续窗口融合","繼續視窗融合","Resume fusion")
                     : d.t("继续整屏控制","繼續整個桌面控制","Resume desktop")

@@ -3474,6 +3474,11 @@ public:
     bool supportsConsentResult = false;
     uint32_t desktopWaitProtocol = 0;
     bool offerLockReturn = false;
+    struct DesktopRefusal {
+      zeph::LocalGrant original;
+      Clock::time_point deadline;
+    };
+    std::optional<DesktopRefusal> refusal;
     DesktopSession desktopSession;
     uint64_t fileVersion = 0;
     bool quickRequested = false, preferFusion = false, pairingInvited = false;
@@ -3749,6 +3754,8 @@ public:
         return invalidated();
       if (workspace && workspace->cancel)
         return 0;
+      if (refusal && Clock::now() >= refusal->deadline)
+        return 1;
       if (approved && workspace && workspace->unified) {
         const int request = workspace->pauseRequest.exchange(-1);
         if (request >= 0)
@@ -3809,6 +3816,12 @@ public:
            })))
         refresh();
       for (auto &e : account ? account->pump(peer) : peer.poll()) {
+        if (refusal && e.kind != zeph::Event::Control) {
+          if (e.kind == zeph::Event::Open || e.kind == zeph::Event::Route ||
+              e.kind == zeph::Event::ServiceStatus)
+            continue;
+          return 1;
+        }
         if (e.kind == zeph::Event::Fault) {
           if (approved && layout.active() && !closing) {
             endData();
@@ -3847,10 +3860,16 @@ public:
           changeVideo();
         }
         if (e.kind == zeph::Event::Pair) {
-          if (!interactiveDesktop() ||
-              (account && account->peerIdentity() != peer.remoteKey()))
+          if (account && account->peerIdentity() != peer.remoteKey())
             return 1;
           const auto known = permission();
+          if (!interactiveDesktop()) {
+            // Pair authenticates both devices, but does not identify the
+            // request. Give every peer the same short window to confirm.
+            // Never enter consent, enrollment or sharing on this connection.
+            refusal = DesktopRefusal{known, Clock::now() + 3s};
+            continue;
+          }
           // One local invitation opens one prompt, never an approval.
           pairingInvited = workspace && workspace->trustedOnly &&
                            workspace->takePairing(GetTickCount64());
@@ -3880,7 +3899,7 @@ public:
           std::cout << "consent=pending\n";
         }
         if (e.kind == zeph::Event::Control && !approved) {
-          if (!approval.pending() || e.text.size() > 512)
+          if ((!refusal && !approval.pending()) || e.text.size() > 512)
             return 1;
           if (confirmed && pendingCode) {
             pendingCode = false;
@@ -3901,7 +3920,7 @@ public:
             return 1;
           auto confirm = J::Parse(to_hstring(e.text));
           watch = confirm.GetNamedBoolean(L"viewOnly", false);
-          const auto initialView = confirm.GetNamedString(L"view", L"desktop");
+          const auto initialView = confirm.GetNamedString(L"view", refusal ? L"" : L"desktop");
           preferFusion = initialView == L"standard" || initialView == L"hd";
           const auto agentMask = number(confirm, L"agentMask");
           const bool nearby = number(confirm, L"pairCode") == 1;
@@ -3921,6 +3940,36 @@ public:
             desktopWaitProtocol = static_cast<uint32_t>(waitVersion);
           offerLockReturn = desktopWaitProtocol == zeph::reconnectControl &&
                             number(confirm, L"lockReturn") == 1;
+          if (refusal) {
+            const auto grant = permission();
+            if (Clock::now() >= refusal->deadline || !canRemember ||
+                !workspace->unified || workspace->folder || localOnly ||
+                workspace->cancel || workspace->grantRevoked || workspace->grantChanged ||
+                workspace->pauseRequest == 1 || !grant.personal() ||
+                grant != refusal->original || !supportsPulse || !supportsConsentResult ||
+                !offerLockReturn || number(confirm, L"version") != 2 ||
+                !confirm.GetNamedBoolean(L"remember", false) ||
+                !confirm.GetNamedBoolean(L"quick", false) ||
+                !confirm.GetNamedBoolean(L"personal", false) ||
+                confirm.GetNamedBoolean(L"viewOnly", true) ||
+                confirm.GetNamedBoolean(L"fresh", true) ||
+                confirm.GetNamedBoolean(L"retain", true) ||
+                confirm.HasKey(L"agentMask") || confirm.HasKey(L"agentNonce") ||
+                confirm.HasKey(L"pairCode") || confirm.HasKey(L"documentRequest") ||
+                (initialView != L"desktop" && initialView != L"standard") ||
+                !zeph::canWaitForDesktop(grant.rights, grant.rights, preferFusion,
+                                         desktopWaitProtocol, true) ||
+                (!account && !workspace->trustedOnly) ||
+                (account && (!account->personal() || account->temporary() ||
+                             account->ceiling() != grant.rights ||
+                             account->peerIdentity() != peer.remoteKey())))
+              return 1;
+            peer.finish(R"({"type":"desktopUnavailable"})");
+            if (account)
+              workspace->returnAccount = true;
+            std::cout << "stop=desktop-unavailable-before-share\n";
+            return 0;
+          }
           selectCodec(confirm);
           rememberMac = canRemember && confirm.GetNamedBoolean(L"remember", false);
           quickRequested = rememberMac && !workspace->folder &&

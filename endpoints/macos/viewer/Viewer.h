@@ -616,16 +616,19 @@ private:
     QDeadlineTimer review{500};
   };
   std::optional<DesktopPause> desktopPause;
-  // A lock ends the connection. This is an expiring local shortcut, with
+  // A terminal desktop notice leaves an expiring local shortcut, with
   // no live peer, media, commands, credentials or reusable session ticket.
   struct LockReturn {
     Reconnect target;
     QString name;
     QDeadlineTimer review{500};
+    bool beforeShare{};
   };
   std::optional<LockReturn> lockReturn;
+  bool desktopNotice{};
   void rememberDesktop();
   void offerLockReturn();
+  void desktopStartUnavailable();
   bool canRetryAfterLock() const;
   quint32 desktopWaitOffered{};
   int remainingDesktopSeconds{};

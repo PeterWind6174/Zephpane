@@ -206,6 +206,7 @@ void Viewer::closeSession(bool staySignedIn) {
   fileCenter.close();
   finishConnection();
   desktopPause.reset();
+  desktopNotice = false;
   desktopWaitOffered = 0;
   agentLink.reset();
   broker.revoke();
@@ -1575,8 +1576,10 @@ QString Viewer::desktopDevice() const {
   return lockReturn ? lockReturn->name : deviceName();
 }
 QString Viewer::desktopState() const {
+  if (desktopNotice)
+    return QStringLiteral("unavailableNotice");
   if (lockReturn)
-    return QStringLiteral("locked");
+    return lockReturn->beforeShare ? QStringLiteral("unavailable") : QStringLiteral("locked");
   if (!desktopPause)
     return {};
   if (desktopPause->submitted)
@@ -1586,6 +1589,8 @@ QString Viewer::desktopState() const {
 }
 
 void Viewer::updateDesktopSeconds() {
+  if (desktopNotice && (opening() || peer || loadingKey))
+    desktopNotice = false;
   // Use the original monotonic deadline. Reaching "ready", redrawing the
   // sheet or waking the Mac must not grant another two minutes.
   int seconds = 0;
@@ -1652,6 +1657,18 @@ void Viewer::rememberDesktop() {
 }
 
 bool Viewer::canRetryAfterLock() const {
+  if (lockReturn && lockReturn->beforeShare) {
+    const auto &target = lockReturn->target;
+    const auto id = target.record.section('/', 1);
+    const QUuid uuid(target.alias);
+    if (target.record != "devices/" + id || uuid.isNull() ||
+        uuid.toString().toUpper() != target.alias ||
+        settings.value(target.record).toMap().value("key") != id ||
+        settings.value("identities/" + id) != target.alias ||
+        settings.value("legacy/" + QCryptographicHash::hash(
+            target.alias.toUtf8(), QCryptographicHash::Sha256).toHex()) != target.key)
+      return false;
+  }
   return lockReturn && !peer && !recovery && !desktopPause && !agentLink &&
          !loadingKey && !loginAttempt && !lobby.client && !connected() &&
          sameGrant(lockReturn->target) &&
@@ -1682,8 +1699,50 @@ void Viewer::offerLockReturn() {
   emit changed();
 }
 
+void Viewer::desktopStartUnavailable() {
+  // Before the first reset there is no negotiated device GUID or session
+  // grant. A LAN retry may only pin the previous GUID and saved scope. The
+  // next signed session must match both in bindDevice before it can start.
+  const auto id = deviceKey();
+  const auto alias = settings.value("identities/" + id).toString();
+  Reconnect saved{trustRecord(), peerKey, keyHint, alias, accountDomain,
+                  expectedBinding, requestedView.isEmpty() ? "desktop" : requestedView,
+                  trustScope, trustScope, trustSince, trustDays, watchOnly, personalPair};
+  saved.afterDesktop = true;
+  saved.deadline = QDeadlineTimer(zeph::DesktopReturn::timeoutMs);
+  const bool owner = peer && confirmedPair && !connected() && quickPair &&
+      persistentKey && !newApproval && !nearbyPair && !localConfirmation &&
+      !legacyScope && !agentLink && !desktopPause && expectedKey == peerKey &&
+      QString::fromStdString(peer->remoteKey()) == peerKey &&
+      desktopWaitOffered == zeph::reconnectControl && sameGrant(saved) &&
+      (!selfHosted() || (service && service->personal() &&
+          zeph::desktopAccountMatches(saved.scope, service->ceiling(), service->temporary(),
+                                      expectedBinding.toStdString(), service->binding())));
+  const bool retry = owner && !recovery && !selfHosted() && !service;
+  if (owner)
+    recordStage("desktopUnavailable");
+  closeSession(owner && selfHosted());
+  if (retry) {
+    const auto name = settings.value(saved.record).toMap().value("name", "Windows").toString();
+    lockReturn = LockReturn{std::move(saved), name};
+    lockReturn->beforeShare = true;
+    if (!canRetryAfterLock())
+      lockReturn.reset();
+  }
+  // Returning to the account lobby replaces the status line. Leave a
+  // dismissible explanation without retaining a retry target or a grant.
+  desktopNotice = owner && !lockReturn;
+  note = owner ? "Windows 普通桌面暂不可用。恢复后请重新连接"
+               : "配对已结束，尚未开始共享";
+  emit showWorkspace(0);
+  emit changed();
+}
+
 void Viewer::dismissDesktop() {
-  if (lockReturn) {
+  if (desktopNotice) {
+    desktopNotice = false;
+    emit changed();
+  } else if (lockReturn) {
     lockReturn.reset();
     note = "已断开";
     emit changed();
@@ -2309,6 +2368,8 @@ void Viewer::tick() {
       }
       if (confirmedPair && !peerKey.isEmpty() && j.size() == 1 &&
           j["type"] == "desktopUnavailable") {
+        if (!connected())
+          return desktopStartUnavailable();
         return stopDesktopWait(DesktopStop::Unavailable);
       }
       if (desktopPause && j.size() == 1 && j["type"] == "desktopTimeout")
