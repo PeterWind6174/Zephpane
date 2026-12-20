@@ -300,6 +300,36 @@ static bool desktopReturn() {
   for (uint32_t bit = Inspect; bit; bit <<= 1)
     if (canWaitForDesktop(standard | bit, standard | bit, true))
       return false;
+  // An ordinary personal session includes file and sound rights. A
+  // protected-desktop interruption destroys these channels. It must never
+  // return on a v1 media reset or silently downgrade to a limited grant.
+  const auto full = LocalGrant::owner(10).rights;
+  if (!desktopAccountMatches(full, full, false, "A", "A") ||
+      desktopAccountMatches(full, full & ~dataRights, false, "A", "A") ||
+      desktopAccountMatches(full, full, false, "A", "B") ||
+      desktopAccountMatches(full, full, false, "", "") ||
+      desktopAccountMatches(full, full, true, "A", "A") ||
+      desktopAccountMatches(0, full, false, "A", "A"))
+    return false;
+  if (desktopWaitVersion(full, true) != 2 || desktopWaitVersion(full, false) ||
+      desktopWaitVersion(standard, false) != 1 ||
+      desktopWaitVersion(viewingRights, true) ||
+      desktopWaitVersion(full | AgentConnect, true) ||
+      desktopWaitVersion(full | (1u << 31), true) ||
+      desktopWaitVersion(Desktop | Input | Layout, true))
+    return false;
+  for (bool fusion : {false, true}) {
+    for (const auto scope : {full, full | interactiveAgent, standard | Audio}) {
+      if (!canWaitForDesktop(scope, scope, fusion, 2, true) ||
+          canWaitForDesktop(scope, scope, fusion, 1, true) ||
+          canWaitForDesktop(scope, scope, fusion, 2, false) ||
+          canWaitForDesktop(scope, scope, fusion, 0, true) ||
+          canWaitForDesktop(scope, scope, fusion, 3, true) ||
+          canWaitForDesktop(standard, scope, fusion, 2, true) ||
+          canWaitForDesktop(scope, standard, fusion, 2, true))
+        return false;
+    }
+  }
   DesktopReturn t(10);
   if (t.update(10, true, false) != State::Waiting ||
       t.update(11, true, true) != State::Waiting ||

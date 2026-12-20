@@ -72,7 +72,11 @@ Window {
         }
         ZText {
             d: sheet.d; Layout.fillWidth: true; Layout.fillHeight: true; wrap: true; muted: true; px: 14
-            text: sheet.ready
+            text: sheet.ready && sheet.s.desktopNeedsReconnect
+                ? d.t("继续时会重新连接原设备。之前的输入和传输已停止，画面恢复后请重新选择窗口。",
+                      "繼續時會重新連接原裝置。之前的輸入和傳輸已停止，畫面恢復後請重新選擇視窗。",
+                      "Reconnect to the same device, then select a window. Previous input and transfers have stopped.")
+                : sheet.ready
                 ? d.t("之前的输入已清除。画面恢复后，请重新选择窗口。",
                       "之前的輸入已清除。畫面恢復後，請重新選擇視窗。",
                       "Continue to load a fresh view, then select a window. Earlier input has been discarded.")
@@ -96,6 +100,7 @@ Window {
                 glyph: sheet.ready ? "play" : ""
                 text: sheet.returning ? d.t("正在恢复…","正在恢復…","Resuming…")
                     : !sheet.ready ? d.t("等待桌面恢复","等候桌面恢復","Waiting for desktop")
+                    : sheet.s.desktopNeedsReconnect ? d.t("重新连接","重新連線","Reconnect")
                     : sheet.s.fusion ? d.t("继续窗口融合","繼續視窗融合","Resume fusion")
                     : d.t("继续整屏控制","繼續整個桌面控制","Resume desktop")
                 onClicked: sheet.s.resumeDesktop()

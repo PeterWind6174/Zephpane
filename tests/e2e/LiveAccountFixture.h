@@ -239,7 +239,7 @@ void ViewerTests::liveAccount() {
       }
     });
     if (desktopReturn)
-      QCOMPARE(v.desktopWaitOffered, cycle != 0 && !watch);
+      QCOMPARE(v.desktopWaitOffered, cycle != 0 && !watch ? 1u : 0u);
     if (watch) {
       // Harmless empty request, explicitly denied by the host.
       QVERIFY(acknowledged(post(v.sources.first(), {}), false));

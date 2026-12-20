@@ -3,11 +3,34 @@
 
 namespace zeph {
 
-// Only an existing personal office grant may keep a control connection idle.
-// This never grants access to a protected desktop, even with an active timer.
-constexpr bool canWaitForDesktop(uint32_t current, uint32_t saved, bool fusion) {
-  return current == saved && !(current & ~standard) &&
+// Only ordinary, previously approved control sessions may wait. No version
+// ever authorizes access to another desktop. v1 resets video and input on
+// the old channel. v2 requires an explicit new authenticated connection:
+// file, audio, clipboard and forwarding channels cannot be reused.
+constexpr uint32_t resumeControl = 1, reconnectControl = 2;
+constexpr uint32_t desktopWaitVersion(uint32_t saved, bool personal) {
+  if (!(saved & Input) || !(saved & (Desktop | Fusion)) ||
+      sanitize(saved) != saved || (saved & AgentConnect))
+    return 0;
+  if (!(saved & ~standard))
+    return resumeControl;
+  return personal ? reconnectControl : 0;
+}
+constexpr bool canWaitForDesktop(uint32_t current, uint32_t saved, bool fusion,
+                                 uint32_t version = resumeControl,
+                                 bool personal = false) {
+  return current == saved && version &&
+         version == desktopWaitVersion(saved, personal) &&
          granted(current, Input | (fusion ? Fusion : Desktop));
+}
+
+// Use the grant from before media and file channels were closed. The
+// reduced live mask can hide a revocation that occurred during the wait.
+constexpr bool desktopAccountMatches(uint32_t original, uint32_t ceiling,
+                                     bool temporary, std::string_view expected,
+                                     std::string_view actual) {
+  return !temporary && !expected.empty() && expected == actual && original &&
+         !(original & ~ceiling);
 }
 
 // A recovered link or a local handoff must not select whatever is in front.

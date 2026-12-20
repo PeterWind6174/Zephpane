@@ -3453,7 +3453,7 @@ public:
     bool localOnly = false, enrollOwner = false;
     bool confirmed = false, rememberMac = false, supportsPulse = false;
     bool supportsConsentResult = false;
-    bool supportsDesktopWait = false;
+    uint32_t desktopWaitProtocol = 0;
     DesktopSession desktopSession;
     uint64_t fileVersion = 0;
     bool quickRequested = false, preferFusion = false, pairingInvited = false;
@@ -3543,12 +3543,13 @@ public:
     // Hold the authenticated control channel only. A disconnection, lock,
     // local stop, lost grant or timeout always ends this attempt.
     auto waitForDesktop = [&]() -> bool {
-      if (!supportsDesktopWait || !approved || !fastEntry || !linked ||
+      if (!desktopWaitProtocol || !approved || !fastEntry || !linked ||
           !supportsPulse || !supportsConsentResult || !workspace ||
           !workspace->unified || watch || agentSession || background ||
           transferView || layout.active() || preview || gate.explicitPause() ||
           gate.waitingForLink() ||
-          !zeph::canWaitForDesktop(rights, linkedGrant.rights, fusion))
+          !zeph::canWaitForDesktop(rights, linkedGrant.rights, fusion,
+                                   desktopWaitProtocol, linkedGrant.personal()))
         return false;
       discardDesktop();
       reset();
@@ -3559,9 +3560,9 @@ public:
             gate.explicitPause() || !desktopSession.unlocked())
           return false;
         if (permission() != linkedGrant ||
-            (account && (account->temporary() ||
-                         account->peerIdentity() != peer.remoteKey() ||
-                         (rights & ~account->ceiling())))) {
+            (account && !zeph::desktopAccountMatches(
+                linkedGrant.rights, account->ceiling(), account->temporary(),
+                peer.remoteKey(), account->peerIdentity()))) {
           desktopEnd = DesktopEnd::Trust;
           return false;
         }
@@ -3571,12 +3572,19 @@ public:
         return false;
       workspace->stage = Workspace::Stage::DesktopAway;
       panel.waitForDesktop(true);
-      send(message(L"desktopWait"));
+      const bool fresh = desktopWaitProtocol == zeph::reconnectControl;
+      auto pause = message(L"desktopWait");
+      if (fresh)
+        pause.Insert(L"reconnect", JsonValue::CreateBooleanValue(true));
+      send(pause);
       std::cout << "desktop=waiting\n";
+      if (fresh)
+        std::cout << "desktop=fresh-connection-required\n";
       const auto began = GetTickCount64();
       zeph::DesktopReturn wait(began);
       using State = zeph::DesktopReturn::State;
       std::wstring ticket;
+      bool acknowledged = false;
       auto review = Clock::now();
       while (true) {
         MSG msg;
@@ -3633,8 +3641,10 @@ public:
             desktopEnd = DesktopEnd::Peer;
             return false;
           }
-          if (action != L"desktopResume")
+          if (action != L"desktopResume" && action != L"desktopReconnect")
             continue;
+          if (acknowledged || (action == L"desktopReconnect") != fresh)
+            return false;
           // Only the new, single-use ticket is accepted. Never put an old
           // command back in the input queue, even after a successful return.
           if (resume || ticket.empty() || packet.Size() != 3 ||
@@ -3646,6 +3656,16 @@ public:
         if (resume) {
           if (wait.update(GetTickCount64(), valid(), interactiveDesktop()) != State::Ready)
             return false;
+          if (fresh) {
+            // Acknowledge exactly one click and wait only for goodbye.
+            // Never republish media or reopen data channels on this Peer.
+            auto response = message(L"desktopReconnect");
+            str(response, L"ticket", ticket);
+            send(response);
+            acknowledged = true;
+            std::cout << "desktop=reconnect-confirmed\n";
+            continue;
+          }
           gate.holdForLink(true, GetTickCount64());
           gate.invalidate();
           reset();
@@ -3864,7 +3884,9 @@ public:
           separatePointer = number(confirm, L"pointerVersion") == 1;
           supportsPulse = number(confirm, L"inputHeartbeat") == 1;
           supportsConsentResult = number(confirm, L"consentResult") == 1;
-          supportsDesktopWait = number(confirm, L"desktopWait") == 1;
+          const auto waitVersion = number(confirm, L"desktopWait");
+          if (waitVersion == zeph::resumeControl || waitVersion == zeph::reconnectControl)
+            desktopWaitProtocol = static_cast<uint32_t>(waitVersion);
           selectCodec(confirm);
           rememberMac = canRemember && confirm.GetNamedBoolean(L"remember", false);
           quickRequested = rememberMac && !workspace->folder &&
@@ -4101,7 +4123,7 @@ public:
           if (rights & (zeph::Input | zeph::Automate))
             gate.beginHandoff(GetTickCount64());
           observeHandoff();
-          if (supportsDesktopWait && fastEntry)
+          if (desktopWaitProtocol && fastEntry)
             desktopSession.observe(panel.clipboardOwner());
           beginData(std::move(targets));
           approved = true;

@@ -1,6 +1,7 @@
 #include "../../ui/ServiceFields.h"
 #include "Viewer.h"
 #include "LinkRetry.h"
+#include "desktop-return.h"
 #include "trust.h"
 #include <QDateTime>
 #include "lan-presence.h"
@@ -11,6 +12,7 @@
 #include <QThread>
 #include <QScopeGuard>
 #include <QUuid>
+#include <limits>
 #ifndef ZP_VIEWER_BINARY
 bool localDeviceKey(zeph::DeviceKey &, bool, const std::string & = {});
 bool readLoginReceipt(const std::string &, std::string &);
@@ -208,9 +210,10 @@ void Viewer::confirmPeer() {
       {"view", requestedView.isEmpty() ? "desktop" : requestedView},
       {"codec", codecChoice()},    {"pointerVersion", 1}, {"inputHeartbeat", 1},
       {"remember", persistentKey}, {"quick", quickPair},  {"consentResult", 1}};
-  desktopWaitOffered = quickPair && !watchOnly && !newApproval && !agentLink &&
-                       !legacyScope && persistentKey && (trustScope & zeph::Input) &&
-                       !(trustScope & ~zeph::standard);
+  desktopWaitOffered = 0;
+  if (quickPair && !watchOnly && !newApproval && !agentLink && !legacyScope &&
+      persistentKey && requestedView != "hd")
+    desktopWaitOffered = zeph::desktopWaitVersion(trustScope, personalPair);
   if (nearbyPair) {
     confirm["version"] = 5;
     confirm["pairCode"] = 1;
@@ -218,7 +221,7 @@ void Viewer::confirmPeer() {
   if (personalPair && !agentLink)
     confirm["personal"] = true;
   if (desktopWaitOffered)
-    confirm["desktopWait"] = 1;
+    confirm["desktopWait"] = int(desktopWaitOffered);
   if (newApproval && !watchOnly && documentCenter.requestingFiles())
     confirm["documentRequest"] = true;
   if (agentLink) {
@@ -286,11 +289,25 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
                     agentLink->mask != granted || !reset["background"].toBool() ||
                     reset["mode"] != "fusion"))
     return false;
-  if (recovery && (!quick || !saved || recovery->alias != alias ||
-                   recovery->rights != granted ||
-                   recovery->personal != reset.value("personal").toBool() ||
-                   !sameGrant(*recovery)))
-    return false;
+  if (recovery) {
+    const auto &original = *recovery;
+    if (!quick || !saved || original.alias != alias || original.rights != granted ||
+        original.personal != reset.value("personal").toBool() ||
+        reset["mode"] != (original.view == "standard" ? "fusion" : "desktop") ||
+        reset["viewOnly"] != original.watch || !sameGrant(original))
+      return false;
+    // The fresh session must start in the same interactive view. A missing
+    // flag is not proof that a transfer, agent or layout mode is disabled.
+    if (original.afterDesktop &&
+        (reset["trustScope"].toInteger() != original.scope ||
+         reset["trustDays"].toInteger(0) != original.days ||
+         reset["inputVersion"].toInteger() <= 0 ||
+         reset["inputVersion"].toInteger() > std::numeric_limits<uint32_t>::max() ||
+         reset["manual"] != false || reset["background"] != false ||
+         reset["transferView"] != false || reset["preview"] != false ||
+         reset["layout"] != false || reset.contains("agentSession")))
+      return false;
+  }
   if (quick != quickPair || (quick && !saved) ||
       (retained && (!saved || !retainable || quick)) ||
       reset["viewOnly"].toBool() != watchOnly ||
@@ -1240,7 +1257,14 @@ void Viewer::accountTick() {
 }
 
 bool Viewer::sameGrant(const Reconnect &attempt, bool explicitRequest) const {
-  if (attempt.deadline.hasExpired() || (!explicitRequest && !prefs.value("recoverLink").toBool()) ||
+  if (attempt.afterDesktop &&
+      (!attempt.personal || attempt.watch ||
+       (attempt.view != "standard" && attempt.view != "desktop") ||
+       !zeph::canWaitForDesktop(attempt.rights, attempt.scope, attempt.view == "standard",
+                                 zeph::reconnectControl, true)))
+    return false;
+  if (attempt.deadline.hasExpired() ||
+      (!explicitRequest && !attempt.afterDesktop && !prefs.value("recoverLink").toBool()) ||
       !prefs.value("rememberDevices").toBool() || attempt.key.isEmpty() ||
       attempt.hint.isEmpty() || attempt.domain != accountDomain ||
       (attempt.domain.isEmpty() && !prefs.value("lanKey").toBool()))
@@ -1270,6 +1294,10 @@ bool Viewer::beginReconnect(const QString &failure) {
   Reconnect attempt{trustRecord(), peerKey, keyHint, pairAlias, accountDomain,
                     expectedBinding, isFusion ? "standard" : "desktop",
                     trustScope, rights, trustSince, trustDays, watchOnly, personalPair};
+  return queueReconnect(std::move(attempt));
+}
+
+bool Viewer::queueReconnect(Reconnect attempt) {
   if (!sameGrant(attempt))
     return false;
   closeSession(!attempt.domain.isEmpty());
@@ -1279,7 +1307,8 @@ bool Viewer::beginReconnect(const QString &failure) {
   startConnection();
   recovery = std::move(attempt);
   recordStage("reconnect");
-  note = "网络连接中断，正在重新核验设备";
+  note = recovery->afterDesktop ? "桌面已恢复，正在重新核验设备"
+                                : "网络连接中断，正在重新核验设备";
   emit showWorkspace(0);
   emit changed();
   return true;

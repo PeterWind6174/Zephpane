@@ -390,7 +390,8 @@ if(APPLE)
       PROPERTIES LABELS interactive)
   add_test(NAME viewer_noninteractive COMMAND viewer_test
       navigation localStartMenu accountViews diagnosticRetention inputStatusAndPause viewerLinkRecovery smartHandoff cursorOwnership delaySampling lateIcon frameTurns framePipe:pipe clipboardImageCodec
-      mcpScopeAndRevocation repeatedWaitAndRealCollision lanPairing desktopReturnGuards officeSampleTargets
+      mcpScopeAndRevocation repeatedWaitAndRealCollision lanPairing retryReceipt
+      desktopReturnGuards desktopReconnectGuards desktopReconnectProtocol officeSampleTargets
       discovery savedAccess deviceHome scopedWriteback agentInput)
   set_tests_properties(viewer_noninteractive PROPERTIES
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")

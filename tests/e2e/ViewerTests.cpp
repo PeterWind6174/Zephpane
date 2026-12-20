@@ -840,6 +840,8 @@ private slots:
   void nearbyPairing();
   void retryReceipt();
   void desktopReturnGuards();
+  void desktopReconnectGuards();
+  void desktopReconnectProtocol();
   void agentInput();
   void framePipe_data();
   void framePipe();

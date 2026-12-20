@@ -11,6 +11,7 @@
 class Viewer;
 class DocumentCenter final : public QObject {
   Q_OBJECT
+  friend class ViewerTests;
   Q_PROPERTY(QVariantMap offer READ offer NOTIFY offerChanged)
   Q_PROPERTY(QVariantList items READ items NOTIFY changed)
 public:

@@ -204,7 +204,7 @@ void Viewer::closeSession(bool staySignedIn) {
   fileCenter.close();
   finishConnection();
   desktopPause.reset();
-  desktopWaitOffered = false;
+  desktopWaitOffered = 0;
   agentLink.reset();
   broker.revoke();
   cancelAutomation("disconnected", false);
@@ -1534,6 +1534,9 @@ void Viewer::pointerUpdate(const QJsonObject &j) {
   pointerTarget = id;
   write(*it->second, wire(j));
 }
+bool Viewer::desktopNeedsReconnect() const {
+  return desktopPause && desktopWaitOffered == zeph::reconnectControl;
+}
 QString Viewer::desktopState() const {
   if (!desktopPause)
     return {};
@@ -1564,17 +1567,20 @@ bool Viewer::canResumeDesktop() const {
       hiddenView || fileView || isPreview || !movedDisplay.isEmpty())
     return false;
   const auto &original = desktopPause->grant;
-  return sameGrant(original, true) && peerKey == original.key &&
+  return (!desktopNeedsReconnect() || (!automationPaused && !offeringMask)) &&
+         original.personal == personalPair && sameGrant(original, true) &&
+         peerKey == original.key &&
          QString::fromStdString(peer->remoteKey()) == original.key &&
          keyHint == original.hint && pairAlias == original.alias &&
          trustSince == original.since && trustDays == original.days &&
          trustScope == original.scope &&
          trustRecord() == original.record && expectedBinding == original.binding &&
          (original.view == "standard") == isFusion &&
-         zeph::canWaitForDesktop(original.rights, trustScope, isFusion) &&
-         (!selfHosted() || (service && !service->temporary() &&
-                             service->binding() == original.binding.toStdString() &&
-                             !(original.rights & ~service->ceiling())));
+         zeph::canWaitForDesktop(original.rights, trustScope, isFusion,
+                                 desktopWaitOffered, personalPair) &&
+         (!selfHosted() || (service && zeph::desktopAccountMatches(
+              original.rights, service->ceiling(), service->temporary(),
+              original.binding.toStdString(), service->binding())));
 }
 void Viewer::stopDesktopWait(DesktopStop reason) {
   recordStage("desktopUnavailable");
@@ -1602,8 +1608,9 @@ void Viewer::resumeDesktop() {
     return stopDesktopWait();
   // No input API or MCP command can carry this token. A new click on the
   // local resume control is required after the host announces readiness.
-  const QJsonObject request{{"action", "desktopResume"}, {"epoch", qint64(epoch)},
-                            {"ticket", desktopPause->ticket}};
+  const QJsonObject request{
+      {"action", desktopNeedsReconnect() ? "desktopReconnect" : "desktopResume"},
+      {"epoch", qint64(epoch)}, {"ticket", desktopPause->ticket}};
   if (!peer->send(wire(request).toStdString()))
     return stopDesktopWait(DesktopStop::Disconnected);
   desktopPause->submitted = true;
@@ -1613,11 +1620,23 @@ void Viewer::resumeDesktop() {
   emit changed();
 }
 
+// The reply is only permission to start a fresh handshake with the same
+// device. It cannot contain a grant, a view transition, or any input.
+bool Viewer::validDesktopReconnect(const QJsonObject &j) const {
+  return desktopNeedsReconnect() && desktopPause->submitted &&
+         desktopPause->grant.personal && !desktopPause->grant.watch &&
+         !desktopPause->grant.deadline.hasExpired() && !desktopPause->ticket.isEmpty() &&
+         j.size() == 4 && j["type"] == "desktopReconnect" &&
+         j["ticket"] == desktopPause->ticket && j["epoch"].toInteger() == qint64(epoch) &&
+         j["revision"].toInteger() > qint64(revision);
+}
+
 // A return is a new input generation on the same verified connection. Test
 // the wire values before narrowing them in applyAccess. Do not accept the
 // backward-compatible defaults used by older hosts for a normal mode switch.
 bool Viewer::validDesktopReturn(const QJsonObject &j) const {
-  if (!desktopPause || !desktopPause->submitted || desktopPause->ticket.isEmpty())
+  if (!desktopPause || desktopNeedsReconnect() || !desktopPause->submitted ||
+      desktopPause->ticket.isEmpty())
     return false;
   const auto version = j["inputVersion"].toInteger();
   const auto &grant = desktopPause->grant;
@@ -1651,9 +1670,12 @@ bool Viewer::desktopTransition(const QJsonObject &j) {
       (kind != "reset" && j.contains("desktopReturn")))
     return reject();
   if (kind == "desktopWait") {
-    if (desktopPause || !desktopWaitOffered || !connected() || j.size() != 3 ||
+    const bool fresh = desktopWaitOffered == zeph::reconnectControl;
+    if (desktopPause || !desktopWaitOffered || !connected() ||
+        (fresh ? (j.size() != 4 || j["reconnect"] != true) : j.size() != 3) ||
         incoming != qint64(epoch + 1) || next <= qint64(revision) || manualPause ||
-        !zeph::canWaitForDesktop(rights, trustScope, isFusion))
+        !zeph::canWaitForDesktop(rights, trustScope, isFusion, desktopWaitOffered,
+                                 personalPair))
       return reject();
     Reconnect saved{trustRecord(), peerKey, keyHint, pairAlias, accountDomain,
                     expectedBinding, isFusion ? "standard" : "desktop",
@@ -1671,6 +1693,7 @@ bool Viewer::desktopTransition(const QJsonObject &j) {
     viewerPulse = {};
     rights = inputVersion = 0;
     clearVideo(false);
+    documentCenter.cancelOpening();
     cancelAutomation("desktop-changed", false);
     broker.revoke();
     soundCenter.close();
@@ -1684,10 +1707,23 @@ bool Viewer::desktopTransition(const QJsonObject &j) {
   }
   if (!desktopPause || kind.isEmpty())
     return reject();
-  if (kind != "desktopReady" && kind != "reset")
+  if (kind != "desktopReady" && kind != "reset" && kind != "desktopReconnect")
     return true;
   if (!canResumeDesktop())
     return reject();
+  if (kind == "desktopReconnect") {
+    if (!validDesktopReconnect(j))
+      return reject();
+    auto attempt = desktopPause->grant;
+    attempt.afterDesktop = true;
+    // This click starts one new, time-bounded connection. The old peer
+    // gets a goodbye, not a reset, and no old transfer or input is replayed.
+    attempt.delay = QDeadlineTimer(2000);
+    attempt.deadline = QDeadlineTimer(35000);
+    if (!queueReconnect(std::move(attempt)))
+      return reject();
+    return true;
+  }
   if (kind == "desktopReady") {
     const auto ticket = j["ticket"].toString();
     if (incoming != qint64(epoch) || next <= qint64(revision) || j.size() != 4 ||
@@ -1708,7 +1744,7 @@ bool Viewer::desktopTransition(const QJsonObject &j) {
 void Viewer::receive(QJsonObject j) {
   auto t = j["type"].toString();
   if ((desktopPause || t == "desktopWait" || t == "desktopReady" ||
-       j.contains("desktopReturn")) && desktopTransition(j))
+       t == "desktopReconnect" || j.contains("desktopReturn")) && desktopTransition(j))
     return;
   auto next = j["revision"].toInteger();
   if (next <= qint64(revision) ||
@@ -1734,7 +1770,7 @@ void Viewer::receive(QJsonObject j) {
     }
     epoch = j["epoch"].toInteger();
     const bool restored = (first && recovery.has_value()) || desktopPause.has_value();
-    if (desktopPause) {
+    if (desktopPause || (first && recovery && recovery->afterDesktop)) {
       desktopPause.reset();
       reselectAfterDesktop = true;
       recordStage("desktopRestored");

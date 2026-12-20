@@ -44,6 +44,12 @@ void ViewerTests::retryReceipt() {
     v.settings.setValue(record, saved);
     v.prefs["recoverLink"] = false;
     QVERIFY(!v.sameGrant(attempt));
+    attempt.afterDesktop = true;
+    QCOMPARE(v.sameGrant(attempt), !watch);
+    attempt.view = "hd";
+    QVERIFY(!v.sameGrant(attempt));
+    attempt.view = "desktop";
+    attempt.afterDesktop = false;
     v.prefs["recoverLink"] = true;
     v.recovery = attempt;
     v.recovery->issuing = v.recovery->attempted = true;
@@ -192,6 +198,193 @@ void ViewerTests::deviceHome() {
   QVERIFY(!v.peer && !v.trusted() && !v.rights);
 }
 
+// Loopback protocol only. An in-memory identity, a temporary settings file,
+// no remote host, no windows, no desktop APIs and no native input.
+void ViewerTests::desktopReconnectProtocol() {
+  using namespace zeph;
+  if (QGuiApplication::platformName() != "offscreen")
+    QSKIP("Protocol fixture uses the offscreen platform only");
+  enum Outcome { DesktopOk, FusionOk, Revoked, DifferentView };
+  for (const auto outcome : {DesktopOk, FusionOk, Revoked, DifferentView}) {
+    const bool fusion = outcome == FusionOk;
+    const QString view = fusion ? "standard" : "desktop";
+    QTcpServer port;
+    QVERIFY(port.listen(QHostAddress::LocalHost));
+    const auto address = QString("127.0.0.1:%1").arg(port.serverPort());
+    port.close();
+    DeviceKey machine;
+    auto host = std::make_unique<Peer>(true, address.toStdString(), machine);
+    Viewer v;
+    v.prefs["lanKey"] = v.prefs["rememberDevices"] = true;
+    v.prefs["recoverLink"] = false;
+    v.memoryKey = std::make_unique<DeviceKey>();
+    const auto hint = QString::fromStdString(v.memoryKey->publicId().substr(0, 16));
+    const auto key = QString::fromStdString(machine.publicId());
+    const auto id = QString::fromLatin1(QCryptographicHash::hash(
+        ("lan:" + key).toUtf8(), QCryptographicHash::Sha256).toHex().left(32));
+    const auto record = "devices/" + id;
+    const uint32_t scope = standard | Layout;
+    const QVariantMap receipt{{"trusted", true}, {"personal", true}, {"key", id},
+        {"publicKey", key}, {"keyHint", hint}, {"trustSince", qint64(utcSeconds())},
+        {"trustScope", scope}, {"trustDays", -1}};
+    v.settings.setValue(record, receipt);
+    QList<QJsonObject> received;
+    auto poll = [&] {
+      for (const auto &event : host->poll())
+        if (event.kind == Event::Control)
+          received << QJsonDocument::fromJson(QByteArray::fromStdString(event.text)).object();
+    };
+    auto send = [&](const QJsonObject &msg) {
+      return host->send(QJsonDocument(msg).toJson(QJsonDocument::Compact).toStdString());
+    };
+    v.loadConnection(address, key, false, view);
+    QTRY_VERIFY_WITH_TIMEOUT((poll(), !received.isEmpty()), 5000);
+    QVERIFY(received.front()["personal"].toBool() && received.front()["quick"].toBool());
+    QCOMPARE(received.front()["desktopWait"].toInt(), 2);
+    const auto alias = QUuid::createUuid().toString().toUpper();
+    QJsonObject reset{{"type", "reset"}, {"epoch", 1}, {"revision", 1}, {"device", alias},
+                      {"mode", fusion ? "fusion" : "desktop"}, {"quickEntry", true},
+                      {"remembered", true}, {"personal", true}, {"rights", int(scope)},
+                      {"trustScope", int(scope)}, {"trustDays", -1}, {"viewOnly", false},
+                      {"manual", false}, {"background", false}, {"transferView", false},
+                      {"preview", false}, {"layout", false}, {"inputVersion", 3}};
+    QVERIFY(send(reset));
+    QTRY_VERIFY_WITH_TIMEOUT(v.connected(), 5000);
+    QVERIFY(v.personalPair && v.trusted() && v.isFusion == fusion && v.agents.empty());
+    // A request still waiting for permissions must not start after the switch.
+    v.documentCenter.readiness.start(60000);
+    QVERIFY(send({{"type", "desktopWait"}, {"epoch", 2}, {"revision", 2},
+                  {"reconnect", true}}));
+    QTRY_COMPARE_WITH_TIMEOUT(v.desktopState(), "waiting", 4000);
+    QVERIFY(!v.documentCenter.requestingFiles());
+    QVERIFY(v.desktopNeedsReconnect() && !v.rights && !v.inputVersion);
+    const auto ticket = QUuid::createUuid().toString().toUpper();
+    QVERIFY(send({{"type", "desktopReady"}, {"epoch", 2}, {"revision", 3},
+                  {"ticket", ticket}}));
+    QTRY_COMPARE_WITH_TIMEOUT(v.desktopState(), "ready", 4000);
+    QVERIFY(v.canResumeDesktop());
+    if (outcome == Revoked) {
+      v.settings.remove(record);
+      QVERIFY(!v.canResumeDesktop());
+      v.desktopPause->review = QDeadlineTimer(0);
+      v.tick();
+      QVERIFY(!v.connected() && !v.recovery && !v.busy());
+      continue;
+    }
+    // Exercise the protocol method twice. No GUI event or OS input is posted.
+    v.resumeDesktop();
+    v.resumeDesktop();
+    QTRY_VERIFY_WITH_TIMEOUT((poll(), received.last()["action"] == "desktopReconnect"), 4000);
+    const QJsonObject expected{{"action", "desktopReconnect"}, {"epoch", 2},
+                               {"ticket", ticket}};
+    QCOMPARE(received.last(), expected);
+    QVERIFY(send({{"type", "desktopReconnect"}, {"epoch", 2}, {"revision", 4},
+                  {"ticket", ticket}}));
+    QTRY_VERIFY_WITH_TIMEOUT(v.recovery.has_value(), 4000);
+    v.timer.stop();
+    poll();
+    QCOMPARE(std::count(received.cbegin(), received.cend(), expected), 1);
+    QVERIFY(!v.peer && !v.desktopPause && !v.rights && !v.epoch && !v.activationOp);
+    QVERIFY(v.recovery->afterDesktop && !v.recovery->attempted && v.sameGrant(*v.recovery));
+    QCOMPARE(v.recovery->key, key);
+    QCOMPARE(v.recovery->scope, scope);
+    QCOMPARE(v.recovery->alias, alias);
+    QCOMPARE(v.recovery->view, view);
+
+    // The LAN picker deliberately rejects loopback. Supply only the local
+    // address here, then run the real authentication and grant checks again.
+    host.reset();
+    received.clear();
+    QVERIFY(port.listen(QHostAddress::LocalHost));
+    const auto next = QString("127.0.0.1:%1").arg(port.serverPort());
+    port.close();
+    host = std::make_unique<Peer>(true, next.toStdString(), machine);
+    v.recovery->attempted = v.recovery->issuing = true;
+    v.loadConnection(next, key, false, view);
+    QVERIFY(v.recovery && v.peer);
+    v.recovery->issuing = false;
+    v.timer.start();
+    QTRY_VERIFY_WITH_TIMEOUT((poll(), !received.isEmpty()), 5000);
+    QVERIFY(received.front()["personal"].toBool() && received.front()["quick"].toBool());
+    QCOMPARE(received.front()["view"].toString(), view);
+    for (const auto &name : {"manual", "background", "transferView", "preview",
+                             "layout", "inputVersion", "viewOnly", "trustDays",
+                             "trustScope", "mode", "personal", "device"}) {
+      auto malformed = reset;
+      malformed.remove(name);
+      QVERIFY2(!v.bindDevice(malformed), name);
+      malformed[name] = !reset[name].toBool();
+      QVERIFY2(!v.bindDevice(malformed), name);
+    }
+    auto malformed = reset;
+    malformed["inputVersion"] = qint64(1) << 32;
+    QVERIFY(!v.bindDevice(malformed));
+    malformed = reset;
+    malformed["agentSession"] = true;
+    QVERIFY(!v.bindDevice(malformed));
+    if (outcome == DifferentView)
+      reset["mode"] = "fusion";
+    QVERIFY(send(reset));
+    QTRY_VERIFY_WITH_TIMEOUT(!v.recovery, 5000);
+    if (outcome == DifferentView) {
+      QVERIFY(!v.connected() && !v.peer && !v.rights);
+      continue;
+    }
+    QVERIFY(v.connected() && v.trusted() && v.isFusion == fusion);
+    QVERIFY(v.reselectAfterDesktop && v.reselectAfterLink && v.agents.empty());
+    QVERIFY(!v.documentCenter.requestingFiles() && !v.activationOp);
+    QCOMPARE(v.rights, scope);
+    v.disconnectHost();
+  }
+}
+
+void ViewerTests::desktopReconnectGuards() {
+  Viewer v;
+  v.timer.stop();
+  v.epoch = 2;
+  v.revision = 3;
+  const auto ticket = QUuid::createUuid().toString().toUpper();
+  const QJsonObject reply{{"type", "desktopReconnect"}, {"epoch", 2},
+                          {"revision", 4}, {"ticket", ticket}};
+  QVERIFY(!v.validDesktopReconnect(reply));
+  auto &pending = v.desktopPause.emplace();
+  pending.grant.personal = true;
+  pending.ticket = ticket;
+  v.desktopWaitOffered = 2;
+  QVERIFY(v.desktopNeedsReconnect());
+  QVERIFY(!v.validDesktopReconnect(reply));
+  pending.submitted = true;
+  QVERIFY(v.validDesktopReconnect(reply));
+  for (const auto &field : reply.keys()) {
+    auto bad = reply;
+    bad.remove(field);
+    QVERIFY2(!v.validDesktopReconnect(bad), qPrintable(field));
+    bad[field] = "other";
+    QVERIFY2(!v.validDesktopReconnect(bad), qPrintable(field));
+  }
+  const QJsonObject invalid{{"epoch", 3}, {"revision", 3}, {"rights", 7},
+                            {"action", "desktopResume"}, {"agentSession", true}};
+  for (auto it = invalid.begin(); it != invalid.end(); ++it) {
+    auto bad = reply;
+    bad.insert(it.key(), it.value());
+    QVERIFY2(!v.validDesktopReconnect(bad), qPrintable(it.key()));
+  }
+  v.desktopWaitOffered = 1;
+  QVERIFY(!v.validDesktopReconnect(reply));
+  v.desktopWaitOffered = 2;
+  pending.grant.personal = false;
+  QVERIFY(!v.validDesktopReconnect(reply));
+  pending.grant.personal = true;
+  pending.grant.watch = true;
+  QVERIFY(!v.validDesktopReconnect(reply));
+  pending.grant.watch = false;
+  pending.grant.deadline = QDeadlineTimer(0);
+  QVERIFY(!v.validDesktopReconnect(reply));
+  // A reply without a live signed peer can never create a connection.
+  v.receive(reply);
+  QVERIFY(!v.recovery && !v.desktopPause && !v.connected() && !v.busy());
+}
+
 void ViewerTests::desktopReturnGuards() {
   const auto alias = QUuid::createUuid().toString().toUpper();
   const auto ticket = QUuid::createUuid().toString().toUpper();
@@ -217,6 +410,9 @@ void ViewerTests::desktopReturnGuards() {
   pending.priorVersion = 6;
   QVERIFY(!v.validDesktopReturn(reset));
   pending.submitted = true;
+  v.desktopWaitOffered = 2;
+  QVERIFY(!v.validDesktopReturn(reset));
+  v.desktopWaitOffered = 1;
   QVERIFY(v.validDesktopReturn(reset));
   for (const auto &field : reset.keys()) {
     auto bad = reset;

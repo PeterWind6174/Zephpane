@@ -49,6 +49,7 @@ class Viewer : public QObject {
   Q_PROPERTY(bool finding READ finding NOTIFY changed)
   Q_PROPERTY(QString status READ status NOTIFY changed)
   Q_PROPERTY(QString desktopState READ desktopState NOTIFY changed)
+  Q_PROPERTY(bool desktopNeedsReconnect READ desktopNeedsReconnect NOTIFY changed)
   Q_PROPERTY(int desktopSeconds READ desktopSeconds NOTIFY desktopSecondsChanged)
   Q_PROPERTY(bool selfHosted READ selfHosted NOTIFY changed)
   Q_PROPERTY(QVariantMap account READ account NOTIFY accountChanged)
@@ -245,6 +246,7 @@ public:
   Q_INVOKABLE void endSession();
   Q_INVOKABLE void resumeDesktop();
   QString desktopState() const;
+  bool desktopNeedsReconnect() const;
   int desktopSeconds() const { return remainingDesktopSeconds; }
   Q_INVOKABLE void switchMode();
   Q_INVOKABLE void planFusion(bool enter);
@@ -569,7 +571,7 @@ private:
     quint32 scope{}, rights{};
     qint64 since{};
     int days{};
-    bool watch{}, personal{}, attempted{}, issuing{};
+    bool watch{}, personal{}, attempted{}, issuing{}, afterDesktop{};
     QDeadlineTimer delay{2000}, deadline{35000};
   };
   std::optional<Reconnect> recovery;
@@ -583,11 +585,12 @@ private:
     QDeadlineTimer review{500};
   };
   std::optional<DesktopPause> desktopPause;
-  bool desktopWaitOffered{};
+  quint32 desktopWaitOffered{};
   int remainingDesktopSeconds{};
   void updateDesktopSeconds();
   bool canResumeDesktop() const;
   bool validDesktopReturn(const QJsonObject &packet) const;
+  bool validDesktopReconnect(const QJsonObject &packet) const;
   bool desktopTransition(const QJsonObject &packet);
   enum class DesktopStop { Unavailable, Timeout, Changed, Disconnected };
   void stopDesktopWait(DesktopStop reason = DesktopStop::Changed);
@@ -608,6 +611,7 @@ private:
   void agentConnection(QString client, QString action, AgentBridge::Done done);
   QVariantMap agentRequest() const;
   bool beginReconnect(const QString &failure);
+  bool queueReconnect(Reconnect attempt);
   void reconnectTick();
   void clear();
   void stopAgent(const QString &key);
