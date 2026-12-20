@@ -14,9 +14,17 @@
 QString searchWords(const QString &text);
 namespace zk = zeph::keys;
 bool Viewer::validateKeys(const QString &key, QVariant &value) const {
-  if ((key == "keyBindings" || key == "keyProfile") &&
+  if ((key == "keyBindings" || key == "keyProfile" || key == "hotkey" ||
+       key == "hotkeyTarget") &&
       value.metaType() == QMetaType::fromType<QJSValue>())
     value = value.value<QJSValue>().toVariant();
+  if (key == "hotkey")
+    return value.typeId() == QMetaType::QString &&
+           (value == "off" || value == "ctrlOptSpace" ||
+            value == "ctrlOptK" || value == "cmdShiftK");
+  if (key == "hotkeyTarget")
+    return value.typeId() == QMetaType::QString &&
+           (value == "palette" || value == "start");
   if (key == "keyProfile")
     return value.typeId() == QMetaType::QString &&
            zk::profile(value.toString().toStdString());

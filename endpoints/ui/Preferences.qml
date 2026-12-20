@@ -116,8 +116,20 @@ PageFlow {
             caption: d.t("唤回一个窗口后，收起其他应用。保留需要处理的对话框。","喚回視窗後，隱藏其他應用程式。保留待處理的對話框。","After you show a window, other apps hide unless they have a pending dialog.")
         }
         ChoiceLine {
-            setting: "hotkey"; label: prefs.ui.t("全局命令面板","全域命令面板","Global command palette")
+            setting: "hotkeyTarget"; label: prefs.ui.t("全局快捷键打开","全域快速鍵開啟","Global shortcut opens")
+            items: [["palette",prefs.ui.t("命令面板","命令面板","Command palette")],
+                    ["start",prefs.ui.t("Windows 开始菜单","Windows 開始功能表","Windows Start menu")]]
+        }
+        ChoiceLine {
+            setting: "hotkey"; label: prefs.ui.t("快捷键","快速鍵","Shortcut")
             items: [["off",prefs.ui.t("关闭","關閉","Off")],["ctrlOptSpace","⌃⌥ Space"],["ctrlOptK","⌃⌥ K"],["cmdShiftK","⇧⌘ K"]]
+        }
+        ZText {
+            d: prefs.ui; Layout.fillWidth: true; wrap: true; color: d.quiet
+            visible: prefs.values.hotkeyTarget === "start"
+            text: d.t("仅在融合会话允许启动应用时生效。快捷键不会自动连接。",
+                      "僅在融合工作階段允許啟動應用程式時生效。快速鍵不會自動連線。",
+                      "Available in Fusion when app launch is allowed. The shortcut never starts a connection.")
         }
         ZText {
             d: prefs.ui; Layout.fillWidth: true; wrap: true; color: d.warning

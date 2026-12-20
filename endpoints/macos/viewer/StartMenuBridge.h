@@ -12,6 +12,7 @@ class Viewer;
 // The Dock helper is a view of this session's local catalog. It has no
 // network endpoint and cannot supply an executable, arguments or a path.
 class StartMenuBridge final : public QObject {
+  Q_OBJECT
   friend class ViewerTests;
   Viewer &viewer;
   QTimer refresh;
@@ -19,7 +20,7 @@ class StartMenuBridge final : public QObject {
   QDeadlineTimer retry;
   quint64 generation{};
   QString language, theme;
-  bool preview{}, desktop{}, paused{};
+  bool preview{}, desktop{}, paused{}, launch{};
   QHash<QString, QVariantMap> targets;
   QHash<QString, QString> art;
   QByteArray previous;
@@ -33,4 +34,8 @@ class StartMenuBridge final : public QObject {
 public:
   explicit StartMenuBridge(Viewer &viewer);
   void close();
+  quint64 shortcutSession() const;
+  bool showByShortcut(quint64 session);
+signals:
+  void shortcutChanged();
 };

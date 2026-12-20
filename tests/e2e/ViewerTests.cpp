@@ -1269,6 +1269,14 @@ private slots:
     v.timer.stop();
     auto &start = v.startMenu;
     QVERIFY(!start.eligible());
+    v.setPreference("hotkey", "cmdSpace");
+    v.setPreference("hotkeyTarget", "invalid");
+    QCOMPARE(v.preferences().value("hotkey").toString(), "off");
+    QCOMPARE(v.preferences().value("hotkeyTarget").toString(), "palette");
+    v.setPreference("hotkey", "ctrlOptK");
+    v.setPreference("hotkeyTarget", "start");
+    QVERIFY(!start.showByShortcut(11));
+    QVERIFY(!v.busy() && !start.process);
     v.epoch = 11;
     v.rights = zeph::Launch | zeph::Desktop | zeph::Fusion;
     QVERIFY(!start.eligible());
@@ -1283,6 +1291,39 @@ private slots:
     v.catalogItem(app);
     v.catalogItem({{"app", "denied"}, {"title", "Hidden"}});
     auto catalog = start.snapshot();
+    QVERIFY(catalog.value("launch").toBool());
+    QVERIFY(!start.showByShortcut(11)); // The hotkey cannot spawn a missing helper.
+    {
+      QProcess echo;
+      echo.start("/bin/cat");
+      QVERIFY(echo.waitForStarted());
+      start.process = &echo;
+      QCOMPARE(start.shortcutSession(), quint64(11));
+      QVERIFY(start.showByShortcut(11));
+      QVERIFY(echo.waitForReadyRead(1000));
+      QCOMPARE(echo.readAll(), QByteArray("{\"show\":true}\n"));
+      QVERIFY(!start.showByShortcut(12));
+      v.suspended = true;
+      QVERIFY(!start.showByShortcut(11));
+      v.suspended = false;
+      v.rights &= ~zeph::Launch;
+      QVERIFY(!start.showByShortcut(11));
+      v.rights |= zeph::Launch;
+      v.watchOnly = true;
+      QVERIFY(!start.showByShortcut(11));
+      v.watchOnly = false;
+      v.viewerPulse.transport(true, 1);
+      QVERIFY(!start.showByShortcut(11));
+      v.viewerPulse.transport(false, 2);
+      v.setPreference("hotkeyTarget", "palette");
+      QVERIFY(!start.showByShortcut(11));
+      v.setPreference("hotkey", "off");
+      v.setPreference("hotkeyTarget", "start");
+      QVERIFY(!start.showByShortcut(11));
+      echo.closeWriteChannel();
+      QVERIFY(echo.waitForFinished(1000));
+      QVERIFY(echo.readAll().isEmpty());
+    }
     auto rows = catalog.value("apps").toArray();
     QCOMPARE(rows.size(), 1);
     const auto first = rows.first().toObject();

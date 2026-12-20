@@ -197,7 +197,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
 @property(nonatomic, copy) NSArray<StartEntry *> *apps, *fixedApps, *recentApps, *frequentApps, *results;
 @property(nonatomic, copy) NSString *lang;
 @property(nonatomic, strong) NSImage *fallback;
-@property(nonatomic) BOOL paused, hasDesktop, preview;
+@property(nonatomic) BOOL paused, hasDesktop, preview, canLaunch;
 @property(nonatomic) NSInteger group;
 @property(nonatomic, copy) void (^output)(NSDictionary *);
 @end
@@ -339,6 +339,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   else
     _panel.appearance = nil;
   _paused = [snapshot[@"paused"] boolValue];
+  _canLaunch = [snapshot[@"launch"] boolValue];
   _preview = [snapshot[@"preview"] boolValue];
   _hasDesktop = [snapshot[@"desktop"] boolValue];
   NSMutableDictionary<NSString *, StartEntry *> *old = [NSMutableDictionary new];
@@ -672,6 +673,21 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   [self show];
   return NO;
 }
+- (void)receive:(NSDictionary *)packet {
+  if (![packet isEqual:@{@"show":@YES}]) {
+    [self apply:packet];
+    return;
+  }
+  // Only this helper's parent can issue a local reveal. A Dock click
+  // remains available for other actions, including files and disconnect.
+  if (_paused || !_canLaunch)
+    return;
+  if (@available(macOS 14.0, *))
+    [NSApp activate];
+  else
+    [NSApp activateIgnoringOtherApps:YES];
+  [self show];
+}
 - (void)applicationDidResignActive:(NSNotification *)n {
   [_panel orderOut:nil];
 }
@@ -705,7 +721,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
                                                          options:0 error:nil];
         if (!packet)
           break;
-        dispatch_sync(dispatch_get_main_queue(), ^{ [self apply:packet]; });
+        dispatch_sync(dispatch_get_main_queue(), ^{ [self receive:packet]; });
       }
     }
     free(line);

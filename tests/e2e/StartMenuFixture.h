@@ -31,7 +31,8 @@ static int testStartMenu() {
   NSDictionary *packet = @{@"apps":apps, @"language":@"zh-Hans",
       @"desktop":@YES, @"theme":@"light",
       @"icons":@{@"0":[pixels base64EncodedStringWithOptions:0]}};
-  [menu apply:packet];
+  [menu receive:packet];
+  [menu receive:@{@"show":@YES}]; // No launch grant.
   CHECK(!menu.panel.visible && menu.fixedApps.count == 7 &&
         menu.recentApps.count == 7 && menu.frequentApps.count == 2 &&
         menu.apps.count == titles.count);
@@ -80,7 +81,11 @@ static int testStartMenu() {
   capture(@"search.png");
   CHECK(command(@selector(insertNewline:)));
   CHECK([sent.lastObject[@"key"] isEqual:@"13"] && !menu.panel.visible);
-  [menu show];
+  dark[@"launch"] = @YES;
+  [menu receive:dark];
+  [menu receive:@{@"show":@YES}];
+  CHECK(menu.panel.visible && menu.search.currentEditor &&
+        !menu.search.stringValue.length && sent.count == 1);
   [menu chooseGroup:menu.fixedHeading];
   CHECK(menu.results.count == 7 && command(@selector(cancelOperation:)));
   CHECK(menu.results.count == titles.count);
@@ -93,7 +98,9 @@ static int testStartMenu() {
   }
   CHECK([[sent valueForKey:@"action"] isEqual:@[@"open",@"open",@"desktop",
                                                 @"files",@"home",@"disconnect"]]);
-  [menu apply:@{@"apps":apps, @"paused":@YES}];
+  [menu receive:@{@"apps":apps, @"launch":@YES, @"paused":@YES}];
+  [menu receive:@{@"show":@YES}];
+  CHECK(!menu.panel.visible);
   [menu show];
   CHECK(!menu.desktop.enabled && [query(@"jsb") isEqual:@"记事本"]);
   CHECK(command(@selector(insertNewline:)) && sent.count == 6);

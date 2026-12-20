@@ -94,6 +94,7 @@ Viewer::Viewer() {
                              {"opaque", false},
                              {"badgeStyle", "arrow"},
                              {"hotkey", "off"},
+                             {"hotkeyTarget", "palette"},
                              {"rememberDevices", true},
                              {"lanKey", true},
                              {"useSystemAccent", false},

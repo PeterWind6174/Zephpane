@@ -25,15 +25,21 @@ enum {
   Restore,
   Transfer = 4
 };
-OSStatus paletteKey(EventHandlerCallRef, EventRef event, void *context) {
-  EventHotKeyID fired{};
-  if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
-                        nullptr, sizeof(fired), nullptr, &fired) != noErr ||
-      fired.signature != 0x5a504e45 || fired.id != 1)
-    return eventNotHandledErr;
-  auto shell = static_cast<DesktopShell *>(context);
-  QTimer::singleShot(0, shell, [shell] { shell->show(Palette); });
-  return noErr;
+constexpr OSType hotkeySignature = 0x5a504e45;
+
+bool systemShortcutAvailable(UInt32 code, UInt32 mods) {
+  // A nonexclusive registration can succeed even for a system shortcut.
+  CFArrayRef keys = nullptr;
+  if (CopySymbolicHotKeys(&keys) != noErr || !keys)
+    return false;
+  NSArray *entries = CFBridgingRelease(keys);
+  for (NSDictionary *entry in entries) {
+    if ([entry[(__bridge NSString *)kHISymbolicHotKeyEnabled] boolValue] &&
+        [entry[(__bridge NSString *)kHISymbolicHotKeyCode] unsignedIntValue] == code &&
+        [entry[(__bridge NSString *)kHISymbolicHotKeyModifiers] unsignedIntValue] == mods)
+      return false;
+  }
+  return true;
 }
 } // namespace
 
@@ -125,12 +131,39 @@ struct DesktopShell::Native {
   EventHotKeyRef key{};
   EventHandlerRef handler{};
   QString shortcut;
+  UInt32 registration{};
+  quint64 menuSession{};
   bool ready = false;
-  ~Native() {
+  static OSStatus hotkey(EventHandlerCallRef, EventRef event, void *context) {
+    auto *shell = static_cast<DesktopShell *>(context);
+    EventHotKeyID fired{};
+    if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
+                          nullptr, sizeof(fired), nullptr, &fired) != noErr ||
+        fired.signature != hotkeySignature || !shell->native->key ||
+        fired.id != shell->native->registration)
+      return eventNotHandledErr;
+    QTimer::singleShot(0, shell, [shell, fired] {
+      // Do not retarget a queued keystroke after disconnect or a settings change.
+      const auto &state = *shell->native;
+      if (!state.key || state.registration != fired.id)
+        return;
+      if (state.menuSession)
+        shell->model.localStartMenu().showByShortcut(state.menuSession);
+      else
+        shell->show(Palette);
+    });
+    return noErr;
+  }
+  void clearHotkey() {
     if (key)
       UnregisterEventHotKey(key);
     if (handler)
       RemoveEventHandler(handler);
+    key = nullptr;
+    handler = nullptr;
+  }
+  ~Native() {
+    clearHotkey();
     delegate.shell = nullptr;
     if (status)
       [NSStatusBar.systemStatusBar removeStatusItem:status];
@@ -209,6 +242,8 @@ void DesktopShell::attach(QWindow *window) {
                   this->main->show();
               }];
   connect(&model, &Viewer::changed, this, &DesktopShell::configure);
+  connect(&model.localStartMenu(), &StartMenuBridge::shortcutChanged,
+          this, &DesktopShell::configure);
   connect(&model, &Viewer::showWorkspace, this, &DesktopShell::show);
   configure();
   emit changed();
@@ -237,29 +272,29 @@ void DesktopShell::configure() {
     btn.image = icon;
   }
   auto key = prefs["hotkey"].toString();
-  if (key == native->shortcut)
+  const bool start = prefs["hotkeyTarget"] == "start";
+  const auto session = start ? model.localStartMenu().shortcutSession() : 0;
+  if (start && !session)
+    key = "off";
+  if (key == native->shortcut && session == native->menuSession)
     return;
+  native->clearHotkey();
   native->shortcut = key;
-  if (native->key)
-    UnregisterEventHotKey(native->key);
-  native->key = nullptr;
+  native->menuSession = session;
   native->ready = key == "off";
   if (!native->ready) {
+    UInt32 code = key == "ctrlOptSpace" ? UInt32(kVK_Space) : UInt32(kVK_ANSI_K);
+    UInt32 mods = key == "cmdShiftK" ? cmdKey | shiftKey : controlKey | optionKey;
     EventTypeSpec type{kEventClassKeyboard, kEventHotKeyPressed};
-    if (!native->handler)
-      InstallApplicationEventHandler(paletteKey, 1, &type, this,
-                                     &native->handler);
-    UInt32 mods = controlKey | optionKey, code = kVK_Space;
-    if (key == "ctrlOptK")
-      code = kVK_ANSI_K;
-    if (key == "cmdShiftK") {
-      code = kVK_ANSI_K;
-      mods = cmdKey | shiftKey;
+    if (systemShortcutAvailable(code, mods) &&
+        InstallApplicationEventHandler(Native::hotkey, 1, &type, this,
+                                       &native->handler) == noErr) {
+      native->ready = RegisterEventHotKey(code, mods,
+                          {hotkeySignature, ++native->registration},
+                          GetApplicationEventTarget(), 0, &native->key) == noErr;
+      if (!native->ready)
+        native->clearHotkey();
     }
-    if (native->handler)
-      native->ready = RegisterEventHotKey(code, mods, {0x5a504e45, 1},
-                                          GetApplicationEventTarget(), 0,
-                                          &native->key) == noErr;
   }
   emit changed();
 }

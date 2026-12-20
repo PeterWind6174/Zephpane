@@ -128,6 +128,7 @@ public:
   QObject *documents() { return &documentCenter; }
   QObject *drops() { return &dropCenter; }
   void attachDrops(QWindow *window) { dropCenter.attach(window); }
+  StartMenuBridge &localStartMenu() { return startMenu; }
   void receiveFiles(QList<QUrl> urls) {
     documentCenter.receiveFiles(std::move(urls));
   }

@@ -7,6 +7,9 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <chrono>
+
+bool yieldToAgent(int pid);
 
 StartMenuBridge::StartMenuBridge(Viewer &owner) : viewer(owner) {
   refresh.setSingleShot(true);
@@ -21,6 +24,7 @@ StartMenuBridge::StartMenuBridge(Viewer &owner) : viewer(owner) {
                language != viewer.prefs.value("language").toString() ||
                theme != viewer.prefs.value("theme").toString() ||
                preview != viewer.isPreview || paused != viewer.suspended ||
+               launch != bool(viewer.rights & zeph::Launch) ||
                desktop != bool(viewer.rights & zeph::Desktop)) {
       schedule();
     }
@@ -30,6 +34,29 @@ StartMenuBridge::StartMenuBridge(Viewer &owner) : viewer(owner) {
 bool StartMenuBridge::eligible() const {
   return viewer.connected() && viewer.isFusion && (viewer.rights & zeph::Fusion) &&
          !viewer.agentLink && !viewer.hiddenView && !viewer.desktopPause;
+}
+
+quint64 StartMenuBridge::shortcutSession() const {
+  using namespace std::chrono;
+  if (!eligible() || generation != viewer.epoch || !launch || paused ||
+      !process || process->state() != QProcess::Running ||
+      viewer.suspended || viewer.watchOnly || !(viewer.rights & zeph::Launch) ||
+      viewer.prefs.value("hotkeyTarget") != "start" ||
+      viewer.prefs.value("hotkey") == "off")
+    return 0;
+  const auto now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch());
+  return viewer.viewerPulse.overdue(now.count()) ? 0 : generation;
+}
+
+bool StartMenuBridge::showByShortcut(quint64 session) {
+  // Never reconnect, start a helper or refresh the catalog on a key press.
+  if (!session || session != shortcutSession() || process->bytesToWrite() > 256 * 1024)
+    return false;
+  constexpr char show[] = "{\"show\":true}\n";
+  if (process->write(show, sizeof(show) - 1) != sizeof(show) - 1)
+    return false;
+  yieldToAgent(int(process->processId()));
+  return true;
 }
 
 void StartMenuBridge::schedule() {
@@ -50,6 +77,7 @@ void StartMenuBridge::schedule() {
 void StartMenuBridge::close() {
   refresh.stop();
   generation = 0;
+  launch = false;
   retry = {};
   previous.clear();
   targets.clear();
@@ -63,6 +91,7 @@ void StartMenuBridge::close() {
       old->deleteLater();
     else
       QTimer::singleShot(1500, old, &QProcess::kill);
+    emit shortcutChanged();
   }
 }
 
@@ -118,6 +147,7 @@ QJsonObject StartMenuBridge::snapshot() {
   language = viewer.prefs.value("language").toString();
   theme = viewer.prefs.value("theme").toString();
   desktop = viewer.rights & zeph::Desktop;
+  launch = viewer.rights & zeph::Launch;
   preview = viewer.isPreview;
   paused = viewer.suspended;
   QJsonArray rows;
@@ -170,7 +200,7 @@ QJsonObject StartMenuBridge::snapshot() {
   targets.swap(current);
   return {{"language", language}, {"theme", theme}, {"apps", rows},
           {"icons", icons}, {"desktop", desktop}, {"preview", preview},
-          {"paused", paused}};
+          {"paused", paused}, {"launch", launch}};
 }
 
 // A menu snapshot can be out of date while its next refresh is pending.
@@ -239,6 +269,7 @@ void StartMenuBridge::sync() {
     schedule();
     return;
   }
+  const bool wasActive = launch && !paused;
   const auto packet = snapshot();
   auto line = QJsonDocument(packet).toJson(QJsonDocument::Compact);
   if (packet.value("icons").toObject().isEmpty()) {
@@ -249,5 +280,10 @@ void StartMenuBridge::sync() {
     previous.clear();
   }
   line.append('\n');
-  process->write(line);
+  if (process->write(line) != line.size()) {
+    close();
+    return;
+  }
+  if (wasActive != (launch && !paused))
+    emit shortcutChanged();
 }
