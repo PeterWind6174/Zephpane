@@ -335,6 +335,7 @@ void DocumentCenter::dismiss() {
 }
 void DocumentCenter::reset() {
   cancelPaste();
+  directWrite = 0;
   supportsPaste = false;
   opening.clear();
   dismiss();
@@ -500,12 +501,28 @@ void DocumentCenter::reply(const QJsonObject &j) {
     }
   }
 }
+bool DocumentCenter::personalEdit() const {
+  const auto &x = v.fileCenter;
+  return v.personalControl() && !v.suspended && (!v.hiddenView || v.transfersOnly()) && v.peer &&
+         granted(v.rights, fileRights) && x.connection == v.peer.get() &&
+         x.canEdit && x.exchange && x.exchange->active();
+}
+bool DocumentCenter::saveToWindows(QString path, QString remote) {
+  auto &x = v.fileCenter;
+  // Only a fresh click on a downloaded file may update its original. Use
+  // the stored path and base hash, never a destination supplied by the UI.
+  if (!personalEdit() || directWrite || !x.canRestore || !x.idle() ||
+      remote.isEmpty() || x.originals.value(path).remote != remote.toStdString())
+    return false;
+  directWrite = x.submitWriteBack(path);
+  return directWrite != 0;
+}
 bool DocumentCenter::retrieve(QString key) {
   auto &x = v.fileCenter;
   auto *d = find(key);
   if (!d || d->job || d->op || d->mode != "edit" || !d->grant ||
       d->original.isEmpty() || !x.exchange || !x.canEdit || x.syncId ||
-      v.suspended || v.hiddenView)
+      v.suspended || v.hiddenView || (d->direct && !personalEdit()))
     return false;
   x.dismissSync();
   auto target =
@@ -514,6 +531,13 @@ bool DocumentCenter::retrieve(QString key) {
       {FileOp::Download, d->remote.toStdString(), target.toStdString()});
   if (!d->job)
     return false;
+  // The explicit Save to Mac click starts a new operation. A previous view
+  // switch is fine, but any change during this download stops auto-publish.
+  if (d->direct) {
+    d->epoch = v.epoch;
+    d->inputVersion = v.inputVersion;
+    d->viewerGeneration = v.viewerGeneration;
+  }
   d->state = "receiving";
   d->proposed.clear();
   d->error = 0;
@@ -525,7 +549,8 @@ bool DocumentCenter::publish(QString key, QString digest) {
   auto *d = find(key);
   if (!d || d->job || d->op || d->mode != "edit" || d->state != "review" ||
       !d->grant || d->incoming.isEmpty() || d->proposed != digest ||
-      !x.exchange || !x.canEdit || x.syncId || v.suspended || v.hiddenView)
+      !x.exchange || !x.canEdit || x.syncId || v.suspended || v.hiddenView ||
+      (d->direct && !personalEdit()))
     return false;
   FileJob job{FileOp::PublishLocal,
               d->incoming.toStdString(),
@@ -545,6 +570,12 @@ bool DocumentCenter::publish(QString key, QString digest) {
   return true;
 }
 void DocumentCenter::finish(const FileResult &r) {
+  if (directWrite && directWrite == r.id) {
+    directWrite = 0;
+    emit directResult(r.status ? "writebackError"
+                               : r.conflict ? "conflict" : "savedWindows");
+    return;
+  }
   if (paste.jobs.remove(r.id)) {
     if (r.status || r.actual != r.job.target || !currentPaste())
       return cancelPaste();
@@ -598,7 +629,8 @@ void DocumentCenter::finish(const FileResult &r) {
       }
     }
     if (d.direct)
-      emit directResult(d.state);
+      emit directResult(!r.status && r.conflict ? QStringLiteral("conflict")
+                                                : d.state);
     emit changed();
     return;
   }

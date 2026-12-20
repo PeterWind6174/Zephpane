@@ -29,6 +29,7 @@ public:
   Q_INVOKABLE bool accept(QString token, QString mode, QString app,
                           bool remember, bool recursive);
   Q_INVOKABLE void dismiss();
+  Q_INVOKABLE bool saveToWindows(QString path, QString remote);
   Q_INVOKABLE bool retrieve(QString key);
   Q_INVOKABLE bool publish(QString key, QString digest);
   Q_INVOKABLE bool remove(QString key);
@@ -49,6 +50,8 @@ signals:
 
 private:
   Viewer &v;
+  uint64_t directWrite{};
+  bool personalEdit() const;
   struct Paste {
     uint64_t board{}, epoch{}, op{};
     uint32_t input{}, clip{};

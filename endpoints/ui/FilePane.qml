@@ -21,6 +21,7 @@ Rectangle {
     }
     readonly property bool readable: !host || info.download
     readonly property bool canCopy: host ? info.download : info.upload
+    readonly property bool personal: !!d.session.sharing.clip.personal && !!info.canRestore
     readonly property bool idle: !info.loading && !info.active && !info.pending && !info.paused && !info.mutating
     property var selected: []
     property var edit: null
@@ -148,8 +149,20 @@ Rectangle {
                     && pane.api.remote.some(r => !r.folder && r.path === pane.selected[0])
                 onClicked: action.removeFile(pane.selected[0])
             }
-            ZButton { d: pane.d; visible: !pane.host && pane.info.writeback; enabled: pane.selected.length === 1 && !!pane.edit
-                text: d.t("写回…","寫回…","Write back…"); onClicked: confirm.open() }
+            ZButton {
+                d: pane.d; visible: !pane.host && pane.info.writeback
+                objectName: pane.host ? "" : "writeBackWindows"
+                enabled: pane.selected.length === 1 && !!pane.edit && (!pane.personal ||
+                    (pane.idle && !pane.info.syncing && !pane.d.session.paused &&
+                     (!pane.d.session.inBackground || pane.d.session.transfersOnly)))
+                text: pane.personal ? d.t("写回 Windows","寫回 Windows","Save to Windows") : d.t("写回…","寫回…","Write back…")
+                hint: pane.edit ? d.t("备份并更新 %1","備份並更新 %1","Back up and update %1").arg(pane.center.windowsPath(pane.edit.origin)) : ""
+                onClicked: {
+                    if (!pane.personal) confirm.open()
+                    else if (!pane.d.session.documents.saveToWindows(pane.edit.path, pane.edit.origin))
+                        pane.center.toast(pane.center.reason(-5))
+                }
+            }
         }
     }
     FileAction { id: action; d: pane.d; host: pane.host; center: pane.center }
@@ -160,7 +173,7 @@ Rectangle {
         contentItem: ColumnLayout {
             spacing: 16
             ZText { d: pane.d; px: 16; strong: true; text: d.t("更新 Windows 原文件？","更新 Windows 原檔案？","Update the Windows original?") }
-            ZText { d: pane.d; text: pane.edit ? pane.edit.origin : ""; wrap: true; Layout.fillWidth: true }
+            ZText { d: pane.d; text: pane.edit ? pane.center.windowsPath(pane.edit.origin) : ""; wrap: true; Layout.fillWidth: true }
             ZText { d: pane.d; wrap: true; muted: true; Layout.fillWidth: true
                 text: d.t("写回前备份原件。远端版本有变化时，保留两份。","寫回前備份原檔。遠端版本有變更時保留兩份。","Back up the original first. If it changed, keep both versions.") }
             RowLayout {

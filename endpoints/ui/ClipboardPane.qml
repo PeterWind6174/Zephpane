@@ -69,7 +69,9 @@ PageFlow {
             text: d.t("图片","圖片","Images"); onUpdateValue: value => pane.allow(1024,value) }
         ZToggle { d: pane.d; Layout.fillWidth: true; enabled: !!(pane.granted & 2048); on: !!(pane.formats & 2048)
             text: d.t("文件与文件夹","檔案與資料夾","Files and folders")
-            caption: d.t("仅限已授权的同一目录，在这里粘贴才传输。","僅限已授權的同一目錄，在此貼上才傳送。","Copy items from one authorized folder. Transfer starts when you paste here.")
+            caption: pane.sessionInfo.personal && (pane.granted & 2048)
+                ? d.t("在 Finder 和 Windows 窗口间用 ⌘C、⌘V 复制文件，每次最多 32 项。从 Windows 复制后，请等文件准备好再粘贴。","在 Finder 和 Windows 視窗間用 ⌘C、⌘V 複製檔案，每次最多 32 項。從 Windows 複製後，請等檔案準備好再貼上。","Use ⌘C and ⌘V between Finder and Windows for up to 32 items. Wait for files from Windows to be ready before pasting.")
+                : d.t("仅限已授权的同一目录，在这里粘贴才传输。","僅限已授權的同一目錄，在此貼上才傳送。","Copy items from one authorized folder. Transfer starts when you paste here.")
             onUpdateValue: value => pane.allow(2048,value) }
         RowLayout {
             visible: pane.sessionInfo.files > 0

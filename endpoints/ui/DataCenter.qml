@@ -31,7 +31,11 @@ Item {
         function onShowDocuments() { dataPage.tab = 6 }
         function onDirectResult(phase: string) {
             if (phase === "conflict")
-                dataPage.toast(dataPage.d.t("原件已更改，已保留两份","原檔已變更，已保留兩份","The original changed. Both copies were kept."))
+                dataPage.toast(dataPage.d.t("已保留原件和冲突副本，可在传输队列查看位置。","已保留原檔和衝突副本，可在傳輸佇列查看位置。","Both versions were kept. See Transfers for the conflict copy."))
+            else if (phase === "savedWindows")
+                dataPage.toast(dataPage.d.t("已写回 Windows，可在传输队列恢复备份。","已寫回 Windows，可在傳輸佇列回復備份。","Saved to Windows. You can restore the backup in Transfers."))
+            else if (phase === "writebackError")
+                dataPage.toast(dataPage.d.t("写回未完成，请在传输队列中查看。","寫回未完成，請在傳輸佇列中查看。","Could not save to Windows. Check Transfers."))
             else if (phase === "error")
                 dataPage.toast(dataPage.d.t("传输未完成，请在文档中查看","傳送未完成，請在文件中查看","Transfer failed. Check Documents."))
             else if (phase === "saved")
@@ -44,6 +48,12 @@ Item {
     }
     signal devices()
     signal toast(string text)
+    function windowsPath(path: string): string {
+        const parts = path.split("/")
+        if (!info.locations?.includes(parts[0])) return d.windowsFolder + "/" + path
+        parts[0] = parts[0] === "@home" ? d.t("用户目录","使用者目錄","Home") : parts[0].slice(-1) + ":"
+        return parts.join("/")
+    }
     function bytes(n: real): string {
         let i = 0
         while (n >= 1024 && i < 4) { n /= 1024; ++i }
@@ -76,7 +86,8 @@ Item {
                 text: restore.record.recycled ? d.t("恢复移除的文件？","回復移除的檔案？","Restore the removed file?")
                     : d.t("恢复备份？","回復備份？","Restore backup?") }
             ZText { d: dataPage.d; Layout.fillWidth: true; wrap: true; maximumLineCount: 3
-                text: (restore.record.down ? "Mac   " : "Windows   ") + (restore.record.directory ? restore.record.directory + "/" : (restore.record.down ? "Exchange" : d.windowsFolder) + "/") + (restore.record.target ?? "")
+                text: restore.record.down ? "Mac   " + (restore.record.directory || "Exchange") + "/" + (restore.record.target ?? "")
+                    : "Windows   " + dataPage.windowsPath(restore.record.target ?? "")
                 HoverHandler { id: hoverRestore }
                 ToolTip.visible: hoverRestore.hovered && truncated; ToolTip.text: text }
             ZText { d: dataPage.d; Layout.fillWidth: true; muted: true; wrap: true; maximumLineCount: 3; visible: !!text; text: restore.record.recycled ? "SHA-256   " + restore.record.sha : restore.record.backup ?? "" }

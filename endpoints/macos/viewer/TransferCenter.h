@@ -67,6 +67,7 @@ private:
     std::string remote, hash;
   };
   QHash<QString, Original> originals;
+  uint64_t submitWriteBack(const QString &path);
   zeph::Peer *connection = nullptr;
   uint32_t allowed{};
   bool supportsNewFolder{};

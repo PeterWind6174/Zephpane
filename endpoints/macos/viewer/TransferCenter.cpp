@@ -275,15 +275,18 @@ bool TransferCenter::confirmRecycle(QString token) {
   return true;
 }
 bool TransferCenter::writeBack(QString path) {
+  return submitWriteBack(path) != 0;
+}
+uint64_t TransferCenter::submitWriteBack(const QString &path) {
   if (!exchange || syncId || !canEdit || !originals.contains(path))
-    return false;
+    return 0;
   dismissSync();
   auto base = originals.value(path);
-  if (!exchange->submit(
-          {FileOp::Upload, path.toStdString(), base.remote, false, base.hash}))
-    return false;
-  update();
-  return true;
+  const auto id = exchange->submit(
+      {FileOp::Upload, path.toStdString(), base.remote, false, base.hash});
+  if (id)
+    update();
+  return id;
 }
 void TransferCenter::pause(bool value) {
   if (exchange && !mutationId)
@@ -369,6 +372,7 @@ void TransferCenter::update() {
       {"download", bool(allowed & FileSend)},
       {"upload", bool(allowed & FileReceive)},
       {"writeback", canEdit},
+      {"canRestore", canRestore},
       {"compare", canCompare && !places.contains(panes[1].directory)},
       {"syncing", bool(syncId)},
       {"open", bool(exchange && exchange->active())},

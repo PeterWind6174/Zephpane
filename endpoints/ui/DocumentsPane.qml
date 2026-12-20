@@ -56,7 +56,7 @@ ColumnLayout {
                         onClicked: panel.api.remove(record.row.id) }
                 }
                 ZText { d: panel.d; muted: true; px: 12; Layout.fillWidth: true; elide: Text.ElideMiddle
-                    text: "Windows  /  " + d.windowsFolder + "  /  " + record.row.target }
+                    text: "Windows  /  " + panel.center.windowsPath(record.row.target) }
                 ZText { d: panel.d; wrap: true; Layout.fillWidth: true
                     color: record.row.status ? d.danger : record.row.phase === "conflict" || record.row.opening === "unavailable" ? d.warning : d.accent
                     text: panel.status(record.row) }
