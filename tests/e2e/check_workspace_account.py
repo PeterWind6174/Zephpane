@@ -116,8 +116,10 @@ def run(server, viewer, host, qt_bin, scenario, linux=None):
             request("/v1/register", {**helper, "code": invite["code"]})
         with workspace(host, qt_bin, {**base, **login, "scenario": scenario,
                                       "autoEnroll": automatic}) as win:
-            if scenario in ("reconnect", "view-control"):
-                reconnect(win, viewer, {**base, **login, "viewOnly": scenario == "view-control"})
+            if scenario in ("reconnect", "view-control", "personal"):
+                require(scenario != "personal" or automatic, "personal enrollment unsupported")
+                reconnect(win, viewer, {**base, **login, "viewOnly": scenario == "view-control",
+                                        "personal": scenario == "personal"})
             elif scenario == "expire":
                 read_status(win, False, timeout=370)
             elif scenario == "interrupt":
@@ -204,24 +206,26 @@ def reconnect(win, viewer, config):
                 print("workspace refusal=signed-in no-grant", flush=True)
             seen = set()
             grants = [3, 3, 15, 3, 3] if config["viewOnly"] else [15, 3, 15, 447, 434, 65551, 15, 15]
+            if config["personal"]:
+                grants = [130575, 3, 130815, 130575]
             for number, rights in enumerate(grants, start=1):
                 if number > 1:
                     mac.stdin.write(b"ready\n")
-                if number == 2:
+                if number == 2 and not config["personal"]:
                     expect(mac, "Mac", rb"fixture-dual signed separate-grants stable-route")
                     print("workspace signed dual path, separate grants and manual selection=ok", flush=True)
                 pattern = rb"fixture-proof ([0-9a-f]{64})"
-                proof = expect(win, "Windows", pattern).group(1)
-                require(proof not in seen and proof == expect(mac, "Mac", pattern).group(1),
+                proof = expect(mac, "Mac", pattern).group(1)
+                require(proof not in seen and proof == expect(win, "Windows", pattern).group(1),
                         "codes mismatched or repeated")
                 seen.add(proof)
-                quick = number not in ((1, 3) if config["viewOnly"] else (1, 4, 6))
+                quick = config["personal"] or number not in ((1, 3) if config["viewOnly"] else (1, 4, 6))
                 if not quick:
                     mac.stdin.write(b"match\n")
                 if not config["viewOnly"] and number == 5:
                     expect(mac, "Mac", rb"fixture-agent scoped-once")
                     print("workspace MCP independent scoped handoff=ok", flush=True)
-                if number == len(grants):
+                if number == len(grants) and not config["personal"]:
                     expect(mac, "Mac", rb"fixture-reconnect renewed-proof")
                     print("workspace automatic reconnect=ok", flush=True)
                 expect(mac, "Mac", f"fixture-session {number} {rights} {int(quick)}".encode())
@@ -243,7 +247,7 @@ def main():
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", help="SSH-home-relative path to win_workspace_test.exe")
     parser.add_argument("qt_bin", help="SSH-home-relative path to Qt/bin")
-    parser.add_argument("--scenario", choices=["accept", "deny", "assist", "assist-deny", "expire", "interrupt", "reconnect", "view-control"],
+    parser.add_argument("--scenario", choices=["accept", "deny", "assist", "assist-deny", "expire", "interrupt", "reconnect", "view-control", "personal"],
                         action="append", help="repeatable, timeouts and interruption are opt-in")
     parser.add_argument("--linux-controller", nargs=2, metavar=("QA_ROOT", "SHA256"),
                         help="use a verified private Linux service over SSH")

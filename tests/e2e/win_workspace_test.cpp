@@ -646,7 +646,8 @@ private Q_SLOTS:
     const bool expiry = scenario == "expire";
     const bool interrupt = scenario == "interrupt";
     const bool viewOnly = scenario == "view-control";
-    const bool reconnect = scenario == "reconnect" || viewOnly;
+    const bool personal = scenario == "personal";
+    const bool reconnect = scenario == "reconnect" || viewOnly || personal;
     QVERIFY(temporary || deny || expiry || interrupt || reconnect || scenario == "accept");
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
@@ -657,7 +658,7 @@ private Q_SLOTS:
     AccountHostFixture fixture;
     HostWorkspaceModel session(home, [&] {
       if (reconnect) {
-        auto result = fixture.run(home, ++starts, viewOnly);
+        auto result = fixture.run(home, ++starts, viewOnly, personal);
         workerResult = result;
         return result;
       }
@@ -789,9 +790,11 @@ private Q_SLOTS:
       QVERIFY(server->reviewing() && field("pendingKey") == key);
       form.click("confirmAccountKey");
     }
-    QTRY_VERIFY_WITH_TIMEOUT(field("incomingKey") == key, 25000);
-    QVERIFY(!starts && !home.account && !session.busy());
-    QVERIFY(server->status().value("temporary").toBool() == temporary);
+    if (!personal) {
+      QTRY_VERIFY_WITH_TIMEOUT(field("incomingKey") == key, 25000);
+      QVERIFY(!starts && !home.account && !session.busy());
+      QVERIFY(server->status().value("temporary").toBool() == temporary);
+    }
     if (reconnect) {
       if (viewOnly) {
         // A refused account request has no media grant. The Mac may
@@ -813,10 +816,11 @@ private Q_SLOTS:
         QCOMPARE(server->command("accept", server->ticket())["session"].toString(),
                  server->request);
       }
-      form.click("acceptConnection");
-      const auto count = AccountRound::count(viewOnly);
+      if (!personal)
+        form.click("acceptConnection");
+      const auto count = AccountRound::count(viewOnly, personal);
       for (int n = 1; n <= count; ++n) {
-        if (n > 1 && !AccountRound::get(viewOnly, n).quick) {
+        if (n > 1 && !AccountRound::get(viewOnly, n, personal).quick) {
           // No new scope may be accepted on the strength of a past grant.
           QTRY_COMPARE_WITH_TIMEOUT(field("incomingKey"), key, 30000);
           QVERIFY(starts == n - 1 && !server->waiting());
@@ -834,6 +838,13 @@ private Q_SLOTS:
           QCOMPARE(session.standbyGrants()["watch"].toInt(), viewOnly ? 1 : 0);
           QVERIFY(!w->findChild<QObject *>("accountDialog")->property("visible").toBool());
           QVERIFY(!form.item("pairMac")->isVisible() && !form.item("readyRemote")->isVisible());
+          if (personal && (n == 2 || n == 3)) {
+            // The device owner changes the Windows switch, no viewer override.
+            const auto devices = session.devices();
+            QCOMPARE(devices.size(), 1);
+            const auto device = devices.first().toMap();
+            QVERIFY(session.grantAgent(device.value("ticket").toString(), n == 2));
+          }
           std::cout << "fixture-returned " << n << std::endl;
         }
       }

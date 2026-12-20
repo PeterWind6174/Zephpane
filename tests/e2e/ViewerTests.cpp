@@ -5,6 +5,7 @@
 #include "PanelSample.h"
 #include "WorkspaceNavChecks.h"
 #include "policy.h"
+#include "trust.h"
 #include <QAccessible>
 #include <QDateTime>
 #include <QEventLoop>
@@ -131,6 +132,41 @@ private slots:
   void localPresentation();
   void standbyDenial();
   void workspace();
+  void accountViews() {
+    const auto key = QString::fromLatin1(QByteArray(32, 'W').toBase64(
+        QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+    const QString host(24, 'H');
+    const QVariantMap row{{"device", host}, {"public_key", key},
+                          {"binding", QString(64, 'B')}, {"state", "active"},
+                          {"online", true}};
+    Viewer v;
+    v.setPreference("rememberDevices", true);
+    v.accountInfo = {{"state", "online"}, {"personalDevices", true},
+                     {"devices", QVariantList{row}}};
+    auto request = [&](bool watch, bool temporary, bool owner, bool advanced,
+                       const QString &view, bool fresh, uint32_t scope) {
+      v.accountExtended = advanced;
+      QVariantMap args{{"op", "connect"}, {"host", host}, {"view", "hd"},
+                       {"personal", true}, {"limit", zeph::knownRights},
+                       {"watch", watch}};
+      if (temporary)
+        args["code"] = QString(16, 'C');
+      else
+        args["key"] = key;
+      QVERIFY(v.currentAccountTarget(args));
+      QVERIFY(v.prepareAccountConnection(args));
+      QCOMPARE(v.requestedView, view);
+      QCOMPARE(v.newApproval, fresh);
+      QCOMPARE(args["personal"].toBool(), owner);
+      QCOMPARE(args["limit"].toUInt(), scope);
+    };
+    request(false, false, true, false, "hd", false, zeph::personalRights | zeph::interactiveAgent);
+    request(true, false, true, false, "standard", false, zeph::viewingRights);
+    request(false, true, false, false, "standard", false, zeph::standard);
+    v.accountInfo["personalDevices"] = false;
+    request(false, false, false, false, "standard", false, zeph::standard);
+    request(false, false, false, true, "hd", true, zeph::standard | zeph::Layout);
+  }
   void diagnosticRetention() {
     Viewer v;
     v.timer.stop();

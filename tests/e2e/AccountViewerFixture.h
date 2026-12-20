@@ -111,6 +111,7 @@ void ViewerTests::accountSessions() {
               .match(origin).hasMatch());
   const auto host = config["host"].toString();
   const bool viewOnly = config["viewOnly"].toBool();
+  const bool personal = config["personal"].toBool();
   const auto lan = config["lanPublic"].toString();
   const auto beacon = QByteArray::fromHex(config["beacon"].toString().toLatin1());
   const auto saved = viewOnly ? zeph::viewingRights : zeph::standard;
@@ -119,7 +120,7 @@ void ViewerTests::accountSessions() {
   v.setPreference("rememberDevices", true);
   v.setPreference("lanKey", false);
   v.signIn(origin, config["pin"].toString(), config["login"].toString(),
-           config["password"].toString(), "direct", {}, !viewOnly);
+           config["password"].toString(), "direct", {}, !viewOnly && !personal);
   config = {};
   std::fill(input.begin(), input.end(), 0);
   auto state = [&] { return v.accountInfo.value("state").toString(); };
@@ -135,6 +136,54 @@ void ViewerTests::accountSessions() {
   };
   qint64 since{};
   QString last, record, invitation, shortcut;
+  if (personal) {
+    // Use the ordinary device card and a default login. No synthetic
+    // capability, manual confirmation, receipt or supplied permission mask.
+    const int total = AccountRound::count(false, true);
+    QVERIFY(!v.accountExtended && !viewOnly);
+    for (int n = 1; n <= total; ++n) {
+      if (n > 1)
+        QVERIFY(std::getline(std::cin, input) && input == "ready");
+      QTRY_VERIFY_WITH_TIMEOUT(state() == "online" && row()["online"].toBool() &&
+                               row()["canPersonal"].toBool(), 20000);
+      QVERIFY(v.idleLobby() && !v.peer && !v.trusted() && !v.rights);
+      QCOMPARE(row()["trusted"].toBool(), n > 1);
+      const auto [ceiling, grant, quick, watch, view] = AccountRound::get(false, n, true);
+      v.connectHome(row()["binding"].toString(), {}, "service", watch, view, false);
+      QCOMPARE(v.requestedView, QString::fromLatin1(view));
+      QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || v.checkCodes() || v.confirmedPair, 25000);
+      QVERIFY2(v.peer && v.confirmedPair && v.quickPair && !v.checkCodes() &&
+               !v.comparison.isEmpty(), qPrintable(v.status()));
+      accountChallenge(v.comparison.toStdString());
+      QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || v.connected(), 10000);
+      QVERIFY2(v.connected() && v.trusted() && v.personalPair &&
+               v.service->personal() && !v.newApproval, qPrintable(v.status()));
+      QCOMPARE(v.service->ceiling(), ceiling);
+      QCOMPARE(v.rights, grant);
+      QCOMPARE(v.trustScope, zeph::personalRights | (n == 3 ? zeph::interactiveAgent : 0u));
+      QCOMPARE(v.personalControl(), !watch);
+      QCOMPARE(v.watchOnly, watch);
+      QCOMPARE(v.isFusion, QString(view) != "desktop");
+      QCOMPARE(v.trustDays, zeph::LocalGrant::indefinite);
+      if (n == 1) {
+        since = v.trustSince;
+        record = v.trustRecord();
+      }
+      QVERIFY(since > 0 && since == v.trustSince && v.trustRecord() == record);
+      QVERIFY(v.settings.value(record).toMap().value("personal").toBool());
+      std::cout << "fixture-session " << n << ' ' << v.rights << ' ' << quick << std::endl;
+      if (n < total) {
+        v.endSession();
+        QVERIFY(!v.connected() && !v.peer && !v.rights && !v.personalControl());
+      } else {
+        QVERIFY(v.peer->send(R"({"action":"test-revoke"})"));
+        QTRY_VERIFY_WITH_TIMEOUT(!v.connected(), 10000);
+        QVERIFY(!v.settings.value(record).toMap().value("trusted").toBool());
+      }
+    }
+    v.disconnectHost();
+    return;
+  }
   McpTestClient agent;
   auto status = [&] {
     return agent.call("devices")["devices"].toArray().at(0).toObject();

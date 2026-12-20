@@ -1000,80 +1000,89 @@ QString Viewer::accountKey(const QString &token) {
           .toHex().toUpper());
 }
 
+bool Viewer::prepareAccountConnection(QVariantMap &args) {
+  startConnection();
+  watchOnly = args.value("watch").toBool();
+  const bool extended = args.value("fresh").toBool() && !watchOnly &&
+                        accountExtended && !args.contains("code");
+  const bool requestControl = args.take("requestControl").toBool() && !watchOnly;
+  requestedView = args.value("view").toString();
+  bool hd = requestedView == "hd" && !watchOnly && accountExtended &&
+            !args.contains("code");
+  newApproval = extended || hd;
+  args.remove("watch");
+  args.remove("fresh");
+  args.remove("view");
+  args.remove("limit");
+  args.remove("personal");
+  if (!accountExtended)
+    args["limit"] = zeph::standard;
+  expectedKey.clear();
+  expectedBinding.clear();
+  if (!args.contains("code")) {
+    expectedKey = accountKey(args.value("key").toString());
+    for (const auto &device : accountInfo.value("devices").toList()) {
+      const auto row = device.toMap();
+      if (row.value("device") == args.value("host") &&
+          row.value("public_key") == args.value("key")) {
+        expectedBinding = row.value("binding").toString();
+        break;
+      }
+    }
+    if (!zeph::deviceId(expectedBinding.toStdString()) ||
+        !zeph::deviceId(expectedKey.toStdString())) {
+      accountError("invalid-proof");
+      return false;
+    }
+    const auto receipt = accountReceipt(expectedBinding, expectedKey);
+    const auto scope = receipt.value("trustScope").toUInt();
+    if (requestedView.isEmpty() && !receipt.isEmpty())
+      requestedView = receipt.value("view").toString();
+    const bool owner = accountInfo.value("personalDevices").toBool() &&
+                       prefs.value("rememberDevices").toBool() &&
+                       !extended && !agentLink &&
+                       (receipt.isEmpty() || receipt.value("personal").toBool());
+    // Explicitly requesting control on a view-only pairing must prompt
+    // the host, even on a standard login. Never request all extended
+    // rights just to move a window to the HD display.
+    if (owner) {
+      // A personal grant already includes Layout. Only legacy requests
+      // depend on the optional advanced permissions login.
+      hd = requestedView == "hd" && !watchOnly;
+      newApproval = false;
+      args["personal"] = true;
+      args["limit"] = zeph::personalRights | zeph::interactiveAgent;
+    } else if (!extended && (hd || (requestControl && !(scope & zeph::Input)))) {
+      newApproval = true;
+      args["limit"] = uint32_t(zeph::standard | (hd ? zeph::Layout : 0u));
+    } else if (!newApproval && !receipt.isEmpty()) {
+      watchOnly |= !(scope & zeph::Input);
+      args["limit"] = accountExtended ? scope : (scope & zeph::standard);
+    }
+  }
+  if (agentLink) {
+    if (!agentLink->requested || !validAgentLink() || watchOnly || newApproval ||
+        expectedKey != agentLink->grant.key ||
+        expectedBinding != agentLink->grant.binding) {
+      endAgentLink();
+      return false;
+    }
+    args["limit"] = agentLink->mask;
+  }
+  if (watchOnly)
+    args["limit"] = args.value("limit", zeph::viewingRights).toUInt() &
+                    zeph::viewingRights;
+  if (requestedView != "desktop" && !hd)
+    requestedView = "standard";
+  sequence = revision = 0;
+  return true;
+}
+
 void Viewer::accountCommand(QVariantMap args) {
   if (!service || peer || !currentAccountTarget(args))
     return;
-  if (args.value("op") == "connect") {
-    startConnection();
-    watchOnly = args.value("watch").toBool();
-    const bool extended = args.value("fresh").toBool() && !watchOnly &&
-                          accountExtended && !args.contains("code");
-    const bool requestControl = args.take("requestControl").toBool() && !watchOnly;
-    requestedView = args.value("view").toString();
-    const bool hd = requestedView == "hd" && !watchOnly && accountExtended &&
-                    !args.contains("code");
-    newApproval = extended || hd;
-    args.remove("watch");
-    args.remove("fresh");
-    args.remove("view");
-    args.remove("limit");
-    args.remove("personal");
-    if (!accountExtended)
-      args["limit"] = zeph::standard;
-    expectedKey.clear();
-    expectedBinding.clear();
-    if (!args.contains("code")) {
-      expectedKey = accountKey(args.value("key").toString());
-      for (const auto &device : accountInfo.value("devices").toList()) {
-        const auto row = device.toMap();
-        if (row.value("device") == args.value("host") &&
-            row.value("public_key") == args.value("key")) {
-          expectedBinding = row.value("binding").toString();
-          break;
-        }
-      }
-      if (!zeph::deviceId(expectedBinding.toStdString()) ||
-          !zeph::deviceId(expectedKey.toStdString())) {
-        accountError("invalid-proof");
-        return;
-      }
-      const auto receipt = accountReceipt(expectedBinding, expectedKey);
-      const auto scope = receipt.value("trustScope").toUInt();
-      if (requestedView.isEmpty() && !receipt.isEmpty())
-        requestedView = receipt.value("view").toString();
-      const bool owner = accountInfo.value("personalDevices").toBool() &&
-                         prefs.value("rememberDevices").toBool() &&
-                         !extended && !agentLink &&
-                         (receipt.isEmpty() || receipt.value("personal").toBool());
-      // Explicitly requesting control on a view-only pairing must prompt
-      // the host, even on a standard login. Never request all extended
-      // rights just to move a window to the HD display.
-      if (owner) {
-        newApproval = false;
-        args["personal"] = true;
-        args["limit"] = zeph::personalRights | zeph::interactiveAgent;
-      } else if (!extended && (hd || (requestControl && !(scope & zeph::Input)))) {
-        newApproval = true;
-        args["limit"] = uint32_t(zeph::standard | (hd ? zeph::Layout : 0u));
-      } else if (!newApproval && !receipt.isEmpty()) {
-        watchOnly |= !(scope & zeph::Input);
-        args["limit"] = accountExtended ? scope : (scope & zeph::standard);
-      }
-    }
-    if (agentLink) {
-      if (!agentLink->requested || !validAgentLink() || watchOnly || newApproval ||
-          expectedKey != agentLink->grant.key ||
-          expectedBinding != agentLink->grant.binding)
-        return endAgentLink();
-      args["limit"] = agentLink->mask;
-    }
-    if (watchOnly)
-      args["limit"] = args.value("limit", zeph::viewingRights).toUInt() &
-                      zeph::viewingRights;
-    if (requestedView != "desktop" && !hd)
-      requestedView = "standard";
-    sequence = revision = 0;
-  }
+  if (args.value("op") == "connect" && !prepareAccountConnection(args))
+    return;
   if (!service->command(QJsonDocument(QJsonObject::fromVariantMap(args))
                             .toJson(QJsonDocument::Compact)
                             .toStdString())) {

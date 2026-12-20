@@ -512,6 +512,7 @@ private:
   qint64 accountExpiry{};
   QVariantMap accountInfo;
   bool currentAccountTarget(const QVariantMap &args) const;
+  bool prepareAccountConnection(QVariantMap &args);
   void accountTick();
   void accountStatus(const std::string &json);
   void accountError(const std::string &reason);

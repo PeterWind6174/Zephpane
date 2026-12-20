@@ -8,15 +8,17 @@
 // and both sides' session transitions are the ordinary implementations.
 struct AccountHostFixture {
   std::string binding;
-  int run(Workspace &home, int n, bool viewOnly) {
+  int run(Workspace &home, int n, bool viewOnly, bool personal) {
     using namespace zeph;
     auto &service = home.account;
-    const auto [expected, rights, quick, watch, view] = AccountRound::get(viewOnly, n);
+    const auto [expected, rights, quick, watch, view] = AccountRound::get(viewOnly, n, personal);
     const bool extra = n > 1 && !quick;
-    const bool handoff = !viewOnly && n == 4;
+    const bool handoff = !personal && !viewOnly && n == 4;
     const bool agent = !viewOnly && n == 5;
-    const auto saved = viewOnly ? viewingRights : standard;
+    const auto saved = personal ? personalRights | (n == 3 ? interactiveAgent : 0u)
+                                : viewOnly ? viewingRights : standard;
     if (!service || !service->ready() || service->temporary() ||
+        service->personal() != personal ||
         !deviceId(service->binding()) || service->ceiling() != expected ||
         (!binding.empty() && service->binding() != binding))
       return 1;
@@ -58,10 +60,10 @@ struct AccountHostFixture {
             home.returnAccount = true;
             return 0;
           }
-          if (packet["action"] == "test-revoke" && n == AccountRound::count(viewOnly)) {
+          if (packet["action"] == "test-revoke" && n == AccountRound::count(viewOnly, personal)) {
             std::lock_guard lock(home.trustMutex);
             auto records = loadTrust(home.state, TrustDomain::Account);
-            records.revoke(binding);
+            records.revoke(binding, personal);
             if (!saveTrust(home.state, records, TrustDomain::Account))
               return 4;
             peer->finish(R"({"type":"trustInvalid"})");
@@ -70,6 +72,7 @@ struct AccountHostFixture {
           continue;
         }
         if (codes.empty() || packet["action"] != "confirm" ||
+            packet["personal"].toBool() != personal ||
             packet["version"].toInt() != (agent ? 4 : watch ? 3 : 2) ||
             packet["view"] != view || packet["viewOnly"].toBool() != watch ||
             packet["quick"].toBool() != quick || !packet["remember"].toBool() ||
@@ -82,7 +85,9 @@ struct AccountHostFixture {
           auto grants = loadTrust(home.state, TrustDomain::Account);
           if (n == 1) {
             if (!grants.entries.empty() ||
-                !grants.remember(binding, saved, utcSeconds(), 7) ||
+                !(personal ? grants.rememberPersonal(binding, LocalGrant::owner(utcSeconds()),
+                                                     utcSeconds())
+                           : grants.remember(binding, saved, utcSeconds(), 7)) ||
                 !saveTrust(home.state, grants, TrustDomain::Account))
               return 7;
           } else if (grants.allows(binding, utcSeconds()) != saved)
@@ -106,7 +111,8 @@ struct AccountHostFixture {
             {"device", "{01020304-0000-0000-0000-000000000001}"},
             {"mode", desktop ? "desktop" : "fusion"}, {"rights", qint64(rights)},
             {"remembered", true}, {"viewOnly", watch}, {"quickEntry", quick},
-            {"retained", extra}, {"trustDays", 7}, {"trustScope", int(saved)}};
+            {"retained", extra}, {"personal", personal},
+            {"trustDays", personal ? LocalGrant::indefinite : 7}, {"trustScope", int(saved)}};
         if (!peer->send(QJsonDocument(reset).toJson(QJsonDocument::Compact).toStdString()))
           return 9;
         home.access = shareAccess(rights);

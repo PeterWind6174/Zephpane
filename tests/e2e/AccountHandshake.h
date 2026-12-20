@@ -16,9 +16,17 @@ struct AccountRound {
   bool quick;
   bool watch;
   const char *view;
-  static constexpr int count(bool viewOnly) { return viewOnly ? 5 : 8; }
-  static AccountRound get(bool viewOnly, int n) {
+  static constexpr int count(bool viewOnly, bool personal = false) {
+    return personal ? 4 : viewOnly ? 5 : 8;
+  }
+  static AccountRound get(bool viewOnly, int n, bool personal = false) {
     using namespace zeph;
+    if (personal) {
+      const auto mask = personalRights | (n == 3 ? interactiveAgent : 0u);
+      if (n == 2)
+        return {viewingRights, viewingRights, true, true, "desktop"};
+      return {mask, mask, true, false, n == 3 ? "hd" : "standard"};
+    }
     if (viewOnly) {
       if (n == 3)
         return {standard, standard, false, false, "standard"};
