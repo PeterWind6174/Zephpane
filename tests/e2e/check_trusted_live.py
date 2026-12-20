@@ -141,6 +141,7 @@ def wheel_resolution(block, mode, wheels, canvas, motion):
     require(previews <= int(reduced), "missing preview dispatches")
     return dict(reduced_dispatches=int(reduced), reduced_updates=previews,
                 native_dispatch_ms=float(submitted), native_restore_ms=float(restored),
+                native_after_visible_ms=round(shown - last_seen, 3),
                 motion_sizes=sorted(set(sizes)))
 
 
@@ -182,7 +183,18 @@ def wheel_timeline(block, mode, wheels, motion):
         waits.extend(float(layer) - stamp / 1e6 for stamp in sent[len(waits):stop])
     require(len(waits) == wheels and min(waits) >= 0, "missing visible scroll progress")
     acks = [(b - a) / 1e6 for a, b in zip(sent, received)]
+    # The last event always has its own visible marker. Compute all stages
+    # from the same event and the viewer clock. ACK and video are independent.
+    waits_ns = [round(t * 1e6) for t in waits]
+    last = dict(visible_ms=waits_ns[-1] / 1e6, ack_ms=acks[-1],
+                dispatch_ms=before_layer[-1],
+                dispatch_minus_ack_ms=(dispatches[-1] - received[-1]) / 1e6,
+                after_dispatch_ms=round(display[-1], 6))
     return {"wheel_inputs": dict(events=wheels, unique_layers=len(motion),
+                                 slowest_input=waits_ns.index(max(waits_ns)) + 1,
+                                 slowest_ns=max(waits_ns), stop=last,
+                                 over_100_ms=sum(t > 100_000_000 for t in waits_ns),
+                                 at_least_1s=sum(t >= 1_000_000_000 for t in waits_ns),
                                  first_ms=round(waits[0], 3),
                                  p50_ms=round(percentile(waits, 50), 3),
                                  p95_ms=round(percentile(waits, 95), 3),
@@ -192,6 +204,38 @@ def wheel_timeline(block, mode, wheels, motion):
                                  layer_after_dispatch_p95_ms=round(percentile(display, 95), 3),
                                  ack_p95_ms=round(percentile(acks, 95), 3),
                                  max_ack_ms=round(max(acks), 3))}
+
+
+def scroll_summary(rows, *, lan):
+    """Describe one verified motion series, without treating it as a release gate."""
+    if not rows or not any("wheel_inputs" in row for row in rows):
+        return {}
+    require(all("wheel_inputs" in row for row in rows), "incomplete scroll timelines")
+    groups = [row["wheel_inputs"] for row in rows]
+    worst = max(range(len(groups)), key=lambda i: groups[i]["slowest_ns"])
+    stops = [group["stop"]["visible_ms"] for group in groups]
+    metrics = dict(segments=len(groups), events=sum(group["events"] for group in groups),
+                   over_200_ms=sum(group["over_200_ms"] for group in groups),
+                   at_least_1s=sum(group["at_least_1s"] for group in groups),
+                   slowest_segment=worst + 1, slowest_input=groups[worst]["slowest_input"],
+                   slowest_ms=groups[worst]["slowest_ns"] / 1e6,
+                   slowest_stop_segment=stops.index(max(stops)) + 1,
+                   stop_p95_ms=percentile(stops, 95), stop_max_ms=max(stops))
+    # A preview covering the last wheel tick is not proof of native redraw.
+    if all("native_restore_ms" in row for row in rows):
+        metrics["native_stop_p95_ms"] = round(percentile(
+            [row["native_restore_ms"] for row in rows], 95), 3)
+    if all("native_after_visible_ms" in row for row in rows):
+        redraw = [row["native_after_visible_ms"] for row in rows]
+        metrics["native_after_visible_max_ms"] = max(redraw)
+        if max(redraw):
+            metrics["slowest_redraw_segment"] = redraw.index(max(redraw)) + 1
+    if lan:
+        # Nearest-rank P95, tested before rounding. The 100 ms target only
+        # applies to the designated LAN workload, never to the relay sample.
+        metrics["lan_segments_within_100_ms"] = sum(
+            g["over_100_ms"] * 20 <= g["events"] for g in groups)
+    return {"scroll_summary": metrics}
 
 
 def wheel_quality(block, mode, unreadable, visible, repeats):
@@ -279,8 +323,14 @@ def compare_block(block, mode, count, wheels, route="host/udp", codec="H264"):
             [percentile(delays, 50), percentile(delays, 95), max(delays)],
             "inconsistent motion statistics")
     gaps = [b - a for a, b in zip(shown, shown[1:])]
-    resolution = wheel_resolution(block, mode, wheels, (int(size[1]), int(size[2])), motion)
+    canvas = (int(size[1]), int(size[2]))
+    resolution = wheel_resolution(block, mode, wheels, canvas, motion)
     resolution.update(wheel_timeline(block, mode, wheels, motion))
+    if ("wheel_inputs" in resolution and "native_restore_ms" in resolution and
+            tuple(map(int, motion[-1][-2:])) == canvas):
+        last = resolution["wheel_inputs"]["stop"]
+        require(abs(last["dispatch_ms"] - resolution["native_dispatch_ms"]) < .001,
+                "native dispatch mismatch for the same visible marker")
     resolution.update(wheel_quality(block, mode, int(stats[0][4]), len(shown), int(stats[0][5])))
     if steps:
         require(resolution.get("reduced_dispatches") == 0 and
@@ -626,6 +676,7 @@ def verify_motion(viewer, probe, idle, samples, wheels, acks, result, *, sender_
         media = [dict(row, codec="H264") for row in rows]
         for row, counters in zip(rows, sender_intervals(sender_host, media, wheels, viewer)):
             row["sender"] = counters
+    result.update(scroll_summary(rows, lan=True))
     result.update(groups=rows, samples=samples * len(rows), wheels=wheels * len(rows),
                   wheel_notifications=messages,
                   markers=actions.count("text"))

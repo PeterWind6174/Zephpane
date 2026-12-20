@@ -3,7 +3,8 @@ from io import StringIO
 import unittest
 
 from check_trusted_live import (activation_receipts, compare_block, continuity, cuts, device_page,
-                                parse_args, passive_session, single_smoke, single_use, verify)
+                                parse_args, passive_session, scroll_summary, single_smoke, single_use,
+                                verify, wheel_timeline)
 
 
 class PassiveObserver(unittest.TestCase):
@@ -446,6 +447,7 @@ class TrustedLiveTest(unittest.TestCase):
         self.assertEqual((stats["reduced_updates"], stats["native_dispatch_ms"],
                           stats["native_restore_ms"], stats["motion_sizes"]),
                          (2, 230, 238, [(960, 540)]))
+        self.assertEqual(stats["native_after_visible_ms"], 194)
         for corrupt in (report.replace(receipt, ""), report + receipt,
                         report.replace("native-layer-ms 238", "native-layer-ms 230"),
                         report.replace('wheel-native "single" 3', 'wheel-native "single" 2'),
@@ -472,6 +474,15 @@ class TrustedLiveTest(unittest.TestCase):
                   'wheel-resolution "single" reduced 0 native-after-last-ms 41 native-layer-ms 44\n')
         row = compare_block(frame, "single", 2, 3)
         self.assertEqual((row["native_restore_ms"], row["reduced_updates"]), (44, 0))
+        timeline = ("wheel-timeline single 1 10000000/23000000/50000000,"
+                    "20000000/27000000/0,30000000/41000000/71000000\n")
+        row = compare_block(frame + timeline, "single", 2, 3)
+        self.assertEqual(row["native_after_visible_ms"], 0)
+        # The final visible frame already has native dimensions. A different
+        # dispatch time in the timeline cannot describe that same frame.
+        with self.assertRaisesRegex(ValueError, "native dispatch"):
+            compare_block(frame + timeline.replace("/71000000", "/62000000"),
+                          "single", 2, 3)
 
     def test_observation_command_limits_match_live_session(self):
         names = ["viewer", "host", "probe"]
@@ -809,10 +820,47 @@ class TrustedLiveTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(mac, trace.replace("ready=1", "ready=0"), probe, samples=2, wheels=3)
 
+    def test_stop_summary_separates_native_redraw_and_input_deadline(self):
+        def segment(delays, native):
+            ticks, motion = [], []
+            for index, wait in enumerate(delays, 1):
+                sent = index * 10_000_000
+                ticks.append(f"{sent}/{sent + 1_000_000}/{sent + 2_000_000}")
+                motion.append(("single", str(index), str(wait / 1e6),
+                               str(sent / 1e6), str((sent + wait) / 1e6)))
+            log = ("wheel-timeline single 1 " + ",".join(ticks) +
+                   f'\nwheel-summary "single" events {len(delays)} hz 100 ')
+            row = wheel_timeline(log, "single", len(delays), motion)
+            return dict(row, native_restore_ms=native)
+
+        # Positions are counted even when their printed milliseconds round
+        # to 100.000 or 1000.000. One late event out of 20 leaves P95 at 100.
+        a = segment([100_000_000] * 19 + [999_999_999], 1200)
+        b = segment([100_000_000] * 18 + [100_000_001, 1_000_000_000], 1300)
+        self.assertEqual(a["wheel_inputs"]["at_least_1s"], 0)
+        self.assertEqual(b["wheel_inputs"]["at_least_1s"], 1)
+        lan = scroll_summary([a, b], lan=True)["scroll_summary"]
+        self.assertEqual((lan["events"], lan["lan_segments_within_100_ms"]), (40, 1))
+        self.assertEqual((lan["slowest_segment"], lan["slowest_stop_segment"]), (2, 2))
+        self.assertEqual((lan["stop_p95_ms"], lan["native_stop_p95_ms"]), (1000, 1300))
+        # Stop P95 is one sample per segment. It is not the maximum for 20.
+        quick = segment([10_000_000] * 20, 25)
+        relay = scroll_summary([quick] * 19 + [b], lan=False)["scroll_summary"]
+        self.assertNotIn("lan_segments_within_100_ms", relay)
+        self.assertEqual((relay["stop_p95_ms"], relay["stop_max_ms"]), (10, 1000))
+        self.assertEqual((relay["slowest_segment"], relay["slowest_input"]), (20, 20))
+        self.assertEqual(relay["native_stop_p95_ms"], 25)
+        del a["native_restore_ms"]
+        partial = scroll_summary([a, b], lan=False)["scroll_summary"]
+        self.assertNotIn("native_stop_p95_ms", partial)
+        with self.assertRaises(ValueError):
+            scroll_summary([a, {}], lan=True)
+
     def test_wheel_waits_include_positions_between_visible_markers(self):
         mac, host, probe = example(0)
         legacy = verify(mac, host, probe, samples=2, wheels=3)
         self.assertNotIn("wheel_inputs", legacy["groups"][0])
+        self.assertNotIn("scroll_summary", legacy)
         data = "10000000/23000000/50000000,20000000/27000000/0,30000000/41000000/67000000"
         extra = ""
         for line in mac.splitlines():
@@ -828,7 +876,22 @@ class TrustedLiveTest(unittest.TestCase):
                              dict(events=3, unique_layers=2, first_ms=44, p50_ms=44,
                                   p95_ms=54, max_ms=54, over_200_ms=0,
                                   dispatch_p95_ms=47, layer_after_dispatch_p95_ms=7,
-                                  ack_p95_ms=13, max_ack_ms=13))
+                                  ack_p95_ms=13, max_ack_ms=13,
+                                  over_100_ms=0, at_least_1s=0, slowest_input=2,
+                                  slowest_ns=54_000_000,
+                                  stop=dict(visible_ms=44, ack_ms=11, dispatch_ms=37,
+                                            dispatch_minus_ack_ms=26, after_dispatch_ms=7)))
+        self.assertEqual(result["scroll_summary"]["stop_p95_ms"], 44)
+        self.assertEqual(result["scroll_summary"]["lan_segments_within_100_ms"], 12)
+        self.assertEqual(result["scroll_summary"]["slowest_input"], 2)
+        self.assertNotIn("native_stop_p95_ms", result["scroll_summary"])
+        # An input acknowledgement can arrive after the image. Do not
+        # silently clip the signed interval or subtract unrelated quantiles.
+        later = verify(extra.replace("41000000/67000000", "81000000/67000000"),
+                       host, probe, samples=2, wheels=3)
+        stop = later["groups"][0]["wheel_inputs"]["stop"]
+        self.assertEqual((stop["visible_ms"], stop["ack_ms"],
+                          stop["dispatch_minus_ack_ms"]), (44, 51, -14))
         old = cuts(mac, "compare-start ")[0]
         header, rest = old.split("\n", 1)
         with self.assertRaisesRegex(ValueError, "missing scroll input timeline"):

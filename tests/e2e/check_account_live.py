@@ -200,16 +200,18 @@ def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=
         require(len(catalog) == 1 and 0 < int(catalog[0][1]) <= int(catalog[0][0]),
                 "missing background icon delivery")
     markers = [line for line in probe.splitlines() if "marker=" in line]
+    office_results = {}
     if desktop_return:
         views = ["desktop", "standard"]
         require([row["view"] for row in returns] == views and len(markers) == inputs == 15,
                 "incomplete desktop return workload")
         check_return_probe(mac, probe, views, initial_marks=13)
     elif office:
-        from check_trusted_live import check_probe
+        from check_trusted_live import check_probe, scroll_summary
         before = 13 if relay else 1
         after = inputs - before - office[0] * (office[1] + 6)
         check_probe(probe, *office, 0, rendered, before=before, after=after)
+        office_results = dict(office=rows_office, **scroll_summary(rows_office, lan=False))
     else:
         require(len(markers) == inputs and all(
             re.fullmatch(r"window=A marker=L foreground=1 shift=0 tick=\d+", line)
@@ -221,7 +223,7 @@ def verify(mac, host, probe, relay, rounds=10, udp=False, office=None, switches=
                          if elapsed else {"single_use": True})
     return dict(ice=route, reconnects=len(elapsed), watch_denied=denied, markers=inputs,
                 **({"returns": returns} if desktop_return else {}),
-                **({"office": rows_office} if office else {}),
+                **office_results,
                 **({"switch_ms": durations} if switches else {}),
                 sessions_with_route_change=alternate,
                 **reconnect_summary,
