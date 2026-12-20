@@ -1,6 +1,37 @@
 # 第一阶段构建与运行
 
-本版使用已登录、已解锁的 Windows 11 x64 主机和 Apple Silicon Mac 控制端。两端用 `--version` 输出相同的源文件内容编号。最新试用包、实测范围、回退办法见[试用交付](tests/e2e/2026-12-15-handoff.md)，连接步骤见[最小人工清单](tests/e2e/2026-12-15-acceptance.md)。
+使用已登录、已解锁的 Windows 11 x64 主机和 Apple Silicon Mac 控制端。连接前用 `--version` 核对两端构建号，保持一致。
+
+## 开发版与试用版
+
+- 第六轮开发版中，两端和服务端均支持**个人设备**时，用同一账号登录，在 Windows 打开「允许本机被控」，从 Mac「我的设备」连接。Windows 仍核验设备身份和授权。旧授权保留原范围，仅观看不能控制，Agent 独立授权，默认关闭。
+- 用开发版做**附近配对**时，从 Mac 选择附近的 Windows，在 Mac 输入 Windows 显示的六位码，或在 Windows 点「允许」。默认记住这台 Mac，临时使用可取消勾选。启用每次本机确认后须在 Windows 同意。帮他人时使用「临时协助」，按次授权。实现与验证范围见[第六轮记录](docs/20-round6-execution.md)。
+- **试用入口**仍为 `phase1-7fb30e09244c`，启动和回退按[第五轮交付](tests/e2e/2026-12-16-round5-handoff.md)操作。下文的长码核对和限期无人值守适用于旧版及兼容入口。保留[早期试用交付](tests/e2e/2026-12-15-handoff.md)和[最小人工清单](tests/e2e/2026-12-15-acceptance.md)供复查。
+
+## 按改动快测（L0）
+
+在仓库根目录复用已配置的 Ninja 构建目录。首次准备工具和依赖见下方平台章节。脚本优先使用 `--build-dir`，其次是 `ZP_BUILD_DIR`，再查找有 CMake 缓存的 `build/round5-mac` 或 `build/round5-win`，最后使用对应的 `build/mac` 或 `build/win`。
+
+```sh
+python3 -B scripts/check-change.py --list
+python3 -B scripts/check-change.py --dry-run lock writeback menu shortcuts
+python3 -B scripts/check-change.py pacing
+python3 -B scripts/check-change.py lock writeback menu shortcuts
+python3 -B scripts/check-change.py --case localStartMenu --case shortcutStaleJobs
+```
+
+Windows 用已加载 MSVC x64、CMake 和 Ninja 的开发者终端，沿用 `ZP_TEST_ROOT` 和 `ZP_QT_KIT`。可在任一端预览另一端的命令。
+
+```powershell
+python -B scripts/check-change.py --platform win --dry-run menu pairing
+python -B scripts/check-change.py --build-dir build/win menu
+```
+
+`--list` 列出本平台的功能组、目标和可单选的 QtTest 函数。只选本次改动涉及的组。例如 Mac 的 `placement` 检查切回融合后的窗口位置，`lock` 检查桌面中断后的原设备重连，`pacing` 只构建并运行 `frame_pacing_test`，`menu` 在 Mac 选 `localStartMenu`，在 Windows 选 `startMenuRanks`。不指定组或用例时脚本会提示用法并退出。
+
+脚本一次增量构建所选目标及其 CMake 依赖，每个独立测试运行一次，QtTest 函数去重后合并到一个 `viewer_test` 或 `win_workspace_test` 进程。测试进程限时 60 秒，失败即停。请通过脚本执行，子进程会清除真机测试变量，使用离屏 Qt、软件渲染和内存剪贴板。用例只用本机数据或回环连接，不发起局域网发现。
+
+同一组改动需要双机验证时再做一次相关的 **L1** 短测，只增量构建受影响的目标，不打包。阶段冻结时单独做 **L2**，包括完整双端构建与打包、两轮各 12 段局域网、12 段强制中继、60 分钟连续前台和离线验包。快测不会启动这些流程，也不能替代发布验收。
 
 ## Mac
 
@@ -52,7 +83,7 @@ $env:CARGO_HOME="$env:USERPROFILE\ZephpanePhase1\tools\cargo-cache"
 
 ## 双机传输、授权与停止
 
-### 从 Mac 发起局域网连接
+### 从 Mac 发起局域网连接（旧版与兼容入口）
 
 1. 两端打开同一版本。Windows 从「设备」页点「添加 Mac」，或在「允许本机被控」中操作。用默认交换目录，在本机核实地址与端口。主机在现有登录会话中运行。Windows 的登录自启、关闭后留托盘、共享时收起分别设置。开启自启不会提供登录或解锁能力。
 2. Mac 在「设备」页打开「连接设备」，已有记录时先点「添加设备」。选「附近设备」和「远程控制」或「仅观看」。需要长期使用时，先打开「在这台 Mac 上记住配对」，再点发现的地址开始配对。也可直接输入 Windows 地址和端口。局域网信令默认 TCP 48730。请仅放行本机所需程序和可信网络。
