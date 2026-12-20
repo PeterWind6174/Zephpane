@@ -124,7 +124,7 @@ void ViewerTests::accountSessions() {
   config = {};
   std::fill(input.begin(), input.end(), 0);
   auto state = [&] { return v.accountInfo.value("state").toString(); };
-  if (const auto *failure = enrollmentError(v, true))
+  if (const auto *failure = enrollmentError(v))
     QFAIL(failure);
   std::cout << "fixture-key " << v.accountInfo["key"].toString().toStdString()
             << std::endl;

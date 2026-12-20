@@ -163,6 +163,12 @@ void ViewerTests::liveAccount() {
     paints.clear();
     QElapsedTimer timer;
     timer.start();
+    if (!cycle && !singleUse) {
+      // This script and check_account_live.py specifically exercise the
+      // legacy manual seven-day office receipt, including on a new server.
+      // Keep owner-control trials independent from these media baselines.
+      v.accountInfo["personalDevices"] = false;
+    }
     if (cycle % 2) {
       QVERIFY(v.idleLobby());
       v.connectHome(target["binding"].toString(), {}, "service", watch, view, false);

@@ -40,7 +40,7 @@ class ViewerTests : public QObject {
   void checkDocuments(TransferCenter &model, Viewer &v, QQuickWindow *w,
                       QString root, QString remote, QString captures,
                       zeph::Exchange &host, zeph::Peer &control);
-  static const char *enrollmentError(const Viewer &v, bool sameAccount = false) {
+  static const char *enrollmentError(const Viewer &v) {
     // A new account admits its first device immediately. In these fixtures
     // that device must be Windows. Never wait for a second login, approve
     // anything on behalf of that device or print its public key by mistake.
@@ -49,11 +49,20 @@ class ViewerTests : public QObject {
           return !v.busy() || state() == "pending" || state() == "online";
         }, 20000))
       return "Timed out waiting for the Windows test host to review enrollment";
-    if (sameAccount && v.accountInfo.value("personalDevices").toBool()) {
+    if (v.accountInfo.value("personalDevices").toBool()) {
       if (state() != "online" || v.connected() || !v.busy() ||
           v.accountInfo.value("key").toString().isEmpty())
         return "Expected same-account enrollment without a session grant";
-      return nullptr;
+      // With automatic enrollment, rely on the active, online counterpart
+      // rather than a pending state. Never publish test keys if it is absent.
+      for (const auto &record : v.accountInfo.value("devices").toList()) {
+        const auto row = record.toMap();
+        if (row.value("state") == "active" && row.value("online").toBool() &&
+            !row.value("paused").toBool() && row.value("device") != v.accountInfo.value("device") &&
+            !row.value("binding").toString().isEmpty())
+          return nullptr;
+      }
+      return "Viewer already online. Sign in on Windows first with a fresh test account.";
     }
     if (state() == "online")
       return "Viewer already online. Sign in on Windows first with a fresh test account.";
