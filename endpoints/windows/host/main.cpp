@@ -10,6 +10,7 @@
 #include "exchange.h"
 #include "foreground-change.h"
 #include "frame-pacing.h"
+#include "host-trace.h"
 #include "input-follow.h"
 #include "input-pulse.h"
 #include "key-input.h"
@@ -109,16 +110,15 @@ public:
     if (enabled) {
       const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
           Clock::now() - last);
-      std::cerr << "catalog_start=" << (fusion ? "fusion" : "desktop")
-                << " required=" << required << " ready=" << ready
-                << " elapsed_us=" << elapsed.count() << "\n";
+      zeph::hostTrace(std::cerr, "catalog_start=", fusion ? "fusion" : "desktop",
+                      " required=", required, " ready=", ready,
+                      " elapsed_us=", elapsed.count());
     }
   }
   void catalog(unsigned rows, unsigned icons, uint64_t queued) const {
     if (enabled && rows)
-      std::cerr << "catalog_rows=" << rows << " icons=" << icons
-                << " buffered=" << queued << " tick_ms=" << GetTickCount64()
-                << "\n";
+      zeph::hostTrace(std::cerr, "catalog_rows=", rows, " icons=", icons,
+                      " buffered=", queued, " tick_ms=", GetTickCount64());
   }
   void sender(const zeph::StreamStats &stats, bool avc, bool preview,
               unsigned target, uint64_t captures, uint64_t pushed,
@@ -145,12 +145,12 @@ public:
       line << " short_samples=" << windows.count
            << " short_peak_us=" << std::llround(windows.peakMs * 1000.);
     line << " tick_ms=" << reportAt << "\n";
-    std::cerr << line.str();
+    zeph::writeHostRecord(std::cerr, std::move(line).str());
   }
   void recovered(uint64_t track, unsigned delay) const {
     if (enabled)
-      std::cerr << "video-recovered=" << track << " excess_ms=" << delay
-                << " tick_ms=" << GetTickCount64() << "\n";
+      zeph::hostTrace(std::cerr, "video-recovered=", track, " excess_ms=", delay,
+                      " tick_ms=", GetTickCount64());
   }
   void completed(const char *part) {
     if (!enabled)
@@ -160,8 +160,8 @@ public:
         std::chrono::duration_cast<std::chrono::milliseconds>(now - last);
     last = now;
     if (span >= 80ms)
-      std::cerr << "slow_host=" << part << " elapsed_ms=" << span.count()
-                << " tick_ms=" << GetTickCount64() << "\n";
+      zeph::hostTrace(std::cerr, "slow_host=", part, " elapsed_ms=", span.count(),
+                      " tick_ms=", GetTickCount64());
   }
 };
 static void str(J &j, const wchar_t *k, std::wstring_view v) {
@@ -746,9 +746,8 @@ class Host {
     selection.forget();
     ribbonTap = {};
     if (inputSource || !keys.empty() || !buttons.empty())
-      std::cout << "release=" << reason << " source=" << inputSource
-                << " keys=" << keys.size() << " buttons=" << buttons.size()
-                << "\n";
+      zeph::hostTrace(std::cout, "release=", reason, " source=", inputSource,
+                      " keys=", keys.size(), " buttons=", buttons.size());
     const auto it = live.find(inputSource);
     const bool cleanup = leftForeground && fusion && it != live.end() &&
                          (ribbonFollow.owner == surface(it->second) ||
@@ -977,10 +976,9 @@ class Host {
     }
     stateFields(state);
     send(state);
-    std::cout << "input-version=" << lastVersion << " paused=" << gate.paused()
-              << " manual=" << gate.explicitPause()
-              << " link=" << gate.waitingForLink()
-              << " activity=" << panel.activitySource() << "\n";
+    zeph::hostTrace(std::cout, "input-version=", lastVersion, " paused=", gate.paused(),
+                    " manual=", gate.explicitPause(), " link=", gate.waitingForLink(),
+                    " activity=", panel.activitySource());
   }
   void pollLink() {
     if (!approved || !pulse.enabled())
@@ -1349,10 +1347,10 @@ class Host {
                  JsonValue::CreateBooleanValue(agentTarget(id).has_value()));
       if (!cache.contains(L"s" + std::to_wstring(id)) ||
           cache[L"s" + std::to_wstring(id)] != std::wstring(j.Stringify()))
-        std::cout << "source=" << id << " track=" << l.track
-                  << " geometry=" << l.geometry << " rect=" << s.rect.left
-                  << "," << s.rect.top << "," << s.rect.right << ","
-                  << s.rect.bottom << " dpi=" << s.dpi << "\n";
+        zeph::hostTrace(std::cout, "source=", id, " track=", l.track,
+                        " geometry=", l.geometry, " rect=", s.rect.left, ",",
+                        s.rect.top, ",", s.rect.right, ",", s.rect.bottom,
+                        " dpi=", s.dpi);
       delta(L"s" + std::to_wstring(id), j, seen);
     }
     for (auto it = cache.begin(); it != cache.end();) {
@@ -1433,12 +1431,10 @@ class Host {
         });
     const bool confirmed = result == zeph::ForegroundChange::Ready &&
                            GetForegroundWindow() == h;
-    std::cout << "activation=requested accepted=" << accepted
-              << " confirmed=" << confirmed << " ms="
-              << std::chrono::duration_cast<std::chrono::milliseconds>(
-                     Clock::now() - start)
-                     .count()
-              << "\n";
+    zeph::hostTrace(std::cout, "activation=requested accepted=", accepted,
+                    " confirmed=", confirmed, " ms=",
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        Clock::now() - start).count());
     if (!confirmed && traceLocalPriority()) {
       DWORD prior{}, target{};
       GetWindowThreadProcessId(previous, &prior);
@@ -3400,15 +3396,11 @@ class Host {
       ack.Insert(L"released", JsonValue::CreateBooleanValue(true));
     ack.Insert(L"ok", JsonValue::CreateBooleanValue(ok));
     send(ack);
-    std::cout << "op=" << op << " source=" << number(j, L"id")
-              << " geom=" << number(j, L"geometry")
-              << " action=" << to_string(action) << " ok=" << ok
-              << " target=" << inputSource << " epoch=" << epoch;
-    if (inputFailure)
-      std::cout << " reason=" << to_string(inputFailure);
-    if (alreadyReleased)
-      std::cout << " released=1";
-    std::cout << "\n";
+    zeph::hostTrace(std::cout, "op=", op, " source=", number(j, L"id"),
+                    " geom=", number(j, L"geometry"), " action=", to_string(action),
+                    " ok=", ok, " target=", inputSource, " epoch=", epoch,
+                    inputFailure ? " reason=" + to_string(inputFailure) : "",
+                    alreadyReleased ? " released=1" : "");
   }
 
 public:

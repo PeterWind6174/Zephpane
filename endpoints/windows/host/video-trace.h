@@ -1,7 +1,7 @@
 #pragma once
+#include "host-trace.h"
 #include <chrono>
 #include <iostream>
-#include <sstream>
 #include <windows.h>
 
 namespace zeph {
@@ -18,10 +18,6 @@ template <class... T> void traceVideo(const char *stage, T... fields) {
     return;
   using namespace std::chrono;
   auto now = duration_cast<microseconds>(steady_clock::now().time_since_epoch());
-  std::ostringstream line;
-  line << "video_event=" << stage << " t_us=" << now.count();
-  (line << ... << fields);
-  line << '\n';
-  std::cerr << line.str();
+  hostTrace(std::cerr, "video_event=", stage, " t_us=", now.count(), fields...);
 }
 } // namespace zeph
