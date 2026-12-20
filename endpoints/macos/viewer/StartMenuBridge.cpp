@@ -125,24 +125,22 @@ QJsonObject StartMenuBridge::snapshot() {
   QSet<QString> included;
   QHash<QString, QVariantMap> current;
   QHash<QString, QString> newArt;
-  // entries() already filters launch grants and ranks an existing window
-  // before its launch action. Bind to that instance, including its track.
-  for (const auto &entry : viewer.entries()) {
-    const auto item = entry.toMap();
-    auto app = item.value("app").toString();
-    if (app.isEmpty() || included.contains(app) ||
-        item.value("restricted").toBool() || item.value("owner").toInt())
+  // Bind to the highest-ranked eligible instance, including its track.
+  for (const auto &item : viewer.rankedEntries()) {
+    const auto &app = item.app;
+    if (included.contains(app) || (item.open && item.row["restricted"].toBool()) ||
+        item.row["owner"].toInt())
       continue;
     const auto metadata = viewer.apps.value(app);
-    const auto title = metadata.value("title").toString().simplified().left(256);
+    const auto title = item.name.simplified().left(256);
     if (title.isEmpty())
       continue;
     included.insert(app);
     const auto key = QString::fromLatin1(QCryptographicHash::hash(
-        item.value("uid").toString().toUtf8(), QCryptographicHash::Sha256).toHex().left(32));
-    current.insert(key, {{"app", app}, {"id", item.value("id")}, {"uid", item.value("uid")}});
-    int pin = item.value("pinned").toBool() ? 0 : -1;
-    int recent = item.value("recent").toInt();
+        item.uid.toUtf8(), QCryptographicHash::Sha256).toHex().left(32));
+    current.insert(key, {{"app", app}, {"id", item.id}, {"uid", item.uid}});
+    int pin = item.pinned ? 0 : -1;
+    int recent = int(item.recent);
     if (viewer.personalControl()) {
       const int fixed = metadata.value("startPin").toInt();
       const int used = metadata.value("startRecent").toInt();
@@ -154,7 +152,7 @@ QJsonObject StartMenuBridge::snapshot() {
     rows.append(QJsonObject{{"key", key}, {"title", title},
                             {"words", viewer.keywords.value(app).left(1600)},
                             {"pin", pin}, {"recent", recent},
-                            {"open", item.value("open").toBool()}});
+                            {"open", item.open}});
     const auto icon = viewer.icons.value(app).isEmpty()
                           ? QString() : metadata.value("icon").toString();
     newArt.insert(key, icon);

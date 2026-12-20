@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #include <QString>
 #include <QStringList>
+#include <algorithm>
 #include <memory>
 
 // A receiving window lives in a separate process. Its visible state still
@@ -20,20 +21,23 @@ std::shared_ptr<void> presentationActivity() {
 
 QString searchWords(const QString &text) {
   const QString original = text.left(256).toLower();
-  @autoreleasepool {
-    NSMutableString *words = [original.toNSString() mutableCopy];
-    CFStringTransform((__bridge CFMutableStringRef)words, nullptr,
-                      kCFStringTransformMandarinLatin, false);
-    CFStringTransform((__bridge CFMutableStringRef)words, nullptr,
-                      kCFStringTransformStripCombiningMarks, false);
-    const auto pieces =
-        QString::fromNSString(words).toLower().simplified().split(
-            ' ', Qt::SkipEmptyParts);
-    QString initials;
-    for (const auto &word : pieces)
-      initials += word.left(1);
-    return original + " " + pieces.join("") + " " + initials;
+  QString normalized = original;
+  if (std::any_of(original.cbegin(), original.cend(),
+                  [](QChar c) { return c.unicode() > 127; })) {
+    @autoreleasepool {
+      NSMutableString *words = [original.toNSString() mutableCopy];
+      CFStringTransform((__bridge CFMutableStringRef)words, nullptr,
+                        kCFStringTransformMandarinLatin, false);
+      CFStringTransform((__bridge CFMutableStringRef)words, nullptr,
+                        kCFStringTransformStripCombiningMarks, false);
+      normalized = QString::fromNSString(words).toLower();
+    }
   }
+  const auto pieces = normalized.simplified().split(' ', Qt::SkipEmptyParts);
+  QString initials;
+  for (const auto &word : pieces)
+    initials += word.left(1);
+  return original + " " + pieces.join("") + " " + initials;
 }
 
 // The specific user-selected process asks to become active after the host

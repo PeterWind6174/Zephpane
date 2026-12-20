@@ -7,6 +7,7 @@
 #include "policy.h"
 #include "trust.h"
 #include <QAccessible>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QEventLoop>
 #include <QFile>
@@ -1007,6 +1008,96 @@ private slots:
     v.disconnectHost();
     QVERIFY(v.agents.empty());
     QVERIFY(v.sources.isEmpty());
+  }
+  void catalogBatch() {
+    Viewer v;
+    v.timer.stop();
+    v.epoch = 42;
+    v.rights = zeph::Launch | zeph::Desktop | zeph::Fusion;
+    v.device = "model";
+    v.isFusion = true;
+    auto &menu = v.startMenu;
+    menu.generation = v.epoch;
+    QElapsedTimer clock;
+    clock.start();
+    for (int i = 0; i < 1024; ++i) {
+      const auto key = "tool-" + QString::number(i);
+      const auto index = QString::number((i * 113) % 1024);
+      const auto title = i % 8 ? "Viewer Service Tool " + index
+                               : "远程记事本 " + index;
+      v.catalogItem({{"app", key}, {"title", title}, {"launchable", true}});
+    }
+    const double loadMs = clock.nsecsElapsed() / 1e6;
+    v.settings.setValue(v.appKey("tool-29") + "/pin", true);
+    v.settings.setValue(v.appKey("tool-30") + "/pin", true);
+    v.remember("tool-29");
+    v.remember("tool-39");
+    v.apps["tool-22"]["launchable"] = false;
+    v.solo = "tool-42";
+    for (int i = 1; i <= 32; ++i)
+      v.sources[i] = {{"app", QString("tool-%1").arg(i <= 3 ? 42 : i)},
+                      {"id", i}, {"track", 10000 + i}, {"owner", i == 1 ? 2 : 0},
+                      {"restricted", i == 22}, {"title", "PrivateCaption"}};
+    QVERIFY(v.keywords.value("tool-8").contains("yuanchengjishiben"));
+    QVERIFY(v.keywords.value("tool-7").contains("viewerservicetool"));
+    QVector<double> listMs, menuMs;
+    QVariantList library;
+    QJsonObject packet;
+    for (int i = 0; i < 5; ++i) {
+      clock.restart();
+      library = v.entries();
+      listMs << clock.nsecsElapsed() / 1e6;
+      clock.restart();
+      packet = menu.snapshot();
+      menuMs << clock.nsecsElapsed() / 1e6;
+    }
+    const auto rows = packet["apps"].toArray();
+    QCOMPARE(library.size(), 1055);
+    QCOMPARE(rows.size(), 1023);
+    QCOMPARE(library.first().toMap().value("app").toString(), "tool-29");
+    QCOMPARE(library.first().toMap().value("id").toInt(), 29);
+    QSet<QString> emitted;
+    int next = 0;
+    for (const auto &value : library) {
+      const auto item = value.toMap();
+      const auto app = item.value("app").toString();
+      QCOMPARE(item.value("parked").toBool(), app != "tool-42");
+      if (item.value("restricted").toBool() || item.value("owner").toInt() ||
+          emitted.contains(app))
+        continue;
+      emitted.insert(app);
+      const auto row = rows.at(next++).toObject();
+      const auto entry = menu.targets.value(row["key"].toString());
+      QCOMPARE(entry.value("uid"), item.value("uid"));
+      QCOMPARE(entry.value("app"), item.value("app"));
+      QCOMPARE(row["title"].toString(), item["name"].toString());
+      if (app == "tool-42")
+        QCOMPARE(entry.value("id").toInt(), 2);
+    }
+    QCOMPARE(next, rows.size());
+    const auto payload = QJsonDocument(packet).toJson(QJsonDocument::Compact);
+    QVERIFY(!payload.contains("PrivateCaption") && !payload.contains("tool-"));
+    std::sort(listMs.begin(), listMs.end());
+    std::sort(menuMs.begin(), menuMs.end());
+    qInfo() << "catalog-ms" << loadMs << listMs[2] << menuMs[2]
+            << "content" << QCryptographicHash::hash(
+                   payload + QJsonDocument::fromVariant(library).toJson(QJsonDocument::Compact),
+                   QCryptographicHash::Sha256).toHex().left(16);
+    // A dialog belonging to a different app must remain reachable in solo mode.
+    v.solo = "tool-13";
+    v.parked.insert("tool-30");
+    for (const auto &row : v.entries()) {
+      const auto item = row.toMap();
+      const auto app = item.value("app").toString();
+      QCOMPARE(item.value("parked").toBool(), v.parked.contains(app) || v.filtered(app));
+    }
+    v.catalogItem({{"app", "tool-7"}, {"title", "Café\tDemo"}, {"launchable", true}});
+    QVERIFY(v.keywords.value("tool-7").contains("cafedemo cd"));
+    v.rights &= ~zeph::Launch;
+    QCOMPARE(v.entries().size(), 32);
+    QCOMPARE(menu.snapshot()["apps"].toArray().size(), 29);
+    v.rights &= ~zeph::Fusion;
+    QVERIFY(menu.snapshot().isEmpty());
   }
   void localStartMenu() {
     Viewer v;

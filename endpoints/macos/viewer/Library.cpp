@@ -9,6 +9,7 @@
 #include <QImage>
 #include <QJSValue>
 #include <QJsonDocument>
+#include <algorithm>
 
 QString searchWords(const QString &text);
 namespace zk = zeph::keys;
@@ -537,62 +538,88 @@ void Viewer::catalogItem(QJsonObject item) {
       emit appIconChanged(app);
   }
 }
-QVariantList Viewer::entries() const {
-  QVariantList list;
-  const auto recent = settings.value("recent/" + deviceKey()).toStringList();
-  QSet<QString> running;
-  for (const auto &row : sources)
-    running.insert(row["app"].toString());
-  auto add = [&](QJsonObject j, bool open) {
-    QString app = j["app"].toString();
-    if (app.isEmpty() || !apps.contains(app))
+// Keep the ranking common to the library and Dock. The menu never needs
+// window captions, geometry or the QML dictionaries used by the library.
+QList<Viewer::CatalogEntry> Viewer::rankedEntries() const {
+  QList<CatalogEntry> list;
+  list.reserve(sources.size() + ((rights & zeph::Launch) ? apps.size() : 0));
+  const auto key = deviceKey();
+  const auto prefix = "apps/" + key + "/";
+  const auto recent = settings.value("recent/" + key).toStringList();
+  auto add = [&](const QJsonObject &row, bool open) {
+    const auto app = row["app"].toString();
+    const auto found = apps.constFind(app);
+    if (app.isEmpty() || found == apps.cend())
       return;
-    auto name = apps.value(app)["title"].toString();
-    auto caption = j["title"].toString();
-    int id = j["id"].toInt();
+    const auto hash = digest(app);
+    const int id = row["id"].toInt();
+    const auto uid = app + "/" + QString::number(id) + "/" +
+                     QString::number(row["track"].toInteger());
+    list.append(CatalogEntry{row, app, found.value()["title"].toString(), uid,
+                             id, recent.indexOf(hash),
+                             settings.value(prefix + hash + "/pin").toBool(), open});
+  };
+  for (const auto &row : sources)
+    add(row, true);
+  if (rights & zeph::Launch)
+    for (const auto &app : apps)
+      if (app["launchable"].toBool())
+        add(app, false);
+
+  std::stable_sort(list.begin(), list.end(),
+                   [](const CatalogEntry &a, const CatalogEntry &b) {
+    if (a.pinned != b.pinned)
+      return a.pinned;
+    if (a.open != b.open)
+      return a.open;
+    const auto rank = [](qsizetype i) { return i < 0 ? 999 : i; };
+    if (rank(a.recent) != rank(b.recent))
+      return rank(a.recent) < rank(b.recent);
+    return a.name.localeAwareCompare(b.name) < 0;
+  });
+  return list;
+}
+
+QVariantList Viewer::entries() const {
+  QSet<QString> running, withOwnedWindow;
+  for (const auto &row : sources) {
+    const auto app = row["app"].toString();
+    running.insert(app);
+    if (row["owner"].toInt())
+      withOwnedWindow.insert(app);
+  }
+  const auto ranked = rankedEntries();
+  QVariantList list;
+  list.reserve(ranked.size());
+  for (const auto &item : ranked) {
+    const auto &j = item.row;
+    const auto &app = item.app;
+    const auto caption = j["title"].toString();
+    // Same owner exception as filtered(), without rescanning every window.
+    const bool hidden = !solo.isEmpty() && solo != app &&
+                        !withOwnedWindow.contains(app);
     list << QVariantMap{
-        {"id", id},
-        {"uid", app + "/" + QString::number(id) + "/" +
-                    QString::number(j["track"].toInteger())},
+        {"id", item.id},
+        {"uid", item.uid},
         {"app", app},
-        {"title", caption.isEmpty() ? name : caption},
-        {"name", name},
+        {"title", caption.isEmpty() ? item.name : caption},
+        {"name", item.name},
         {"screen", j["display"].toString()},
         {"width", j["width"].toInt()},
         {"height", j["height"].toInt()},
         {"dpi", j["dpi"].toInt()},
         {"owner", j["owner"].toInt()},
         {"migrated", j["migrated"].toBool()},
-        {"restricted", open && j["restricted"].toBool()},
+        {"restricted", item.open && j["restricted"].toBool()},
         {"inspectable", j["inspectable"].toBool()},
-        {"parked", parked.contains(app) || filtered(app)},
+        {"parked", parked.contains(app) || hidden},
         {"running", running.contains(app)},
         {"icon", icons.value(app)},
-        {"pinned", settings.value(appKey(app) + "/pin").toBool()},
-        {"keywords", keywords.value(app) + " " + windowKeywords.value(id)},
-        {"recent", recent.indexOf(digest(app))},
-        {"open", open}};
-  };
-  for (auto j : sources)
-    add(j, true);
-  for (auto j : apps)
-    if (j["launchable"].toBool() && (rights & zeph::Launch))
-      add(j, false);
-  std::stable_sort(
-      list.begin(), list.end(), [](const QVariant &x, const QVariant &y) {
-        const auto a = x.toMap(), b = y.toMap();
-        for (auto criterion : {"pinned", "open"})
-          if (a[criterion].toBool() != b[criterion].toBool())
-            return a[criterion].toBool();
-        auto r = [](const QVariantMap &m) {
-          int i = m["recent"].toInt();
-          return i < 0 ? 999 : i;
-        };
-        if (r(a) != r(b))
-          return r(a) < r(b);
-        return a["name"].toString().localeAwareCompare(b["name"].toString()) <
-               0;
-      });
+        {"pinned", item.pinned},
+        {"keywords", keywords.value(app) + " " + windowKeywords.value(item.id)},
+        {"recent", item.recent},
+        {"open", item.open}};
+  }
   return list;
 }
 void Viewer::setBackground(bool enabled) {

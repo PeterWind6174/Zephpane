@@ -446,6 +446,14 @@ private:
   QString appKey(QString app) const;
   void remember(QString app);
   void catalogItem(QJsonObject app);
+  struct CatalogEntry {
+    QJsonObject row;
+    QString app, name, uid;
+    int id;
+    qsizetype recent;
+    bool pinned, open;
+  };
+  QList<CatalogEntry> rankedEntries() const;
   QMap<QString, QString> icons, keywords;
   QMap<int, QString> windowKeywords;
   bool catalogDirty = false;
