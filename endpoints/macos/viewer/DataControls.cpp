@@ -52,6 +52,12 @@ void DataControls::bind(Peer *peer, uint32_t rights, QString folder,
   connection = peer;
   scope = grant;
   root = folder;
+#ifdef ZP_FIXTURE_BINARY
+  // liveNearby validates a complete personal grant. Never start the
+  // Windows system clipboard just because the Mac board is in memory.
+  if (qEnvironmentVariableIsSet("ZP_TEST_NEARBY_AT"))
+    manuallyConfigured = true;
+#endif
   // A device grant may start synchronization once. A UI choice, including
   // "Off", wins across renegotiations and switches of desktop mode.
   if (clipChanged && personal && !manuallyConfigured && (grant & clipboardRights)) {

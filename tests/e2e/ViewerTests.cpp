@@ -43,8 +43,10 @@ class ViewerTests : public QObject {
   void checkDualCard(Viewer &, const QString &binding, const QString &lan,
                      const QByteArray &beacon, bool viewOnly);
   void testTransfer(FileTest test);
+  void checkNearbyFiles(Viewer &v);
   void checkLayoutGroup(Viewer &v, int root, int other, const QJsonObject &origin,
-                        const QString &target, QMap<quint64, QJsonObject> &acks);
+                        const QString &target, QMap<quint64, QJsonObject> &acks,
+                        const QString &catalogFixture = {});
   void enterNearbyCode(Viewer &,
                        const std::function<bool(const QString &)> &submit = {});
   void compareOffice(Viewer &, const QString &token, int rounds,

@@ -156,6 +156,17 @@ python3 -B tests/e2e/check_trusted_live.py viewer.log host.log probe.log
 python3 -B tests/e2e/check_trusted_live.py --single-use viewer.log host.log probe.log
 ```
 
+仅在 Windows 已登录且使用独立试验配置时，可用下面的 L1 命令验证附近配对、记住设备、仅观看和融合。替换 Windows 私网地址，从标准输入提供本次六位码，勿把码写到日志、参数或环境变量里。测试客户端关闭两端的剪贴板自动同步。结束后移除试验配置及其信任记录。
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ZP_TEST_MEMORY_BOARD=1 \
+  ZP_TEST_NEARBY_AT="<Windows-IP>:48730" QTEST_FUNCTION_TIMEOUT=270000 \
+  build/round5-mac/viewer_test liveNearby
+```
+
+- 可选文件回环。Windows 在本次试验的 `Exchange` 中独占新建 `Zephpane-QA-<串>`，其中的 `ready.bin` 是一次性 32 位小写十六进制随机串的 ASCII 原文，无换行。Mac 增加 `ZP_TEST_QA_FILES=<串>`。测试仅读取标记、新建 inbox、上传并取回 probe.bin。Windows 另行核对 probe.bin 等于标记重复 2048 次后追加十六进制 00 0a ff，再移除本次已核对的两个文件和空目录。目录有链接、其他内容或文件不匹配则停止清理。
+- 可选双屏。Windows 将本次 `office_sample.exe` 复制到独立目录，命名为 `ZephpaneSample-<样本>.exe`，在本用户开始菜单创建 `Zephpane Sample <样本>` 快捷方式，参数为 `<样本> --layout-catalog`，工作目录为该独立目录。样本为 6 至 10 位小写十六进制串。需主屏及一个 144 DPI 虚拟扩展屏。Mac 增加 `ZP_TEST_START_MENU=1 ZP_TEST_MENU_SAMPLE=<样本> ZP_TEST_MENU_LAYOUT=1`。仅通过本地菜单处理程序启动该样本，验证首帧、弹窗跟随、还原与副屏另一窗口不变。测试后删除专用快捷方式，在独立目录写入 `stop-<样本>.txt` 并确认样本进程退出。真实 Dock 鼠标操作另验。
+
 L1 单次比较长滚动时，沿用上面的仅本次配置，改为 `ZP_TEST_PAIR_PROFILES=balanced ZP_TEST_PAIR_SAMPLES=10 ZP_TEST_PAIR_WHEELS=240 ZP_TEST_PAIR_TAIL_REPORTS=1`。双端开启 `ZP_TRACE_TIMING=1`，Mac 用 `-o viewer.log,txt > console.log 2>&1` 分开保存用例记录和代理回执。结束后运行以下命令。四段都要有完整的 240 格时间线、原尺寸显示回执和发送计数，还要核实两次窗口激活。命令成功表示证据完整，是否流畅查看 `scroll_summary`。这个结果不参与 L2 的 12 段验收。
 
 ```sh

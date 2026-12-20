@@ -725,6 +725,12 @@ void ViewerTests::liveNearby() {
   };
   QTRY_VERIFY_WITH_TIMEOUT(displayed(), 15000);
   qInfo("Nearby initial grant and first picture verified");
+  QVERIFY(!v.dataControls.isolatedBoard() && !v.dataControls.clipboardStatus().mode);
+  if (qEnvironmentVariableIsSet("ZP_TEST_QA_FILES")) {
+    checkNearbyFiles(v);
+    if (QTest::currentTestFailed())
+      return;
+  }
   // Optional, operator-driven L1. A person at Windows owns the desktop
   // switch and return. This test never requests elevation, interacts with
   // another desktop, enters a credential or retains a frame.
@@ -849,6 +855,76 @@ void ViewerTests::liveNearby() {
   };
   QTRY_VERIFY_WITH_TIMEOUT(visible(), 15000);
   qInfo("Start menu launched the isolated sample and its frame arrived");
+  if (qEnvironmentVariable("ZP_TEST_MENU_LAYOUT") == "1") {
+    // Qualify one disposable sample only. Automatic HD migration would
+    // also touch unrelated windows on the user's ordinary desktop.
+    QVERIFY(!interactive && v.isFusion && v.personalPair && !v.suspended &&
+            !v.watchOnly && zeph::granted(v.rights, zeph::Layout) &&
+            v.layoutDisplay().isEmpty() && v.fusionTarget() == "standard");
+    QVERIFY(app.endsWith("\\ZephpaneSample-" + sample + ".exe", Qt::CaseInsensitive));
+    QString primary, target;
+    for (const auto &item : v.monitors()) {
+      const auto screen = item.toMap();
+      if (screen["primary"].toBool())
+        primary = screen["display"].toString();
+      else if (screen["virtualScreen"].toBool()) {
+        QVERIFY(target.isEmpty());
+        target = screen["display"].toString();
+      }
+    }
+    QVERIFY2(!primary.isEmpty() && !target.isEmpty() && primary != target,
+             "Expected a primary display and one approved virtual display");
+    QCOMPARE(v.displayInfo.value(target)["dpi"].toInt(), 144);
+    auto on = [&](const QString &screen) {
+      int id = 0;
+      const auto agent = v.agents.find(app);
+      if (agent == v.agents.end())
+        return 0;
+      for (auto it = v.sources.cbegin(); it != v.sources.cend(); ++it) {
+        const auto &row = it.value();
+        if (row["app"] != app || row["title"] != "Zephpane QA " + sample ||
+            row["display"] != screen || row["owner"].toInt() || row["migrated"].toBool() ||
+            !agent->second->displayed.contains(row["track"].toInteger()))
+          continue;
+        if (id)
+          return 0;
+        id = it.key();
+      }
+      return id;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(on(primary) && on(target), 12000);
+    const int root = on(primary), other = on(target);
+    QVERIFY(root != other);
+    const auto origin = v.sources.value(root);
+    const auto untouched = v.sources.value(other);
+    QMap<quint64, QJsonObject> replies;
+    QObject observer;
+    connect(&v, &Viewer::operationFinished, &observer, [&](const QJsonObject &ack) {
+      replies.insert(quint64(ack["op"].toInteger()), ack);
+    });
+    v.prefs["restoreDelay"] = 0;
+    const auto op = v.moveToDisplay(root, target);
+    QVERIFY(op);
+    QTRY_VERIFY_WITH_TIMEOUT(replies.contains(op), 7000);
+    QVERIFY(replies[op]["ok"].toBool());
+    auto migrated = [&] {
+      const auto row = v.sources.value(root);
+      const auto agent = v.agents.find(app);
+      return row["display"] == target && row["migrated"].toBool() &&
+             row["geometry"] != origin["geometry"] && row["dpi"].toInt() == 144 &&
+             agent != v.agents.end() && agent->second->displayed.contains(row["track"].toInteger());
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(migrated(), 15000);
+    qInfo() << "menu-layout dpi" << origin["dpi"].toInt() << v.sources.value(root)["dpi"].toInt();
+    checkLayoutGroup(v, root, other, origin, target, replies, sample);
+    if (QTest::currentTestFailed())
+      return;
+    QCOMPARE(on(primary), root);
+    QCOMPARE(on(target), other);
+    for (auto k : {"app", "display", "dpi", "x", "y", "width", "height"})
+      QCOMPARE(v.sources.value(other)[k], untouched[k]);
+    qInfo("menu-layout verified normal, maximized, dialogs and untouched secondary window");
+  }
   if (interactive) {
     qInfo("Operator sample visible. Type done on the test terminal to close");
     pollfd input{STDIN_FILENO, POLLIN, 0};

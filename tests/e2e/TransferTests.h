@@ -11,6 +11,112 @@ void ViewerTests::transferCenter() { testTransfer(FileTest::Local); }
 void ViewerTests::liveFiles() { testTransfer(FileTest::LiveRead); }
 void ViewerTests::scopedWriteback() { testTransfer(FileTest::LocalEdit); }
 void ViewerTests::liveWriteback() { testTransfer(FileTest::LiveEdit); }
+// The Windows harness creates an exclusive subdirectory in the disposable
+// test installation's Exchange. Its ready.bin contains only a per-run nonce.
+void ViewerTests::checkNearbyFiles(Viewer &v) {
+  const auto identity = v.peerKey;
+  const auto since = v.trustSince;
+  const auto qa = qgetenv("ZP_TEST_QA_FILES");
+  QVERIFY(qa.size() == 32 && std::all_of(qa.cbegin(), qa.cend(), [](char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+  }));
+  QVERIFY(!qEnvironmentVariableIsSet("ZP_TEST_PERSONAL_RETURN"));
+  const auto epoch = v.epoch;
+  const auto *peer = v.peer.get();
+  auto authorized = [&] {
+    const auto state = v.fileCenter.state();
+    return peer && v.peer.get() == peer && v.epoch == epoch && v.personalControl() &&
+           v.peerKey == identity && v.trustSince == since && !v.suspended &&
+           v.routeKind() == "host/udp" && v.rights == zeph::personalRights &&
+           zeph::granted(v.rights, zeph::fileRights) && state["download"].toBool() &&
+           state["upload"].toBool() && state["newFolder"].toBool() &&
+           !state["selectedFolder"].toBool() && !state["open"].toBool() &&
+           !v.dataControls.isolatedBoard() && !v.dataControls.clipboardStatus().mode;
+  };
+  QVERIFY(authorized());
+  QElapsedTimer elapsed;
+  elapsed.start();
+  const auto name = QByteArray("Zephpane-QA-") + qa;
+  const auto root = name.toStdString();
+  QTemporaryDir local(QDir::tempPath() + "/" + QString::fromLatin1(name) + "-XXXXXX");
+  QVERIFY(local.isValid());
+  const auto path = QDir(local.path()).canonicalPath();
+  QVERIFY(!path.isEmpty());
+  const auto payload = qa.repeated(2048) + QByteArray::fromHex("000aff");
+  auto digest = [](const QByteArray &bytes) {
+    return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256)
+        .toHex().toStdString();
+  };
+  auto matches = [&](const QString &leaf, const QByteArray &bytes) {
+    QFile file(local.filePath(leaf));
+    return !QFileInfo(file).isSymLink() && file.open(QIODevice::ReadOnly) &&
+           file.size() == bytes.size() && file.read(bytes.size()) == bytes;
+  };
+  // TransferCenter::start() would list both roots. Use only four exact-path
+  // protocol requests, with no writeback, listing, clipboard or recycle support.
+  std::unique_ptr<zeph::Exchange> files;
+  try {
+    files = std::make_unique<zeph::Exchange>(
+        v.peer->port(zeph::Stream::Files), false, v.rights & zeph::fileRights,
+        path.toStdString());
+  } catch (...) {
+    QFAIL("Cannot open the isolated file channel");
+  }
+  // Viewer closes TransferCenter before releasing the peer on disconnect or
+  // rebind. Stop our worker synchronously while its port is still valid.
+  const auto closed = QObject::connect(&v.fileCenter, &TransferCenter::closed,
+      &v, [&] { files.reset(); }, Qt::DirectConnection);
+  const auto release = qScopeGuard([&] {
+    QObject::disconnect(closed);
+    files.reset();
+  });
+  const auto inbox = root + "/inbox";
+  const auto remote = inbox + "/probe.bin";
+  auto run = [&](zeph::FileJob job, const QByteArray &bytes) {
+    if (!files || !authorized() || elapsed.elapsed() >= 8500)
+      return false;
+    if (!job.directory)
+      job.expected = digest(bytes);
+    const auto id = files->submit(job);
+    if (!id)
+      return false;
+    while (files && authorized() && elapsed.elapsed() < 8500) {
+      const auto results = files->results();
+      if (!results.empty()) {
+        const auto &r = results.front();
+        return results.size() == 1 && r.id == id && r.status == 0 &&
+               r.actual == job.target && !r.conflict && r.backup.empty() &&
+               (job.directory || (r.digest == job.expected && !r.progress.resumed &&
+                r.progress.bytes == uint64_t(bytes.size()) && r.progress.files == 1));
+      }
+      QTest::qWait(10);
+    }
+    if (files)
+      files->cancel(id);
+    return false;
+  };
+  using Op = zeph::FileOp;
+  QVERIFY(run({Op::Download, root + "/ready.bin", "ready.bin"}, qa));
+  QVERIFY(matches("ready.bin", qa));
+  zeph::FileJob create{Op::RemoteFolder, inbox, inbox, true};
+  create.newFolder = true; // exclusive, refuse stale or same-name runs
+  QVERIFY(run(create, {}));
+  {
+    QFile source(local.filePath("source.bin"));
+    QVERIFY(source.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(source.write(payload), payload.size());
+    QVERIFY(source.flush());
+  }
+  QVERIFY(run({Op::Upload, "source.bin", remote}, payload));
+  QVERIFY(run({Op::Download, remote, "returned.bin"}, payload));
+  QVERIFY(matches("returned.bin", payload));
+  QVERIFY(authorized());
+  files.reset();
+  QVERIFY(local.remove());
+  qInfo() << "nearby QA file roundtrip verified" << payload.size() << "bytes"
+          << elapsed.elapsed() << "ms. Windows cleanup pending";
+}
+
 void ViewerTests::testTransfer(FileTest test) {
   using namespace zeph;
   const bool live = test == FileTest::LiveRead || test == FileTest::LiveEdit;

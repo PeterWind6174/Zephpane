@@ -352,7 +352,8 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
 }
 static int runProbe(int argc, wchar_t **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-  layoutTrial = argc == 3 && !wcscmp(argv[2], L"--layout");
+  const bool layoutCatalog = argc == 3 && !wcscmp(argv[2], L"--layout-catalog");
+  layoutTrial = layoutCatalog || (argc == 3 && !wcscmp(argv[2], L"--layout"));
   const bool popup = argc == 3 && !wcscmp(argv[2], L"--owned");
   const bool workday = argc == 3 && !wcscmp(argv[2], L"--compare-workday");
   const bool catalog = argc == 3 && !wcscmp(argv[2], L"--compare-catalog");
@@ -376,7 +377,7 @@ static int runProbe(int argc, wchar_t **argv) {
       return 2;
   }
   stopFile = std::wstring(L"stop-") + argv[1] + L".txt";
-  if (catalog) {
+  if (catalog || layoutCatalog) {
     // Launched like an ordinary test application from the Windows catalog.
     // Accept only the matching QA executable and create a fresh sibling
     // trace. Never accept a command, output path or redirection from a peer.
@@ -511,8 +512,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   if (!argv)
     return 2;
-  const auto code = argc == 3 && !wcscmp(argv[2], L"--compare-catalog")
-      ? runProbe(argc, argv) : 2;
+  // The layout child also checks the owning process image and test title.
+  const bool catalog = argc == 3 &&
+      (!wcscmp(argv[2], L"--compare-catalog") || !wcscmp(argv[2], L"--layout-catalog") ||
+       (!wcscmp(argv[2], L"--owned") &&
+        std::filesystem::path(layoutProbe::module()).filename() ==
+            std::wstring(L"ZephpaneSample-") + argv[1] + L".exe"));
+  const auto code = catalog ? runProbe(argc, argv) : 2;
   LocalFree(argv);
   return code;
 }

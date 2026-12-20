@@ -6,12 +6,18 @@
 void ViewerTests::checkLayoutGroup(Viewer &v, int root, int other,
                                    const QJsonObject &origin,
                                    const QString &target,
-                                   QMap<quint64, QJsonObject> &acks) {
-  const auto title = "Zephpane QA " + qEnvironmentVariable("ZP_TEST_TOKEN");
+                                   QMap<quint64, QJsonObject> &acks,
+                                   const QString &catalogFixture) {
+  const bool fromMenu = !catalogFixture.isEmpty();
+  const auto token = fromMenu ? catalogFixture : qEnvironmentVariable("ZP_TEST_TOKEN");
+  QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
+  const auto title = "Zephpane QA " + token;
   const auto app = origin["app"].toString();
-  QVERIFY(origin["title"] == title && app.endsWith("\\desktop_probe.exe",
-                                                  Qt::CaseInsensitive));
-  const auto samples = qEnvironmentVariable("ZP_TEST_LAYOUT_SAMPLES");
+  const auto exe = fromMenu ? "\\ZephpaneSample-" + token + ".exe" : QString("\\desktop_probe.exe");
+  QVERIFY(origin["title"] == title && app.endsWith(exe, Qt::CaseInsensitive));
+  // A temporary catalog run is strictly limited to the two probe windows
+  // and their own children. Never widen it to installed business apps.
+  const auto samples = fromMenu ? QString{} : qEnvironmentVariable("ZP_TEST_LAYOUT_SAMPLES");
   QVERIFY(samples.isEmpty() ||
           QRegularExpression("^[a-f0-9]{6,24}$").match(samples).hasMatch());
   auto at = [&](int id) { return v.sources.value(id); };
