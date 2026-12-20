@@ -82,6 +82,30 @@ void ViewerTests::retryReceipt() {
     QVERIFY(!v.prepareAccountConnection(args));
     v.recovery.reset();
   }
+
+  Viewer v;
+  v.timer.stop();
+  v.accountInfo = {{"state", "online"}, {"device", QString(24, 'V')},
+                   {"personalDevices", true}};
+  const QVariantMap invitation{{"op", "connect"}, {"host", QString(24, 'H')},
+                               {"code", QString(16, 'C')}};
+  auto ask = [&](QVariantMap request, uint32_t expected) {
+    request["personal"] = true;
+    request["limit"] = knownRights;
+    QVERIFY(v.currentAccountTarget(request) && v.prepareAccountConnection(request));
+    QCOMPARE(request["limit"].toUInt(), expected);
+    QVERIFY(!request.contains("assistExtended") && !request.contains("personal"));
+    QVERIFY(v.expectedBinding.isEmpty() && v.expectedKey.isEmpty());
+  };
+  auto once = invitation;
+  once["assistExtended"] = true;
+  ask(once, knownRights & ~agentRights);
+  QVERIFY(!v.accountExtended);
+  ask(invitation, standard);
+  once["watch"] = true;
+  ask(once, viewingRights);
+  v.accountExtended = true;
+  ask(invitation, knownRights & ~agentRights);
 }
 
 void ViewerTests::deviceHome() {

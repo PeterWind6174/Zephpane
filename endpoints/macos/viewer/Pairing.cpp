@@ -1026,23 +1026,31 @@ QString Viewer::accountKey(const QString &token) {
 bool Viewer::prepareAccountConnection(QVariantMap &args) {
   startConnection();
   watchOnly = args.value("watch").toBool();
+  const bool temporary = args.contains("code");
+  const auto assistExtended = args.take("assistExtended");
   const bool extended = args.value("fresh").toBool() && !watchOnly &&
-                        accountExtended && !args.contains("code");
+                        accountExtended && !temporary;
   const bool requestControl = args.take("requestControl").toBool() && !watchOnly;
   requestedView = args.value("view").toString();
-  bool hd = requestedView == "hd" && !watchOnly && accountExtended &&
-            !args.contains("code");
+  bool hd = requestedView == "hd" && !watchOnly && accountExtended && !temporary;
   newApproval = extended || hd;
   args.remove("watch");
   args.remove("fresh");
   args.remove("view");
   args.remove("limit");
   args.remove("personal");
-  if (!accountExtended)
-    args["limit"] = zeph::standard;
   expectedKey.clear();
   expectedBinding.clear();
-  if (!args.contains("code")) {
+  if (temporary) {
+    // Only raise the request ceiling for this invitation. Windows still
+    // chooses each grant, with no Agent access or saved device binding.
+    const bool extras = accountExtended ||
+        (assistExtended.typeId() == QMetaType::Bool && assistExtended.toBool());
+    args["limit"] = extras ? zeph::standard | zeph::dataRights | zeph::Layout
+                           : zeph::standard;
+  } else {
+    if (!accountExtended)
+      args["limit"] = zeph::standard;
     expectedKey = accountKey(args.value("key").toString());
     for (const auto &device : accountInfo.value("devices").toList()) {
       const auto row = device.toMap();
