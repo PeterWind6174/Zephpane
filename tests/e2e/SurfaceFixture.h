@@ -1221,6 +1221,17 @@ static int surfaceProbe() {
       if (s.waiting.hidden || ![s.waiting.stringValue containsString:returned] ||
           [s hitTest:[s convertPoint:center toView:s.superview]] != s)
         return 175;
+      for (NSString *cause in @[@"restricted", @"return-target"]) {
+        s.config = @{@"canControl" : @YES, @"clickToResume" : @YES,
+                     @"desktopRefusal" : cause, @"language" : language};
+        [s refreshNoticeForKey:YES];
+        auto expected = [cause isEqual:@"restricted"]
+            ? word(s.config, @"管理员窗口", @"系統管理員視窗", @"Admin window")
+            : word(s.config, @"无法确认", @"無法確認", @"permissions unknown");
+        if (s.waiting.hidden || ![s.waiting.stringValue containsString:expected] ||
+            [s canType])
+          return 209;
+      }
       [s.sent removeAllObjects];
       [s mouseDown:event(down, 120, 190, 0)];
       [s mouseUp:event(up, 120, 190, 0)];

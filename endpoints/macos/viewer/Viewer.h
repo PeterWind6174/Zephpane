@@ -421,6 +421,7 @@ private:
   bool reselectAfterLink{};
   bool reselectAfterLocal{};
   bool reselectAfterDesktop{};
+  QString desktopRefusal;
   bool needsTarget() const { return reselectAfterLink || reselectAfterLocal; }
   qint64 localControlHolds{}, manualControlHolds{};
   zeph::ViewerPulse viewerPulse;

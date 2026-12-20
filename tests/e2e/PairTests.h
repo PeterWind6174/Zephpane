@@ -536,6 +536,45 @@ void ViewerTests::desktopReturnGuards() {
     v.receive(message);
     QVERIFY(!v.connected() && !v.desktopPause && !v.inputVersion && !v.rights);
   }
+  // The desktop agent, unlike a fusion window, cannot inspect a target's
+  // rights from the frame. A rejected press must disarm the old target.
+  for (const auto &cause : {"restricted", "return-target"}) {
+    Viewer desk;
+    desk.epoch = 31;
+    desk.inputVersion = 7;
+    desk.rights = zeph::standard;
+    desk.ignoreInputThrough = 10;
+    int rev = 0;
+    auto receipt = [&](int op, const char *action, const char *reason = "") {
+      desk.receive({{"epoch", 31}, {"revision", ++rev}, {"type", "ack"},
+                    {"op", op}, {"action", action}, {"reason", reason},
+                    {"ok", !*reason}, {"id", 5}, {"target", 5}});
+    };
+    receipt(10, "down", cause);
+    receipt(11, "move", cause);
+    QVERIFY(!desk.needsTarget());
+    receipt(12, "down", cause);
+    const auto blocked = desk.agentConfiguration({});
+    QVERIFY(blocked["clickToResume"].toBool());
+    QCOMPARE(blocked["desktopRefusal"].toString(), QString(cause));
+    QVERIFY(desk.agentConfiguration("editor")["desktopRefusal"].toString().isEmpty());
+    receipt(13, "up", "unpaired-up");
+    receipt(14, "wheel");
+    receipt(15, "key");
+    QVERIFY(desk.needsTarget());
+    receipt(16, "down");
+    QVERIFY(!desk.needsTarget());
+    QVERIFY(desk.agentConfiguration({})["desktopRefusal"].toString().isEmpty());
+    desk.isFusion = true;
+    receipt(17, "down", cause);
+    QVERIFY(!desk.needsTarget());
+    desk.isFusion = false;
+    receipt(18, "zoom", cause);
+    QVERIFY(desk.needsTarget());
+    desk.suspended = true;
+    desk.applyInputBoundary(false, 7);
+    QVERIFY(desk.agentConfiguration({})["desktopRefusal"].toString().isEmpty());
+  }
   // Restoring the ordinary session, regaining focus and toggling a view
   // must not silently transfer the keyboard to an old target.
   for (auto selected : {"activate", "down"}) {

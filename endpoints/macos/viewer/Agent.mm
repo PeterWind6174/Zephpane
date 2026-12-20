@@ -1023,6 +1023,16 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
           word(self.config, @" Windows 本机优先 · 远程输入已暂停 ",
                @" Windows 本機優先 · 遠端輸入已暫停 ",
                @" Local control on Windows · Remote input paused ");
+    else if (reselect && [self.config[@"desktopRefusal"] isEqual:@"restricted"])
+      self.waiting.stringValue =
+          word(self.config, @" 管理员窗口仅可查看 · 请点选普通窗口 ",
+               @" 系統管理員視窗僅能檢視 · 請點選一般視窗 ",
+               @" Admin window is view only · Click a standard window ");
+    else if (reselect && [self.config[@"desktopRefusal"] isEqual:@"return-target"])
+      self.waiting.stringValue =
+          word(self.config, @" 无法确认窗口权限 · 请点选普通窗口 ",
+               @" 無法確認視窗權限 · 請點選一般視窗 ",
+               @" Window permissions unknown · Click a standard window ");
     else if (reselect && [self.config[@"desktopReturned"] boolValue])
       self.waiting.stringValue =
           word(self.config, @" 桌面已恢复 · 点击目标后继续输入 ",
@@ -2173,6 +2183,11 @@ static zk::Chord chord(NSEvent *e) {
         tr(@"Windows 本机正在操作。交还控制后请重新点击。",
            @"Windows 本機正在操作。交還控制後請重新點選。",
            @"Someone is using Windows. Click again when control returns.");
+  else if ([self.config[@"desktopRefusal"] isEqual:@"restricted"])
+    self.controlState.toolTip =
+        tr(@"请在 Windows 本机操作管理员窗口，点击普通窗口后继续远程输入。",
+           @"請在 Windows 本機操作系統管理員視窗，點選一般視窗後繼續遠端輸入。",
+           @"Handle the admin window on Windows. Click a standard window to resume input.");
   else if ([self.config[@"clickToResume"] boolValue])
     self.controlState.toolTip =
         tr(@"先点击要操作的窗口，再使用键盘。",

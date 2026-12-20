@@ -253,6 +253,7 @@ void Viewer::closeSession(bool staySignedIn) {
   fileView = supportsFileView = hiddenView = false;
   isPreview = suspended = manualPause = linkPause = multi = false;
   reselectAfterLocal = reselectAfterLink = reselectAfterDesktop = false;
+  desktopRefusal.clear();
   viewerPulse = {};
   hostPaused = false;
   ignoreInputThrough = 0;
@@ -457,6 +458,8 @@ QJsonObject Viewer::agentConfiguration(const QString &app) const {
   j["clickToResume"] = needsTarget() && !suspended;
   j["localHandoff"] = reselectAfterLocal && !suspended;
   j["desktopReturned"] = reselectAfterDesktop;
+  if (app.isEmpty() && !desktopRefusal.isEmpty() && needsTarget() && !suspended)
+    j["desktopRefusal"] = desktopRefusal;
   j["manual"] = manuallyPaused();
   j["canControl"] = bool(rights & zeph::Input);
   j["canReceiveFiles"] = bool(rights & zeph::FileReceive);
@@ -707,6 +710,9 @@ void Viewer::checkPulse(uint64_t now, uint64_t token, uint64_t confirmed,
   emit changed();
 }
 void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
+  if (suspended || hiddenView || isFusion || !(rights & zeph::Input) ||
+      inputVersion != priorVersion)
+    desktopRefusal.clear();
   // Keep the fallback click across both halves of an interruption until
   // Windows verifies continuity and the corresponding layer has new pixels.
   // The host keeps its selection guard through temporary permission and
@@ -1879,6 +1885,7 @@ void Viewer::receive(QJsonObject j) {
     }
     separatePointer = j["pointerVersion"].toInt() == 1;
     ignoreInputThrough = sequence;
+    desktopRefusal.clear();
     isFusion = j["mode"] == "fusion";
     note = isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
@@ -2072,10 +2079,29 @@ void Viewer::receive(QJsonObject j) {
     const bool reclaimed = action == "retake" && retakeOp && qint64(retakeOp) == op;
     if (reclaimed)
       retakeOp = 0;
+    // The Windows host releases focus on a refused desktop hit. Discard
+    // pending keyboard input here too. No retry, elevation or event replay.
+    if (!ok && !isFusion && !hiddenView && !suspended && !agentLink &&
+        (rights & zeph::Input) && op > qint64(ignoreInputThrough) &&
+        (action == "down" || action == "wheel" || action == "zoom") &&
+        (j["reason"] == "restricted" || j["reason"] == "return-target")) {
+      const auto cause = j["reason"].toString();
+      if (desktopRefusal != cause) {
+        ++viewerGeneration;
+        resume = {};
+        dataControls.cancelCopy();
+        documentCenter.cancelPaste();
+        reselectAfterLocal = true;
+        desktopRefusal = cause;
+        for (auto &[_, agent] : agents)
+          configure(*agent);
+      }
+    }
     if (needsTarget() && !suspended && ok &&
         (reclaimed || (op > qint64(ignoreInputThrough) &&
                        (action == "activate" || action == "down")))) {
       resume = {};
+      desktopRefusal.clear();
       if (reclaimed)
         note = isFusion ? "融合视图" : "传统桌面";
       reselectAfterLocal = reselectAfterLink = reselectAfterDesktop = false;
