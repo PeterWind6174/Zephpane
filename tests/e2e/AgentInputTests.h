@@ -525,6 +525,21 @@ void ViewerTests::agentInput() {
   v.confirmActivation(accepted);
   v.confirmActivation(accepted);
   QCOMPARE(yields, QList<int>{int(pipe.processId())});
+  // Reject a live selection before retiring any tracks. Refusal must not
+  // send an activate to AppKit or retry on the wire, even on a late success.
+  select(8);
+  QVERIFY(v.activationOp);
+  auto refused = response(8, 8);
+  const auto obsolete = refused;
+  refused["ok"] = false;
+  refused["reason"] = "foreground";
+  for (const auto *field : {"target", "targetTrack", "targetGeometry"})
+    refused.remove(field);
+  v.confirmActivation(refused);
+  v.confirmActivation(obsolete);
+  QCOMPARE(v.note, QString("Windows 未将所选窗口切到前台"));
+  QVERIFY(!v.activationOp && v.pendingActivation.isEmpty());
+  QCOMPARE(yields.size(), 1);
   // A response redirected to a modal child that has just been hidden
   // must not bring that child back. Nor should hiding the selected parent.
   v.sources[9]["owner"] = 8;
@@ -535,7 +550,7 @@ void ViewerTests::agentInput() {
   v.updateInterest(v.sources[8], 0);
   const bool cancelled = !v.activationOp && v.pendingActivation.isEmpty();
   v.confirmActivation(late);
-  verify({request, level(9, 0), request, request, level(8, 0)});
+  verify({request, level(9, 0), request, request, request, level(8, 0)});
   QCOMPARE(yields.size(), 1);
   QVERIFY(cancelled);
   // A deliberate wake waits for a displayed frame on a replacement

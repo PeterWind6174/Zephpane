@@ -705,6 +705,7 @@ void HostWorkspaceModel::updateConsent() {
   const bool show = !next.isEmpty() && incoming.isEmpty();
   incoming = next;
   if (show && window) {
+    showedConsent = true;
     if (!window->isVisible() || window->visibility() == QWindow::Minimized)
       window->showNormal();
     if (QGuiApplication::platformName() == "windows") {
@@ -850,6 +851,7 @@ bool HostWorkspaceModel::start() {
   home.cancel = false;
   retry.stop();
   autoHidden = false;
+  showedConsent = false;
   rebind = false;
   home.access = access = ShareAccess::Idle;
   home.savedPair = false;
@@ -993,6 +995,25 @@ void HostWorkspaceModel::restore() {
   refresh();
   Q_EMIT activityChanged();
 }
+void HostWorkspaceModel::hideForSharing() {
+  if (!window || !home.prefs.hideOnShare)
+    return;
+  const bool windows = QGuiApplication::platformName() == "windows";
+  // Only the visible approval window can offer its existing foreground
+  // permission to this host when it leaves the screen. Do not activate any
+  // window here. Windows can decline or revoke permission on local input.
+  if (windows && showedConsent && incoming.isEmpty() && !home.cancel &&
+      !home.agentSharing && stage == Stage::Sharing &&
+      access == ShareAccess::Control && window->isVisible() &&
+      window->visibility() != QWindow::Minimized && interactiveDesktop()) {
+    const bool front = GetForegroundWindow() == reinterpret_cast<HWND>(window->winId());
+    const bool offered = front && AllowSetForegroundWindow(GetCurrentProcessId());
+    if (!home.managedLease.empty())
+      std::cout << "approval-foreground=" << front << " offered=" << offered << "\n";
+  }
+  if (!toTray() && windows)
+    window->showMinimized();
+}
 void HostWorkspaceModel::tick() {
   if (!task.valid())
     return;
@@ -1070,9 +1091,7 @@ void HostWorkspaceModel::tick() {
       dismissInterruption();
       if (home.savedPair)
         loadDevices();
-      if (window && home.prefs.hideOnShare && !toTray() &&
-          QGuiApplication::platformName() == "windows")
-        window->showMinimized();
+      hideForSharing();
     }
     Q_EMIT activityChanged();
   } else if (accessChanged) {

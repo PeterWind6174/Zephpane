@@ -858,6 +858,8 @@ void Viewer::requestActivation() {
   if (!activationOp)
     pendingActivation = {};
 }
+static const auto activationDenied =
+    QStringLiteral("Windows 未将所选窗口切到前台");
 void Viewer::confirmActivation(const QJsonObject &ack) {
   if (!activationOp || ack["op"].toInteger() != qint64(activationOp))
     return;
@@ -869,18 +871,23 @@ void Viewer::confirmActivation(const QJsonObject &ack) {
   const auto actual = sources.value(ack["target"].toInt());
   const auto app = request["app"].toString();
   auto it = agents.find(app);
-  if (!ack["ok"].toBool() || ack["id"] != id || suspended ||
-      viewerPulse.overdue(inputClock()) || !(rights & zeph::Input) ||
-      row["restricted"].toBool() || actual["restricted"].toBool() ||
-      !visibleSource(row, true) || !visibleSource(actual, true) ||
-      row["epoch"].toInteger() != qint64(epoch) ||
-      actual["epoch"] != row["epoch"] || !matchesSelection(request, row) ||
-      actual.isEmpty() || actual["app"] != request["app"] ||
+  // Refusals have no target metadata. Attribute them only to a live
+  // selection. Success additionally requires the exact returned surface.
+  const bool current = ack["id"] == id && !suspended &&
+                       !viewerPulse.overdue(inputClock()) && (rights & zeph::Input) &&
+                       !row["restricted"].toBool() && visibleSource(row, true) &&
+                       row["epoch"].toInteger() == qint64(epoch) &&
+                       matchesSelection(request, row) && it != agents.end() &&
+                       it->second->process.state() == QProcess::Running;
+  if (!current || !ack["ok"].toBool() || actual.isEmpty() ||
+      actual["restricted"].toBool() || !visibleSource(actual, true) ||
+      actual["epoch"] != row["epoch"] || actual["app"] != request["app"] ||
       (actual["id"] != id && actual["owner"] != id) ||
       actual["track"] != ack["targetTrack"] ||
-      actual["geometry"] != ack["targetGeometry"] || it == agents.end() ||
-      it->second->process.state() != QProcess::Running) {
-    note = "窗口激活未确认，请重新选择";
+      actual["geometry"] != ack["targetGeometry"]) {
+    const bool denied = current && ack["ok"].isBool() && !ack["ok"].toBool() &&
+                        ack["reason"] == "foreground";
+    note = denied ? activationDenied : QStringLiteral("窗口激活未确认，请重新选择");
     return;
   }
   presentSelection(*it->second, actual["id"].toInt(), ack["op"].toInteger());
@@ -1974,7 +1981,8 @@ void Viewer::receive(QJsonObject j) {
           {"position", "Windows 指针无法到达该位置"},
           {"button", "Windows 未确认鼠标操作，请先检查窗口状态"}};
       const auto showingCause = [&] {
-        return std::find(causes.cbegin(), causes.cend(), note) != causes.cend();
+        return note == activationDenied ||
+               std::find(causes.cbegin(), causes.cend(), note) != causes.cend();
       };
       if (!ok && (action == "up" || action == "key") &&
           j["released"].toBool()) {
@@ -1982,7 +1990,9 @@ void Viewer::receive(QJsonObject j) {
         // Keep the rejected wire event for diagnostics below.
       } else if (!ok) {
         const auto reason = j["reason"].toString();
-        if (causes.contains(reason))
+        if (action == "activate" && reason == "foreground")
+          note = activationDenied;
+        else if (causes.contains(reason))
           note = causes.value(reason);
         else if (reason == "unpaired-up" && showingCause()) {
           // The corresponding down already showed the more useful reason.

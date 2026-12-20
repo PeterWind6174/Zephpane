@@ -94,7 +94,8 @@ QtObject {
     // The OS can decline foreground changes after a local interaction.
     // Offer only an already-authorized desktop. Never retry the old input.
     readonly property bool focusHelp: allowed(7) && session.fusion && !session.inBackground && !session.paused
-        && (session.status === "窗口激活未确认，请重新选择" || session.status === "Windows 未切换到目标窗口，点击未发送")
+        && (session.status === "窗口激活未确认，请重新选择" || session.status === "Windows 未将所选窗口切到前台"
+            || session.status === "Windows 未切换到目标窗口，点击未发送")
     function focusAdvice(library: bool): string {
         if (!focusHelp) return notice
         if (session.preview)
@@ -156,6 +157,7 @@ QtObject {
         case "网络延迟，已暂停远程操作": return t(s,"網路延遲，已暫停遠端操作","Remote input is paused while the connection recovers.")
         case "已交还操作，请重新点击目标": return t(s,"已交回操作權，請重新按一下目標","You have control again. Click your target to continue.")
         case "操作发送失败": return t(s,"操作傳送失敗","Could not send this action.")
+        case "Windows 未将所选窗口切到前台": return t(s,"Windows 未將所選視窗切到前景","Windows couldn’t bring the selected window to the foreground.")
         case "窗口激活未确认，请重新选择": return t(s,"視窗啟用未確認，請重新選取","Window activation failed. Select it again.")
         case "临时代理目录不可用": return t(s,"暫存代理目錄無法使用","Cannot access the temporary app directory.")
         case "无法创建本地窗口代理": return t(s,"無法建立本機視窗代理","Could not create the local window.")

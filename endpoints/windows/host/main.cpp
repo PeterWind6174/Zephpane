@@ -8,6 +8,7 @@
 #include "detail.h"
 #include "documents.h"
 #include "exchange.h"
+#include "foreground-change.h"
 #include "frame-pacing.h"
 #include "input-follow.h"
 #include "input-pulse.h"
@@ -1400,32 +1401,52 @@ class Host {
       return false;
     }
     const HWND previous = GetForegroundWindow();
-    if (previous != h) {
-      // Cross-thread activation can still be pending on the target queue.
-      // Wait for that queue, never synthesize a key to force activation.
-      const auto start = Clock::now();
-      const bool accepted = SetForegroundWindow(h);
-      DWORD_PTR result{};
-      if (!SendMessageTimeoutW(h, WM_NULL, 0, 0,
-                               SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 180,
-                               &result)) {
-        std::cout << "activation=unresponsive\n";
-        return false;
-      }
-      while (Clock::now() < start + 180ms) {
-        const HWND now = GetForegroundWindow();
-        if (now == h || (now && now != previous))
-          break;
-        std::this_thread::sleep_for(3ms);
-      }
-      std::cout << "activation=requested accepted=" << accepted
-                << " confirmed=" << (GetForegroundWindow() == h) << " ms="
-                << std::chrono::duration_cast<std::chrono::milliseconds>(
-                       Clock::now() - start)
-                       .count()
-                << "\n";
+    if (previous == h)
+      return true;
+    // Only an accepted cross-thread request can still be pending on the
+    // target queue. Never retry a rejected request or send a synthetic key.
+    const auto start = Clock::now();
+    const auto deadline = start + 180ms;
+    const bool accepted = SetForegroundWindow(h);
+    const auto result = zeph::confirmForeground(
+        previous, h, accepted,
+        [&] {
+          const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+              deadline - Clock::now());
+          DWORD_PTR value{};
+          return left > 0ms &&
+                 SendMessageTimeoutW(h, WM_NULL, 0, 0,
+                                     SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                                     static_cast<UINT>(left.count()), &value);
+        },
+        [] { return GetForegroundWindow(); },
+        [&] {
+          const auto now = Clock::now();
+          if (now >= deadline)
+            return false;
+          std::this_thread::sleep_until(std::min(deadline, now + 3ms));
+          return true;
+        });
+    const bool confirmed = result == zeph::ForegroundChange::Ready &&
+                           GetForegroundWindow() == h;
+    std::cout << "activation=requested accepted=" << accepted
+              << " confirmed=" << confirmed << " ms="
+              << std::chrono::duration_cast<std::chrono::milliseconds>(
+                     Clock::now() - start)
+                     .count()
+              << "\n";
+    if (!confirmed && traceLocalPriority()) {
+      DWORD prior{}, target{};
+      GetWindowThreadProcessId(previous, &prior);
+      GetWindowThreadProcessId(h, &target);
+      std::cout << "foreground-denied prior="
+                << (!prior ? "none" : prior == GetCurrentProcessId() ? "workspace" :
+                    prior == target ? "same-app" : "other")
+                << " queueTimeout=" << (result == zeph::ForegroundChange::Unresponsive)
+                << " superseded=" << (result == zeph::ForegroundChange::Superseded)
+                << " visible=" << IsWindowVisible(h) << " iconic=" << IsIconic(h) << "\n";
     }
-    return GetForegroundWindow() == h;
+    return confirmed;
   }
   bool activate(Live &requested) {
     // AppKit can notify activation *after* the first mouse-down. Releasing
@@ -1461,7 +1482,7 @@ class Host {
     bool passive = ownsForegroundPopup(s);
     HWND h = s.menu || passive ? s.owner : s.window;
     if (passive ? !ownsForegroundPopup(s) : !foreground(h))
-      return false;
+      return refuse(L"foreground");
     if (!current(s) || !interactiveDesktop()) {
       std::cout << "activation=changed\n";
       return false;

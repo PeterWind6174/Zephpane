@@ -797,6 +797,7 @@ private slots:
       return advice->property("text").toString();
     };
     for (const auto &reason : {QString("窗口激活未确认，请重新选择"),
+                               QString("Windows 未将所选窗口切到前台"),
                                QString("Windows 未切换到目标窗口，点击未发送")}) {
       QVERIFY(hint(reason).contains("临时桌面"));
       QVERIFY(banner->property("summary").toString().contains("返回整屏"));

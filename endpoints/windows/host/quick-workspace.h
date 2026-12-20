@@ -165,6 +165,8 @@ private:
   void reportInterruption(bool restarted);
   void updateRecovery();
   bool exiting{}, autoHidden{}, rebind{}, hold{}, launched{}, pairingNearby{};
+  bool showedConsent{};
+  void hideForSharing();
   bool pairingOpen{}, enteringService{}, resumeNearby{};
   bool canListen() const;
   void beginServiceForm();
