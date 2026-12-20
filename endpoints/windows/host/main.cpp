@@ -218,7 +218,8 @@ struct Live {
   Clock::time_point repeat{}, started{};
   zeph::CaptureCadence cadence;
   unsigned interest = 2, target{};
-  bool configured{}, avc{}, softwareFallback{}, videoConfirmed{};
+  unsigned configuredHz{};
+  bool avc{}, softwareFallback{}, videoConfirmed{};
   Clock::time_point videoDeadline{}, operated{}, responsiveUntil{};
   double inputToFrame{-1};
   zeph::PointerTrace nextPush;
@@ -793,7 +794,7 @@ class Host {
     }
     l.track = 0;
     l.interest = 2;
-    l.configured = false;
+    l.configuredHz = 0;
     l.avc = l.videoConfirmed = false;
     l.videoDeadline = {};
     l.operated = {};
@@ -2294,6 +2295,18 @@ class Host {
   unsigned profile{}, customFps = 30, customKbps = 6000;
   bool useDetail = true, macBattery{}, detailEnabled{};
   Clock::time_point nextReport{}, nextSendSample{}, powerCheck{};
+  void configureSender(Live &l) {
+    const auto r = l.source.rect;
+    const auto hz = policy.senderHz(r.right - r.left, r.bottom - r.top,
+                                    (rights & zeph::Input) && peer.localNetwork() &&
+                                        peer.udpPath(),
+                                    l.avc, l.videoConfirmed);
+    l.configuredHz = peer.configureVideo(l.track, hz, policy.kbps, policy.sharp)
+                         ? hz : 0;
+    zeph::traceVideo("sender_config", " track=", l.track, " nominal=", hz,
+                     " capture=", policy.hz, " kbps=", policy.kbps,
+                     " confirmed=", l.videoConfirmed, " ok=", l.configuredHz != 0);
+  }
   void changeVideo() {
     SYSTEM_POWER_STATUS power{};
     auto onBattery = GetSystemPowerStatus(&power) && power.ACLineStatus == 0;
@@ -2301,7 +2314,7 @@ class Host {
         zeph::chooseVideo(profile, peer.localNetwork(), onBattery || macBattery,
                           customFps, customKbps, useDetail);
     for (auto &[_, l] : live)
-      l.configured = false;
+      l.configuredHz = 0;
     bool enabled = videoClient && useDetail && policy.stillDelay;
     if (enabled) {
       if (!detail)
@@ -2408,10 +2421,13 @@ class Host {
       if (!l.avc || !l.interest || l.track != number(j, L"track") ||
           l.geometry != number(j, L"geometry"))
         return true;
-      if (action == L"videoSeen")
+      if (action == L"videoSeen") {
         l.videoConfirmed = true;
-      else
+        if (l.configuredHz && l.configuredHz != policy.hz)
+          configureSender(l);
+      } else {
         useSoftware(l);
+      }
       return true;
     }
     if (action != L"visibility")
@@ -2542,9 +2558,8 @@ class Host {
         useSoftware(l);
         continue;
       }
-      if (!l.configured)
-        l.configured =
-            peer.configureVideo(l.track, policy.hz, policy.kbps, policy.sharp);
+      if (!l.configuredHz)
+        configureSender(l);
       auto s = detail ? detail->stats(l.track) : zeph::StillStats{};
       J row;
       num(row, L"track", l.track);
@@ -2565,7 +2580,7 @@ class Host {
         num(row, L"shortSendPeakMs", windows.peakMs);
         num(row, L"shortSendSamples", windows.count);
       }
-      row.Insert(L"configured", JsonValue::CreateBooleanValue(l.configured));
+      row.Insert(L"configured", JsonValue::CreateBooleanValue(l.configuredHz != 0));
       bool measured = false;
       for (auto &m : stats)
         if (m.track == l.track) {

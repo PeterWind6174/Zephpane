@@ -32,6 +32,16 @@ constexpr unsigned avcGopFrames(unsigned hz, unsigned width, unsigned height,
 struct VideoPolicy {
   unsigned hz, kbps, stillDelay, stillKiB;
   bool sharp;
+  // A newly published sender starts at 60. MF fixes its nominal rate
+  // when the first frame arrives. Keep that same initialization on cold
+  // and already negotiated tracks, without changing the capture budget.
+  constexpr unsigned senderHz(int width, int height, bool localUdpControl,
+                              bool avc, bool confirmed) const {
+    return localUdpControl && avc && !confirmed && hz == 30 && kbps == 12500 &&
+                   !sharp && width > 0 && height > 0 &&
+                   uint64_t(width) * height >= 2560u * 1440u
+               ? 60u : hz;
+  }
   unsigned foreground(unsigned interest, bool nativeFront) const {
     if (interest == 0)
       return 0;

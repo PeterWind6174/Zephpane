@@ -531,6 +531,25 @@ int main() {
   static_assert(!preferAvc(Automatic, 2560, 1440, false, false, 0,
                            ice::directUdp("srflx", "relay", "udp", "udp")));
   static_assert(chooseVideo(0, false, false, 30, 0, true).kbps == 4200);
+  {
+    constexpr auto balanced = chooseVideo(0, true, false, 0, 0, true);
+    static_assert(balanced.hz == 30 && balanced.kbps == 12500);
+    static_assert(balanced.senderHz(2560, 1440, true, true, false) == 60);
+    static_assert(balanced.senderHz(1440, 2560, true, true, false) == 60);
+    static_assert(balanced.senderHz(2560, 1440, true, true, true) == 30);
+    static_assert(balanced.senderHz(2560, 1440, false, true, false) == 30);
+    static_assert(balanced.senderHz(2560, 1440, true, false, false) == 30);
+    static_assert(balanced.senderHz(2560, 1438, true, true, false) == 30);
+    static_assert(balanced.senderHz(-2560, 1440, true, true, false) == 30);
+    static_assert(chooseVideo(0, false, false, 0, 0, true)
+                      .senderHz(2560, 1440, true, true, false) == 30);
+    static_assert(chooseVideo(1, true, false, 0, 0, true)
+                      .senderHz(2560, 1440, true, true, false) == 30);
+    static_assert(chooseVideo(5, true, false, 30, 12500, false)
+                      .senderHz(2560, 1440, true, true, false) == 30);
+    static_assert(chooseVideo(6, true, true, 0, 0, true)
+                      .senderHz(2560, 1440, true, true, false) == 15);
+  }
   static_assert(preferAvc(Automatic, 1920, 1080, true, false, 0));
   static_assert(!preferAvc(Automatic, 1920, 1080, false, false, 0));
   static_assert(preferAvc(Automatic, 1920, 1080, false, false, 0, true));
