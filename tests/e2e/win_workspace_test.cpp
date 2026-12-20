@@ -2,6 +2,7 @@
 #include "quick-workspace.h"
 #include "quick-tray.h"
 #include "session-recovery.h"
+#include "start-menu.h"
 #include "service.h"
 #include "trust-store.h"
 #include <QJsonArray>
@@ -1441,6 +1442,53 @@ private Q_SLOTS:
         QVERIFY(!loaded.personalOffer(key, now).rights);
       QVERIFY(loaded.allows(old, now) == Desktop);
     }
+  }
+  void startMenuRanks() {
+    int calls = 0;
+    const auto resolve = [&calls](const QString &path) {
+      ++calls;
+      return path == "Tool.lnk" ? QStringLiteral("C:\\Bin\\Tool.exe") : QString{};
+    };
+    auto pins = StartPins::parse(R"({"pinnedList":[
+      {"packagedAppId":"Example!Writer"},
+      {"desktopAppId":"EXAMPLE!WRITER"},
+      {"desktopAppLink":"unknown.lnk"},
+      {"secondaryTile":{"name":"No link resolution"}},
+      {"desktopAppLink":"Tool.lnk","desktopAppId":"Ambiguous"},
+      {"folder":"Office","items":[{"desktopAppId":"Editor"},
+                                    {"desktopAppLink":"Tool.lnk"}]}]})", resolve);
+    QCOMPARE(pins.count(), 3);
+    QCOMPARE(calls, 2);
+    App app;
+    app.name = L"Editor";
+    QCOMPARE(pins.rank(app), 0); // no display-name matching
+    app.launch = L"example!writer";
+    QCOMPARE(pins.rank(app), 1);
+    app.launch = L"Editor";
+    QCOMPARE(pins.rank(app), 2);
+    app.launch.clear();
+    app.exe = L"c:\\bin\\TOOL.exe";
+    QCOMPARE(pins.rank(app), 3);
+    app.exe += L".bak";
+    QCOMPARE(pins.rank(app), 0);
+    QCOMPARE(StartPins::parse("[", resolve).count(), 0);
+    QCOMPARE(StartPins::parse(QByteArray(524289, 'X'), resolve).count(), 0);
+    QJsonArray items;
+    for (int n = 0; n < 300; ++n)
+      items.append(QJsonObject{{"desktopAppId", QString::number(n)}});
+    QCOMPARE(StartPins::parse(QJsonDocument(QJsonObject{{"pinnedList", items}}).toJson(),
+                              resolve).count(), 256);
+    StartMenu menu;
+    for (int i = 0; i <= 12; ++i)
+      menu.foreground(std::to_wstring(i));
+    QCOMPARE(menu.recency(L"0"), 0);
+    QCOMPARE(menu.recency(L"1"), 12);
+    menu.foreground(L"1");
+    menu.foreground(L"1");
+    QCOMPARE(menu.recency(L"1"), 1);
+    QCOMPARE(menu.recency(L"12"), 2);
+    menu.cancel();
+    QCOMPARE(menu.recency(L"1"), 0);
   }
   void personalAgentSwitch() {
     using namespace zeph;

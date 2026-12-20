@@ -35,6 +35,7 @@
 #ifdef ZP_WINDOWS_QUICK
 #include "quick-entry.h"
 #include "session-recovery.h"
+#include "start-menu.h"
 #endif
 #include <appmodel.h>
 #include <chrono>
@@ -251,6 +252,9 @@ class Host {
   std::unique_ptr<Session, decltype(&zp_session_free)> state{zp_session(),
                                                              zp_session_free};
   SessionCatalog catalog;
+#ifdef ZP_WINDOWS_QUICK
+  StartMenu startMenu;
+#endif
   zeph::CatalogBudget iconBudget;
   std::set<std::wstring> rules;
   std::set<std::wstring> agentAllow, agentDeny, agentCapture;
@@ -1058,6 +1062,23 @@ class Host {
       }
     }
     panel.status(layout.summary());
+#ifdef ZP_WINDOWS_QUICK
+    const bool shareRanks = linked && linkedGrant.personal() && !retained && !watch &&
+                            !agentSession && !background && !transferView &&
+                            zeph::granted(rights, zeph::Launch | zeph::Input | zeph::Fusion);
+    if (shareRanks && fusion) {
+      startMenu.poll();
+      const auto foreground = GetForegroundWindow();
+      for (const auto &s : rows) {
+        if (!s.window || s.menu || s.window != foreground)
+          continue;
+        if (auto a = apps.find(s.app); a != apps.end() && !blocked(a->second, rules) &&
+            options.allowsView(a->second) && options.allowsLaunch(a->second))
+          startMenu.foreground(s.app);
+        break;
+      }
+    }
+#endif
     rows.insert(rows.end(), screens.begin(), screens.end());
     std::set<uint64_t> alive;
     for (auto &s : rows) {
@@ -1165,6 +1186,14 @@ class Host {
       str(j, L"app", id);
       str(j, L"title", a.name);
       str(j, L"icon", a.icon);
+#ifdef ZP_WINDOWS_QUICK
+      if (shareRanks && options.allowsLaunch(a)) {
+        if (auto pin = startMenu.pinned(a))
+          num(j, L"startPin", pin);
+        if (auto recent = startMenu.recency(id))
+          num(j, L"startRecent", recent);
+      }
+#endif
       j.Insert(L"launchable",
                JsonValue::CreateBooleanValue(options.allowsLaunch(a)));
       j.Insert(L"documents", JsonValue::CreateBooleanValue(

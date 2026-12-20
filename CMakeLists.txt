@@ -209,6 +209,7 @@ if(WIN32)
     find_package(Qt6 6.11 REQUIRED COMPONENTS Quick Qml Network Test)
     add_library(host_workspace OBJECT ${workspace_sources}
       endpoints/windows/host/quick-account.cpp endpoints/windows/host/quick-account.h
+      endpoints/windows/host/start-menu.cpp endpoints/windows/host/start-menu.h
       endpoints/windows/host/quick-tray.cpp endpoints/windows/host/quick-tray.h
       endpoints/windows/host/session-recovery.cpp endpoints/windows/host/session-recovery.h
       endpoints/windows/host/quick-workspace.cpp endpoints/windows/host/quick-workspace.h
