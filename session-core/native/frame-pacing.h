@@ -55,6 +55,24 @@ public:
 
 using FrameClock = std::chrono::steady_clock;
 
+// A control message can arrive during a readback or the host's timer wait.
+// Wake the poll loop once per batch. Fast pointer streams must not turn the
+// high-resolution timer into a busy loop. The queue itself is never paced.
+class ControlWake {
+  FrameClock::time_point next{};
+  bool posted{};
+
+public:
+  bool due(FrameClock::time_point now) {
+    if (posted || now < next)
+      return false;
+    posted = true;
+    next = now + std::chrono::milliseconds(12);
+    return true;
+  }
+  void drained() { posted = false; }
+};
+
 // Foreground-only sampling uses its own baseline so the one-second
 // statistics exchanged with the viewer retain their existing meaning.
 class SendWindow {

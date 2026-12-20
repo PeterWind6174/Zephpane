@@ -3464,6 +3464,7 @@ public:
     winrt::handle pace{CreateWaitableTimerExW(
         nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
         TIMER_MODIFY_STATE | SYNCHRONIZE)};
+    std::shared_ptr<winrt::handle> controlReady;
     LocalApproval approval;
     zeph::PairCode pairCode;
     std::string pairBinding;
@@ -4161,6 +4162,13 @@ public:
           beginData(std::move(targets));
           approved = true;
           peer.startup().mark(acceptedAt);
+          if (pace && (rights & zeph::Input)) {
+            auto wake = std::make_shared<winrt::handle>(
+                CreateEventW(nullptr, FALSE, FALSE, nullptr));
+            if (*wake && peer.onControlReady(
+                             [wake] { SetEvent(wake->get()); }))
+              controlReady = std::move(wake);
+          }
           lastVersion = gate.version();
           std::cout << "grants=" << rights << "\n";
           std::cout << "consent=approved\n";
@@ -4205,10 +4213,18 @@ public:
                          : inputSource || policy.hz >= 60 ? 30000LL
                                                           : 65000LL);
         if (pace &&
-            SetWaitableTimer(pace.get(), &due, 0, nullptr, nullptr, FALSE))
-          WaitForSingleObject(pace.get(), 16);
-        else
+            SetWaitableTimer(pace.get(), &due, 0, nullptr, nullptr, FALSE)) {
+          // Wake the normal loop only. Desktop and input authorization
+          // are checked there before the ordered queue is processed.
+          if (controlReady && (rights & zeph::Input)) {
+            HANDLE waits[]{pace.get(), controlReady->get()};
+            WaitForMultipleObjects(2, waits, FALSE, 16);
+          } else {
+            WaitForSingleObject(pace.get(), 16);
+          }
+        } else {
           std::this_thread::sleep_for(4ms);
+        }
       }
     }
   }

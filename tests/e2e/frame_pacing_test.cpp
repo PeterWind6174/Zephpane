@@ -30,6 +30,33 @@ bool packetSendDelay() {
          b.observe(big, 406) == 2 && b.observe(1, 407) == -1;
 }
 
+bool controlWake() {
+  using namespace std::chrono_literals;
+  using namespace zeph;
+  const auto start = FrameClock::time_point{} + 2s;
+  ControlWake wake;
+  if (!wake.due(start) || wake.due(start + 20ms))
+    return false; // Still one pending batch, even after a slow readback.
+  wake.drained();
+  if (!wake.due(start + 21ms))
+    return false;
+  wake.drained();
+  if (wake.due(start + 32ms) || !wake.due(start + 33ms))
+    return false;
+  // A timer-driven poll can always drain queued input. Bound only the
+  // additional wakeups, even if every message starts a new batch.
+  for (const auto period : {250us, 16667us}) {
+    ControlWake stream;
+    int signals = 0;
+    for (int i = 0; i < 240; ++i) {
+      signals += stream.due(start + period * i);
+      stream.drained();
+    }
+    if (signals != (period == 250us ? 5 : 240))
+      return false;
+  }
+  return true;
+}
 bool captureOrder() {
   for (int size = 0; size <= 32; ++size) {
     std::deque<int> tracks;
@@ -520,6 +547,8 @@ int main() {
   using namespace std::chrono_literals;
   if (!packetSendDelay())
     return 22;
+  if (!controlWake())
+    return 28;
   if (!windowSummary())
     return 24;
   if (!freshSenderSample())

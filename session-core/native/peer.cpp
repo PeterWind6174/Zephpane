@@ -132,15 +132,23 @@ struct Inbox {
   bool terminal{};
   std::deque<std::pair<char, std::string>> queue;
   std::map<uint64_t, Frame> latest;
+  std::function<void()> controlReady;
+  ControlWake controlWake;
   void put(char type, std::string data = {}) {
-    std::lock_guard lock(mutex);
+    std::unique_lock lock(mutex);
     if (type == '!') {
       terminal = true;
       ended.notify_all();
     }
-    if (queue.size() < 512)
+    if (queue.size() < 512) {
       queue.emplace_back(type, std::move(data));
-    else if (queue.back().first != '!')
+      if (type == 'C' && controlReady && controlWake.due(FrameClock::now())) {
+        // The callback is immutable once installed. Never signal the
+        // platform's event with the control and video mutex held.
+        lock.unlock();
+        controlReady();
+      }
+    } else if (queue.back().first != '!')
       queue.emplace_back('!', "control queue overflow");
   }
 };
@@ -743,6 +751,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     {
       std::lock_guard lock(q->mutex);
       items.swap(q->queue);
+      q->controlWake.drained();
     }
     if (gathering.due(Clock::now()))
       items.emplace_back('D', std::string{});
@@ -910,6 +919,15 @@ bool Peer::acceptSignal(const std::string &sdp) {
 }
 const std::string &Peer::remoteKey() const { return p->auth.peerKey(); }
 Peer::~Peer() = default;
+bool Peer::onControlReady(std::function<void()> wake) {
+  if (!wake || !p->host || p->failed || !p->auth.complete())
+    return false;
+  std::lock_guard lock(p->q->mutex);
+  if (p->q->controlReady)
+    return false;
+  p->q->controlReady = std::move(wake);
+  return true;
+}
 std::vector<Event> Peer::poll() { return p->poll(); }
 bool Peer::send(const std::string &s) {
   return !p->finishing && !p->failed && p->auth.complete() && !s.empty() &&

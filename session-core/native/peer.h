@@ -87,6 +87,10 @@ public:
   const std::string &remoteKey() const;
   void allowLinkRecovery();
   ~Peer();
+  // Install once on an authenticated host. The callback runs on WebRTC's
+  // thread and must only signal a wakeup. Notifications may be coalesced.
+  // Continue polling normally to check authorization and process messages.
+  bool onControlReady(std::function<void()> wake);
   std::vector<Event> poll();
   std::vector<Frame> frames();
   bool send(const std::string &json);
