@@ -570,9 +570,11 @@ void Viewer::applyAccess(const QJsonObject &j) {
   documentCenter.supportsPaste = personal && j["filePaste"].toBool();
   documentCenter.supportsOpen =
       fresh && j["fileVersion"].toInt() >= 4 && j["openDocuments"].toBool();
-  dataControls.bind(peer.get(), rights, folder, &settings,
-                    peerKey.isEmpty() ? QString{} : deviceKey(),
-                    personal);
+  // An assistance ticket has the same peer key as a regular connection,
+  // but no verified device binding. Never open its saved TCP rules.
+  const bool keepPorts = !peerKey.isEmpty() && (!selfHosted() || !trustRecord().isEmpty());
+  dataControls.bind(peer.get(), rights, folder, keepPorts ? &settings : nullptr,
+                    keepPorts ? deviceKey() : QString{}, personal);
   const bool alreadyHeld = hostPaused, wasManual = manualPause;
   focusProtocol = j["focusVersion"].toInt() == 1;
   retakeOffered = j["canRetake"].toBool();

@@ -62,7 +62,11 @@ PageFlow {
                 ? d.t("Windows 未授权此端口，请使用上方列出的端口。","Windows 未授權此連接埠，請使用上方列出的連接埠。","Windows did not allow this port. Choose a port listed above.")
                 : d.t("Mac 端口须在 1 到 65535 之间。","Mac 連接埠須介於 1 和 65535 之間。","The Mac port must be between 1 and 65535.") }
         ZText { d: pane.d; Layout.fillWidth: true; muted: true; wrap: true; px: 12
-            text: d.t("仅供本机程序连接。关闭画面后继续，撤权或断开后停止，原连接不恢复。","只供本機程式連線。關閉畫面仍可用，撤權或中斷後停止，不恢復舊連線。","Only local apps can connect. Forwarding continues when views close. Revocation or disconnect closes all connections.") }
+            text: pane.info.ready && !pane.info.remember
+                ? d.t("本次规则仅供本机程序连接，撤权或断开后清除。已保存的设备规则不受影响。",
+                      "本次規則只供本機程式連線，撤權或中斷後清除。已儲存的裝置規則不受影響。",
+                      "Only local apps can connect. These rules are cleared on revocation or disconnect. Saved device rules stay unchanged.")
+                : d.t("仅供本机程序连接。关闭画面后继续，撤权或断开后停止，原连接不恢复。","只供本機程式連線。關閉畫面仍可用，撤權或中斷後停止，不恢復舊連線。","Only local apps can connect. Forwarding continues when views close. Revocation or disconnect closes all connections.") }
     }
     Repeater {
         model: pane.info.rules.length

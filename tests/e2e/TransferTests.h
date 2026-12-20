@@ -92,6 +92,44 @@ void ViewerTests::testTransfer(FileTest test) {
     QTRY_VERIFY(v.connected());
     auto &data = v.dataControls;
     auto &docs = v.documentCenter;
+    {
+      // Same account and peer key. Only a code-based invitation lacks
+      // the verified binding, including when the host is already paired.
+      QTcpServer slot, target;
+      QVERIFY(slot.listen(QHostAddress::LocalHost) && target.listen(QHostAddress::LocalHost));
+      const int local = slot.serverPort();
+      const auto port = target.serverPort();
+      slot.close();
+      v.accountDomain = "tcp-fixture";
+      const auto record = "tcp/" + v.deviceKey();
+      const QVariantList saved{QVariantMap{{"name", "Saved"}, {"local", local},
+                                           {"target", int(port)}, {"automatic", true}}};
+      v.settings.setValue(record, saved);
+      auto rules = [&] { return data.tunnel()["rules"].toList(); };
+      PortSharing ports(host->port(Stream::Tunnel), true, standard | Forward, Targets{port});
+      QTimer poll;
+      connect(&poll, &QTimer::timeout, [&] { ports.poll(); });
+      poll.start(5);
+      QVERIFY(v.expectedBinding.isEmpty());
+      v.applyAccess({{"rights", int(standard | Forward)}});
+      QTRY_VERIFY_WITH_TIMEOUT(data.tunnel()["ready"].toBool(), 2000);
+      QVERIFY(!data.tunnel()["remember"].toBool() && rules().isEmpty() && !data.listening());
+      QVERIFY(!data.addPort("Denied", local, local));
+      QVERIFY(data.addPort("Once", local, port));
+      QVERIFY(!data.changePort(local, "automatic"));
+      QVERIFY(data.changePort(local, "start") && data.listening());
+      v.applyAccess({{"rights", int(standard)}});
+      QVERIFY(rules().isEmpty() && !data.listening());
+      QCOMPARE(v.settings.value(record).toList(), saved);
+      v.expectedBinding = QString(64, 'A');
+      v.newApproval = true;
+      v.applyAccess({{"rights", int(standard)}});
+      QVERIFY(data.tunnel()["remember"].toBool() && !data.listening());
+      QCOMPARE(rules().value(0).toMap()["name"].toString(), "Saved");
+      v.accountDomain.clear();
+      v.expectedBinding.clear();
+      v.newApproval = false;
+    }
     QJsonObject access{{"rights", int(allowed)}, {"inputVersion", 1},
                        {"fileVersion", 6}, {"writeback", true},
                        {"fileRoots", QJsonArray{"@home", "@malformed"}}, {"filePaste", true}};

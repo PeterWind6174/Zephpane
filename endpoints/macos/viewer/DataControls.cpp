@@ -31,6 +31,8 @@ void DataControls::bind(Peer *peer, uint32_t rights, QString folder,
   if ((grant & Forward) != (scope & Forward)) {
     tcp.reset();
     checked = false;
+    if (!(grant & Forward) && (!preferences || device.isEmpty()))
+      rules.clear();
     for (auto &r : rules)
       r.status = TcpStatus::Idle;
     if (grant & Forward) {
