@@ -50,6 +50,7 @@ void ViewerTests::livePinnedFiles() {
   }(), 18000);
   const auto key = v.createShortcut(pad);
   QVERIFY(!key.isEmpty());
+  QTRY_VERIFY_WITH_TIMEOUT(v.validShortcut(key), 6000);
   const auto file = v.shortcutFile(key);
   v.endSession();
   QVERIFY(!v.connected() && !v.busy());

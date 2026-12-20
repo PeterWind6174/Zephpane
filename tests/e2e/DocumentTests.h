@@ -209,6 +209,7 @@ void ViewerTests::checkDocuments(TransferCenter &model, Viewer &v,
   catalog("app-3", "No document access", false);
   QString link = v.createShortcut(handler);
   QVERIFY(!link.isEmpty());
+  QTRY_VERIFY_WITH_TIMEOUT(v.validShortcut(link), 6000);
   auto linkUrl = QUrl::fromLocalFile(v.shortcutFile(link));
   QSignalSpy shortcuts(&v, &Viewer::shortcutRequested);
   v.receiveFiles({QUrl::fromLocalFile(folder + "/Fake.zplnk"), url});

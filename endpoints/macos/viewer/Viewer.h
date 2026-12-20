@@ -95,6 +95,7 @@ class Viewer : public QObject {
   Q_PROPERTY(bool layoutLocked READ layoutLocked NOTIFY changed)
   Q_PROPERTY(QStringList activity READ activity NOTIFY changed)
   Q_PROPERTY(QVariantList shortcuts READ shortcuts NOTIFY shortcutsChanged)
+  Q_PROPERTY(bool creatingShortcut READ creatingShortcut NOTIFY shortcutBusyChanged)
 public:
 #ifdef ZP_FIXTURE_BINARY
   explicit Viewer(const QTemporaryDir *profile = nullptr);
@@ -203,6 +204,9 @@ public:
   Q_INVOKABLE void pinDevice(QString key);
   Q_INVOKABLE void pinApp(QString app);
   QVariantList shortcuts() const;
+  bool creatingShortcut() const { return !creatingKey.isEmpty(); }
+  // The key identifies an existing shortcut or a pending job. For new
+  // entries, wait for shortcutFinished before opening a file or reporting success.
   Q_INVOKABLE QString createShortcut(QString app);
   Q_INVOKABLE bool removeShortcut(QString key);
   Q_INVOKABLE QString openShortcut(QString key);
@@ -276,6 +280,8 @@ signals:
   void homeChanged();
   void clientsChanged();
   void shortcutsChanged();
+  void shortcutBusyChanged();
+  void shortcutFinished(bool saved);
   void shortcutRequested(QString key);
   void codesReady();
   void fusionChoiceNeeded(bool enter);
@@ -431,6 +437,7 @@ private:
   QSettings settings{QStringLiteral("org.zephpane"), QStringLiteral("viewer")};
 #endif
   QString deviceKey() const;
+  QString creatingKey;
   QString shortcutRoot() const;
   QString shortcutFile(QString key) const;
   bool validShortcut(QString key) const;

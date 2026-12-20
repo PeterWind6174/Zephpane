@@ -324,6 +324,7 @@ void ViewerTests::accountSessions() {
                        {"launchable", true}});
         shortcut = v.createShortcut("test-editor");
         QVERIFY(!shortcut.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(v.validShortcut(shortcut), 6000);
       }
       QVERIFY(record.startsWith("serviceReceipts/"));
       QCOMPARE(v.settings.value(record).toMap().value("routeProof").toString().size(), 128);

@@ -381,6 +381,7 @@ void ViewerTests::workspace() {
   const auto shortcut = v.createShortcut("A");
   QVERIFY(!shortcut.isEmpty());
   QCOMPARE(v.createShortcut("A"), shortcut);
+  QTRY_VERIFY_WITH_TIMEOUT(v.validShortcut(shortcut), 6000);
   QCOMPARE(v.shortcuts().size(), 1);
   auto file = v.shortcutFile(shortcut);
   QVERIFY(file.startsWith(v.bundles.path() + "/Applications/Zephpane/"));

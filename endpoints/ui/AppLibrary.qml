@@ -11,6 +11,14 @@ Item {
     signal toast(string message)
     readonly property var s: d.session
     property string filter: "all"
+    function shortcutResult(saved: bool) {
+        toast(saved ? d.t("已保存至 ~/Applications/Zephpane，可在顶部管理。","已存至 ~/Applications/Zephpane，可於頂部管理。","Saved in ~/Applications/Zephpane. Manage from the toolbar.")
+                    : d.t("未保存快捷应用，请检查连接和应用目录。","未儲存捷徑，請檢查連線和應用程式目錄。","Shortcut not saved. Check the connection and Applications folder."))
+    }
+    Connections {
+        target: apps.s
+        function onShortcutFinished(saved: bool) { apps.shortcutResult(saved) }
+    }
     property string selectionKey: ""
     property string editingKey: ""
     readonly property bool ready: s.fusion && !s.inBackground
@@ -271,13 +279,15 @@ Item {
             }
             ZButton {
                 d: apps.d; glyph: "pin"; small: true
-                text: d.t("创建 Mac 快捷应用","建立 Mac 快捷應用程式","Create Mac shortcut")
+                enabled: !apps.s.creatingShortcut
+                text: apps.s.creatingShortcut ? d.t("正在创建…","正在建立…","Creating…")
+                                              : d.t("创建 Mac 快捷应用","建立 Mac 快捷應用程式","Create Mac shortcut")
                 hint: "~/Applications/Zephpane"
                 onClicked: {
                     if (!preferences.row) return
                     const key = apps.s.createShortcut(preferences.row.app)
                     preferences.close()
-                    apps.toast(key ? d.t("已保存至 ~/Applications/Zephpane，可在顶部管理。","已存至 ~/Applications/Zephpane，可於頂部管理。","Saved in ~/Applications/Zephpane. Manage from the toolbar.") : d.t("无法创建入口，请检查应用目录和授权。","無法建立捷徑，請檢查應用程式目錄與授權。","Could not create shortcut. Check folder and permissions."))
+                    if (!apps.s.creatingShortcut) apps.shortcutResult(!!key)
                 }
             }
             PanelTitle { d: apps.d; visible: !!preferences.row?.open; text: d.t("高清融合","高畫質融合","HD Fusion"); glyph: "pc" }

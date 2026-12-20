@@ -1238,6 +1238,104 @@ private slots:
     for (int id = 1; id <= 8; ++id)
       QVERIFY(count[id] >= 99);
   }
+  void shortcutBackground() {
+    Viewer v;
+    v.timer.stop();
+    v.epoch = 1;
+    v.rights = zeph::standard;
+    v.device = "shortcut-test-device";
+    QSignalSpy done(&v, &Viewer::shortcutFinished);
+    QSignalSpy busy(&v, &Viewer::shortcutBusyChanged);
+    QSignalSpy added(&v, &Viewer::shortcutsChanged);
+    v.isFusion = true;
+    v.apps["editor"] = {{"title", "Editor"}, {"launchable", true}};
+    v.apps["other"] = {{"title", "Other"}};
+    QElapsedTimer clock;
+    clock.start();
+    const auto key = v.createShortcut("editor");
+    const auto elapsed = clock.nsecsElapsed();
+    QVERIFY(!key.isEmpty());
+    qInfo() << "shortcut-dispatch-ms" << elapsed / 1e6;
+    // A newly signed bundle must not be published in this event loop turn.
+    QVERIFY(v.creatingShortcut() && !v.validShortcut(key));
+    QCOMPARE(v.createShortcut("editor"), key);
+    QVERIFY(v.createShortcut("other").isEmpty());
+    QTRY_VERIFY_WITH_TIMEOUT(v.validShortcut(key), 6000);
+    QCOMPARE(busy.size(), 2);
+    QCOMPARE(added.size(), 1);
+    QCOMPARE(done.size(), 1);
+    QVERIFY(done.takeFirst().at(0).toBool());
+    QVERIFY(!v.creatingShortcut());
+    QCOMPARE(v.createShortcut("editor"), key);
+    QVERIFY(!v.creatingShortcut() && done.isEmpty());
+    QCOMPARE(busy.size(), 2);
+    QVERIFY(v.shortcutFile(key).startsWith(v.bundles.path() + "/Applications/Zephpane/"));
+    QDir root(v.shortcutRoot());
+    const auto found = root.entryList({"*.app"}, QDir::Dirs);
+    QCOMPARE(found.size(), 1);
+    const auto path = root.filePath(found.first());
+    QVERIFY(v.removeShortcut(key));
+    QCOMPARE(v.createShortcut("editor"), key);
+    QFile other(path); // the final name becomes occupied during preparation
+    QVERIFY(other.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(other.write("untouched"), 9);
+    other.close();
+    QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 6000);
+    QVERIFY(!done.takeFirst().at(0).toBool());
+    QVERIFY(!v.validShortcut(key) && !v.creatingShortcut());
+    QVERIFY(other.open(QIODevice::ReadOnly));
+    QCOMPARE(other.readAll(), QByteArray("untouched"));
+    other.close();
+    QVERIFY(v.createShortcut("editor").isEmpty());
+    QVERIFY(!v.creatingShortcut() && done.isEmpty());
+  }
+  void shortcutStaleJobs() {
+    Viewer v;
+    v.timer.stop();
+    QSignalSpy finished(&v, &Viewer::shortcutFinished);
+    QSignalSpy changes(&v, &Viewer::shortcutsChanged);
+    const auto root = v.shortcutRoot();
+    QVERIFY(root.startsWith(v.bundles.path() + "/Applications/"));
+    const auto files = [&] {
+      return QDir(root).entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
+    };
+    for (int i = 0; i < 8; ++i) {
+      v.epoch = 13;
+      v.device = "private-model";
+      v.rights = zeph::standard;
+      v.isFusion = true;
+      v.hiddenView = false;
+      v.apps["editor"] = {{"title", "Editor"}};
+      const auto key = v.createShortcut("editor");
+      QVERIFY(!key.isEmpty() && v.creatingShortcut());
+      QCOMPARE(v.createShortcut("editor"), key);
+      QCOMPARE(files().size(), 1);
+      QVERIFY(files().first().startsWith(".creating-"));
+      // A worker can complete, but its result callback cannot run until
+      // this event loop turn yields. Change one condition before it does.
+      switch (i) {
+      case 0: v.device = "another-device"; break;
+      case 1: ++v.epoch; break;
+      case 2: ++v.keyRequest; break;
+      case 3: v.isFusion = false; break;
+      case 4: v.rights &= ~zeph::Fusion; break;
+      case 5: v.apps.clear(); break;
+      case 6: v.hiddenView = true; break;
+      case 7:
+        v.settings.setValue("shortcuts/" + key, "concurrent-record");
+        break;
+      }
+      QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 6000);
+      QVERIFY(!finished.takeFirst().at(0).toBool());
+      QVERIFY(!v.creatingShortcut() && !v.validShortcut(key));
+      QVERIFY(changes.isEmpty());
+      QTRY_VERIFY_WITH_TIMEOUT(files().isEmpty(), 1500);
+      if (i == 7)
+        QCOMPARE(v.settings.value("shortcuts/" + key).toString(), "concurrent-record");
+      else
+        QVERIFY(!v.settings.contains("shortcuts/" + key));
+    }
+  }
   void recentIntervals() {
     RecentPerformance perf;
     QVERIFY(perf.values(0).isEmpty());

@@ -5,7 +5,10 @@
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QDir>
+#include <QFutureWatcher>
 #include <QImage>
+#include <QPromise>
+#include <QThreadPool>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QXmlStreamWriter>
@@ -120,6 +123,40 @@ QByteArray info(const QVariantMap &row, bool icon) {
   return data;
 }
 constexpr auto target = "/Contents/Resources/Target.zplnk";
+
+// The worker only receives a snapshot of the inputs. It never sees the
+// Viewer, its settings, a peer, or the final destination.
+bool sign(const QStringList &arguments) {
+  QProcess process;
+  process.start("/usr/bin/codesign", arguments);
+  if (!process.waitForFinished(8000)) {
+    if (process.state() != QProcess::NotRunning)
+      process.kill();
+    return false;
+  }
+  return process.exitStatus() == QProcess::NormalExit && !process.exitCode();
+}
+bool prepareShortcut(const QString &bundle, const QVariantMap &row,
+                     const QString &viewerFile, const QString &launcher,
+                     const QString &image) {
+  const auto contents = bundle + "/Contents";
+  QFile viewer(viewerFile);
+  QCryptographicHash sha(QCryptographicHash::Sha256);
+  if (!viewer.open(QIODevice::ReadOnly) || !sha.addData(&viewer))
+    return false;
+  const auto icon = iconFor(image);
+  // Only create children of the existing temporary directory. A cancelled
+  // or destroyed test profile must not be recreated by a finishing worker.
+  return QDir().mkdir(bundle) && QDir().mkdir(contents) &&
+         QDir().mkdir(contents + "/MacOS") && QDir().mkdir(contents + "/Resources") &&
+         QFile::copy(launcher, contents + "/MacOS/ZephpaneShortcut") &&
+         store(contents + "/Info.plist", info(row, !icon.isEmpty())) &&
+         store(bundle + target, content(row)) &&
+         store(contents + "/Resources/Viewer.sha256", sha.result()) &&
+         (icon.isEmpty() || store(contents + "/Resources/App.icns", icon)) &&
+         sign({"--force", "--sign", "-", bundle}) &&
+         sign({"--verify", "--strict", bundle});
+}
 } // namespace
 
 QString Viewer::shortcutRoot() const {
@@ -247,6 +284,8 @@ QString Viewer::createShortcut(QString app) {
     return {};
   const auto dev = deviceKey(), hash = token(app),
              key = token(dev + ":" + hash);
+  if (creatingShortcut())
+    return creatingKey == key ? key : QString{};
   const auto title = label(apps.value(app)["title"].toString());
   const QVariantMap row{
       {"title", title}, {"key", key}, {"device", dev}, {"app", hash}};
@@ -258,38 +297,57 @@ QString Viewer::createShortcut(QString app) {
     if (path.isEmpty())
       return {};
     if (QFileInfo::exists(path))
-      return key;
+      return validShortcut(key) ? key : QString{};
   }
   auto path = root + "/" + filename(row);
   if (QFileInfo(path).exists() || QFileInfo(path).isSymLink())
     return {};
-  QTemporaryDir staging(root + "/.creating-XXXXXX");
-  if (!staging.isValid())
+  auto staging = std::make_shared<QTemporaryDir>(root + "/.creating-XXXXXX");
+  if (!staging->isValid())
     return {};
-  auto bundle = staging.filePath("Zephpane.app");
-  auto contents = bundle + "/Contents";
-  auto launcher = QCoreApplication::applicationDirPath() + "/ZephpaneShortcut";
-  QFile viewer(QCoreApplication::applicationFilePath());
-  QCryptographicHash sha(QCryptographicHash::Sha256);
-  if (!viewer.open(QIODevice::ReadOnly) || !sha.addData(&viewer))
-    return {};
-  auto icon = iconFor(icons.value(app));
-  if (!QDir().mkpath(contents + "/MacOS") ||
-      !QDir().mkpath(contents + "/Resources") ||
-      !QFile::copy(launcher, contents + "/MacOS/ZephpaneShortcut") ||
-      !store(contents + "/Info.plist", info(row, !icon.isEmpty())) ||
-      !store(bundle + target, content(row)) ||
-      !store(contents + "/Resources/Viewer.sha256", sha.result()) ||
-      (!icon.isEmpty() && !store(contents + "/Resources/App.icns", icon)) ||
-      QProcess::execute("/usr/bin/codesign",
-                        {"--force", "--sign", "-", bundle}) != 0 ||
-      QProcess::execute("/usr/bin/codesign",
-                        {"--verify", "--strict", bundle}) != 0 ||
-      !QDir().rename(bundle, path))
-    return {};
-  settings.setValue("shortcuts/" + key, row);
-  settings.sync();
-  emit shortcutsChanged();
+  const auto bundle = staging->filePath("Zephpane.app");
+  const auto viewerFile = QCoreApplication::applicationFilePath();
+  const auto launcher = QCoreApplication::applicationDirPath() + "/ZephpaneShortcut";
+  const auto prior = settings.value("shortcuts/" + key);
+  const auto session = keyRequest;
+  const auto generation = epoch;
+  auto *watcher = new QFutureWatcher<bool>(this);
+  connect(watcher, &QFutureWatcher<bool>::finished, this,
+          [this, watcher, staging, bundle, root, path, key, dev, app, row, prior,
+           session, generation] {
+    const bool prepared = !watcher->isCanceled() && watcher->result();
+    watcher->deleteLater();
+    // Re-check the live connection and local record only on the viewer
+    // thread. A disconnect, changed profile or new file wins over this job.
+    const QFileInfo output(path);
+    const bool saved = prepared && session == keyRequest && generation == epoch &&
+        connected() && deviceKey() == dev && isFusion && !hiddenView &&
+        (rights & zeph::Fusion) && apps.contains(app) &&
+        settings.value("shortcuts/" + key) == prior && root == shortcutRoot() &&
+        ordinary(QFileInfo(root)) && ordinary(QFileInfo(staging->path())) &&
+        !output.exists() && !output.isSymLink() && QDir().rename(bundle, path);
+    if (saved) {
+      settings.setValue("shortcuts/" + key, row);
+      settings.sync();
+      emit shortcutsChanged();
+    }
+    creatingKey.clear();
+    emit shortcutBusyChanged();
+    emit shortcutFinished(saved);
+  });
+  QPromise<bool> promise;
+  promise.start();
+  watcher->setFuture(promise.future());
+  creatingKey = key;
+  emit shortcutBusyChanged();
+  QThreadPool::globalInstance()->start(
+      [promise = std::move(promise), staging, bundle, row, viewerFile, launcher,
+       image = icons.value(app)]() mutable {
+        // Keep the staging folder alive even if the Viewer is closed.
+        promise.addResult(staging->isValid() &&
+                          prepareShortcut(bundle, row, viewerFile, launcher, image));
+        promise.finish();
+      });
   return key;
 }
 bool Viewer::removeShortcut(QString key) {

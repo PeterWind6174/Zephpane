@@ -1118,6 +1118,7 @@ void ViewerTests::savedAccess() {
                      {"launchable", true}});
       pinned = v.createShortcut("fixture-handler");
       QVERIFY(!pinned.isEmpty());
+      QTRY_VERIFY_WITH_TIMEOUT(v.validShortcut(pinned), 6000);
       originalSince = v.trustSince - 120;
       auto old = v.settings.value("devices/" + id).toMap();
       old["trustSince"] = originalSince;
