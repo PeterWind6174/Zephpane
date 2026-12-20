@@ -1600,8 +1600,29 @@ private Q_SLOTS:
     menu.foreground(L"1");
     QCOMPARE(menu.recency(L"1"), 1);
     QCOMPARE(menu.recency(L"12"), 2);
-    menu.cancel();
+    QCOMPARE(menu.frequency(L"1"), 1);
+    QCOMPARE(menu.frequency(L"12"), 0);
+    menu.foreground(L"12");
+    // Equal counts favor the newest app. Polling the unchanged foreground
+    // above does not count a second visit.
+    QCOMPARE(menu.frequency(L"12"), 1);
+    QCOMPARE(menu.frequency(L"1"), 2);
+    menu.foreground(L"1");
+    menu.foreground(L"11");
+    QCOMPARE(menu.frequency(L"1"), 1);
+    QCOMPARE(menu.frequency(L"11"), 2);
+    for (int i = 0; i < 13; ++i)
+      menu.foreground(L"new-" + std::to_wstring(i));
     QCOMPARE(menu.recency(L"1"), 0);
+    QCOMPARE(menu.frequency(L"1"), 1);
+    for (int i = 13; i < 64; ++i)
+      menu.foreground(L"new-" + std::to_wstring(i));
+    QCOMPARE(menu.frequency(L"1"), 0);
+    menu.foreground(L"new-1");
+    QCOMPARE(menu.frequency(L"new-1"), 1);
+    menu.cancel();
+    QCOMPARE(menu.recency(L"new-1"), 0);
+    QCOMPARE(menu.frequency(L"new-1"), 0);
   }
   void personalAgentSwitch() {
     using namespace zeph;

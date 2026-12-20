@@ -43,7 +43,7 @@ static NSInteger match(NSString *query, NSString *source) {
 @property(nonatomic, copy) NSString *key, *title, *normalized;
 @property(nonatomic, copy) NSArray<NSString *> *terms;
 @property(nonatomic, strong) NSImage *icon;
-@property(nonatomic) NSInteger pin, recent, rank;
+@property(nonatomic) NSInteger pin, recent, frequent, rank;
 @property(nonatomic) BOOL running;
 @end
 @implementation StartEntry
@@ -192,9 +192,9 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
 @property(nonatomic, strong) NSScrollView *scroll;
 @property(nonatomic, strong) StartResults *table;
 @property(nonatomic, strong) NSButton *desktop, *files, *home, *disconnect;
-@property(nonatomic, strong) NSButton *fixedHeading, *recentHeading;
+@property(nonatomic, strong) NSButton *fixedHeading, *recentHeading, *frequentHeading;
 @property(nonatomic, strong) NSView *fixedTiles, *recentTiles;
-@property(nonatomic, copy) NSArray<StartEntry *> *apps, *fixedApps, *recentApps, *results;
+@property(nonatomic, copy) NSArray<StartEntry *> *apps, *fixedApps, *recentApps, *frequentApps, *results;
 @property(nonatomic, copy) NSString *lang;
 @property(nonatomic, strong) NSImage *fallback;
 @property(nonatomic) BOOL paused, hasDesktop, preview;
@@ -255,10 +255,11 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
 
   _fixedHeading = [self button:nil action:@selector(chooseGroup:)];
   _recentHeading = [self button:nil action:@selector(chooseGroup:)];
+  _frequentHeading = [self button:nil action:@selector(chooseGroup:)];
   _fixedTiles = [NSView new];
   _recentTiles = [NSView new];
   _allTitle = [NSTextField labelWithString:@""];
-  for (NSControl *header in @[_fixedHeading, _recentHeading, _allTitle]) {
+  for (NSControl *header in @[_fixedHeading, _recentHeading, _frequentHeading, _allTitle]) {
     header.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
     header.alignment = NSTextAlignmentLeft;
   }
@@ -297,7 +298,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   NSBox *rule = [NSBox new];
   rule.boxType = NSBoxSeparator;
   rule.frame = NSMakeRect(0, 52, 548, 1);
-  for (NSView *view in @[_search, _fixedHeading, _recentHeading, _fixedTiles,
+  for (NSView *view in @[_search, _fixedHeading, _recentHeading, _frequentHeading, _fixedTiles,
                           _recentTiles, _allTitle, _caption, _scroll, _empty,
                           rule, _desktop, _files, _home, _disconnect])
     [root addSubview:view];
@@ -314,6 +315,9 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   _search.accessibilityLabel = _search.placeholderString;
   _fixedHeading.title = T("已固定","已釘選","Pinned");
   _recentHeading.title = T("最近使用","最近使用","Recently used");
+  _frequentHeading.title = T("常用应用","常用應用程式","Frequently used");
+  _frequentHeading.toolTip = T("按本次连接中应用切到前台的次数排序",
+      "依本次連線中應用程式切換至前景的次數排序","Ranked by switches to each app during this session");
   _desktop.title = _preview ? T("收起整屏","收起桌面","Hide preview")
                             : T("临时整屏","暫看桌面","Preview desktop");
   _desktop.enabled = _hasDesktop && !_paused;
@@ -341,7 +345,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   for (StartEntry *entry in _apps)
     old[entry.key] = entry;
   NSMutableArray *items = [NSMutableArray new], *pins = [NSMutableArray new],
-                 *recent = [NSMutableArray new];
+                 *recent = [NSMutableArray new], *frequent = [NSMutableArray new];
   NSDictionary *art = snapshot[@"icons"];
   for (NSDictionary *row in snapshot[@"apps"]) {
     if (![row isKindOfClass:NSDictionary.class])
@@ -369,11 +373,14 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
     entry.running = [row[@"open"] boolValue];
     entry.pin = row[@"pin"] ? [row[@"pin"] integerValue] : -1;
     entry.recent = row[@"recent"] ? [row[@"recent"] integerValue] : -1;
+    entry.frequent = [row[@"frequent"] integerValue];
     [items addObject:entry];
     if (entry.pin >= 0)
       [pins addObject:entry];
     if (entry.recent >= 0)
       [recent addObject:entry];
+    if (entry.frequent > 0 && entry.frequent <= 12)
+      [frequent addObject:entry];
   }
   _apps = [items sortedArrayUsingComparator:^NSComparisonResult(StartEntry *a,
                                                                 StartEntry *b) {
@@ -384,6 +391,8 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
       [NSSortDescriptor sortDescriptorWithKey:@"title" ascending:YES]]];
   _recentApps = [recent sortedArrayUsingDescriptors:@[
       [NSSortDescriptor sortDescriptorWithKey:@"recent" ascending:YES]]];
+  _frequentApps = [frequent sortedArrayUsingDescriptors:@[
+      [NSSortDescriptor sortDescriptorWithKey:@"frequent" ascending:YES]]];
   [self filter:YES];
 }
 
@@ -424,7 +433,13 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   NSString *selected = nil;
   if (preserve && _table.selectedRow >= 0 && _table.selectedRow < (NSInteger)_results.count)
     selected = _results[_table.selectedRow].key;
-  auto source = _group == 1 ? _fixedApps : (_group == 2 ? _recentApps : _apps);
+  auto source = _apps;
+  if (_group == 1)
+    source = _fixedApps;
+  else if (_group == 2)
+    source = _recentApps;
+  else if (_group == 3)
+    source = _frequentApps;
   if (!query.length) {
     _results = source;
   } else {
@@ -458,10 +473,24 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   top -= 70;
   BOOL hide = query.length || _group || top < 360;
   top = [self tiles:_fixedTiles heading:_fixedHeading items:_fixedApps top:top hidden:hide];
-  top = [self tiles:_recentTiles heading:_recentHeading items:_recentApps top:top
-              hidden:hide || top < 360];
+  // Keep the app list tall and avoid duplicating recent tiles. The full
+  // frequent ranking opens alongside Recent with the same keyboard controls.
+  _recentHeading.hidden = _frequentHeading.hidden = YES;
+  _frequentHeading.contentTintColor = nil;
+  if (_recentApps.count && _frequentApps.count && !hide && top >= 360) {
+    _frequentHeading.title = [_frequentHeading.title stringByAppendingFormat:@"  ·  %lu  ›",
+                                    (unsigned long)_frequentApps.count];
+    _frequentHeading.contentTintColor = NSColor.controlAccentColor;
+    CGFloat width = ceil([_frequentHeading.title sizeWithAttributes:
+        @{NSFontAttributeName:_frequentHeading.font}].width) + 20;
+    _frequentHeading.frame = NSMakeRect(530 - width, top - 24, width, 24);
+    _frequentHeading.hidden = NO;
+  }
+  top = [self tiles:_recentTiles heading:_recentApps.count ? _recentHeading : _frequentHeading
+              items:_recentApps.count ? _recentApps : _frequentApps top:top hidden:hide || top < 360];
   _allTitle.stringValue = _group == 1 ? T("已固定","已釘選","Pinned") :
       _group == 2 ? T("最近使用","最近使用","Recently used") :
+      _group == 3 ? T("常用应用","常用應用程式","Frequently used") :
       query.length ? T("搜索结果","搜尋結果","Search results") :
                      T("全部应用","所有應用程式","All apps");
   _caption.stringValue = _paused ? T("已暂停","已暫停","Paused") :
@@ -550,7 +579,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
     [self dispatch:@"open" key:button.identifier];
 }
 - (void)chooseGroup:(NSButton *)button {
-  _group = button == _fixedHeading ? 1 : 2;
+  _group = button == _fixedHeading ? 1 : button == _recentHeading ? 2 : 3;
   [self filter:NO];
   [_panel makeFirstResponder:_search];
 }

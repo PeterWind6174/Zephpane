@@ -1,10 +1,10 @@
 #pragma once
 
 #include "catalog.h"
+#include "start-usage.h"
 #include <QByteArray>
 #include <QHash>
 #include <QString>
-#include <deque>
 #include <functional>
 #include <future>
 #include <stop_token>
@@ -26,7 +26,7 @@ class StartMenu {
   std::stop_source stop;
   std::future<StartPins> pending;
   StartPins pins;
-  std::deque<std::wstring> recent;
+  StartUsage usage;
   bool requested{};
 
 public:
@@ -34,7 +34,8 @@ public:
   // Called only for a foreground owner session with launch permission.
   void poll();
   void cancel();
-  void foreground(const std::wstring &app);
+  void foreground(const std::wstring &app) { usage.foreground(app); }
   int pinned(const App &app) const { return pins.rank(app); }
-  int recency(const std::wstring &id) const;
+  int recency(const std::wstring &id) const { return usage.recency(id); }
+  int frequency(const std::wstring &id) const { return usage.frequency(id); }
 };

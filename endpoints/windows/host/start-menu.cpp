@@ -199,17 +199,5 @@ void StartMenu::poll() {
 void StartMenu::cancel() {
   stop.request_stop();
   pins = {};
-  recent.clear();
-}
-void StartMenu::foreground(const std::wstring &app) {
-  if (app.empty() || (!recent.empty() && recent.front() == app))
-    return;
-  std::erase(recent, app);
-  recent.push_front(app);
-  if (recent.size() > 12)
-    recent.pop_back();
-}
-int StartMenu::recency(const std::wstring &id) const {
-  const auto it = std::find(recent.begin(), recent.end(), id);
-  return it == recent.end() ? 0 : int(1 + std::distance(recent.begin(), it));
+  usage = {};
 }

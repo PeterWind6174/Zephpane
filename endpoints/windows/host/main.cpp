@@ -1204,6 +1204,8 @@ class Host {
           num(j, L"startPin", pin);
         if (auto recent = startMenu.recency(id))
           num(j, L"startRecent", recent);
+        if (auto frequent = startMenu.frequency(id))
+          num(j, L"startFrequent", frequent);
       }
 #endif
       j.Insert(L"launchable",

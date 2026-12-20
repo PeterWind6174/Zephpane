@@ -1230,7 +1230,8 @@ private slots:
     const QString key = "test.exe";
     const QString image = QString::fromLatin1(QByteArray(4096, 'A').toBase64());
     QJsonObject app{{"app", key}, {"title", "记事本"}, {"startPin", 3},
-                    {"startRecent", 2}, {"launchable", true}, {"icon", image}};
+                    {"startRecent", 2}, {"startFrequent", 1},
+                    {"launchable", true}, {"icon", image}};
     v.catalogItem(app);
     v.catalogItem({{"app", "denied"}, {"title", "Hidden"}});
     auto catalog = start.snapshot();
@@ -1242,6 +1243,7 @@ private slots:
     QVERIFY(start.snapshot()["icons"].toObject().isEmpty());
     QCOMPARE(first["pin"].toInt(), -1);
     QCOMPARE(first["recent"].toInt(), -1);
+    QVERIFY(!first.contains("frequent"));
     QVERIFY(first["words"].toString().contains("jishiben"));
     QVERIFY(first["words"].toString().contains("jsb"));
     QVERIFY(!QJsonDocument(catalog).toJson().contains("test.exe"));
@@ -1249,6 +1251,7 @@ private slots:
     auto personal = start.snapshot()["apps"].toArray().first().toObject();
     QCOMPARE(personal["pin"].toInt(), 3);
     QCOMPARE(personal["recent"].toInt(), 14);
+    QCOMPARE(personal["frequent"].toInt(), 1);
     v.pinApp(key);
     v.remember(key);
     personal = start.snapshot()["apps"].toArray().first().toObject();
@@ -1273,6 +1276,7 @@ private slots:
     auto window = start.snapshot();
     QCOMPARE(window["apps"].toArray().size(), 1);
     QVERIFY(!QJsonDocument(window).toJson().contains("Private title"));
+    QVERIFY(!window["apps"].toArray().first().toObject().contains("frequent"));
     request["key"] = window["apps"].toArray().first().toObject()["key"];
     v.sources[9]["track"] = 25;
     QVERIFY(!start.accept(request));

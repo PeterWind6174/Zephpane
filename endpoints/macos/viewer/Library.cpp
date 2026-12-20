@@ -524,6 +524,7 @@ void Viewer::catalogItem(QJsonObject item) {
   // while late artwork arrives. Permissions still take effect immediately.
   catalogDirty |= renamed || old["startPin"] != item.value("startPin") ||
                   old["startRecent"] != item.value("startRecent") ||
+                  old["startFrequent"] != item.value("startFrequent") ||
                   old["launchable"] != item.value("launchable") ||
                   old["documents"] != item.value("documents");
   if (changedIcon)

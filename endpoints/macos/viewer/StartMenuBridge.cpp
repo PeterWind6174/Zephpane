@@ -141,18 +141,23 @@ QJsonObject StartMenuBridge::snapshot() {
     current.insert(key, {{"app", app}, {"id", item.id}, {"uid", item.uid}});
     int pin = item.pinned ? 0 : -1;
     int recent = int(item.recent);
-    if (viewer.personalControl()) {
+    QJsonObject row{{"key", key}, {"title", title}, {"open", item.open},
+                    {"words", viewer.keywords.value(app).left(1600)}};
+    if (viewer.personalControl() && (viewer.rights & zeph::Launch) &&
+        metadata.value("launchable").toBool()) {
       const int fixed = metadata.value("startPin").toInt();
       const int used = metadata.value("startRecent").toInt();
+      const int frequent = metadata.value("startFrequent").toInt();
       if (pin < 0 && fixed > 0 && fixed <= 256)
         pin = fixed;
       if (recent < 0 && used > 0 && used <= 256)
         recent = 12 + used;
+      if (frequent > 0 && frequent <= 12)
+        row.insert("frequent", frequent);
     }
-    rows.append(QJsonObject{{"key", key}, {"title", title},
-                            {"words", viewer.keywords.value(app).left(1600)},
-                            {"pin", pin}, {"recent", recent},
-                            {"open", item.open}});
+    row.insert("pin", pin);
+    row.insert("recent", recent);
+    rows.append(row);
     const auto icon = viewer.icons.value(app).isEmpty()
                           ? QString() : metadata.value("icon").toString();
     newArt.insert(key, icon);

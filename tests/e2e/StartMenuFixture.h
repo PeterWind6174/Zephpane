@@ -21,6 +21,7 @@ static int testStartMenu() {
         @"words": i == 0 ? @"记事本 jishiben jsb" :
                   i == 2 ? @"文件资源管理器 wenjianziyuanguanliqi wjzyglq" : @"",
         @"open":@(i == 0 || i == 4), @"pin":@(i < 7 ? i : -1),
+        @"frequent":@(i == 7 ? 2 : i == 11 ? 1 : 0),
         @"recent":@(i > 6 ? i - 7 : -1)}];
   NSMutableData *pixels = [NSMutableData dataWithLength:4096];
   auto p = (unsigned char *)pixels.mutableBytes;
@@ -32,7 +33,8 @@ static int testStartMenu() {
       @"icons":@{@"0":[pixels base64EncodedStringWithOptions:0]}};
   [menu apply:packet];
   CHECK(!menu.panel.visible && menu.fixedApps.count == 7 &&
-        menu.recentApps.count == 7 && menu.apps.count == titles.count);
+        menu.recentApps.count == 7 && menu.frequentApps.count == 2 &&
+        menu.apps.count == titles.count);
   CHECK(menu.fixedApps.firstObject.icon);
   [menu applicationShouldHandleReopen:NSApp hasVisibleWindows:NO];
   CHECK(menu.panel.visible && menu.search.currentEditor &&
@@ -95,6 +97,15 @@ static int testStartMenu() {
   [menu show];
   CHECK(!menu.desktop.enabled && [query(@"jsb") isEqual:@"记事本"]);
   CHECK(command(@selector(insertNewline:)) && sent.count == 6);
+  CHECK(command(@selector(cancelOperation:)));
+  CHECK(!menu.frequentHeading.hidden && !menu.recentHeading.hidden);
+  CHECK(NSMinX(menu.frequentHeading.frame) > NSMaxX(menu.recentHeading.frame));
+  [menu chooseGroup:menu.frequentHeading];
+  CHECK(menu.results.count == 2 && [menu.results.firstObject.title isEqual:@"Paint"]);
+  CHECK([query(@"ppt") isEqual:@"PowerPoint"]);
+  CHECK(command(@selector(cancelOperation:)) && menu.results.count == titles.count);
+  [menu apply:@{@"apps":@[@{@"key":@"11", @"title":@"Paint", @"recent":@0}]}];
+  CHECK(!menu.frequentApps.count && menu.frequentHeading.hidden);
   [menu apply:@{@"apps": @[]}];
   CHECK(!menu.results.count && menu.scroll.hidden && !menu.empty.hidden);
   [menu dispatch:@"open" key:@"0"];
