@@ -681,6 +681,18 @@ private slots:
     QVERIFY(!holds->isVisible());
     QTRY_VERIFY(tcp->isVisible() && history->isVisible());
     QCOMPARE(v.video()["routeHistory"].toList().size(), 2);
+    QVERIFY(QMetaObject::invokeMethod(item("previewDiagnostics"), "click"));
+    const auto preview = video->property("previewText").toString();
+    QVERIFY(preview.contains("host+prflx/tcp") && !preview.contains("10.0.1.1"));
+    v.videoView["fps"] = 60;
+    emit v.videoChanged();
+    QCOMPARE(video->property("previewText").toString(), preview);
+    QCOMPARE(v.liveStatsPreview, preview);
+    video->setProperty("expanded", false);
+    QTRY_VERIFY(!video->property("preview").toBool() && v.liveStatsPreview.isEmpty());
+    video->setProperty("expanded", true);
+    v.videoView["fps"] = 30;
+    emit v.videoChanged();
     auto lossText = [&]() {
       auto *label = visual(visual, w->contentItem(), "streamTiming0");
       return label ? label->property("text").toString() : QString{};
@@ -1560,6 +1572,45 @@ private slots:
     values = perf.values(190000);
     QVERIFY(values.isEmpty()); // never resurface a previous clock epoch
     QCOMPARE(perf.values(17).size(), 1);
+  }
+  void diagnosticSnapshot() {
+    Viewer v;
+    v.timer.stop();
+    v.startConnection();
+    v.recordStage("display");
+    v.videoView = {{"fps", 30}, {"rows", QVariantList{
+        QVariantMap{{"label", "PrivateWindow"}, {"track", 4}}}}};
+    v.recentSample()->received++;
+    QVERIFY(!v.exportStats());
+    const auto first = v.previewStats();
+    QVERIFY(first.contains("recentAtMs") && !first.contains("PrivateWindow"));
+    // A new measurement may arrive while the operator reads the preview.
+    v.videoView["fps"] = 60;
+    v.recentSample()->received++;
+    emit v.videoChanged();
+    QVERIFY(v.exportStats());
+    const QDir out(v.bundles.path() + "/Diagnostics");
+    const auto files = out.entryList({"video-*.json"}, QDir::Files);
+    QCOMPARE(files.size(), 1);
+    QFile saved(out.filePath(files.first()));
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    const auto bytes = saved.readAll();
+    QCOMPARE(QJsonDocument::fromJson(bytes).object()["fps"].toInt(), 30);
+    QCOMPARE(bytes, first.toUtf8());
+    v.closeStatsPreview();
+    QVERIFY(!v.exportStats());
+    auto fresh = QJsonDocument::fromJson(v.previewStats().toUtf8()).object();
+    QCOMPARE(fresh["fps"].toInt(), 60);
+    v.clearVideo(false);
+    v.videoView = {{"fps", 60}};
+    QVERIFY(!v.exportStats()); // replaced video cannot reuse the old preview
+    QVERIFY(!v.previewStats().isEmpty());
+    v.videoView["fps"] = 24;
+    v.disconnectHost();
+    const auto archived = QJsonDocument::fromJson(v.diagnostics().toUtf8()).object();
+    QCOMPARE(archived["fps"].toInt(), 24);
+    QVERIFY(v.liveStatsPreview.isEmpty());
+    QVERIFY(archived["startupMs"].toObject().contains("ended"));
   }
   void recentReports() {
     using J = QJsonObject;

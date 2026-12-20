@@ -405,7 +405,7 @@ if(APPLE)
   add_test(NAME viewer_catalog_offscreen COMMAND viewer_test
       catalogReads catalogBatch lateIcon shortcutBackground shortcutStaleJobs)
   add_test(NAME viewer_performance_offscreen COMMAND viewer_test
-      recentIntervals recentReports recentFramePeaks senderTailReports)
+      recentIntervals recentReports recentFramePeaks senderTailReports diagnosticSnapshot)
   set_tests_properties(viewer_catalog_offscreen viewer_performance_offscreen PROPERTIES
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;ZP_TEST_MEMORY_BOARD=1;QML_DISABLE_DISK_CACHE=1"
       ENVIRONMENT_MODIFICATION "ZP_TEST_FINDER=unset:;ZP_CAPTURE_WORKSPACE=unset:;ZP_TEST_START_MENU=unset:"

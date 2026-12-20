@@ -37,6 +37,7 @@ RecentPerformance::Bucket *Viewer::recentSample() {
   return &recent.sample(connectionClock.elapsed(), isFusion, isPreview);
 }
 void Viewer::startConnection() {
+  closeStatsPreview();
   documentCenter.cancelOpening();
   if (agentLink && !agentLink->requested)
     endAgentLink();
@@ -56,6 +57,7 @@ void Viewer::startConnection() {
     emit videoChanged();
 }
 void Viewer::stopConnection() {
+  closeStatsPreview();
   documentCenter.cancelOpening();
   recovery.reset();
   if (!connectionClock.isValid())
@@ -162,6 +164,7 @@ void Viewer::selectedRoute(const QString &value) {
   }
 }
 void Viewer::clearVideo(bool all) {
+  closeStatsPreview();
   presentation.reset();
   held.clear();
   interest.clear();
@@ -689,8 +692,17 @@ QString Viewer::diagnostics() const {
   return QString::fromUtf8(
       QJsonDocument::fromVariant(view).toJson(QJsonDocument::Indented));
 }
+QString Viewer::previewStats() {
+  if (hasLastDiagnostics())
+    return lastDiagnostics;
+  liveStatsPreview = videoView.isEmpty() ? QString{} : diagnostics();
+  return liveStatsPreview;
+}
 bool Viewer::exportStats() {
-  if (videoView.isEmpty() && !hasLastDiagnostics())
+  // Never reconstruct a live report at save time. Even without a new video
+  // event the recent window advances, so this could export unreviewed data.
+  const auto &report = hasLastDiagnostics() ? lastDiagnostics : liveStatsPreview;
+  if (report.isEmpty())
     return false;
 #ifdef ZP_FIXTURE_BINARY
   auto dir = QDir(bundles.path()).canonicalPath() + "/Diagnostics";
@@ -701,7 +713,7 @@ bool Viewer::exportStats() {
   if (!QDir().mkpath(dir) || QDir(dir).canonicalPath() != dir)
     return false;
   QTemporaryFile f(dir + "/video-XXXXXX.json");
-  auto bytes = diagnostics().toUtf8();
+  const auto bytes = report.toUtf8();
   if (!f.open() || f.write(bytes) != bytes.size() || !f.flush())
     return false;
   f.setAutoRemove(false);

@@ -7,17 +7,21 @@ Box {
     id: panel
     objectName: "videoPanel"
     property bool expanded: false
-    property bool preview: false
+    property string previewText: ""
+    readonly property bool preview: previewText.length > 0
     property bool exported: false
     readonly property bool archived: !!d.session.hasLastDiagnostics && !live
-    onArchivedChanged: {
-        preview = false
+    function hidePreview() {
+        if (preview) {
+            previewText = ""
+            d.session.closeStatsPreview()
+        }
         exported = false
     }
-    onLiveChanged: {
-        preview = false
-        exported = false
-    }
+    onArchivedChanged: hidePreview()
+    onLiveChanged: hidePreview()
+    onExpandedChanged: if (!expanded) hidePreview()
+    onVisibleChanged: if (!visible) hidePreview()
     readonly property var settings: d.pref
     readonly property var stats: d.session.video
     readonly property var rows: stats.rows ?? []
@@ -317,7 +321,10 @@ Box {
                 d: panel.d
                 text: panel.preview ? d.t("收起预览","收合預覽","Hide preview")
                                     : d.t("预览脱敏数据","預覽去識別資料","Preview redacted data")
-                onClicked: panel.preview = !panel.preview
+                onClicked: {
+                    if (panel.preview) panel.hidePreview()
+                    else panel.previewText = panel.d.session.previewStats()
+                }
             }
             ZButton { objectName: "exportDiagnostics"; d: panel.d; enabled: panel.preview; text: d.t("导出 JSON","匯出 JSON","Export JSON")
                 onClicked: panel.exported = panel.d.session.exportStats() }
@@ -332,14 +339,14 @@ Box {
         }
         ZText {
             d: panel.d; visible: panel.preview; Layout.fillWidth: true; wrap: true; muted: true; px: 12
-            text: d.t("有采样时，报告会附上最近 30 秒的性能时间线。时间线只记录数值，不含画面、标题或输入内容。",
-                      "有取樣時，報告會附上最近 30 秒的效能時間軸。時間軸只記錄數值，不含畫面、標題或輸入內容。",
-                      "When available, the report includes a 30-second performance timeline with numeric data only. It contains no images, titles or typed text.")
+            text: d.t("导出内容与本次预览一致。收起再打开可刷新。最近 30 秒的性能时间线只记录数值，不含画面、标题或输入内容。",
+                      "匯出內容與本次預覽一致。收合再開啟可重新整理。最近 30 秒的效能時間軸只記錄數值，不含畫面、標題或輸入內容。",
+                      "Export saves this preview. Close and reopen it to refresh. The 30-second performance timeline contains numbers only, with no images, titles or typed text.")
         }
         ScrollView {
             visible: panel.preview
             Layout.fillWidth: true; Layout.preferredHeight: 182
-            TextArea { text: panel.preview ? panel.d.session.diagnostics : ""; readOnly: true
+            TextArea { text: panel.previewText; readOnly: true
                 font.family: "Menlo"; font.pixelSize: 11; color: panel.d.ink; selectByMouse: true }
         }
     }

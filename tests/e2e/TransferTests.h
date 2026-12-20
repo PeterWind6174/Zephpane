@@ -446,7 +446,7 @@ void ViewerTests::testTransfer(FileTest test) {
             point.contains("preview") && !point.contains("label"));
     QCOMPARE(v.video()["rows"].toList().first().toMap()["label"].toString(),
              QString("PrivateWindow42"));
-    auto preview = v.diagnostics();
+    auto preview = v.previewStats();
     const auto firstStream = QJsonDocument::fromJson(preview.toUtf8()).object()["rows"]
                                  .toArray().first().toObject();
     QCOMPARE(firstStream["packetSendMs"].toDouble(), 27.25);

@@ -115,6 +115,8 @@ public:
     return opening() ? connectionClock.elapsed() : 0;
   }
   Q_INVOKABLE void cancelOpening();
+  Q_INVOKABLE QString previewStats();
+  Q_INVOKABLE void closeStatsPreview() { liveStatsPreview.clear(); }
   Q_INVOKABLE bool exportStats();
   bool hasLastDiagnostics() const { return !lastDiagnostics.isEmpty(); }
   QString lastRouteKind() const { return archivedRoute; }
@@ -374,7 +376,8 @@ private:
   qint64 lastRecentReport{};
   RecentPerformance::Bucket *recentSample();
   QVariantMap milestones, remoteMilestones;
-  QString lastDiagnostics; // One already-redacted in-memory snapshot.
+  QString liveStatsPreview; // Rendered once, only while reviewing a live report.
+  QString lastDiagnostics; // Final redacted report after disconnect.
   QString archivedRoute; // Candidate types and protocol only.
   quint64 firstInput{};
   void startConnection();
