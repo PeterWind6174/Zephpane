@@ -47,12 +47,18 @@ Popup {
         ZToggle {
             objectName: "allowDeviceAgent"
             d: trust.d; Layout.fillWidth: true
-            visible: !trust.confirming && !!trust.choice.personal && !!(trust.rights & 4)
-            enabled: visible && d.session.canReview
+            readonly property bool restricted: !on && (trust.rights & 6) !== 6
+            visible: !trust.confirming && !!trust.choice.personal && !!trust.rights
+            enabled: visible && d.session.canReview && !restricted
             text: d.t("允许 AI Agent 控制此电脑","允許 AI Agent 控制這部電腦","Allow AI Agent control of this PC")
-            caption: d.t("仅授权这台 Mac。更改会结束它的当前连接，重新连接后生效。","僅授權這部 Mac。變更會結束其目前連線，重新連線後生效。","Only for this Mac. A change ends its current session and applies on reconnect.")
+            caption: restricted
+                ? d.t("请先在「高级限制」中允许窗口融合和键盘鼠标操作。",
+                      "請先在「進階限制」中允許視窗融合和鍵盤滑鼠操作。",
+                      "First allow window fusion and keyboard and mouse input in Advanced limits.")
+                : d.t("仅授权这台 Mac。更改会结束它的当前连接，重新连接后生效。","僅授權這部 Mac。變更會結束其目前連線，重新連線後生效。","Only for this Mac. A change ends its current session and applies on reconnect.")
             on: !!trust.choice.agentAllowed
             onUpdateValue: value => {
+                if (!enabled) return
                 const ticket = trust.choice.ticket
                 trust.close()
                 trust.d.session.grantAgent(ticket, value)

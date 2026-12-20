@@ -135,6 +135,53 @@ private Q_SLOTS:
     QVERIFY(!model.setPreference("login", true));
     QVERIFY(!model.local()["login"].toBool());
   }
+  void workspaceServiceStatus() {
+    for (const bool managed : {false, true}) {
+      QTemporaryDir folder;
+      QVERIFY(folder.isValid());
+      Workspace home(folder.path().toStdWString());
+      // Exercise the UI flag without starting a service or a listener.
+      if (managed)
+        home.managedLease = std::wstring(zeph::service::leasePrefix) +
+            QUuid::createUuid().toString(QUuid::Id128).toStdWString();
+      HostWorkspaceModel session(home, {}, {}, [] { return std::wstring{}; });
+      QQmlApplicationEngine engine;
+      QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+      QVERIFY(session.load(engine));
+      Form form{qobject_cast<QQuickWindow *>(engine.rootObjects().first())};
+      QVERIFY(form.w);
+      form.w->resize(812, 555);
+      auto *edition = form.item("workspaceEdition");
+      auto *state = form.item("serviceState");
+      auto *scope = form.item("serviceScope");
+      QVERIFY(edition && state && scope && !state->isVisible());
+      QVERIFY(form.w->setProperty("section", 3));
+      QVERIFY(!session.build().isEmpty());
+      QCOMPARE(edition->property("hint").toString(), session.build());
+      struct Labels {
+        const char *language, *installed, *portable, *supervised, *standalone, *unlock;
+      };
+      for (const auto &labels : {
+          Labels{"zh-Hans", "安装版", "便携版", "启动并管理", "独立运行", "解锁"},
+          Labels{"zh-Hant", "安裝版", "可攜版", "啟動並管理", "獨立執行", "解鎖"},
+          Labels{"en", "Installed", "Portable", "starts and manages", "independently", "unlock"}}) {
+        QVERIFY(session.setPreference("language", labels.language));
+        form.settle();
+        QVERIFY(edition->isVisible() && state->isVisible() && scope->isVisible());
+        QVERIFY(edition->property("text").toString().contains(
+            QString::fromUtf8(managed ? labels.installed : labels.portable)));
+        QVERIFY(state->property("text").toString().contains(
+            QString::fromUtf8(managed ? labels.supervised : labels.standalone)));
+        const auto limit = scope->property("text").toString();
+        QVERIFY(limit.contains("UAC") && limit.contains(QString::fromUtf8(labels.unlock)));
+        QVERIFY(!scope->property("truncated").toBool());
+        QVERIFY(scope->mapRectToScene(scope->boundingRect()).bottom() <= form.w->height());
+      }
+      QVERIFY(form.w->setProperty("section", 5));
+      QVERIFY(!state->isVisible());
+      QVERIFY(!session.busy() && warnings.isEmpty());
+    }
+  }
   void interruptedSessionHint() {
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
@@ -974,7 +1021,9 @@ private Q_SLOTS:
     QVERIFY(session.grantAgent(ticket(), true));
     QVERIFY(session.limitDevice(ticket(), personalRights, LocalGrant::defaults | CaptureWindow));
     QCOMPARE(stored().rights, personalRights | (interactiveAgent & ~CaptureWindow));
-    QVERIFY(session.grantAgent(ticket(), false));
+    form.click("trustDetails0");
+    form.click("allowDeviceAgent");
+    QVERIFY(!stored().agentEnabled());
     QVERIFY(session.grantAgent(ticket(), true));
     QVERIFY(!(stored().rights & CaptureWindow));
     edit();
@@ -988,6 +1037,14 @@ private Q_SLOTS:
     QTRY_VERIFY(!dialog->property("visible").toBool());
     QCOMPARE(stored().rights, uint32_t(Fusion));
     QVERIFY(!stored().agentEnabled() && !session.grantAgent(ticket(), true));
+    QVERIFY(session.limitDevice(ticket(), Desktop | Input, LocalGrant::Personal));
+    form.click("trustDetails0");
+    QTRY_VERIFY(form.item("allowDeviceAgent") && form.item("allowDeviceAgent")->isVisible());
+    auto *agent = form.item("allowDeviceAgent");
+    QVERIFY(!agent->isEnabled() && !agent->property("on").toBool());
+    QVERIFY(agent->property("caption").toString().contains("Advanced limits"));
+    QVERIFY(form.item("deviceLimits") && form.item("deviceLimits")->isEnabled());
+    form.click("trustCancel");
     QVERIFY(warnings.isEmpty());
   }
   void trustReview() {

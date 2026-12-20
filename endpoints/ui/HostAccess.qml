@@ -273,7 +273,7 @@ PageFlow {
             d: access.ui; glyph: "link"; objectName: "hostServer"
             interactive: !access.s.busy || access.s.idleStandby || access.phase === "retrying"
             onActivated: access.serverRequested()
-            title: d.t("自建服务与协助","自建服務與協助","Server & assistance")
+            title: d.t("自建账号与临时协助","自建帳號與臨時協助","Self-hosted account & help")
             subtitle: access.hosted
                 ? d.t("查看设备身份、批准申请或生成一次性协助码","檢視裝置身分、核准申請或產生單次協助碼","Review identities, approve devices or create a one-time code")
                 : access.s.standby
@@ -328,14 +328,6 @@ PageFlow {
             objectName: "accountRestore"; on: access.s.server.reconnect
             onUpdateValue: value => access.s.server.loginOption("retry", value)
         }
-        ZText {
-            objectName: "serviceState"
-            d: access.ui; Layout.fillWidth: true; visible: !!access.s.local.managed
-            wrap: true; maximumLineCount: 4
-            text: d.t("Windows 服务已连接。只在你登录后运行，锁屏或出现系统授权窗口时暂停远程操作。",
-                      "Windows 服務已連線。只在你登入後執行，鎖定螢幕或出現系統授權視窗時暫停遠端操作。",
-                      "Windows service connected. Runs after sign-in. Remote control pauses on lock or a secure prompt.")
-        }
         ZToggle {
             d: access.ui; Layout.fillWidth: true; enabled: !access.occupied || access.s.idleAccess; visible: !!access.s.local.canLogin
             text: d.t("登录 Windows 后自动启动","登入 Windows 後自動啟動","Launch when I sign in to Windows")
@@ -348,14 +340,14 @@ PageFlow {
             objectName: "recoverCrash"
             on: !!access.s.local.recoverCrash
             caption: access.s.recoveryStatus === "managed"
-                ? d.t("Windows 服务会在本次登录期间尝试恢复一次。主动退出后不会重启。","Windows 服務會在此次登入期間嘗試復原一次。主動結束後不會重啟。","The Windows service can retry once per sign-in. Quitting prevents a restart.")
+                ? d.t("本次登录期间最多尝试恢复一次。主动退出后不会重启。","此次登入期間最多嘗試復原一次。主動結束後不會重啟。","One recovery attempt per sign-in. Quitting prevents a restart.")
                 : access.s.recoveryStatus === "armed"
                 ? d.t("本次恢复进程正在运行。正常退出会一同关闭。","此次復原程序正在執行。正常結束會一同關閉。","Recovery helper running. Quitting closes both processes.")
                 : access.s.recoveryStatus === "cooldown"
                 ? d.t("已恢复，三分钟内不会重复重启。","已復原，三分鐘內不會重複啟動。","Recovered. Further restarts paused for three minutes.")
                 : access.s.recoveryStatus === "failed"
-                ? d.t("未启动恢复进程，请关闭后重新开启。","復原程序未啟動，請關閉後重新開啟。","Could not start recovery. Turn this option off and on to retry.")
-                : d.t("启用自动待命后，本机辅助进程会在崩溃时重启应用。","啟用自動待命後，本機輔助程序會在當機時重新啟動應用程式。","With automatic standby enabled, a local helper restarts the app after a crash.")
+                ? d.t("未能启用恢复，请关闭后重新开启。","未能啟用復原，請關閉後重新開啟。","Could not start recovery. Turn this option off and on to retry.")
+                : d.t("需要开启自动待命。主动退出后不会重启。","需要開啟自動待命。主動結束後不會重啟。","Requires automatic standby. Quitting prevents a restart.")
             onUpdateValue: value => access.s.setPreference("recoverCrash", value)
         }
         ZToggle {

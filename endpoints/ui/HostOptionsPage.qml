@@ -27,6 +27,34 @@ PageFlow {
         }
     }
     Box {
+        d: options.ui; visible: options.page === 3; gap: 7
+        PanelTitle {
+            objectName: options.page === 3 ? "workspaceEdition" : ""
+            d: options.ui; glyph: "pc"; hint: options.s.build
+            text: options.local.managed
+                ? d.t("Zephpane 安装版","Zephpane 安裝版","Zephpane · Installed")
+                : d.t("Zephpane 便携版模式","Zephpane 可攜版模式","Zephpane · Portable mode")
+        }
+        ZText {
+            objectName: options.page === 3 ? "serviceState" : ""
+            d: options.ui; Layout.fillWidth: true; wrap: true
+            text: options.local.managed
+                ? d.t("当前工作台由 Windows 系统服务启动并管理。",
+                      "目前的工作台由 Windows 系統服務啟動並管理。",
+                      "The Windows service starts and manages this workspace.")
+                : d.t("当前工作台独立运行，未由 Windows 系统服务托管。",
+                      "目前的工作台獨立執行，未由 Windows 系統服務管理。",
+                      "This workspace runs independently of the Windows service.")
+        }
+        ZText {
+            objectName: options.page === 3 ? "serviceScope" : ""
+            d: options.ui; Layout.fillWidth: true; wrap: true; muted: true; px: 12
+            text: d.t("远程控制仅限登录后的普通桌面。即使程序常驻托盘，解锁 Windows、处理 UAC 提示和操作管理员窗口也需在本机完成。",
+                      "遠端控制僅限登入後的一般桌面。即使程式常駐系統匣，解鎖 Windows、回應 UAC 提示和操作系統管理員視窗也須在本機完成。",
+                      "Remote control is limited to the desktop after sign-in. Even with the app in the tray, use this PC to unlock Windows, respond to UAC prompts or control administrator windows.")
+        }
+    }
+    Box {
         d: options.ui; visible: options.page === 3
         PanelTitle { d: options.ui; glyph: "shield"; text: d.t("账号与访问","帳號與存取","Account & access") }
         RowLayout {
@@ -140,5 +168,4 @@ PageFlow {
             }
         }
     }
-    ZText { d: options.ui; px: 12; muted: true; visible: options.page === 3; text: "Zephpane   ·   " + options.s.build }
 }
