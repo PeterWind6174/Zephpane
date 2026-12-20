@@ -245,12 +245,34 @@ std::unique_ptr<zeph::ClipboardDevice> macClipboard(const QString &folder) {
   return std::make_unique<Board>(folder, false);
 #endif
 }
+#ifdef ZP_FIXTURE_BINARY
+static QStringList memoryFiles(const MemoryBoard &board) {
+  QStringList result;
+  for (const auto &path : board.paths)
+    result << QString::fromStdString(path);
+  return result;
+}
+#endif
 QStringList pastedPaths(zeph::ClipboardDevice *device, uint64_t expected) {
+#ifdef ZP_FIXTURE_BINARY
+  if (auto *memory = dynamic_cast<MemoryBoard *>(device))
+    return expected && memory->number == expected && memory->delivered != expected
+               ? memoryFiles(*memory) : QStringList{};
+#endif
   auto board = dynamic_cast<Board *>(device);
   return board ? board->localFiles(expected) : QStringList{};
 }
 #ifdef ZP_FIXTURE_BINARY
 bool copyFixtureFiles(zeph::ClipboardDevice *device, const QStringList &paths) {
+  if (auto *memory = dynamic_cast<MemoryBoard *>(device)) {
+    std::vector<std::string> files;
+    for (auto &path : paths)
+      files.push_back(path.toStdString());
+    if (!memory->writePaths(files, memory->sequence()))
+      return false;
+    memory->delivered = 0;
+    return true;
+  }
   @autoreleasepool {
     auto board = dynamic_cast<Board *>(device);
     auto pb = board ? board->isolatedBoard() : nil;
@@ -264,6 +286,8 @@ bool copyFixtureFiles(zeph::ClipboardDevice *device, const QStringList &paths) {
   }
 }
 QStringList isolatedFiles(zeph::ClipboardDevice *device) {
+  if (auto *memory = dynamic_cast<MemoryBoard *>(device))
+    return memoryFiles(*memory);
   @autoreleasepool {
     auto board = dynamic_cast<Board *>(device);
     if (!board)

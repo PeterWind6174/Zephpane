@@ -349,7 +349,8 @@ if(APPLE)
   target_link_libraries(ZephpaneFixtureAgent PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Accelerate" "-framework IOSurface")
   add_test(NAME appkit_shortcuts COMMAND ZephpaneFixtureAgent --key-probe)
   add_test(NAME appkit_surface COMMAND ZephpaneFixtureAgent --surface-probe)
-  add_test(NAME appkit_dock COMMAND ZephpaneFixtureAgent --dock-probe)
+  add_test(NAME appkit_dock COMMAND python3 -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/dock_probe.py" "$<TARGET_FILE:ZephpaneFixtureAgent>")
   qt_add_executable(viewer_test tests/e2e/ViewerTests.cpp ${viewer_sources})
   # The dynamic Qt kit is deployed with scripts/deploy-qt.py, scanning
   # endpoints/ui only. A default scan here also visits every extracted QA app.

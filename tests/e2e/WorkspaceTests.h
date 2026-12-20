@@ -233,6 +233,11 @@ void ViewerTests::workspace() {
   v.note.clear();
   emit v.changed();
   dashboard->setProperty("accountMode", false);
+  auto *manual = w->findChild<QQuickItem *>("manualPairing");
+  QVERIFY(manual);
+  QTRY_VERIFY(manual->isVisible() && manual->isEnabled());
+  QVERIFY(!address->isVisible() && !origin->isVisible());
+  QVERIFY(QMetaObject::invokeMethod(manual, "click"));
   QTRY_VERIFY(address->isVisible() && !origin->isVisible());
   address->forceActiveFocus();
   QTest::keyClick(w, Qt::Key_Tab);

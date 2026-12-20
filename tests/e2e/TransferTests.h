@@ -133,6 +133,7 @@ void ViewerTests::testTransfer(FileTest test) {
     offer({"@home/Example.txt", "@home/Project"});
     QTRY_COMPARE(copied().size(), 2);
     const auto staged = copied();
+    QVERIFY(pastedPaths(data.isolatedBoard(), data.isolatedBoard()->sequence()).isEmpty());
     QCOMPARE(QFileInfo(staged.first()).fileName(), "Example.txt");
     QVERIFY(QFileInfo(staged[1] + "/空目录").isDir());
     QFile stagedFile(staged[1] + "/text.txt");
@@ -160,7 +161,7 @@ void ViewerTests::testTransfer(FileTest test) {
     QVERIFY(!QFileInfo::exists(staged[0]));
     QVERIFY(model.browse(true, "@home"));
     QTRY_VERIFY(idle());
-    // Exercise the two-phase paste with a private AppKit pasteboard and
+    // Exercise the two-phase paste with a private pasteboard and
     // the same file service as a real host. No system clipboard or keystrokes.
     const auto project = QDir(source.path()).canonicalPath() + "/MacFolder";
     QVERIFY(QDir().mkpath(project + "/空") && save(project + "/sample.txt", "from Mac"));
