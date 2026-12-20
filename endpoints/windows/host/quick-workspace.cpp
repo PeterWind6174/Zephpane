@@ -1,4 +1,5 @@
 #include "quick-workspace.h"
+#include "build-id.h"
 #include <utility>
 #include "quick-tray.h"
 #include "managed-session.h"
@@ -389,7 +390,7 @@ void HostWorkspaceModel::cancelServerForm() {
     return;
   ready(true);
 }
-QString HostWorkspaceModel::build() const { return QStringLiteral(ZP_BUILD); }
+QString HostWorkspaceModel::build() const { return QString::fromLatin1(zeph::buildId()); }
 bool HostWorkspaceModel::contrast() const {
   HIGHCONTRASTW hc{sizeof(HIGHCONTRASTW)};
   return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
@@ -1179,7 +1180,7 @@ Item { readonly property bool ready: !!ToolTip.toolTip })",
   }
   if (!clean || model.busy())
     return 1;
-  std::cout << "Zephpane " << ZP_BUILD << " workspace=ok platform=offscreen\n";
+  std::cout << "Zephpane " << zeph::buildId() << " workspace=ok platform=offscreen\n";
   return 0;
 }
 int runQuickWorkspace(Workspace &home, std::function<int()> startHost,

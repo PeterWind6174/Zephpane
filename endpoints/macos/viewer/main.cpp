@@ -1,5 +1,6 @@
 #include "DesktopShell.h"
 #include "FinderEvents.h"
+#include "build-id.h"
 #include "Viewer.h"
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -11,7 +12,7 @@ int main(int argc, char **argv) {
     return AgentBridge::stdio(QString::fromLocal8Bit(argv[2]));
   }
   if (argc == 2 && QByteArray(argv[1]) == "--version") {
-    printf("Zephpane %s / Qt %s\n", ZP_BUILD, qVersion());
+    printf("Zephpane %s / Qt %s\n", zeph::buildId(), qVersion());
     return 0;
   }
   QGuiApplication app(argc, argv);

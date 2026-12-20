@@ -1,4 +1,5 @@
 #include "automation.h"
+#include "build-id.h"
 #include "capture.h"
 #include "catalog-budget.h"
 #include "catalog.h"
@@ -4250,7 +4251,7 @@ int wmain(int argc, wchar_t **argv) {
     if (argc == 2 && !wcscmp(argv[1], L"--uia-worker"))
       return zeph::uia::worker();
     if (argc == 2 && !wcscmp(argv[1], L"--version")) {
-      std::cout << "Zephpane " << ZP_BUILD << "\n";
+      std::cout << "Zephpane " << zeph::buildId() << "\n";
       return 0;
     }
     if (argc == 2 && !wcscmp(argv[1], L"--displays")) {
@@ -4296,7 +4297,7 @@ int wmain(int argc, wchar_t **argv) {
       std::cerr << "Start the host in the logged-in Windows desktop.\n";
       return 2;
     }
-    std::cout << "Zephpane " << ZP_BUILD
+    std::cout << "Zephpane " << zeph::buildId()
               << " | Q in this console ends sharing\n";
     winrt::handle exclusive(
         CreateMutexW(nullptr, FALSE, L"Local\\ZephpanePhaseOneHost"));
@@ -4364,7 +4365,7 @@ int wmain(int argc, wchar_t **argv) {
             return 1;
           std::cout.clear();
           std::cerr.clear();
-          std::cout << std::unitbuf << "Zephpane " << ZP_BUILD << " | test instance\n";
+          std::cout << std::unitbuf << "Zephpane " << zeph::buildId() << " | test instance\n";
         }
         Host host(to_string(home.address), home.state / L"blacklist.txt", &home);
         return host.run();

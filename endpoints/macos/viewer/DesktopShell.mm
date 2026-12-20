@@ -1,5 +1,6 @@
 #include "DesktopShell.h"
 #include "Viewer.h"
+#include "build-id.h"
 #include "policy.h"
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
@@ -157,7 +158,7 @@ bool DesktopShell::contrast() const {
   return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
 }
 bool DesktopShell::hotkeyReady() const { return native->ready; }
-QString DesktopShell::build() const { return QString::fromUtf8(ZP_BUILD); }
+QString DesktopShell::build() const { return QString::fromLatin1(zeph::buildId()); }
 void DesktopShell::attach(QWindow *window) {
   model.attachDrops(window);
   if (!window || QGuiApplication::platformName() != "cocoa")

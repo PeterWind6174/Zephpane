@@ -1,4 +1,5 @@
 #include "Viewer.h"
+#include "build-id.h"
 #include "policy.h"
 #include <IOKit/ps/IOPSKeys.h>
 #include <IOKit/ps/IOPowerSources.h>
@@ -690,7 +691,7 @@ QString Viewer::diagnostics() const {
     }
   }
   view["startupMs"] = startup();
-  view["version"] = QStringLiteral(ZP_BUILD);
+  view["version"] = QString::fromLatin1(zeph::buildId());
   return QString::fromUtf8(
       QJsonDocument::fromVariant(view).toJson(QJsonDocument::Indented));
 }

@@ -3,6 +3,7 @@
 #include <ws2tcpip.h>
 
 #include "application-scope.h"
+#include "build-id.h"
 #include "trust-store.h"
 #include "lan-presence.h"
 #include "workspace.h"
@@ -482,8 +483,6 @@ public:
   }
 };
 
-#define ZP_WIDE2(x) L##x
-#define ZP_WIDE(x) ZP_WIDE2(x)
 
 constexpr std::array<unsigned, 5> delays{1, 3, 5, 10, 30};
 void homeText(HWND h, Workspace &model) {
@@ -550,7 +549,7 @@ INT_PTR CALLBACK home(HWND h, UINT msg, WPARAM w, LPARAM param) noexcept {
       SetWindowLongPtrW(h, DWLP_USER, param);
       model = reinterpret_cast<Workspace *>(param);
       icon(h);
-      set(h, 308, L"Zephpane   ·   " + std::wstring(ZP_WIDE(ZP_BUILD)));
+      set(h, 308, L"Zephpane   ·   " + std::wstring(zeph::wideBuildId()));
       add(h, 301, L"简体中文");
       add(h, 301, L"繁體中文");
       add(h, 301, L"English");

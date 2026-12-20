@@ -168,13 +168,16 @@ string(SHA256 source_hash "${source_manifest}")
 string(SUBSTRING "${source_hash}" 0 12 short_hash)
 set(ZP_BUILD "phase1-${short_hash}")
 file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/build-id.txt" CONTENT "@ZP_BUILD@\n" @ONLY)
-# Keep the exact release fingerprint while invalidating only readers of the
-# version string. A QML edit should not recompile both entire endpoints.
-set_property(SOURCE
-  endpoints/windows/host/main.cpp endpoints/windows/host/quick-workspace.cpp
-  endpoints/windows/host/workspace.cpp endpoints/macos/viewer/main.cpp
-  endpoints/macos/viewer/DesktopShell.mm endpoints/macos/viewer/ViewerVideo.cpp
-  APPEND PROPERTY COMPILE_DEFINITIONS ZP_BUILD="${ZP_BUILD}")
+# Keep the fingerprint current without recompiling each large translation
+# unit that displays it. The library has no dependencies, including Qt.
+if(APPLE OR WIN32)
+  add_library(build_identity STATIC session-core/native/build-id.cpp)
+  target_include_directories(build_identity PUBLIC session-core/native)
+  target_compile_definitions(build_identity PRIVATE ZP_BUILD="${ZP_BUILD}")
+  if(MSVC)
+    target_compile_options(build_identity PRIVATE /guard:cf /sdl)
+  endif()
+endif()
 file(GLOB_RECURSE ui_files CONFIGURE_DEPENDS "endpoints/ui/*.qml" "endpoints/ui/*.js" "endpoints/ui/*.svg")
 if(APPLE OR WIN32)
   # Link just the platform image codecs. Never open the actual clipboard.
@@ -196,10 +199,9 @@ if(WIN32)
   enable_language(RC)
   add_executable(ZephpaneService endpoints/windows/service/main.cpp)
   target_compile_options(ZephpaneService PRIVATE /utf-8 /W4 /guard:cf /sdl)
-  target_compile_definitions(ZephpaneService PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
-    ZP_BUILD="${ZP_BUILD}")
+  target_compile_definitions(ZephpaneService PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
   target_link_options(ZephpaneService PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
-  target_link_libraries(ZephpaneService PRIVATE advapi32 wtsapi32 userenv bcrypt shell32 ole32 uuid)
+  target_link_libraries(ZephpaneService PRIVATE build_identity advapi32 wtsapi32 userenv bcrypt shell32 ole32 uuid)
   set_property(SOURCE endpoints/windows/service/main.cpp tests/e2e/service_lifecycle_test.cpp
     endpoints/windows/host/main.cpp endpoints/windows/host/quick-workspace.cpp
     endpoints/windows/host/session-recovery.cpp tests/e2e/win_workspace_test.cpp
@@ -207,7 +209,7 @@ if(WIN32)
   add_executable(ZephpaneHost endpoints/windows/host/main.cpp endpoints/windows/host/catalog.cpp endpoints/windows/host/capture.cpp endpoints/windows/host/approval.rc)
   set(uia_sources endpoints/windows/host/uia/uia.cpp endpoints/windows/host/uia/provider.cpp)
   target_sources(ZephpaneHost PRIVATE endpoints/windows/host/win-clipboard.cpp endpoints/windows/host/win-image.cpp endpoints/windows/host/win-sound.cpp)
-  target_link_libraries(ZephpaneHost PRIVATE mmdevapi)
+  target_link_libraries(ZephpaneHost PRIVATE build_identity mmdevapi)
   add_executable(win_audio_test tests/e2e/windows_audio_test.cpp endpoints/windows/host/win-sound.cpp)
   target_include_directories(win_audio_test PRIVATE endpoints/windows/host)
   target_compile_definitions(win_audio_test PRIVATE ZP_SOUND_FIXTURE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -247,7 +249,7 @@ if(WIN32)
     add_executable(win_workspace_test tests/e2e/win_workspace_test.cpp endpoints/windows/host/catalog.cpp endpoints/windows/host/session-folder.cpp endpoints/windows/host/approval.rc)
     set_target_properties(win_workspace_test PROPERTIES AUTOMOC ON)
     target_compile_options(win_workspace_test PRIVATE /utf-8 /bigobj)
-    target_link_libraries(win_workspace_test PRIVATE host_workspace Qt6::Test)
+    target_link_libraries(win_workspace_test PRIVATE host_workspace build_identity Qt6::Test)
     add_test(NAME windows_workspace_model COMMAND win_workspace_test)
     add_test(NAME windows_workspace_qml COMMAND ZephpaneHost --workspace-smoke)
     file(TO_CMAKE_PATH "$ENV{SystemRoot}/Fonts" qt_offscreen_fonts)
@@ -347,7 +349,7 @@ if(APPLE)
   target_link_libraries(Zephpane PRIVATE "-framework Carbon" "-framework AppKit" "-framework UniformTypeIdentifiers")
   set_target_properties(Zephpane PROPERTIES MACOSX_BUNDLE_ICON_FILE Zephpane.icns
       MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/endpoints/macos/viewer/Viewer.plist.in")
-  target_link_libraries(Zephpane PRIVATE transport Qt6::Quick Qt6::Network Qt6::Qml)
+  target_link_libraries(Zephpane PRIVATE transport build_identity Qt6::Quick Qt6::Network Qt6::Qml)
   set_target_properties(Zephpane PROPERTIES MACOSX_BUNDLE_GUI_IDENTIFIER org.zephpane.viewer MACOSX_BUNDLE_BUNDLE_NAME Zephpane)
   add_dependencies(Zephpane ZephpaneAgent ZephpaneShortcut ZephpaneStart)
   set_property(TARGET Zephpane APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:ZephpaneStart>")
@@ -383,7 +385,7 @@ if(APPLE)
   qt_add_resources(viewer_test workspace_ui PREFIX "/ui" BASE endpoints/ui FILES ${ui_files})
   target_sources(viewer_test PRIVATE endpoints/macos/viewer/DesktopShell.mm endpoints/macos/viewer/DesktopShell.h)
   target_link_libraries(viewer_test PRIVATE "-framework Carbon" "-framework AppKit" "-framework UniformTypeIdentifiers")
-  target_link_libraries(viewer_test PRIVATE transport Qt6::Quick Qt6::Network Qt6::Test)
+  target_link_libraries(viewer_test PRIVATE transport build_identity Qt6::Quick Qt6::Network Qt6::Test)
   add_dependencies(viewer_test ZephpaneAgent Zephpane ZephpaneFixtureAgent start_menu_test)
   target_compile_definitions(viewer_test PRIVATE ZP_VIEWER_BINARY="$<TARGET_FILE:Zephpane>"
       ZP_FIXTURE_BINARY="$<TARGET_FILE:ZephpaneFixtureAgent>")

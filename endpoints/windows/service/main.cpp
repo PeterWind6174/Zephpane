@@ -1,6 +1,7 @@
 // Session 0 owns the service, never a desktop or a network session.
 // Only the installing user's ordinary host runs on their Default desktop.
 #include "lifecycle.h"
+#include "build-id.h"
 #include <windows.h>
 #include <bcrypt.h>
 #include <sddl.h>
@@ -58,7 +59,7 @@ bool loadPackage() {
   auto path = fs::path(exe).parent_path();
   for (auto name : {L"Zephpane", L"ZephpaneTest"}) {
     auto root = fs::path(folder) / name;
-    auto expected = root / "versions" / ZP_BUILD;
+    auto expected = root / "versions" / zeph::buildId();
     if (_wcsicmp(exe, (expected / L"ZephpaneService.exe").c_str()) == 0 &&
         regular(root, true) && regular(root / "versions", true) &&
         regular(path, true) && regular(path / "ZephpaneHost.exe")) {
@@ -342,7 +343,7 @@ void WINAPI serviceMain(DWORD, LPWSTR *) {
 
 int wmain(int argc, wchar_t **argv) {
   if (argc == 2 && std::wstring_view(argv[1]) == L"--version") {
-    std::puts("ZephpaneService " ZP_BUILD);
+    std::printf("ZephpaneService %s\n", zeph::buildId());
     return 0;
   }
   if (argc != 1 || !loadPackage())
