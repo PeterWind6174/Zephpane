@@ -2,6 +2,8 @@
 #include "lan-presence.h"
 #include "route-card.h"
 #include <QCryptographicHash>
+#include <poll.h>
+#include <unistd.h>
 
 void ViewerTests::deviceHome() {
   using namespace zeph;
@@ -209,11 +211,82 @@ void ViewerTests::desktopReturnGuards() {
   }
 }
 
-// A real loopback Peer with synthetic IDs. No keychain, remote desktop, camera
-// or physical device credentials are touched by this test.
+// Use the real six-digit workflow on an isolated, signed-in Windows
+// installation. Only the operator at the test terminal supplies the code.
+// Keep the PIN out of logs, arguments, history and environment variables.
+void ViewerTests::liveNearby() {
+  const auto address = qEnvironmentVariable("ZP_TEST_NEARBY_AT");
+  if (address.isEmpty())
+    QSKIP("Requires an isolated Windows nearby host and a code on stdin");
+  QVERIFY(address.count(':') == 1 && address.endsWith(":48730"));
+  QVERIFY(QHostAddress(address.section(':', 0, 0)).isPrivateUse());
+  QVERIFY(qEnvironmentVariableIntValue("ZP_TEST_MEMORY_BOARD") == 1);
+  Viewer v;
+  v.setPreference("startFusion", false);
+  v.setPreference("lanKey", true);
+  auto cleanup = qScopeGuard([&] { v.disconnectHost(); });
+  v.pairDevice(address, false);
+  QVERIFY2(QTest::qWaitFor([&] { return !v.busy() || v.awaitingPairCode(); }, 20000),
+           "No pairing offer");
+  QVERIFY2(v.awaitingPairCode(), qPrintable(v.status()));
+  QVERIFY(!v.connected() && !v.rights && !v.checkCodes());
+  qInfo("Awaiting one nearby code on stdin");
+  pollfd input{STDIN_FILENO, POLLIN, 0};
+  QVERIFY(QTest::qWaitFor([&] {
+    return !v.awaitingPairCode() || ::poll(&input, 1, 0) > 0;
+  }, 75000));
+  char digits[8]{};
+  const bool valid = v.awaitingPairCode() && (input.revents & POLLIN) &&
+                     ::read(STDIN_FILENO, digits, sizeof(digits)) == 7 &&
+                     digits[6] == '\n' && v.submitPairCode(QString::fromLatin1(digits, 6));
+  std::fill(std::begin(digits), std::end(digits), 0);
+  QVERIFY(valid);
+  QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || v.connected(), 20000);
+  QVERIFY2(v.connected(), qPrintable(v.status()));
+  QVERIFY(v.trusted() && v.personalPair && !v.watchOnly && !v.agentLink);
+  QCOMPARE(v.trustDays, -1);
+  QCOMPARE(v.rights, zeph::personalRights);
+  QCOMPARE(v.routeKind(), QString("host/udp"));
+  const auto identity = v.peerKey;
+  const auto since = v.trustSince;
+  QTRY_VERIFY_WITH_TIMEOUT(!v.sources.isEmpty(), 15000);
+  auto displayed = [&] {
+    for (const auto &row : std::as_const(v.sources)) {
+      auto it = v.agents.find(row["app"].toString());
+      if (it != v.agents.end() &&
+          it->second->displayed.contains(row["track"].toInteger()))
+        return true;
+    }
+    return false;
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(displayed(), 15000);
+  qInfo("Nearby initial grant and first picture verified");
+  for (bool watch : {true, false}) {
+    v.disconnectHost();
+    QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 6000);
+    QTest::qWait(1750); // let the remote listener re-arm
+    v.loadConnection(address, identity, watch, watch ? "desktop" : "standard");
+    QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || v.connected() || v.checkCodes() ||
+                              v.awaitingPairCode(), 20000);
+    QVERIFY2(v.connected(), qPrintable(v.status()));
+    QVERIFY(v.trusted() && v.personalPair && v.quickPair && v.peerKey == identity);
+    QCOMPARE(v.watchOnly, watch);
+    QCOMPARE(v.trustSince, since);
+    QCOMPARE(v.rights, watch ? zeph::viewingRights : zeph::personalRights);
+    QCOMPARE(v.isFusion, !watch);
+    QCOMPARE(v.routeKind(), QString("host/udp"));
+    QTRY_VERIFY_WITH_TIMEOUT(displayed(), 15000);
+    qInfo() << "nearby pinned reconnect" << (watch ? "desktop-watch" : "standard-control")
+            << "first frame received" << v.routeKind();
+  }
+}
+
+// Loopback with synthetic IDs, using the host's real pre-session messages.
 void ViewerTests::nearbyPairing() {
   using namespace zeph;
-  for (int mode = 0; mode < 6; ++mode) {
+  QVERIFY(PairCode::offerMessage("").empty());
+  QVERIFY(PairCode::receiptMessage(std::string(64, '"')).empty());
+  for (int mode = 0; mode < 7; ++mode) {
     Viewer v;
     v.setPreference("lanKey", true);
     QTcpServer port;
@@ -248,11 +321,19 @@ void ViewerTests::nearbyPairing() {
     auto challenge = code.offer(binding, "000123");
     QVERIFY(!challenge.empty());
     if (mode == 5) {
-      QVERIFY(send({{"type", "localConfirmation"}}));
+      QVERIFY(host.send(PairCode::localConfirmation));
       QTRY_VERIFY_WITH_TIMEOUT(v.localConfirmation, 4000);
       QVERIFY(!v.submitPairCode("000123") && !v.awaitingPairCode());
+    } else if (mode == 6) {
+      // Former Host::send() stamped the unapproved challenge with a display
+      // epoch. A malformed challenge still has to fail closed.
+      QVERIFY(send({{"type","pairOffer"}, {"challenge",QString::fromStdString(challenge)},
+                    {"epoch", 0}, {"revision", 1}}));
+      QTRY_VERIFY_WITH_TIMEOUT(!v.busy(), 4000);
+      QVERIFY(!v.awaitingPairCode() && !v.trusted() && !v.rights && v.devices().empty());
+      continue;
     } else {
-      QVERIFY(send({{"type","pairOffer"}, {"challenge",QString::fromStdString(challenge)}}));
+      QVERIFY(host.send(PairCode::offerMessage(challenge)));
       QTRY_VERIFY_WITH_TIMEOUT(v.awaitingPairCode(), 4000);
     }
     QVERIFY(!v.status().contains("000123") && !v.checkCodes());
@@ -272,7 +353,7 @@ void ViewerTests::nearbyPairing() {
       }
       QVERIFY(!receipt.empty());
       if (mode != 4)
-        QVERIFY(send({{"type", "pairReceipt"}, {"proof",QString::fromStdString(receipt)}}));
+        QVERIFY(host.send(PairCode::receiptMessage(receipt)));
     }
     const auto rights = watch ? viewingRights : personalRights;
     QVERIFY(send({{"type","reset"}, {"epoch",1}, {"revision",1},

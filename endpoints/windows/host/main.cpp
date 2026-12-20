@@ -705,6 +705,10 @@ class Host {
   std::vector<Launch> launches;
   Clock::time_point scan{};
   zeph::WindowChange windowChange;
+  void sendPairing(const std::string &body) {
+    if (approved || body.empty() || !peer.send(body))
+      throw std::runtime_error("pairing delivery failed");
+  }
   void send(J j) {
     num(j, L"revision", ++revision);
     num(j, L"epoch", epoch);
@@ -3814,9 +3818,7 @@ public:
               peer.finish(R"({"type":"consentDenied"})");
               return 0;
             }
-            auto response = message(L"pairReceipt");
-            str(response, L"proof", to_hstring(receipt));
-            send(response);
+            sendPairing(zeph::PairCode::receiptMessage(receipt));
             continue;
           }
           if (confirmed)
@@ -3854,7 +3856,7 @@ public:
             if (localOnly) {
               if (!approval.requireLocal(0, watch, rememberMac))
                 return 1;
-              send(message(L"localConfirmation"));
+              sendPairing(zeph::PairCode::localConfirmation);
               continue;
             }
             auto pin = zeph::PairCode::generate();
@@ -3865,9 +3867,7 @@ public:
             if (!shown)
               return 1;
             pendingCode = true;
-            auto response = message(L"pairOffer");
-            str(response, L"challenge", to_hstring(offer));
-            send(response);
+            sendPairing(zeph::PairCode::offerMessage(offer));
             continue;
           }
           if (quickRequested || fresh)
@@ -3931,7 +3931,7 @@ public:
             if (!exact || !approval.requireLocal(exact, watch))
               return 1;
             if (confirm.GetNamedBoolean(L"personal", false))
-              send(message(L"localConfirmation"));
+              sendPairing(zeph::PairCode::localConfirmation);
           }
           if (!quickRequested) {
             if (!keep)

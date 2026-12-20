@@ -59,6 +59,20 @@ PairCode::PairCode() = default;
 PairCode::~PairCode() = default;
 void PairCode::clear() { state.reset(); }
 
+std::string PairCode::offerMessage(std::string_view offer) {
+  Message checked{};
+  if (!unhex(offer, checked.data(), checked.size()))
+    return {};
+  return std::string(R"({"type":"pairOffer","challenge":")").append(offer) + R"("})";
+}
+
+std::string PairCode::receiptMessage(std::string_view receipt) {
+  Tag checked{};
+  if (!unhex(receipt, checked.data(), checked.size()))
+    return {};
+  return std::string(R"({"type":"pairReceipt","proof":")").append(receipt) + R"("})";
+}
+
 std::string PairCode::generate() {
   std::string digits;
   while (digits.size() < 6) {

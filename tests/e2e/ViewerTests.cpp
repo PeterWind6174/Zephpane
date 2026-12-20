@@ -77,6 +77,7 @@ private slots:
   void liveAgentHandoff();
   void livePinnedFiles();
   void liveTrusted();
+  void liveNearby();
   void liveDevicePage();
   void accountSessions();
   void savedSignIn() {
