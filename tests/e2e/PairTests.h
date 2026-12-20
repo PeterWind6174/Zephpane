@@ -211,21 +211,7 @@ void ViewerTests::desktopReturnGuards() {
   }
 }
 
-// Use the real six-digit workflow on an isolated, signed-in Windows
-// installation. Only the operator at the test terminal supplies the code.
-// Keep the PIN out of logs, arguments, history and environment variables.
-void ViewerTests::liveNearby() {
-  const auto address = qEnvironmentVariable("ZP_TEST_NEARBY_AT");
-  if (address.isEmpty())
-    QSKIP("Requires an isolated Windows nearby host and a code on stdin");
-  QVERIFY(address.count(':') == 1 && address.endsWith(":48730"));
-  QVERIFY(QHostAddress(address.section(':', 0, 0)).isPrivateUse());
-  QVERIFY(qEnvironmentVariableIntValue("ZP_TEST_MEMORY_BOARD") == 1);
-  Viewer v;
-  v.setPreference("startFusion", false);
-  v.setPreference("lanKey", true);
-  auto cleanup = qScopeGuard([&] { v.disconnectHost(); });
-  v.pairDevice(address, false);
+void ViewerTests::enterNearbyCode(Viewer &v) {
   QVERIFY2(QTest::qWaitFor([&] { return !v.busy() || v.awaitingPairCode(); }, 20000),
            "No pairing offer");
   QVERIFY2(v.awaitingPairCode(), qPrintable(v.status()));
@@ -243,6 +229,27 @@ void ViewerTests::liveNearby() {
   QVERIFY(valid);
   QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || v.connected(), 20000);
   QVERIFY2(v.connected(), qPrintable(v.status()));
+  QVERIFY(v.pairVerified && !v.awaitingReceipt);
+}
+
+// Use the real six-digit workflow on an isolated, signed-in Windows
+// installation. Only the operator at the test terminal supplies the code.
+// Keep the PIN out of logs, arguments, history and environment variables.
+void ViewerTests::liveNearby() {
+  const auto address = qEnvironmentVariable("ZP_TEST_NEARBY_AT");
+  if (address.isEmpty())
+    QSKIP("Requires an isolated Windows nearby host and a code on stdin");
+  QVERIFY(address.count(':') == 1 && address.endsWith(":48730"));
+  QVERIFY(QHostAddress(address.section(':', 0, 0)).isPrivateUse());
+  QVERIFY(qEnvironmentVariableIntValue("ZP_TEST_MEMORY_BOARD") == 1);
+  Viewer v;
+  v.setPreference("startFusion", false);
+  v.setPreference("lanKey", true);
+  auto cleanup = qScopeGuard([&] { v.disconnectHost(); });
+  v.pairDevice(address, false);
+  enterNearbyCode(v);
+  if (QTest::currentTestFailed())
+    return;
   QVERIFY(v.trusted() && v.personalPair && !v.watchOnly && !v.agentLink);
   QCOMPARE(v.trustDays, -1);
   QCOMPARE(v.rights, zeph::personalRights);
@@ -279,6 +286,42 @@ void ViewerTests::liveNearby() {
     qInfo() << "nearby pinned reconnect" << (watch ? "desktop-watch" : "standard-control")
             << "first frame received" << v.routeKind();
   }
+  const auto sample = qEnvironmentVariable("ZP_TEST_MENU_SAMPLE");
+  if (sample.isEmpty())
+    return;
+  QVERIFY(QRegularExpression("^[a-f0-9]{6,10}$").match(sample).hasMatch());
+  const auto title = "Zephpane Sample " + sample;
+  auto &menu = v.startMenu;
+  QTRY_VERIFY_WITH_TIMEOUT(menu.process && menu.process->state() == QProcess::Running &&
+                            menu.generation == v.epoch, 8000);
+  QTRY_VERIFY_WITH_TIMEOUT(std::any_of(v.apps.cbegin(), v.apps.cend(), [&](const auto &app) {
+    return app["title"].toString() == title && app["launchable"].toBool();
+  }), 20000);
+  QString key;
+  const auto rows = menu.snapshot()["apps"].toArray();
+  for (const auto &item : rows) {
+    auto row = item.toObject();
+    if (row["title"].toString() == title) {
+      QVERIFY(key.isEmpty() && !row["open"].toBool());
+      key = row["key"].toString();
+    }
+  }
+  QVERIFY(!key.isEmpty());
+  const auto app = menu.targets.value(key).value("app").toString();
+  QVERIFY(!app.isEmpty() && !v.suspended && v.trusted() && !v.watchOnly);
+  QVERIFY(menu.accept({{"action", "open"}, {"key", key}}));
+  QVERIFY(v.launchOp);
+  auto visible = [&] {
+    for (const auto &row : std::as_const(v.sources)) {
+      auto it = v.agents.find(app);
+      if (row["app"].toString() == app && row["title"].toString() == "Zephpane QA " + sample &&
+          it != v.agents.end() && it->second->displayed.contains(row["track"].toInteger()))
+        return true;
+    }
+    return false;
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(visible(), 15000);
+  qInfo("Start menu launched the isolated sample and its frame arrived");
 }
 
 // Loopback with synthetic IDs, using the host's real pre-session messages.
@@ -286,9 +329,12 @@ void ViewerTests::nearbyPairing() {
   using namespace zeph;
   QVERIFY(PairCode::offerMessage("").empty());
   QVERIFY(PairCode::receiptMessage(std::string(64, '"')).empty());
-  for (int mode = 0; mode < 7; ++mode) {
+  for (int mode = 0; mode < 8; ++mode) {
     Viewer v;
-    v.setPreference("lanKey", true);
+    const bool remember = mode != 7;
+    v.setPreference("lanKey", remember);
+    if (!remember)
+      v.setPreference("rememberDevices", false);
     QTcpServer port;
     QVERIFY(port.listen(QHostAddress::LocalHost));
     const auto address = QString("127.0.0.1:%1").arg(port.serverPort());
@@ -316,6 +362,7 @@ void ViewerTests::nearbyPairing() {
     QCOMPARE(input.size(), 1);
     QCOMPARE(input.front()["version"].toInt(), 5);
     QCOMPARE(input.front()["pairCode"].toInt(), 1);
+    QCOMPARE(input.front()["remember"].toBool(), remember);
     QCOMPARE(input.front()["viewOnly"].toBool(), watch);
     QVERIFY(!input.front()["quick"].toBool() && !v.awaitingPairCode() && !v.rights);
     auto challenge = code.offer(binding, "000123");
@@ -354,6 +401,18 @@ void ViewerTests::nearbyPairing() {
       QVERIFY(!receipt.empty());
       if (mode != 4)
         QVERIFY(host.send(PairCode::receiptMessage(receipt)));
+    }
+    if (!remember) {
+      QVERIFY(send({{"type","reset"}, {"epoch",1}, {"revision",1},
+        {"device","{01020304-0000-0000-0000-000000000001}"}, {"mode","desktop"},
+        {"remembered",false}, {"personal",false}, {"rights",int(standard)}, {"viewOnly",false}}));
+      QTRY_VERIFY_WITH_TIMEOUT(v.connected(), 5000);
+      QVERIFY(v.pairVerified);
+      QVERIFY(!v.personalPair);
+      QVERIFY(!v.trusted());
+      QVERIFY(v.devices().isEmpty());
+      QCOMPARE(v.rights, standard);
+      continue;
     }
     const auto rights = watch ? viewingRights : personalRights;
     QVERIFY(send({{"type","reset"}, {"epoch",1}, {"revision",1},

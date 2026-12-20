@@ -266,16 +266,28 @@ void ViewerTests::liveTrusted() {
     request["action"] = action;
     return v.send(request);
   };
-  // Retain a deliberately manual path for testing legacy consent and
-  // short-lived grants. The two nearby flows are covered by nearbyPairing.
-  v.loadConnection(address, {}, false, "standard");
-  QVERIFY2(v.busy(), qPrintable(v.status()));
-  QVERIFY(QTest::qWaitFor([&] { return v.checkCodes() || !v.busy(); }, 90000));
-  QVERIFY2(v.checkCodes(), qPrintable(v.status()));
-  qInfo().noquote() << "PAIR" << v.comparison;
-  v.confirmPeer();
-  QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.busy(); }, 97000));
-  QVERIFY2(v.connected(), qPrintable(v.status()));
+  if (qEnvironmentVariableIsSet("ZP_TEST_PAIR_CODE")) {
+    QVERIFY(singleUse && qEnvironmentVariable("ZP_TEST_PAIR_CODE") == "1" &&
+            qEnvironmentVariableIntValue("ZP_TEST_MEMORY_BOARD") == 1 &&
+            address.count(':') == 1 && address.endsWith(":48730") &&
+            QHostAddress(address.section(':', 0, 0)).isPrivateUse());
+    v.loadConnection(address, {}, false, "standard", false, true);
+    QVERIFY2(v.busy(), qPrintable(v.status()));
+    qInfo("PAIR nearby one-time code");
+    enterNearbyCode(v);
+    if (QTest::currentTestFailed())
+      return;
+  } else {
+    // Keep the manual path for legacy consent and short-lived grants.
+    v.loadConnection(address, {}, false, "standard");
+    QVERIFY2(v.busy(), qPrintable(v.status()));
+    QVERIFY(QTest::qWaitFor([&] { return v.checkCodes() || !v.busy(); }, 90000));
+    QVERIFY2(v.checkCodes(), qPrintable(v.status()));
+    qInfo().noquote() << "PAIR" << v.comparison;
+    v.confirmPeer();
+    QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.busy(); }, 97000));
+    QVERIFY2(v.connected(), qPrintable(v.status()));
+  }
   if (singleUse) {
     QCOMPARE(v.rights, zeph::standard);
     QCOMPARE(v.routeKind(), QString("host/udp"));

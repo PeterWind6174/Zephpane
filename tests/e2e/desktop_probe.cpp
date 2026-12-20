@@ -3,9 +3,13 @@
 #include "DesktopMarker.h"
 #include "PanelSample.h"
 #include <array>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <windows.h>
+#ifdef ZP_CATALOG_PROBE
+#include <shellapi.h>
+#endif
 
 static std::array<HWND, 3> windows{};
 static std::array<std::string, 3> pending;
@@ -325,6 +329,12 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
       s += w < 128 ? char(w) : '?';
     return 0;
   }
+#ifdef ZP_CATALOG_PROBE
+  if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS)
+    std::cout << "sample-" << (msg == WM_SETFOCUS ? "entered" : "left")
+              << "=" << char('A' + i) << " foreground=" << (GetForegroundWindow() == h)
+              << " tick=" << GetTickCount64() << "\n";
+#endif
   if (msg == WM_LBUTTONDOWN || msg == WM_SETFOCUS)
     std::cout << (msg == WM_SETFOCUS ? "focus=" : "down=") << char('A' + i)
               << " tick=" << GetTickCount64() << "\n";
@@ -340,12 +350,13 @@ static LRESULT CALLBACK handle(HWND h, UINT msg, WPARAM w, LPARAM l) {
   }
   return DefWindowProcW(h, msg, w, l);
 }
-int wmain(int argc, wchar_t **argv) {
+static int runProbe(int argc, wchar_t **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   layoutTrial = argc == 3 && !wcscmp(argv[2], L"--layout");
   const bool popup = argc == 3 && !wcscmp(argv[2], L"--owned");
   const bool workday = argc == 3 && !wcscmp(argv[2], L"--compare-workday");
-  const bool soak = workday || (argc == 3 && !wcscmp(argv[2], L"--compare-soak"));
+  const bool catalog = argc == 3 && !wcscmp(argv[2], L"--compare-catalog");
+  const bool soak = catalog || workday || (argc == 3 && !wcscmp(argv[2], L"--compare-soak"));
   const bool longRun = soak || (argc == 3 && !wcscmp(argv[2], L"--compare-long"));
   priorityScroll = argc == 3 && !wcscmp(argv[2], L"--priority-scroll");
   returnTrial = argc == 3 && !wcscmp(argv[2], L"--compare-return");
@@ -365,6 +376,26 @@ int wmain(int argc, wchar_t **argv) {
       return 2;
   }
   stopFile = std::wstring(L"stop-") + argv[1] + L".txt";
+  if (catalog) {
+    // Launched like an ordinary test application from the Windows catalog.
+    // Accept only the matching QA executable and create a fresh sibling
+    // trace. Never accept a command, output path or redirection from a peer.
+    wchar_t path[MAX_PATH]{};
+    const auto length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (!length || length >= MAX_PATH)
+      return 2;
+    const std::filesystem::path image(path);
+    if (image.filename() != std::wstring(L"ZephpaneSample-") + argv[1] + L".exe")
+      return 2;
+    const auto folder = image.parent_path();
+    stopFile = (folder / stopFile).wstring();
+    const auto trace = folder / (std::wstring(L"probe-") + argv[1] + L".log");
+    FILE *log{};
+    if (GetFileAttributesW(stopFile.c_str()) != INVALID_FILE_ATTRIBUTES ||
+        _wfreopen_s(&log, trace.c_str(), L"wx", stdout))
+      return 2;
+    std::cout.clear();
+  }
   std::cout << std::unitbuf;
   if (returnTrial)
     std::cout << "return-sample=" << sampleNumber << "\n";
@@ -473,3 +504,18 @@ int wmain(int argc, wchar_t **argv) {
     DeleteObject(brush);
   return 0;
 }
+
+#ifdef ZP_CATALOG_PROBE
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+  int argc = 0;
+  auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if (!argv)
+    return 2;
+  const auto code = argc == 3 && !wcscmp(argv[2], L"--compare-catalog")
+      ? runProbe(argc, argv) : 2;
+  LocalFree(argv);
+  return code;
+}
+#else
+int wmain(int argc, wchar_t **argv) { return runProbe(argc, argv); }
+#endif

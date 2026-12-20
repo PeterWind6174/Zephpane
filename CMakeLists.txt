@@ -397,6 +397,11 @@ if(WIN32)
   add_executable(desktop_probe tests/e2e/desktop_probe.cpp)
   target_compile_definitions(desktop_probe PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
   target_link_libraries(desktop_probe PRIVATE user32 gdi32 comdlg32)
+  # The catalog fixture is a normal GUI application. A separate Windows
+  # Terminal window changes foreground ownership during the launch test.
+  add_executable(office_sample WIN32 EXCLUDE_FROM_ALL tests/e2e/desktop_probe.cpp)
+  target_compile_definitions(office_sample PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN ZP_CATALOG_PROBE)
+  target_link_libraries(office_sample PRIVATE user32 gdi32 comdlg32 shell32)
   # Opt-in companions for viewer_test livePreparation. Never run by CTest.
   add_executable(window_load_probe tests/e2e/window_load_probe.cpp)
   target_compile_definitions(window_load_probe PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)

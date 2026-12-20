@@ -37,6 +37,8 @@
 #include "managed-session.h"
 #include <QDir>
 #include <QTemporaryDir>
+#include <QScopeGuard>
+#include <io.h>
 #include "session-recovery.h"
 #include "start-menu.h"
 #endif
@@ -3819,6 +3821,7 @@ public:
               return 0;
             }
             sendPairing(zeph::PairCode::receiptMessage(receipt));
+            std::cout << "peer=verified\n";
             continue;
           }
           if (confirmed)
@@ -4250,6 +4253,11 @@ int wmain(int argc, wchar_t **argv) {
         if (!trial->isValid())
           return ERROR_PATH_NOT_FOUND;
         folder = trial->path().toStdWString();
+        // In the disposable test installation the interactive host has no
+        // parent console. Keep ordinary QA timing counters in its temporary
+        // directory only, never in the real user's workspace or the service.
+        SetEnvironmentVariableW(L"ZP_TRACE_TIMING", L"1");
+        SetEnvironmentVariableW(L"ZP_TRACE_VIDEO", L"1");
       }
 #endif
       Workspace home(folder);
@@ -4263,7 +4271,26 @@ int wmain(int argc, wchar_t **argv) {
 #endif
       WindowLayout::recoverOnStart(home.state, home.layoutRecovery);
 #ifdef ZP_WINDOWS_QUICK
-      return runQuickWorkspace(home, [&home] {
+      unsigned trialSession = 0;
+      return runQuickWorkspace(home, [&home, &trialSession, &trial, &folder] {
+        const auto closeTrial = qScopeGuard([&trial] {
+          if (trial) {
+            FILE *redirected{};
+            _wfreopen_s(&redirected, L"NUL", L"w", stdout);
+            _wfreopen_s(&redirected, L"NUL", L"w", stderr);
+          }
+        });
+        if (trial) {
+          const auto log = folder / (L"host-" + std::to_wstring(++trialSession) + L".log");
+          FILE *redirected{};
+          if (_wfreopen_s(&redirected, log.c_str(), L"wx", stdout) ||
+              _wfreopen_s(&redirected, L"NUL", L"w", stderr) ||
+              _dup2(_fileno(stdout), _fileno(stderr)) != 0)
+            return 1;
+          std::cout.clear();
+          std::cerr.clear();
+          std::cout << std::unitbuf << "Zephpane " << ZP_BUILD << " | test instance\n";
+        }
         Host host(to_string(home.address), home.state / L"blacklist.txt", &home);
         return host.run();
       }, login || managed);

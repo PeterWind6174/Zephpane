@@ -29,6 +29,7 @@ class ViewerTests : public QObject {
   void testTransfer(FileTest test);
   void checkLayoutGroup(Viewer &v, int root, int other, const QJsonObject &origin,
                         const QString &target, QMap<quint64, QJsonObject> &acks);
+  void enterNearbyCode(Viewer &);
   void compareOffice(Viewer &, const QString &token, int rounds,
                      QMap<qint64, int> &paints, bool singleUse = false);
   void checkDesktopReturn(Viewer &, int index, const QString &view,
