@@ -776,7 +776,8 @@ private Q_SLOTS:
     const bool deny = scenario == "deny" || scenario == "assist-deny";
     const bool expiry = scenario == "expire";
     const bool interrupt = scenario == "interrupt";
-    const bool viewOnly = scenario == "view-control";
+    const bool pairAgain = scenario == "pair-again";
+    const bool viewOnly = scenario == "view-control" || pairAgain;
     const bool personal = scenario == "personal";
     const bool reconnect = scenario == "reconnect" || viewOnly || personal;
     QVERIFY(temporary || deny || expiry || interrupt || reconnect || scenario == "accept");
@@ -789,7 +790,7 @@ private Q_SLOTS:
     AccountHostFixture fixture;
     HostWorkspaceModel session(home, [&] {
       if (reconnect) {
-        auto result = fixture.run(home, ++starts, viewOnly, personal);
+        auto result = fixture.run(home, ++starts, viewOnly, personal, pairAgain);
         workerResult = result;
         return result;
       }

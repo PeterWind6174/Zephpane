@@ -8,7 +8,7 @@
 // and both sides' session transitions are the ordinary implementations.
 struct AccountHostFixture {
   std::string binding;
-  int run(Workspace &home, int n, bool viewOnly, bool personal) {
+  int run(Workspace &home, int n, bool viewOnly, bool personal, bool pairAgain) {
     using namespace zeph;
     auto &service = home.account;
     const auto [expected, rights, quick, watch, view] = AccountRound::get(viewOnly, n, personal);
@@ -76,7 +76,8 @@ struct AccountHostFixture {
             packet["version"].toInt() != (agent ? 4 : watch ? 3 : 2) ||
             packet["view"] != view || packet["viewOnly"].toBool() != watch ||
             packet["quick"].toBool() != quick || !packet["remember"].toBool() ||
-            packet["fresh"].toBool() != extra || packet["retain"].toBool() != extra)
+            packet["fresh"].toBool() != (extra || (pairAgain && n == 1)) ||
+            packet["retain"].toBool() != extra)
           return 5;
         {
           std::lock_guard lock(home.trustMutex);

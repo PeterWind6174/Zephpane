@@ -111,6 +111,7 @@ void ViewerTests::accountSessions() {
               .match(origin).hasMatch());
   const auto host = config["host"].toString();
   const bool viewOnly = config["viewOnly"].toBool();
+  const bool pairAgain = config["pairAgain"].toBool();
   const bool personal = config["personal"].toBool();
   const auto lan = config["lanPublic"].toString();
   const auto beacon = QByteArray::fromHex(config["beacon"].toString().toLatin1());
@@ -212,7 +213,7 @@ void ViewerTests::accountSessions() {
     // Replay the old connector's first non-owner request on a modern
     // service. Only the advertised capability seen by this test viewer
     // changes. Both peers still authenticate and require manual consent.
-    if (n == 1)
+    if (n == 1 && !pairAgain)
       v.accountInfo["personalDevices"] = false;
     const auto [ceiling, grant, quick, watch, view] = AccountRound::get(viewOnly, n);
     QVariantMap request{{"op", "connect"}, {"host", host},
@@ -221,6 +222,20 @@ void ViewerTests::accountSessions() {
                         {"requestControl", viewOnly && n == 3}};
     if (!viewOnly && (n == 2 || n == 4 || n == 6))
       request["view"] = view;
+    if (pairAgain && n == 1) {
+      // Model the invalidated local history left by expiredPair(). No
+      // grant, identity hint or key is seeded in the host's trust store.
+      const auto binding = row()["binding"].toString();
+      const auto key = v.accountKey(row()["public_key"].toString());
+      QVERIFY(viewOnly && watch && v.accountInfo["personalDevices"].toBool() &&
+              !key.isEmpty() && !binding.isEmpty() && !row()["canPairAgain"].toBool());
+      v.settings.setValue("serviceReceipts/" + binding, QVariantMap{
+          {"profile", v.accountDomain}, {"publicKey", key}, {"trusted", false}});
+      v.refreshAccountTrust();
+      QVERIFY(row()["canPairAgain"].toBool() && !row()["trusted"].toBool());
+      request["pairAgain"] = binding;
+      QVERIFY(v.currentAccountTarget(request));
+    }
     if (viewOnly && n == 1) {
       v.accountCommand(request);
       QTRY_VERIFY_WITH_TIMEOUT(!v.busy() ||
@@ -272,7 +287,7 @@ void ViewerTests::accountSessions() {
       QVERIFY(v.recovery && !v.peer);
       v.recovery->delay = QDeadlineTimer(0);
     } else {
-      if (viewOnly && n == 1) // Refusal refreshed the advertised capabilities.
+      if (viewOnly && n == 1 && !pairAgain) // Refusal refreshed the advertised capabilities.
         v.accountInfo["personalDevices"] = false;
       v.accountCommand(request);
     }
@@ -283,6 +298,10 @@ void ViewerTests::accountSessions() {
     QVERIFY(v.comparison != last);
     last = v.comparison;
     QCOMPARE(v.quickPair, quick);
+    if (pairAgain && n == 1) {
+      QVERIFY(v.newApproval && !v.retainable && !v.personalPair && !v.service->personal());
+      QCOMPARE(v.service->ceiling(), zeph::viewingRights);
+    }
     accountChallenge(last.toStdString());
     if (!quick) {
       QVERIFY(!v.connected() && v.checkCodes());

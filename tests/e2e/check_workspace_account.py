@@ -116,9 +116,11 @@ def run(server, viewer, host, qt_bin, scenario, linux=None):
             request("/v1/register", {**helper, "code": invite["code"]})
         with workspace(host, qt_bin, {**base, **login, "scenario": scenario,
                                       "autoEnroll": automatic}) as win:
-            if scenario in ("reconnect", "view-control", "personal"):
-                require(scenario != "personal" or automatic, "personal enrollment unsupported")
-                reconnect(win, viewer, {**base, **login, "viewOnly": scenario == "view-control",
+            if scenario in ("reconnect", "view-control", "pair-again", "personal"):
+                require(scenario not in ("personal", "pair-again") or automatic,
+                        "personal enrollment unsupported")
+                reconnect(win, viewer, {**base, **login, "viewOnly": scenario in ("view-control", "pair-again"),
+                                        "pairAgain": scenario == "pair-again",
                                         "personal": scenario == "personal"})
             elif scenario == "expire":
                 read_status(win, False, timeout=370)
@@ -255,7 +257,7 @@ def main():
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", help="SSH-home-relative path to win_workspace_test.exe")
     parser.add_argument("qt_bin", help="SSH-home-relative path to Qt/bin")
-    parser.add_argument("--scenario", choices=["accept", "deny", "assist", "assist-deny", "assist-watch", "expire", "interrupt", "reconnect", "view-control", "personal"],
+    parser.add_argument("--scenario", choices=["accept", "deny", "assist", "assist-deny", "assist-watch", "expire", "interrupt", "reconnect", "view-control", "pair-again", "personal"],
                         action="append", help="repeatable, timeouts and interruption are opt-in")
     parser.add_argument("--linux-controller", nargs=2, metavar=("QA_ROOT", "SHA256"),
                         help="use a verified private Linux service over SSH")
