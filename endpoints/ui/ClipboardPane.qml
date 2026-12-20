@@ -28,8 +28,9 @@ PageFlow {
         if (sessionInfo.mode) apply(sessionInfo.mode)
     }
     ZText { d: pane.d; Layout.fillWidth: true; muted: true; wrap: true
-        visible: !!pane.sessionInfo.staging || !!pane.sessionInfo.pastedFiles
+        visible: !!pane.sessionInfo.staging || !!pane.sessionInfo.pastedFiles || !!pane.sessionInfo.copyFailed
         text: pane.sessionInfo.staging ? d.t("正在准备文件…","正在準備檔案…","Preparing files…")
+            : pane.sessionInfo.copyFailed ? d.t("本次文件复制失败，请重新复制后再粘贴。","這次檔案複製失敗，請重新複製後再貼上。","Files weren’t copied. Copy them again before pasting.")
             : d.t("可以在访达中粘贴了","可以在 Finder 中貼上了","Ready to paste in Finder") }
     Box {
         d: pane.d

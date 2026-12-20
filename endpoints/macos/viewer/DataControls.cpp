@@ -131,7 +131,9 @@ std::optional<Clip> DataControls::dragDelivery() {
 }
 void DataControls::refreshClipboard() {
   const auto s = clipboardStatus();
-  QVariantMap next{{"staging", !copy.jobs.isEmpty()}, {"pastedFiles", bool(pasted)},
+  QVariantMap next{{"staging", !copy.jobs.isEmpty()},
+                   {"pastedFiles", finderResult == FinderResult::Ready},
+                   {"copyFailed", finderResult == FinderResult::Failed},
                    {"personal", owner}, {"grants", int(scope & clipboardRights)},
                    {"ready", s.ready},
                    {"canDrag", clipboard && clipboardDevice &&
@@ -198,18 +200,34 @@ void DataControls::expectCopy() {
   copy.epoch = s.epoch;
 }
 void DataControls::cancelCopy() {
+  const bool hadResult = finderResult != FinderResult::None;
+  finderResult = FinderResult::None;
+  finderSequence = 0;
   auto ids = std::exchange(copy.jobs, {});
   copy = {};
   if (files.exchange)
     for (const auto id : ids)
       files.exchange->cancel(id);
-  if (!ids.isEmpty())
+  if (!ids.isEmpty() || hadResult)
     refreshClipboard();
+}
+void DataControls::copyFailed() {
+  const auto sequence = clipboardDevice ? clipboardDevice->sequence() : 0;
+  cancelCopy();
+  if (!sequence || !owner || !clipboard)
+    return;
+  finderResult = FinderResult::Failed;
+  finderSequence = sequence;
+  refreshClipboard();
+  emit finderCopyFailed();
 }
 void DataControls::acceptCopy() {
   const auto sequence = clipboardDevice->sequence();
-  if (pasted && sequence != pastedSequence) {
+  if (pasted && sequence != pastedSequence)
     pasted.reset();
+  if (finderResult != FinderResult::None && sequence != finderSequence) {
+    finderResult = FinderResult::None;
+    finderSequence = 0;
     refreshClipboard();
   }
   if (!copy.sequence)
@@ -221,15 +239,17 @@ void DataControls::acceptCopy() {
   if (s.received == copy.received)
     return;
   auto incoming = clipboard->files();
-  if (!copy.jobs.isEmpty() || !clipboard->fromHost() || incoming.empty() ||
-      incoming.size() > 32 || files.syncId || files.hasWork() || !files.start())
+  if (!clipboard->fromHost() || incoming.empty())
     return cancelCopy();
+  if (!copy.jobs.isEmpty() || incoming.size() > 32 || files.syncId ||
+      files.hasWork() || !files.start())
+    return copyFailed();
   auto staging = std::make_shared<QTemporaryDir>();
   if (!staging->isValid())
-    return cancelCopy();
+    return copyFailed();
   auto dir = QDir(staging->path()).canonicalPath();
   if (dir.isEmpty())
-    return cancelCopy();
+    return copyFailed();
   copy.folder = staging;
   copy.received = s.received;
   copy.waiting = QDeadlineTimer(0);
@@ -239,17 +259,17 @@ void DataControls::acceptCopy() {
     const auto folded = name.normalized(QString::NormalizationForm_C).toCaseFolded();
     if (name.isEmpty() || name.startsWith('.') || used.contains(folded) ||
         folded.endsWith(".app") || folded.endsWith(".pkg"))
-      return cancelCopy();
+      return copyFailed();
     used.insert(folded);
     FileJob job{FileOp::Download, item, name.toStdString()};
     job.clipboardBudget = (512u * 1024 * 1024) / incoming.size();
     job.selection.reset(zp_files_new(dir.toUtf8().constData(), ZP_FILE_CREATE),
                         [staging](ZpFiles *grant) { zp_files_free(grant); });
     if (!job.selection)
-      return cancelCopy();
+      return copyFailed();
     auto id = files.exchange->submit(std::move(job));
     if (!id)
-      return cancelCopy();
+      return copyFailed();
     copy.jobs.insert(id);
     copy.paths.push_back((dir + "/" + name).toStdString());
   }
@@ -258,13 +278,15 @@ void DataControls::acceptCopy() {
 void DataControls::copyFinished(const FileResult &r) {
   if (!r.job.clipboardBudget || !copy.jobs.remove(r.id))
     return;
-  if (r.status || r.actual != r.job.target || !owner || !clipboard || !clipboardDevice ||
+  if (!owner || !clipboard || !clipboardDevice ||
       copy.sequence != clipboardDevice->sequence() ||
       copy.epoch != clipboard->status().epoch || copy.received != clipboard->status().received) {
     cancelCopy();
     refreshClipboard();
     return;
   }
+  if (r.status || r.actual != r.job.target)
+    return copyFailed();
   if (!copy.jobs.isEmpty())
     return;
   bool valid = true;
@@ -273,11 +295,12 @@ void DataControls::copyFinished(const FileResult &r) {
     QFileInfo live(value);
     valid &= !live.isSymLink() && !live.isBundle() && live.canonicalFilePath() == value;
   }
-  if (valid && clipboardDevice->writePaths(copy.paths, copy.sequence)) {
-    pasted = copy.folder;
-    pastedSequence = clipboardDevice->sequence();
-    clipboard->clearFiles();
-  }
+  if (!valid || !clipboardDevice->writePaths(copy.paths, copy.sequence))
+    return copyFailed();
+  pasted = copy.folder;
+  pastedSequence = finderSequence = clipboardDevice->sequence();
+  finderResult = FinderResult::Ready;
+  clipboard->clearFiles();
   copy = {};
   refreshClipboard();
 }

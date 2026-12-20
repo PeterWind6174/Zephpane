@@ -71,8 +71,10 @@ private:
     uint32_t inputVersion{};
     qint64 viewerGeneration{};
     int error{};
-    bool folder{}, direct{};
+    bool folder{}, direct{}, transferView{};
   };
+  bool canReturn(const Document &doc) const;
+  bool sameView(const Document &doc) const;
   struct Pick {
     QString path, name, parent;
     bool folder{};

@@ -517,12 +517,23 @@ bool DocumentCenter::saveToWindows(QString path, QString remote) {
   directWrite = x.submitWriteBack(path);
   return directWrite != 0;
 }
+bool DocumentCenter::canReturn(const Document &doc) const {
+  // Only a personal drop can be returned while the desktop is hidden.
+  // An ordinary background session never grants this action.
+  const auto &x = v.fileCenter;
+  return !doc.job && !doc.op && doc.mode == "edit" && doc.grant &&
+         x.exchange && x.canEdit && !x.syncId &&
+         (doc.direct ? personalEdit() : !v.suspended && !v.hiddenView);
+}
+bool DocumentCenter::sameView(const Document &doc) const {
+  return doc.transferView == v.transfersOnly() && doc.epoch == v.epoch &&
+         doc.inputVersion == v.inputVersion &&
+         doc.viewerGeneration == v.viewerGeneration;
+}
 bool DocumentCenter::retrieve(QString key) {
   auto &x = v.fileCenter;
   auto *d = find(key);
-  if (!d || d->job || d->op || d->mode != "edit" || !d->grant ||
-      d->original.isEmpty() || !x.exchange || !x.canEdit || x.syncId ||
-      v.suspended || v.hiddenView || (d->direct && !personalEdit()))
+  if (!d || d->original.isEmpty() || !canReturn(*d))
     return false;
   x.dismissSync();
   auto target =
@@ -534,6 +545,7 @@ bool DocumentCenter::retrieve(QString key) {
   // The explicit Save to Mac click starts a new operation. A previous view
   // switch is fine, but any change during this download stops auto-publish.
   if (d->direct) {
+    d->transferView = v.transfersOnly();
     d->epoch = v.epoch;
     d->inputVersion = v.inputVersion;
     d->viewerGeneration = v.viewerGeneration;
@@ -547,10 +559,9 @@ bool DocumentCenter::retrieve(QString key) {
 bool DocumentCenter::publish(QString key, QString digest) {
   auto &x = v.fileCenter;
   auto *d = find(key);
-  if (!d || d->job || d->op || d->mode != "edit" || d->state != "review" ||
-      !d->grant || d->incoming.isEmpty() || d->proposed != digest ||
-      !x.exchange || !x.canEdit || x.syncId || v.suspended || v.hiddenView ||
-      (d->direct && !personalEdit()))
+  if (!d || d->state != "review" || d->incoming.isEmpty() ||
+      d->proposed != digest || !canReturn(*d) ||
+      ((d->transferView || v.transfersOnly()) && !sameView(*d)))
     return false;
   FileJob job{FileOp::PublishLocal,
               d->incoming.toStdString(),
@@ -613,9 +624,8 @@ void DocumentCenter::finish(const FileResult &r) {
       d.incoming = QString::fromStdString(r.actual);
       d.proposed = QString::fromStdString(r.digest);
       d.state = d.proposed == d.original ? "same" : "review";
-      if (d.direct && d.state == "review" && v.personalControl() &&
-          d.epoch == v.epoch && d.inputVersion == v.inputVersion &&
-          d.viewerGeneration == v.viewerGeneration && publish(d.id, d.proposed))
+      if (d.direct && d.state == "review" && sameView(d) &&
+          publish(d.id, d.proposed))
         return;
     } else if (r.job.op == FileOp::PublishLocal) {
       d.result = below(QFileInfo(d.local).absolutePath(),

@@ -43,6 +43,12 @@ Item {
         }
     }
     Connections {
+        target: dataPage.d.session.sharing
+        function onFinderCopyFailed() {
+            dataPage.toast(dataPage.d.t("本次文件复制失败，请重新复制后再粘贴。","這次檔案複製失敗，請重新複製後再貼上。","Files weren’t copied. Copy them again before pasting."))
+        }
+    }
+    Connections {
         target: dataPage.d.session.drops
         function onShowClipboard() { dataPage.tab = 2 }
     }

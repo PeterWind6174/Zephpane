@@ -50,6 +50,7 @@ public:
   std::optional<zeph::Clip> dragDelivery();
 signals:
   void clipboardChanged();
+  void finderCopyFailed();
   void portsChanged();
 
 private:
@@ -88,6 +89,12 @@ private:
   } copy;
   std::shared_ptr<QTemporaryDir> pasted;
   uint64_t pastedSequence{};
+  // Staged files can still back the system pasteboard after a newer
+  // attempt failed. Describe only the most recent gesture in the UI.
+  enum class FinderResult { None, Ready, Failed };
+  FinderResult finderResult{};
+  uint64_t finderSequence{};
+  void copyFailed();
   void acceptCopy();
   void copyFinished(const zeph::FileResult &item);
   void refreshClipboard();
