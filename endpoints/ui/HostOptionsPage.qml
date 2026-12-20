@@ -76,9 +76,9 @@ PageFlow {
     ZText {
         d: options.ui; Layout.fillWidth: true; wrap: true; visible: options.locked; color: d.warning
         text: options.s.server.active
-            ? d.t("更改应用范围、目录、语言或本机优先时长前，请先退出自建账号。","變更應用程式範圍、目錄、語言或本機優先時間前，請先登出自建帳號。","Sign out of your server to edit app scope, folders, language or local input priority.")
+            ? d.t("更改应用范围、目录或本机优先时长前，请先退出自建账号。","變更應用程式範圍、目錄或本機優先時間前，請先登出自建帳號。","Sign out of your server to edit app scope, folders or local input priority.")
             : options.s.idleStandby
-            ? d.t("更改应用范围、文件目录、语言或本机优先时长前，请先暂停接入。","變更應用程式範圍、檔案目錄、語言或本機優先時間前，請先暫停接入。","Suspend access to edit app scope, folders, language or local input priority.")
+            ? d.t("更改应用范围、文件目录或本机优先时长前，请先暂停接入。","變更應用程式範圍、檔案目錄或本機優先時間前，請先暫停接入。","Suspend access to edit app scope, folders or local input priority.")
             : d.t("共享期间设置已锁定。结束连接后可以修改。","共享期間設定已鎖定。結束連線後可以修改。","Settings are locked until the session ends.")
     }
     Box {
@@ -112,7 +112,8 @@ PageFlow {
         d: options.ui; visible: options.page === 3; enabled: !options.locked || options.s.idleAccess
         PanelTitle { d: options.ui; glyph: "prefs"; text: d.t("外观与语言","外觀與語言","Appearance & language") }
         ChoiceLine {
-            enabled: !options.locked; setting: "language"; label: options.ui.t("语言","語言","Language")
+            objectName: options.page === 3 ? "workspaceLanguage" : ""
+            setting: "language"; label: options.ui.t("语言","語言","Language")
             items: [["zh-Hans","简体中文"],["zh-Hant","繁體中文"],["en","English"]]
         }
         ChoiceLine {

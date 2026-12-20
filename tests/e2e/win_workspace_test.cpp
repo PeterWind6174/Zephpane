@@ -608,6 +608,15 @@ private Q_SLOTS:
       QVERIFY(!session.editApps() && !session.pairNearby() &&
               !session.setPreference("delay", 22));
       QVERIFY(session.setPreference("theme", "light"));
+      const QString previous(language);
+      const auto next = previous == "en" ? QString("zh-Hant") : QString("en");
+      QVERIFY(form.item("workspaceLanguage")->isEnabled());
+      QVERIFY(session.setPreference("language", next));
+      QCOMPARE(session.preferences()["language"].toString(), next);
+      QVERIFY(server->active() && session.idleAccess());
+      QVERIFY(!session.setPreference("language", "invalid"));
+      QCOMPARE(HostOptions::load(home.state).tr.value, next == "en" ? 2 : 1);
+      QVERIFY(session.setPreference("language", previous));
       QVERIFY(!session.busy() && !home.account && !starts);
       form.click("accessPage");
       QTRY_VERIFY(popup->property("visible").toBool());
@@ -620,6 +629,8 @@ private Q_SLOTS:
       server->update(state);
       QTRY_VERIFY(popup->property("visible").toBool());
       QVERIFY(!session.idleAccess() && !session.canReview());
+      QVERIFY(!session.setPreference("language", next));
+      QCOMPARE(session.preferences()["language"].toString(), previous);
       QVERIFY(!form.item("keepOnline")->isVisible());
       const auto invitation = server->ticket();
       QCOMPARE(server->command("accept", invitation)["session"].toString(), id);
@@ -2291,6 +2302,15 @@ private Q_SLOTS:
       if (!pass) {
         QTRY_VERIFY(session.idleStandby());
         QVERIFY(home.prefs.nearby && !session.resumable());
+        const auto oldLanguage = session.preferences()["language"].toString();
+        const auto newLanguage = oldLanguage == "en" ? QString("zh-Hans") : QString("en");
+        const auto oldLabel = form.item("connectionGuide")->property("text").toString();
+        QVERIFY(form.item("workspaceLanguage")->isEnabled());
+        QVERIFY(session.setPreference("language", newLanguage));
+        QCOMPARE(session.preferences()["language"].toString(), newLanguage);
+        QVERIFY(session.idleStandby() && !session.setPreference("delay", 5));
+        QCOMPARE(workers.load(), 1);
+        QTRY_VERIFY(form.item("connectionGuide")->property("text").toString() != oldLabel);
         const auto connectText = form.item("connectionGuide")->property("text").toString();
         QVERIFY(!connectText.isEmpty());
         form.click("allowRemoteSwitch");

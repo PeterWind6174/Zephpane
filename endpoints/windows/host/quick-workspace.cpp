@@ -575,7 +575,7 @@ bool HostWorkspaceModel::setPreference(const QString &key,
   // The worker owns a snapshot of other options, but checks the atomic
   // local-approval lock again at the authenticated request boundary.
   const bool presentation = key == "login" || key == "recoverCrash" || key == "hideOnShare" ||
-                            key == "closeToTray" || key == "theme" ||
+                            key == "closeToTray" || key == "theme" || key == "language" ||
                             key == "listMode" || key == "compact" || key == "confirmEach";
   if (!editable() && !(idleAccess() && presentation))
     return false;
