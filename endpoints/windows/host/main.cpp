@@ -122,7 +122,8 @@ public:
   }
   void sender(const zeph::StreamStats &stats, bool avc, bool preview,
               unsigned target, uint64_t captures, uint64_t pushed,
-              uint64_t repeated) const {
+              uint64_t repeated, zeph::SendWindow::Summary windows,
+              uint64_t reportAt) const {
     if (!enabled || !stats.packets)
       return;
     // Local counters only. The opaque media track is scoped to the session.
@@ -139,8 +140,11 @@ public:
          << " key=" << stats.keyFrames << " large=" << stats.hugeFrames
          << " packets=" << stats.packets << " bytes=" << stats.bytes
          << " queue_us=" << std::llround(stats.packetDelayMs * 1000.)
-         << " target_kbps=" << std::llround(stats.targetKbps)
-         << " tick_ms=" << GetTickCount64() << "\n";
+         << " target_kbps=" << std::llround(stats.targetKbps);
+    if (windows.count)
+      line << " short_samples=" << windows.count
+           << " short_peak_us=" << std::llround(windows.peakMs * 1000.);
+    line << " tick_ms=" << reportAt << "\n";
     std::cerr << line.str();
   }
   void recovered(uint64_t track, unsigned delay) const {
@@ -2533,7 +2537,8 @@ class Host {
       };
       num(report, L"cpuMs", double(count(kernel) + count(user)) / 1e4);
     }
-    num(report, L"time", GetTickCount64());
+    const auto reportAt = GetTickCount64();
+    num(report, L"time", reportAt);
     JsonArray rows;
     for (auto &[id, l] : live) {
       if (!l.track)
@@ -2572,7 +2577,7 @@ class Host {
         if (m.track == l.track) {
           if (l.interest >= 2) {
             timing.sender(m, l.avc, l.reduced, l.target, l.captures, l.pushed,
-                          l.repeated);
+                          l.repeated, windows, reportAt);
             measured = true;
             const double mean = l.sendDelay.observe(m.packets, m.packetDelayMs);
             if (mean >= 0 && mean <= 60000)

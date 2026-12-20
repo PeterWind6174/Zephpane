@@ -1233,6 +1233,7 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       QMap<quint64, qint64> wheelReceipts;
       const bool traceTail = qEnvironmentVariable("ZP_TEST_PAIR_TAIL_REPORTS") == "1";
       SenderTailReports tail{track};
+      qint64 lastTrace = v.lastHostTime;
       QTimer next;
       connect(&v, &Viewer::operationFinished, &next, [&](const QJsonObject &reply) {
         if (reply["action"] != "wheel")
@@ -1244,6 +1245,11 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       });
       connect(&v, &Viewer::videoChanged, &next, [&] {
         const auto current = stats();
+        // videoChanged also fires for local route/hold changes. Match each
+        // publication to a new videoStats report at most once.
+        if (current.isEmpty() || v.lastHostTime <= lastTrace)
+          return;
+        lastTrace = v.lastHostTime;
         if (traceTail && current["interest"].toInt() >= 2)
           tail.observe(current["track"].toLongLong(), v.lastHostTime);
         QVariantMap trace;
@@ -1255,7 +1261,9 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
           trace[key] = current[key];
         for (auto key : {"hostCpu", "macCpu", "mbps", "kbps", "fps"})
           trace[key] = v.video()[key];
-        for (auto key : {"packetSendMs", "encoderKbps", "track"})
+        trace["reportAtMs"] = lastTrace;
+        for (auto key : {"packetSendMs", "encoderKbps", "track",
+                         "shortSendSamples", "shortSendPeakMs"})
           if (current.contains(key))
             trace[key] = current[key];
         qInfo().noquote() << "wheel-update" << profile << mode << continuous.elapsed()

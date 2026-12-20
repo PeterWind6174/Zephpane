@@ -12,7 +12,8 @@ def require(ok, message):
 
 def viewer_intervals(viewer, count):
     """Keep historical trials readable when they predate sender diagnostics."""
-    if not viewer or not any(key in viewer for key in ('"packetSendMs"', '"encoderKbps"')):
+    if not viewer or not any(key in viewer for key in (
+            '"packetSendMs"', '"encoderKbps"', '"shortSendPeakMs"', '"shortSendSamples"')):
         return [None] * count
     blocks = viewer.split("compare-start ")[1:]
     require(len(blocks) == count, "viewer and sender groups differ")
@@ -26,7 +27,17 @@ def viewer_intervals(viewer, count):
 
 def verify_viewer(track, points, reports):
     """Match reported pairs in order. Viewer samples need not cover every host tick."""
-    def matches(prev, current, delay, target):
+    def matches(prev, current, delay, target, stamp, count, peak):
+        # reportAtMs is the existing Windows videoStats time echoed in a
+        # fixture log. Never compare host uptime with the viewer's clock.
+        if stamp is not None:
+            if stamp != current["tick_ms"] or count != current.get("short_samples"):
+                return False
+            if peak is not None and abs(peak * 1000 - current["short_peak_us"]) > 0.500001:
+                return False
+        if prev is None:
+            return (stamp is not None and delay is None and
+                    (target is None or abs(target - current["target_kbps"]) <= 0.500001))
         packets = current["packets"] - prev["packets"]
         # Windows rounds the cumulative delay to the nearest microsecond
         # and the target to the nearest kilobit per second in its text log.
@@ -35,8 +46,10 @@ def verify_viewer(track, points, reports):
                  (packets > 0 and abs(delay * packets * 1000 - delta) <= 1.0001)) and
                 (target is None or abs(target - current["target_kbps"]) <= 0.500001))
 
-    pairs = iter(zip(points, points[1:]))
-    means, targets = [], []
+    pairs = iter(zip([None] + points, points))
+    means, targets, peaks = [], [], []
+    short_samples = 0
+    stamped = any("reportAtMs" in r for r in reports if isinstance(r, dict))
     for report in reports:
         require(type(report) is dict and type(report.get("track")) is int and
                 report["track"] == int(track), "unexpected viewer publication")
@@ -47,17 +60,31 @@ def verify_viewer(track, points, reports):
                         (0 <= value <= 60000 if field == "packetSendMs" else 0 < value <= 64000)
                         and math.isfinite(value), "invalid viewer sender measurement")
         delay, target = report.get("packetSendMs"), report.get("encoderKbps")
-        if delay is None and target is None:
+        stamp = report.get("reportAtMs")
+        if stamped:
+            require(type(stamp) is int and stamp > 0, "invalid sender report time")
+        count, peak = report.get("shortSendSamples"), report.get("shortSendPeakMs")
+        if "shortSendSamples" in report or "shortSendPeakMs" in report:
+            require(stamped and type(count) is int and 1 <= count <= 8 and
+                    type(peak) in (int, float) and 0 <= peak <= 60000,
+                    "invalid short-window delay")
+            peaks.append(peak)
+            short_samples += count
+        if delay is None and target is None and stamp is None:
             continue
-        require(any(matches(prev, current, delay, target) for prev, current in pairs),
+        require(any(matches(prev, current, delay, target, stamp, count, peak)
+                    for prev, current in pairs),
                 "viewer measurement disagrees with sender")
         if delay is not None:
             means.append(delay)
         if target is not None:
             targets.append(target)
     require(means, "no comparable packet delay at viewer")
-    return dict(delay_samples=len(means), target_samples=len(targets),
-                peak_interval_mean_ms=round(max(means), 3))
+    out = dict(delay_samples=len(means), target_samples=len(targets),
+               peak_interval_mean_ms=round(max(means), 3))
+    if peaks:
+        out.update(short_samples=short_samples, short_peak_ms=round(max(peaks), 3))
+    return out
 
 
 def sender_intervals(host, groups, wheels, viewer=None):
@@ -91,6 +118,10 @@ def sender_intervals(host, groups, wheels, viewer=None):
                 "missing or duplicate sender counter")
         key = values["video_sender"]
         row = {k: int(v) for k, v in values.items()}
+        if "short_samples=" in line or "short_peak_us=" in line:
+            require(1 <= row.get("short_samples", 0) <= 8 and
+                    0 <= row.get("short_peak_us", -1) <= 60000000,
+                    "invalid short-window sender counter")
         row["wheels_seen"] = runs.get(key, 0)
         samples.setdefault(key, []).append(row)
     require(len(runs) == len(groups) and all(n == wheels for n in runs.values()),
@@ -128,6 +159,10 @@ def sender_intervals(host, groups, wheels, viewer=None):
                            after_last=dict(reports=sum(p["wheels_seen"] == wheels for p in points),
                                            crossing_mean_ms=crossing, intervals=len(following),
                                            peak_mean_ms=max(following, default=None))))
+        peaks = [p["short_peak_us"] for p in points if "short_peak_us" in p]
+        if peaks:
+            result[-1].update(short_samples=sum(p.get("short_samples", 0) for p in points),
+                              short_peak_ms=max(peaks) / 1000)
         if reports is not None:
             result[-1]["viewer"] = verify_viewer(track, points, reports)
         # Older traces only report RTP. Require a complete, monotonic chain

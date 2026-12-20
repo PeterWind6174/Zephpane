@@ -150,6 +150,47 @@ video_sender=3 avc=1 packets=25 queue_us=40000 target_kbps=2500 tick_ms=3002"""
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 check(bad)
 
+    def test_short_peaks_use_the_exact_report_and_track(self):
+        host = """source=1 track=3 geometry=7
+video_sender=3 avc=1 packets=10 queue_us=0 target_kbps=3000 tick_ms=1000
+op=7 source=1 geom=7 action=wheel ok=1 target=1
+video_sender=3 avc=1 packets=110 queue_us=2400000 target_kbps=2000 short_samples=3 short_peak_us=480001 tick_ms=2000
+video_sender=3 avc=1 packets=210 queue_us=4800000 target_kbps=2000 short_samples=2 short_peak_us=40000 tick_ms=3000
+video_sender=3 avc=1 packets=310 queue_us=4800000 target_kbps=2000 short_samples=1 short_peak_us=0 tick_ms=4000"""
+        initial = dict(track=3, reportAtMs=1000, encoderKbps=3000)
+        first = dict(track=3, reportAtMs=2000, packetSendMs=24, encoderKbps=2000,
+                     shortSendPeakMs=480.0006, shortSendSamples=3)
+        second = dict(first, reportAtMs=3000, shortSendPeakMs=40, shortSendSamples=2)
+        zero = dict(first, reportAtMs=4000, packetSendMs=0,
+                    shortSendPeakMs=0, shortSendSamples=1)
+
+        def check(items, log=host):
+            text = 'compare-start "single"\n' + "".join(
+                f"wheel-update balanced single {i} {json.dumps(item)}\n"
+                for i, item in enumerate(items))
+            return sender_intervals(log, [{"codec": "H264"}], 1, text)[0]
+
+        # A delayed report may be skipped by the regular sampling interval.
+        summary = check([first, zero])
+        self.assertEqual(summary["viewer"]["short_samples"], 4)
+        self.assertEqual(summary["viewer"]["short_peak_ms"], 480.001)
+        self.assertEqual(summary["short_samples"], 6)
+        self.assertEqual(summary["short_peak_ms"], 480.001)
+        self.assertEqual(check([initial, first, second])["viewer"]["target_samples"], 3)
+        absent = {k: v for k, v in first.items() if not k.startswith("short")}
+        for broken in ([absent], [dict(absent, shortSendSamples=3)],
+                       [dict(first, shortSendPeakMs=480.0003)],
+                       [dict(first, shortSendSamples=True)], [dict(first, shortSendPeakMs=True)],
+                       [dict(first, shortSendSamples=2)], [dict(first, reportAtMs=3000)],
+                       [dict(first, reportAtMs=2000.)], [dict(first, reportAtMs=0)],
+                       [first, first], [second, first], [dict(first, shortSendPeakMs=None)]):
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                check(broken)
+        for change in ("short_samples=0", "short_samples=9", "short_samples=3.0",
+                       "short_samples=3 short_samples=3", ""):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check([zero], host.replace("short_samples=3", change))
+
     def test_sender_pipeline_tracks_async_stalls_without_asserting_losses(self):
         host = """source=1 track=3 geometry=7
 video_sender=3 avc=0 captured=4 pushed=3 repeated=0 encoded=2 sent=1 packets=10 queue_us=2000 target_kbps=4800 tick_ms=1000
