@@ -521,7 +521,9 @@ void Viewer::catalogItem(QJsonObject item) {
   const bool renamed = added || old["title"] != item.value("title");
   // Keep ListView delegates and any press or current scroll position alive
   // while late artwork arrives. Permissions still take effect immediately.
-  catalogDirty |= renamed || old["launchable"] != item.value("launchable") ||
+  catalogDirty |= renamed || old["startPin"] != item.value("startPin") ||
+                  old["startRecent"] != item.value("startRecent") ||
+                  old["launchable"] != item.value("launchable") ||
                   old["documents"] != item.value("documents");
   if (changedIcon)
     icons[app] = iconData(item["icon"].toString());

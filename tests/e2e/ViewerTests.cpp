@@ -948,6 +948,77 @@ private slots:
     QVERIFY(v.agents.empty());
     QVERIFY(v.sources.isEmpty());
   }
+  void localStartMenu() {
+    Viewer v;
+    v.timer.stop();
+    auto &start = v.startMenu;
+    QVERIFY(!start.eligible());
+    v.epoch = 11;
+    v.rights = zeph::Launch | zeph::Desktop | zeph::Fusion;
+    QVERIFY(!start.eligible());
+    v.isFusion = true;
+    QVERIFY(start.eligible());
+    start.generation = v.epoch;
+    const QString key = "test.exe";
+    const QString image = QString::fromLatin1(QByteArray(4096, 'A').toBase64());
+    QJsonObject app{{"app", key}, {"title", "记事本"}, {"startPin", 3},
+                    {"startRecent", 2}, {"launchable", true}, {"icon", image}};
+    v.catalogItem(app);
+    v.catalogItem({{"app", "denied"}, {"title", "Hidden"}});
+    auto catalog = start.snapshot();
+    auto rows = catalog.value("apps").toArray();
+    QCOMPARE(rows.size(), 1);
+    const auto first = rows.first().toObject();
+    const auto token = first["key"].toString();
+    QCOMPARE(catalog["icons"].toObject()[token].toString(), image);
+    QVERIFY(start.snapshot()["icons"].toObject().isEmpty());
+    QCOMPARE(first["pin"].toInt(), -1);
+    QCOMPARE(first["recent"].toInt(), -1);
+    QVERIFY(first["words"].toString().contains("jishiben"));
+    QVERIFY(first["words"].toString().contains("jsb"));
+    QVERIFY(!QJsonDocument(catalog).toJson().contains("test.exe"));
+    v.personalPair = v.remembered = true;
+    auto personal = start.snapshot()["apps"].toArray().first().toObject();
+    QCOMPARE(personal["pin"].toInt(), 3);
+    QCOMPARE(personal["recent"].toInt(), 14);
+    v.pinApp(key);
+    v.remember(key);
+    personal = start.snapshot()["apps"].toArray().first().toObject();
+    QCOMPARE(personal["pin"].toInt(), 0);
+    QCOMPARE(personal["recent"].toInt(), 0);
+    QSignalSpy actions(&v, &Viewer::showWorkspace);
+    QVERIFY(start.accept({{"action", "files"}}));
+    QVERIFY(start.accept({{"action", "home"}}));
+    QCOMPARE(actions.size(), 2);
+    QCOMPARE(actions[0][0].toInt(), 4);
+    QCOMPARE(actions[1][0].toInt(), 0);
+    QVERIFY(!start.accept({{"action", "open"}, {"key", key}}));
+    QJsonObject request{{"action", "open"}, {"key", token}};
+    v.suspended = true;
+    QVERIFY(!start.accept(request));
+    v.suspended = false;
+    v.rights &= ~zeph::Launch;
+    QVERIFY(!start.accept(request));
+    QVERIFY(start.snapshot()["apps"].toArray().isEmpty());
+    v.sources[9] = {{"app", key}, {"id", 9}, {"track", 24},
+                    {"title", "Private title"}};
+    auto window = start.snapshot();
+    QCOMPARE(window["apps"].toArray().size(), 1);
+    QVERIFY(!QJsonDocument(window).toJson().contains("Private title"));
+    request["key"] = window["apps"].toArray().first().toObject()["key"];
+    v.sources[9]["track"] = 25;
+    QVERIFY(!start.accept(request));
+    v.sources[9]["restricted"] = true;
+    QVERIFY(start.snapshot()["apps"].toArray().isEmpty());
+    v.hiddenView = true;
+    QVERIFY(!start.accept({{"action", "files"}}));
+    v.hiddenView = false;
+    ++v.epoch;
+    QVERIFY(!start.accept({{"action", "home"}}));
+    v.clear();
+    QVERIFY(!start.generation && start.targets.isEmpty() && start.art.isEmpty());
+    v.epoch = 0;
+  }
   void lateIcon() {
     Viewer v;
     v.timer.stop();

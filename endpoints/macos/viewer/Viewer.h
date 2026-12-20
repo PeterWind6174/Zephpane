@@ -6,6 +6,7 @@
 #include "DropCenter.h"
 #include "FrameMemory.h"
 #include "SoundCenter.h"
+#include "StartMenuBridge.h"
 #include "TransferCenter.h"
 #include "detail.h"
 #include "frame-pacing.h"
@@ -31,6 +32,7 @@ class Viewer : public QObject {
   friend class ViewerTests;
   friend class DocumentCenter;
   friend class DropCenter;
+  friend class StartMenuBridge;
   Q_OBJECT
   Q_PROPERTY(QVariantMap video READ video NOTIFY videoChanged)
   Q_PROPERTY(QString diagnostics READ diagnostics NOTIFY videoChanged)
@@ -432,6 +434,7 @@ private:
   QMap<QString, QString> icons, keywords;
   QMap<int, QString> windowKeywords;
   bool catalogDirty = false;
+  StartMenuBridge startMenu{*this};
   void loadConnection(QString address, QString expected, bool watch = false,
                       QString view = {}, bool requestApproval = false, bool nearby = false);
   void saveView();

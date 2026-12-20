@@ -1,0 +1,234 @@
+#include "StartMenuBridge.h"
+#include "Viewer.h"
+#include "policy.h"
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+
+StartMenuBridge::StartMenuBridge(Viewer &owner) : viewer(owner) {
+  refresh.setSingleShot(true);
+  connect(&refresh, &QTimer::timeout, this, &StartMenuBridge::sync);
+  connect(&viewer, &Viewer::catalogChanged, this, &StartMenuBridge::schedule);
+  connect(&viewer, &Viewer::appIconChanged, this, &StartMenuBridge::schedule);
+  connect(&viewer, &Viewer::changed, this, [this] {
+    if (!eligible()) {
+      if (process || refresh.isActive())
+        close();
+    } else if (!process || generation != viewer.epoch ||
+               language != viewer.prefs.value("language").toString() ||
+               theme != viewer.prefs.value("theme").toString() ||
+               preview != viewer.isPreview || paused != viewer.suspended ||
+               desktop != bool(viewer.rights & zeph::Desktop)) {
+      schedule();
+    }
+  });
+}
+
+bool StartMenuBridge::eligible() const {
+  return viewer.connected() && viewer.isFusion && (viewer.rights & zeph::Fusion) &&
+         !viewer.agentLink && !viewer.hiddenView && !viewer.desktopPause;
+}
+
+void StartMenuBridge::schedule() {
+  if (!eligible()) {
+    close();
+    return;
+  }
+#ifdef ZP_FIXTURE_BINARY
+  if (!qEnvironmentVariableIsSet("ZP_TEST_START_MENU"))
+    return;
+#endif
+  if (generation && generation != viewer.epoch)
+    close();
+  if (!refresh.isActive())
+    refresh.start(process ? 70 : 0);
+}
+
+void StartMenuBridge::close() {
+  refresh.stop();
+  generation = 0;
+  retry = {};
+  previous.clear();
+  targets.clear();
+  art.clear();
+  if (auto *old = process.data()) {
+    process.clear();
+    old->disconnect(this);
+    connect(old, &QProcess::finished, old, &QObject::deleteLater);
+    old->closeWriteChannel();
+    if (old->state() == QProcess::NotRunning)
+      old->deleteLater();
+    else
+      QTimer::singleShot(1500, old, &QProcess::kill);
+  }
+}
+
+void StartMenuBridge::start() {
+  if (!retry.hasExpired())
+    return;
+  retry = QDeadlineTimer(5000);
+  auto path = QCoreApplication::applicationDirPath();
+#ifdef ZP_VIEWER_BINARY
+  path = QFileInfo(QString::fromUtf8(ZP_VIEWER_BINARY)).absolutePath();
+#endif
+  path = QDir::cleanPath(path + "/../Helpers/ZephpaneStart.app/Contents/MacOS/ZephpaneStart");
+  if (!QFileInfo(path).isExecutable()) {
+    qWarning("Start menu bundle unavailable");
+    return;
+  }
+  auto *p = new QProcess(QCoreApplication::instance());
+  process = p;
+  generation = viewer.epoch;
+  auto reset = [this, p] {
+    if (process != p)
+      return;
+    close();
+    // Quitting the Dock item should not loop if the helper fails to start.
+    retry = QDeadlineTimer(5000);
+  };
+  connect(p, &QProcess::errorOccurred, this, [reset](QProcess::ProcessError e) {
+    qWarning("Start menu process error %d", int(e));
+    reset();
+  });
+  connect(p, &QProcess::finished, this, reset);
+  connect(p, &QProcess::started, this, &StartMenuBridge::sync);
+  connect(p, &QProcess::readyReadStandardError, this,
+          [p] { p->readAllStandardError(); });
+  connect(p, &QProcess::readyReadStandardOutput, this, [this, p] {
+    while (process == p && p->canReadLine()) {
+      auto line = p->readLine(1024);
+      if (!line.endsWith('\n')) {
+        close();
+        return;
+      }
+      accept(QJsonDocument::fromJson(line).object());
+    }
+    if (process == p && p->bytesAvailable() >= 1024)
+      close();
+  });
+  p->start(path, {"--catalog-stdio"});
+}
+
+QJsonObject StartMenuBridge::snapshot() {
+  if (!eligible() || generation != viewer.epoch)
+    return {};
+  language = viewer.prefs.value("language").toString();
+  theme = viewer.prefs.value("theme").toString();
+  desktop = viewer.rights & zeph::Desktop;
+  preview = viewer.isPreview;
+  paused = viewer.suspended;
+  QJsonArray rows;
+  QJsonObject icons;
+  QSet<QString> included;
+  QHash<QString, QVariantMap> current;
+  QHash<QString, QString> newArt;
+  // entries() already filters launch grants and ranks an existing window
+  // before its launch action. Bind to that instance, including its track.
+  for (const auto &entry : viewer.entries()) {
+    const auto item = entry.toMap();
+    auto app = item.value("app").toString();
+    if (app.isEmpty() || included.contains(app) ||
+        item.value("restricted").toBool() || item.value("owner").toInt())
+      continue;
+    const auto metadata = viewer.apps.value(app);
+    const auto title = metadata.value("title").toString().simplified().left(256);
+    if (title.isEmpty())
+      continue;
+    included.insert(app);
+    const auto key = QString::fromLatin1(QCryptographicHash::hash(
+        item.value("uid").toString().toUtf8(), QCryptographicHash::Sha256).toHex().left(32));
+    current.insert(key, {{"app", app}, {"id", item.value("id")}, {"uid", item.value("uid")}});
+    int pin = item.value("pinned").toBool() ? 0 : -1;
+    int recent = item.value("recent").toInt();
+    if (viewer.personalControl()) {
+      const int fixed = metadata.value("startPin").toInt();
+      const int used = metadata.value("startRecent").toInt();
+      if (pin < 0 && fixed > 0 && fixed <= 256)
+        pin = fixed;
+      if (recent < 0 && used > 0 && used <= 256)
+        recent = 12 + used;
+    }
+    rows.append(QJsonObject{{"key", key}, {"title", title},
+                            {"words", viewer.keywords.value(app).left(1600)},
+                            {"pin", pin}, {"recent", recent},
+                            {"open", item.value("open").toBool()}});
+    const auto icon = viewer.icons.value(app).isEmpty()
+                          ? QString() : metadata.value("icon").toString();
+    newArt.insert(key, icon);
+    if (art.value(key) != icon)
+      icons.insert(key, icon);
+    if (rows.size() == 4096)
+      break;
+  }
+  art.swap(newArt);
+  targets.swap(current);
+  return {{"language", language}, {"theme", theme}, {"apps", rows},
+          {"icons", icons}, {"desktop", desktop}, {"preview", preview},
+          {"paused", paused}};
+}
+
+bool StartMenuBridge::accept(const QJsonObject &request) {
+  if (!eligible() || generation != viewer.epoch)
+    return false;
+  const auto action = request.value("action").toString();
+  if (action == "home" || action == "files") {
+    emit viewer.showWorkspace(action == "files" ? 4 : 0);
+  } else if (action == "disconnect") {
+    viewer.endSession();
+  } else if (viewer.suspended) {
+    return false;
+  } else if (action == "desktop" && (viewer.rights & zeph::Desktop)) {
+    if (viewer.isPreview)
+      viewer.hidePreview();
+    else
+      viewer.showDesktop({}, true, false);
+  } else if (action == "open") {
+    const auto entry = targets.value(request.value("key").toString());
+    const auto app = entry.value("app").toString();
+    const int id = entry.value("id").toInt();
+    const auto source = viewer.sources.value(id);
+    if (app.isEmpty() || !viewer.apps.contains(app) ||
+        (id && (source.value("app") != app || source.value("restricted").toBool() ||
+                entry.value("uid").toString() != app + "/" + QString::number(id) +
+                    "/" + QString::number(source.value("track").toInteger()))) ||
+        (!id && (!(viewer.rights & zeph::Launch) ||
+                 !viewer.apps.value(app).value("launchable").toBool())))
+      return false;
+    viewer.selectEntry(entry);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+void StartMenuBridge::sync() {
+  if (!eligible() || (generation && generation != viewer.epoch)) {
+    close();
+    return;
+  }
+  if (!process) {
+    start();
+    return;
+  }
+  if (process->state() != QProcess::Running)
+    return;
+  // Slow local rendering must never add pressure to the media/control loop.
+  if (process->bytesToWrite() > 256 * 1024) {
+    schedule();
+    return;
+  }
+  const auto packet = snapshot();
+  auto line = QJsonDocument(packet).toJson(QJsonDocument::Compact);
+  if (packet.value("icons").toObject().isEmpty()) {
+    if (line == previous)
+      return;
+    previous = line;
+  } else {
+    previous.clear();
+  }
+  line.append('\n');
+  process->write(line);
+}

@@ -1,0 +1,117 @@
+#pragma once
+// This fixture builds the actual panel, but sends every action to an
+// in-memory sink. No network, real account or external desktop is needed.
+static int testStartMenu() {
+#define CHECK(...) do { if (!(__VA_ARGS__)) { \
+  fprintf(stderr, "start menu check failed, line %d: %s\n", __LINE__, #__VA_ARGS__); \
+  return 1; } } while (0)
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  [NSApp finishLaunching];
+  StartMenu *menu = [StartMenu new];
+  [menu build];
+  NSMutableArray *sent = [NSMutableArray new];
+  menu.output = ^(NSDictionary *action) { [sent addObject:action]; };
+  NSArray<NSString *> *titles = @[@"记事本", @"Visual Studio Code", @"文件资源管理器",
+      @"Calculator", @"Microsoft Excel", @"Windows Terminal", @"Photos",
+      @"PowerPoint", @"Word", @"Microsoft Edge", @"Outlook", @"Paint",
+      @"Windows Media Player", @"Windows Terminal Preview"];
+  NSMutableArray *apps = [NSMutableArray new];
+  for (int i = 0; i < (int)titles.count; ++i)
+    [apps addObject:@{@"title":titles[i], @"key":@(i).stringValue,
+        @"words": i == 0 ? @"记事本 jishiben jsb" :
+                  i == 2 ? @"文件资源管理器 wenjianziyuanguanliqi wjzyglq" : @"",
+        @"open":@(i == 0 || i == 4), @"pin":@(i < 7 ? i : -1),
+        @"recent":@(i > 6 ? i - 7 : -1)}];
+  NSMutableData *pixels = [NSMutableData dataWithLength:4096];
+  auto p = (unsigned char *)pixels.mutableBytes;
+  for (int i = 0; i < 4096; i += 4) {
+    p[i] = 249; p[i+1] = 131; p[i+2] = 24; p[i+3] = 255;
+  }
+  NSDictionary *packet = @{@"apps":apps, @"language":@"zh-Hans",
+      @"desktop":@YES, @"theme":@"light",
+      @"icons":@{@"0":[pixels base64EncodedStringWithOptions:0]}};
+  [menu apply:packet];
+  CHECK(!menu.panel.visible && menu.fixedApps.count == 7 &&
+        menu.recentApps.count == 7 && menu.apps.count == titles.count);
+  CHECK(menu.fixedApps.firstObject.icon);
+  [menu applicationShouldHandleReopen:NSApp hasVisibleWindows:NO];
+  CHECK(menu.panel.visible && menu.search.currentEditor &&
+        menu.panel.firstResponder == menu.search.currentEditor);
+  CHECK(menu.fixedTiles.subviews.count == 6 && menu.recentTiles.subviews.count == 6);
+  CHECK(menu.scroll.frame.size.height >= 120 && menu.table.tableColumns[0].width > 250);
+  auto capture = ^(NSString *name) {
+    NSString *root = NSProcessInfo.processInfo.environment[@"ZP_START_FIXTURE_DIRECTORY"];
+    if (!root.length)
+      return;
+    NSView *view = menu.panel.contentView;
+    [view layoutSubtreeIfNeeded];
+    auto bitmap = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+    [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+    [[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+        writeToFile:[root stringByAppendingPathComponent:name] atomically:YES];
+  };
+  capture(@"menu.png");
+  auto query = ^NSString *(NSString *input) {
+    menu.search.stringValue = input;
+    [menu controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:menu.search]];
+    return menu.results.firstObject.title;
+  };
+  CHECK([query(@"记事") isEqual:@"记事本"]);
+  CHECK([query(@"jsb") isEqual:@"记事本"]);
+  CHECK([query(@"JÍ SHI BEN") isEqual:@"记事本"]);
+  CHECK([query(@"wjglq") isEqual:@"文件资源管理器"]);
+  CHECK([query(@"vsco") isEqual:@"Visual Studio Code"]);
+  CHECK(!query(@"absent-app-123"));
+  auto command = ^BOOL(SEL sel) {
+    return [menu control:menu.search textView:(NSTextView *)menu.search.currentEditor
+        doCommandBySelector:sel];
+  };
+  CHECK(command(@selector(insertNewline:)) && !sent.count);
+  CHECK([query(@"terminal") isEqual:@"Windows Terminal"]);
+  CHECK(command(@selector(moveDown:)) && menu.table.selectedRow == 1);
+  NSMutableDictionary *dark = [packet mutableCopy];
+  dark[@"language"] = @"en";
+  dark[@"theme"] = @"dark";
+  dark[@"icons"] = @{};
+  [menu apply:dark];
+  CHECK(menu.table.selectedRow == 1 && menu.fixedApps.firstObject.icon);
+  capture(@"search.png");
+  CHECK(command(@selector(insertNewline:)));
+  CHECK([sent.lastObject[@"key"] isEqual:@"13"] && !menu.panel.visible);
+  [menu show];
+  [menu chooseGroup:menu.fixedHeading];
+  CHECK(menu.results.count == 7 && command(@selector(cancelOperation:)));
+  CHECK(menu.results.count == titles.count);
+  [menu chooseTile:(NSButton *)menu.fixedTiles.subviews.firstObject];
+  CHECK([sent.lastObject[@"key"] isEqual:@"0"]);
+  for (NSButton *button in @[menu.desktop, menu.files, menu.home, menu.disconnect]) {
+    [menu show];
+    [button performClick:nil];
+    CHECK(!menu.panel.visible);
+  }
+  CHECK([[sent valueForKey:@"action"] isEqual:@[@"open",@"open",@"desktop",
+                                                @"files",@"home",@"disconnect"]]);
+  [menu apply:@{@"apps":apps, @"paused":@YES}];
+  [menu show];
+  CHECK(!menu.desktop.enabled && [query(@"jsb") isEqual:@"记事本"]);
+  CHECK(command(@selector(insertNewline:)) && sent.count == 6);
+  [menu apply:@{@"apps": @[]}];
+  CHECK(!menu.results.count && menu.scroll.hidden && !menu.empty.hidden);
+  [menu dispatch:@"open" key:@"0"];
+  CHECK(sent.count == 6);
+  for (int i = 0; i < 1000; ++i)
+    [apps addObject:@{@"title":[NSString stringWithFormat:@"App %04d", i],
+                      @"key":@(i + 50).stringValue}];
+  [menu apply:packet];
+  auto then = NSProcessInfo.processInfo.systemUptime;
+  for (int i = 0; i < 12; ++i) {
+    [menu show];
+    CHECK([query(@"app 0612") isEqual:@"App 0612"]);
+    [menu.panel orderOut:nil];
+  }
+  double elapsed = NSProcessInfo.processInfo.systemUptime - then;
+  printf("start apps=%lu open_search_close_avg_ms=%.3f offline=1 commands=%lu\n",
+         (unsigned long)apps.count, elapsed * 1000 / 12, (unsigned long)sent.count);
+  return 0;
+#undef CHECK
+}

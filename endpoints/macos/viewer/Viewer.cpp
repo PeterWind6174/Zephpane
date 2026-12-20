@@ -154,6 +154,7 @@ void Viewer::stopAgent(const QString &key) {
   agents.erase(it);
 }
 void Viewer::clear() {
+  startMenu.close();
   resume = {};
   retakeOp = 0;
   focusProtocol = retakeOffered = false;

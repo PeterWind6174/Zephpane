@@ -273,12 +273,27 @@ if(APPLE)
   add_executable(ZephpaneShortcut endpoints/macos/viewer/Shortcut.mm)
   target_compile_options(ZephpaneShortcut PRIVATE -fobjc-arc)
   target_link_libraries(ZephpaneShortcut PRIVATE "-framework AppKit")
+  add_executable(ZephpaneStart MACOSX_BUNDLE endpoints/macos/viewer/StartMenu.mm)
+  set_target_properties(ZephpaneStart PROPERTIES
+      MACOSX_BUNDLE_GUI_IDENTIFIER org.zephpane.start
+      MACOSX_BUNDLE_BUNDLE_NAME "Windows 开始"
+      MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+      MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
+  add_executable(start_menu_test EXCLUDE_FROM_ALL endpoints/macos/viewer/StartMenu.mm)
+  target_compile_definitions(start_menu_test PRIVATE ZP_START_FIXTURE=1)
+  foreach(start_target IN ITEMS ZephpaneStart start_menu_test)
+    target_compile_options(${start_target} PRIVATE -fobjc-arc)
+    set_target_properties(${start_target} PROPERTIES OBJCXX_STANDARD 20)
+    target_link_libraries(${start_target} PRIVATE "-framework AppKit")
+  endforeach()
+  add_test(NAME appkit_start_menu COMMAND start_menu_test)
+  set_tests_properties(appkit_start_menu PROPERTIES LABELS interactive)
   add_executable(ZephpaneAgent endpoints/macos/viewer/Agent.mm)
   target_include_directories(ZephpaneAgent PRIVATE session-core/native)
   target_compile_options(ZephpaneAgent PRIVATE -fobjc-arc)
   target_link_libraries(ZephpaneAgent PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework Accelerate" "-framework IOSurface")
   set(viewer_sources endpoints/macos/viewer/Viewer.cpp endpoints/macos/viewer/Viewer.h
-      endpoints/macos/viewer/ViewerVideo.cpp
+      endpoints/macos/viewer/ViewerVideo.cpp endpoints/macos/viewer/StartMenuBridge.cpp
       endpoints/macos/viewer/Library.cpp endpoints/macos/viewer/Shortcuts.cpp endpoints/macos/viewer/Fusion.cpp endpoints/macos/viewer/Pairing.cpp
       endpoints/macos/viewer/Activation.mm endpoints/macos/viewer/AgentBridge.cpp
       endpoints/macos/viewer/AutomationClient.cpp
@@ -310,7 +325,10 @@ if(APPLE)
       MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/endpoints/macos/viewer/Viewer.plist.in")
   target_link_libraries(Zephpane PRIVATE transport Qt6::Quick Qt6::Network Qt6::Qml)
   set_target_properties(Zephpane PROPERTIES MACOSX_BUNDLE_GUI_IDENTIFIER org.zephpane.viewer MACOSX_BUNDLE_BUNDLE_NAME Zephpane)
-  add_dependencies(Zephpane ZephpaneAgent ZephpaneShortcut)
+  add_dependencies(Zephpane ZephpaneAgent ZephpaneShortcut ZephpaneStart)
+  set_property(TARGET Zephpane APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:ZephpaneStart>")
+  add_custom_command(TARGET Zephpane POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory
+      "$<TARGET_BUNDLE_DIR:ZephpaneStart>" "$<TARGET_BUNDLE_DIR:Zephpane>/Contents/Helpers/ZephpaneStart.app")
   set_property(TARGET Zephpane APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:ZephpaneShortcut>" "$<TARGET_FILE:ZephpaneAgent>")
   add_custom_command(TARGET Zephpane POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:ZephpaneShortcut>" "$<TARGET_FILE_DIR:Zephpane>/ZephpaneShortcut")
   add_custom_command(TARGET Zephpane POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:ZephpaneAgent>" "$<TARGET_FILE_DIR:Zephpane>/ZephpaneAgent")
@@ -341,7 +359,7 @@ if(APPLE)
   target_sources(viewer_test PRIVATE endpoints/macos/viewer/DesktopShell.mm endpoints/macos/viewer/DesktopShell.h)
   target_link_libraries(viewer_test PRIVATE "-framework Carbon" "-framework AppKit" "-framework UniformTypeIdentifiers")
   target_link_libraries(viewer_test PRIVATE transport Qt6::Quick Qt6::Network Qt6::Test)
-  add_dependencies(viewer_test ZephpaneAgent Zephpane ZephpaneFixtureAgent)
+  add_dependencies(viewer_test ZephpaneAgent Zephpane ZephpaneFixtureAgent start_menu_test)
   target_compile_definitions(viewer_test PRIVATE ZP_VIEWER_BINARY="$<TARGET_FILE:Zephpane>"
       ZP_FIXTURE_BINARY="$<TARGET_FILE:ZephpaneFixtureAgent>")
   add_test(NAME viewer_model_and_signed_agents COMMAND viewer_test)
@@ -351,7 +369,7 @@ if(APPLE)
   set_tests_properties(viewer_model_and_signed_agents appkit_shortcuts appkit_surface appkit_dock
       PROPERTIES LABELS interactive)
   add_test(NAME viewer_noninteractive COMMAND viewer_test
-      navigation diagnosticRetention inputStatusAndPause viewerLinkRecovery smartHandoff cursorOwnership delaySampling lateIcon frameTurns framePipe:pipe clipboardImageCodec
+      navigation localStartMenu diagnosticRetention inputStatusAndPause viewerLinkRecovery smartHandoff cursorOwnership delaySampling lateIcon frameTurns framePipe:pipe clipboardImageCodec
       mcpScopeAndRevocation repeatedWaitAndRealCollision lanPairing desktopReturnGuards officeSampleTargets
       discovery savedAccess deviceHome scopedWriteback agentInput)
   set_tests_properties(viewer_noninteractive PROPERTIES
