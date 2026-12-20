@@ -1,17 +1,21 @@
 # Linux/macOS controllers are never service clients. This local Windows-only
 # installer manages exactly one owned service and its versioned program files.
+# After upgrades, -Action Cleanup previews superseded builds and logical bytes.
+# Repeat with -Apply to remove only those builds. Current and Previous stay.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Install','Upgrade','Rollback','Start','Stop','Status','Uninstall')]
+    [Parameter(Mandatory)][ValidateSet('Install','Upgrade','Rollback','Start','Stop','Status','Uninstall','Cleanup')]
     [string] $Action,
     [string] $Bundle = $PSScriptRoot,
     [string] $ManifestHash,
     [switch] $TestInstance,
     [switch] $NoStart,
+    [switch] $Apply,
     [switch] $InteractiveUninstall
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($Apply -and $Action -ne 'Cleanup') { throw '-Apply requires -Action Cleanup.' }
 if (![Environment]::Is64BitProcess -or [Environment]::OSVersion.Platform -ne 'Win32NT') {
     throw 'Use 64-bit Windows PowerShell or pwsh.'
 }
@@ -99,9 +103,34 @@ function Read-Manifest([string] $Path, [string] $Hash) {
     }
     return [pscustomobject]@{Id=$lines[1].TrimEnd(); Files=$files; Bytes=$data; Hash=$digest}
 }
-function Confirm-Tree([string] $Directory, [hashtable] $Files) {
+function Assert-CleanupItem($Item, [switch] $Root) {
+    # Only the installer-created protected tree is eligible. Never repair
+    # permissions or follow links to make a failed cleanup succeed.
+    if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint -or $Item.LinkType) {
+        throw "Linked installation entry: $($Item.FullName)"
+    }
+    $acl = Get-Acl -LiteralPath $Item.FullName
+    $sid = [Security.Principal.SecurityIdentifier]
+    $admins = @('S-1-5-18','S-1-5-32-544')
+    if (($Root -and !$acl.AreAccessRulesProtected) -or $acl.GetOwner($sid).Value -notin $admins) {
+        throw "Unprotected installation entry: $($Item.FullName)"
+    }
+    foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $admins -and
+            ($rule.IdentityReference.Value -ne $owner -or ([int]$rule.FileSystemRights -band (-bnot 0x1200a9)))) {
+            throw "Unexpected access to installation entry: $($Item.FullName)"
+        }
+    }
+    if (!$Item.PSIsContainer -or $PSVersionTable.PSVersion -ge [version]'7.2') {
+        foreach ($stream in Get-Item -LiteralPath $Item.FullName -Stream '*' -Force) {
+            if ($stream.Stream -ne ':$DATA') { throw "Unexpected data stream: $($Item.FullName)" }
+        }
+    }
+}
+function Confirm-Tree([string] $Directory, [hashtable] $Files, $Inventory, [switch] $Partial) {
     # No recursion through reparse points. Unknown files also block removal.
     Assert-PlainPath $Directory $true
+    if ($Inventory) { Assert-CleanupItem (Get-Item -LiteralPath $Directory -Force) }
     $todo = [Collections.Generic.Stack[string]]::new()
     $todo.Push($Directory)
     $found = 0
@@ -109,19 +138,27 @@ function Confirm-Tree([string] $Directory, [hashtable] $Files) {
         foreach ($file in Get-ChildItem -LiteralPath ($todo.Pop()) -Force) {
             $relative = $file.FullName.Substring($Directory.Length+1).Replace('\','/')
             if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse point: $relative" }
+            if ($Inventory) { Assert-CleanupItem $file }
             if ($file.PSIsContainer) {
-                if (!($Files.Keys -like "$relative/*")) {throw "Unknown folder: $relative"}
+                $prefix = [System.Management.Automation.WildcardPattern]::Escape($relative)
+                if (!($Files.Keys -like "$prefix/*")) {throw "Unknown folder: $relative"}
                 $todo.Push($file.FullName)
+                if ($Inventory) { $Inventory.Folders.Push($file.FullName) }
             } else {
                 if (!$Files.ContainsKey($relative) -or
                     (Get-ProgramHash $file.FullName) -ne $Files[$relative]) {
                     throw "Unowned or modified file: $relative"
                 }
+                if ($Inventory) {
+                    $Inventory.Bytes += $file.Length
+                    if ($relative -eq 'service.sha256') { $Inventory.Manifest = $file.FullName }
+                    else { $Inventory.Files.Add($file.FullName) }
+                }
                 $found++
             }
         }
     }
-    if ($found -ne $Files.Count) {throw 'Missing program files.'}
+    if (!$Partial -and $found -ne $Files.Count) {throw 'Missing program files.'}
 }
 function Open-Package {
     $dir = (Resolve-Path -LiteralPath $Bundle).ProviderPath.TrimEnd('\')
@@ -158,12 +195,28 @@ function Get-Image([string] $Id) {
 }
 function Write-Receipt($State) {
     $temp = "$base\receipt-$([guid]::NewGuid().ToString('N')).tmp"
-    [IO.File]::WriteAllText($temp, ($State | ConvertTo-Json -Depth 6), [Text.Encoding]::UTF8)
-    if ([IO.File]::Exists($record)) {
-        [IO.File]::Replace($temp, $record, "$temp.bak")
-        [IO.File]::Delete("$temp.bak")
+    $encoding = [Text.Encoding]::UTF8
+    [byte[]]$data = $encoding.GetPreamble() + $encoding.GetBytes(($State | ConvertTo-Json -Depth 6))
+    $stream = [IO.File]::Open($temp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+    try {
+        try {
+            $stream.Write($data, 0, $data.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        if ([IO.File]::Exists($record)) {
+            [IO.File]::Replace($temp, $record, "$temp.bak")
+            [IO.File]::Delete("$temp.bak")
+        }
+        else { [IO.File]::Move($temp, $record) }
+    } catch {
+        # A locked receipt must not leave a temp file blocking the next
+        # validation. Only our exclusive CreateNew can reach this handler.
+        if ([IO.File]::Exists($temp)) {
+            Assert-PlainPath $temp $false
+            if (!(Get-Item -LiteralPath $temp -Force).LinkType) { [IO.File]::Delete($temp) }
+        }
+        throw
     }
-    else { [IO.File]::Move($temp, $record) }
 }
 
 function Read-Receipt {
@@ -183,7 +236,56 @@ function Read-Receipt {
     }
     return $state
 }
-function Confirm-Installation($State) {
+function Get-RetiringId($State) {
+    $property = $State.PSObject.Properties['Retiring']
+    if (!$property) { return '' }
+    $id = $property.Value
+    if ($id -isnot [string] -or $id -cnotmatch $buildPattern -or
+        $id -in @($State.Current,$State.Previous)) { throw 'Invalid cleanup transaction.' }
+    return $id
+}
+function Confirm-Version($Version, [switch] $Collect, [switch] $Partial) {
+    $id = $Version.Id
+    if ($id -isnot [string] -or $id -cnotmatch $buildPattern -or
+        $Version.Hash -isnot [string] -or $Version.Hash -cnotmatch $shaPattern) {
+        throw 'Invalid installed version.'
+    }
+    $folder = Join-Path $versions $id
+    $inventory = $null
+    if ($Collect -or $Partial) {
+        $inventory = [pscustomobject]@{
+            Id=$id; Hash=$Version.Hash; Bytes=[long]0; Manifest=''
+            Files=[Collections.Generic.List[string]]::new()
+            Folders=[Collections.Generic.Stack[string]]::new()
+        }
+    }
+    # The manifest is always removed last. A recorded in-progress build
+    # without its manifest can only be absent or a completely empty folder.
+    if (!$Partial -or (Test-Path -LiteralPath $folder)) {
+        Assert-PlainPath $folder $true
+        $files = @{}
+        if (!$Partial -or (Test-Path -LiteralPath "$folder\service.sha256")) {
+            $m = Read-Manifest "$folder\service.sha256" $Version.Hash
+            if ($m.Id -cne $id) {throw 'Receipt and installation disagree.'}
+            $files = $m.Files
+            $files.Add('service.sha256', $Version.Hash)
+        }
+        Confirm-Tree $folder $files $inventory -Partial:$Partial
+    }
+    if ($Collect) { return $inventory }
+}
+function Confirm-Installation($State, [switch] $Cleanup) {
+    $retiring = Get-RetiringId $State
+    if ($Cleanup -or $retiring) {
+        if ($State.Versions.Count -gt 1 -and ($State.Previous -isnot [string] -or
+            $State.Previous -cnotmatch $buildPattern -or $State.Previous -ceq $State.Current)) {
+            throw 'Cannot identify the rollback version.'
+        }
+        Assert-PlainPath $programs $true
+        Assert-CleanupItem (Get-Item -LiteralPath $base -Force) -Root
+        Assert-CleanupItem (Get-Item -LiteralPath $record -Force)
+        Assert-CleanupItem (Get-Item -LiteralPath $versions -Force)
+    }
     $allowed = @('versions','installation.json') + $helpers
     foreach ($entry in Get-ChildItem -LiteralPath $base -Force) {
         if ($entry.Name -cnotin $allowed -or $entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -199,20 +301,70 @@ function Confirm-Installation($State) {
     $known = @{}
     foreach ($version in $State.Versions) {
         $id = $version.Id
-        if ($id -cnotmatch $buildPattern) {throw 'Invalid installed version.'}
         $known.Add($id, $true)
-        $folder = Join-Path $versions $id
-        Assert-PlainPath $folder $true
-        $m = Read-Manifest "$folder\service.sha256" $version.Hash
-        if ($m.Id -cne $id) {throw 'Receipt and installation disagree.'}
-        $m.Files.Add('service.sha256', $version.Hash)
-        Confirm-Tree $folder $m.Files
+        $collect = $Cleanup -and $id -notin @($State.Current,$State.Previous)
+        Confirm-Version $version -Collect:$collect -Partial:($id -ceq $retiring)
     }
     foreach ($entry in Get-ChildItem -LiteralPath $versions -Force) {
-        if (!$known.ContainsKey($entry.Name)) {throw "Unowned version: $($entry.Name)"}
+        if (!$known.ContainsKey($entry.Name) -or !$entry.PSIsContainer -or
+            $entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Unowned version: $($entry.Name)"
+        }
     }
+    if ($retiring -and !$known.ContainsKey($retiring)) { throw 'Unrecognized cleanup transaction.' }
     if (!$known.ContainsKey($State.Current) -or
         ($State.Previous -and !$known.ContainsKey($State.Previous))) {throw 'Unknown active or previous build.'}
+}
+function Invoke-VersionCleanup($State) {
+    # Finish preflight for the whole installation before writing anything.
+    $plan = @(Confirm-Installation $State -Cleanup)
+    $pending = Get-RetiringId $State
+    if ($pending) {
+        $plan = @($plan | Where-Object { $_.Id -ceq $pending }) +
+                @($plan | Where-Object { $_.Id -cne $pending })
+    }
+    $report = [pscustomobject]@{
+        Name=$name; Current=$State.Current; Previous=$State.Previous; Resuming=$pending
+        Superseded=@($plan | ForEach-Object { $_.Id }); LogicalBytes=[long]0
+        Applied=[bool]$Apply
+    }
+    foreach ($item in $plan) { $report.LogicalBytes += $item.Bytes }
+    if (!$Apply) { return $report }
+
+    foreach ($item in $plan) {
+        $id = $item.Id
+        $folder = Join-Path $versions $id
+        foreach ($p in Get-CimInstance Win32_Process -Filter "Name='ZephpaneHost.exe' OR Name='ZephpaneService.exe'") {
+            if (!$p.ExecutablePath -or $p.ExecutablePath.StartsWith("$folder\", [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Cannot confirm that $id is idle. No process was stopped."
+            }
+        }
+        try {
+            # Keep the original hash in Versions until the last empty directory
+            # is gone. A crash leaves at most one non-runnable build to resume.
+            if (!$pending) {
+                Add-Member -InputObject $State -NotePropertyName Retiring -NotePropertyValue $id
+                Write-Receipt $State
+            }
+            $State = Read-Receipt
+            $entry = @($State.Versions | Where-Object { $_.Id -ceq $id })
+            if ((Get-RetiringId $State) -cne $id -or $entry.Count -ne 1 -or
+                $entry[0].Hash -ne $item.Hash -or $State.Current -cne $report.Current -or
+                $State.Previous -cne $report.Previous) { throw 'Installation changed during cleanup.' }
+            $checked = Confirm-Version $entry[0] -Collect -Partial:([bool]$pending)
+            foreach ($file in $checked.Files) { [IO.File]::Delete($file) }
+            foreach ($dir in $checked.Folders) { [IO.Directory]::Delete($dir, $false) }
+            if ($checked.Manifest) { [IO.File]::Delete($checked.Manifest) }
+            if (Test-Path -LiteralPath $folder) { [IO.Directory]::Delete($folder, $false) }
+            $State.Versions = @($State.Versions | Where-Object { $_.Id -cne $id })
+            $State.PSObject.Properties.Remove('Retiring')
+            Write-Receipt $State
+            $pending = ''
+        } catch {
+            throw "Cleanup stopped at $id. Resolve the error and retry Cleanup -Apply. $($_.Exception.Message)"
+        }
+    }
+    return $report
 }
 function Start-Managed {
     $svc = Get-Service -Name $name
@@ -302,6 +454,11 @@ function Switch-InstalledVersion($State, $Package) {
     $oldVersions = $State.Versions
     $newEntry = $null
     if ($Package) {
+        # A crash between removing the empty folder and committing the
+        # receipt must not let an upgrade reuse a still-retiring identity.
+        if ($Package.Manifest.Id -ceq (Get-RetiringId $State)) {
+            throw 'Complete the pending cleanup before reinstalling this build.'
+        }
         $newEntry = Install-Version $Package
         $target = $newEntry.Id
     } else {
@@ -360,6 +517,7 @@ try {
         # Repeated uninstall is a no-op.
     } else {
         $state = Read-Receipt
+        if ($Action -eq 'Cleanup') { Invoke-VersionCleanup $state; return }
         if ($Action -ne 'Stop') { Confirm-Installation $state }
         switch ($Action) {
             'Start'     { Start-Managed }

@@ -33,6 +33,31 @@ python -B scripts/check-change.py --build-dir build/win menu
 
 同一组改动需要双机验证时再做一次相关的 **L1** 短测，只增量构建受影响的目标，不打包。阶段冻结时单独做 **L2**，包括完整双端构建与打包、两轮各 12 段局域网、12 段强制中继、60 分钟连续前台和离线验包。快测不会启动这些流程，也不能替代发布验收。
 
+## Windows 安装服务的独立验证
+
+在 64 位 Windows PowerShell 或 pwsh 下运行 `tests\e2e\check-service-cleanup.ps1` 可单机检查版本清理。它只操作新建的合成目录，在内存中模拟服务，不需管理员权限。
+
+安装服务时，先用 `scripts\package-service.ps1` 指定 `-BuildDir`、同版 Qt 运行库所在的 `-Runtime` 和新的 `-OutputDirectory`。独立保存打包输出的 `ManifestHash`，使用可信构建中的管理脚本和这个校验值。以下命令在本机管理员终端运行，`$bundle` 和 `$digest` 分别为包目录和独立保存的校验值。
+
+```powershell
+$manage = '.\scripts\Manage-ZephpaneService.ps1'
+& $manage -Action Install -TestInstance -NoStart -Bundle $bundle -ManifestHash $digest
+& $manage -Action Start -TestInstance
+& $manage -Action Status -TestInstance
+& $manage -Action Stop -TestInstance
+```
+
+`-TestInstance` 只使用手动启动的 `ZephpaneTest` 和独立临时配置，不与日常主机并用。新包用 `Upgrade` 代替 `Install`，带上新目录和校验值。用 `Rollback` 在当前和上一版间切换。所有操作都要保留 `-TestInstance`。若之前用旧版脚本安装，请使用新包中可信的脚本维护。
+
+```powershell
+& $manage -Action Cleanup -TestInstance
+# 核对 Superseded 和 LogicalBytes 后才执行下一行
+& $manage -Action Cleanup -TestInstance -Apply
+& $manage -Action Uninstall -TestInstance
+```
+
+清理只处理受保护的安装目录中已登记且不再用于回退的版本。占用导致中断时，解除占用后重试相同命令。遇未知文件、链接或内容不一致时，先核实原因。卸载也可从安装目录打开 `Uninstall-ZephpaneService.cmd`，按 Windows 提示操作。试验期间配置的临时防火墙规则需按原名称另外移除。服务只托管登录用户的普通桌面，不能解锁或操作 UAC。
+
 ## Mac
 
 已验证 Qt 6.11.1 arm64、Xcode 27.2、CMake 4.5、Ninja 1.13.2、Rust 1.100.0。CMake preset 从 `~/Qt/6.11.1/macos` 加载 Qt。用其他安装位置时，在配置命令中指定 `-DCMAKE_PREFIX_PATH=/实际/kit`，打包脚本使用 `QT_KIT`。用于准备依赖的 Python 需要 3.11 或更新。
