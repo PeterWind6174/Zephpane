@@ -88,7 +88,39 @@ static int testStartMenu() {
         !menu.search.stringValue.length && sent.count == 1);
   [menu chooseGroup:menu.fixedHeading];
   CHECK(menu.results.count == 7 && command(@selector(cancelOperation:)));
-  CHECK(menu.results.count == titles.count);
+  CHECK(menu.results.count == titles.count && menu.backButton.hidden);
+  NSArray<NSButton *> *groups = @[menu.fixedHeading, menu.recentHeading, menu.frequentHeading];
+  NSArray *languages = @[@"zh-Hans", @"zh-Hant", @"en"];
+  NSArray *backTitles = @[@"‹ 全部应用", @"‹ 所有應用程式", @"‹ All apps"];
+  NSArray *backLabels = @[@"返回全部应用", @"返回所有應用程式", @"Back to all apps"];
+  for (NSUInteger i = 0; i < groups.count; ++i) {
+    dark[@"language"] = languages[i];
+    [menu apply:dark];
+    CHECK(!groups[i].hidden);
+    [groups[i] performClick:nil];
+    NSButton *back = menu.backButton;
+    CHECK(menu.group == (NSInteger)i + 1 && !back.hidden && back.enabled);
+    CHECK([back.title isEqual:backTitles[i]]);
+    CHECK([back.accessibilityLabel isEqual:backLabels[i]]);
+    CHECK([back.accessibilityRole isEqual:NSAccessibilityButtonRole]);
+    CHECK([back.accessibilityHelp containsString:@"Esc"]);
+    CHECK(NSMaxX(back.frame) < NSMinX(menu.allTitle.frame) &&
+          NSMaxX(menu.allTitle.frame) < NSMinX(menu.caption.frame) &&
+          NSMinY(back.frame) > NSMaxY(menu.scroll.frame) && NSMaxY(back.frame) < NSMinY(menu.search.frame));
+    if (i == 2)
+      capture(@"group.png");
+    CHECK(!query(i ? @"jsb" : @"paint") && !back.hidden);
+    if (i == 1) {
+      menu.search.stringValue = @"";
+      [menu searchAction:menu.search];
+      CHECK(menu.results.count == 7 && !back.hidden);
+    }
+    [menu.panel makeFirstResponder:nil];
+    [back performClick:nil];
+    CHECK(menu.panel.visible && !menu.group && back.hidden && !menu.search.stringValue.length &&
+          menu.results.count == titles.count && menu.table.selectedRow == 0 && sent.count == 1);
+    CHECK(menu.search.currentEditor && menu.panel.firstResponder == menu.search.currentEditor);
+  }
   [menu chooseTile:(NSButton *)menu.fixedTiles.subviews.firstObject];
   CHECK([sent.lastObject[@"key"] isEqual:@"0"]);
   for (NSButton *button in @[menu.desktop, menu.files, menu.home, menu.disconnect]) {

@@ -192,7 +192,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
 @property(nonatomic, strong) NSScrollView *scroll;
 @property(nonatomic, strong) StartResults *table;
 @property(nonatomic, strong) NSButton *desktop, *files, *home, *disconnect;
-@property(nonatomic, strong) NSButton *fixedHeading, *recentHeading, *frequentHeading;
+@property(nonatomic, strong) NSButton *fixedHeading, *recentHeading, *frequentHeading, *backButton;
 @property(nonatomic, strong) NSView *fixedTiles, *recentTiles;
 @property(nonatomic, copy) NSArray<StartEntry *> *apps, *fixedApps, *recentApps, *frequentApps, *results;
 @property(nonatomic, copy) NSString *lang;
@@ -211,6 +211,8 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
 - (NSButton *)button:(NSString *)icon action:(SEL)action {
   NSButton *button = [StartButton buttonWithTitle:@"" target:self action:action];
   button.bezelStyle = NSBezelStyleRecessed;
+  button.accessibilityElement = YES;
+  button.accessibilityRole = NSAccessibilityButtonRole;
   button.showsBorderOnlyWhileMouseInside = YES;
   button.image = icon ? symbol(icon) : nil;
   button.imagePosition = icon ? NSImageLeading : NSNoImage;
@@ -256,10 +258,12 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   _fixedHeading = [self button:nil action:@selector(chooseGroup:)];
   _recentHeading = [self button:nil action:@selector(chooseGroup:)];
   _frequentHeading = [self button:nil action:@selector(chooseGroup:)];
+  _backButton = [self button:nil action:@selector(backToAllApps:)];
+  _backButton.contentTintColor = NSColor.controlAccentColor;
   _fixedTiles = [NSView new];
   _recentTiles = [NSView new];
   _allTitle = [NSTextField labelWithString:@""];
-  for (NSControl *header in @[_fixedHeading, _recentHeading, _frequentHeading, _allTitle]) {
+  for (NSControl *header in @[_fixedHeading, _recentHeading, _frequentHeading, _backButton, _allTitle]) {
     header.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
     header.alignment = NSTextAlignmentLeft;
   }
@@ -299,7 +303,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   rule.boxType = NSBoxSeparator;
   rule.frame = NSMakeRect(0, 52, 548, 1);
   for (NSView *view in @[_search, _fixedHeading, _recentHeading, _frequentHeading, _fixedTiles,
-                          _recentTiles, _allTitle, _caption, _scroll, _empty,
+                          _recentTiles, _backButton, _allTitle, _caption, _scroll, _empty,
                           rule, _desktop, _files, _home, _disconnect])
     [root addSubview:view];
   _desktop.frame = NSMakeRect(14, 10, 144, 33);
@@ -318,6 +322,11 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   _frequentHeading.title = T("常用应用","常用應用程式","Frequently used");
   _frequentHeading.toolTip = T("按本次连接中应用切到前台的次数排序",
       "依本次連線中應用程式切換至前景的次數排序","Ranked by switches to each app during this session");
+  _backButton.title = T("‹ 全部应用","‹ 所有應用程式","‹ All apps");
+  _backButton.accessibilityLabel = T("返回全部应用","返回所有應用程式","Back to all apps");
+  _backButton.toolTip = _backButton.accessibilityHelp =
+      T("清空搜索并返回全部应用（Esc）","清除搜尋並返回所有應用程式（Esc）",
+        "Clear search and return to all apps (Esc)");
   _desktop.title = _preview ? T("收起整屏","收起桌面","Hide preview")
                             : T("临时整屏","暫看桌面","Preview desktop");
   _desktop.enabled = _hasDesktop && !_paused;
@@ -497,7 +506,15 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   _caption.stringValue = _paused ? T("已暂停","已暫停","Paused") :
       _group ? T("Esc 返回","Esc 返回","Esc to go back") :
       [NSString stringWithFormat:@"%lu", (unsigned long)_results.count];
-  _allTitle.frame = NSMakeRect(25, top - 20, 300, 20);
+  CGFloat titleLeft = 25;
+  _backButton.hidden = !_group;
+  if (_group) {
+    CGFloat width = ceil([_backButton.title sizeWithAttributes:
+        @{NSFontAttributeName:_backButton.font}].width) + 20;
+    _backButton.frame = NSMakeRect(17, top - 22, width, 24);
+    titleLeft = NSMaxX(_backButton.frame) + 8;
+  }
+  _allTitle.frame = NSMakeRect(titleLeft, top - 20, 325 - titleLeft, 20);
   _caption.frame = NSMakeRect(326, top - 20, 195, 20);
   _scroll.frame = NSMakeRect(10, 60, 528, MAX(35, top - 88));
   _scroll.hidden = !_results.count;
@@ -584,6 +601,12 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   [self filter:NO];
   [_panel makeFirstResponder:_search];
 }
+- (void)backToAllApps:(id)sender {
+  _group = 0;
+  _search.stringValue = @"";
+  [self filter:NO];
+  [_panel makeFirstResponder:_search];
+}
 - (void)chooseRow:(NSTableView *)sender {
   auto row = sender.clickedRow;
   if (row >= 0 && row < (NSInteger)_results.count &&
@@ -631,9 +654,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   }
   if (sel == @selector(cancelOperation:)) {
     if (_group || _search.stringValue.length) {
-      _group = 0;
-      _search.stringValue = @"";
-      [self filter:NO];
+      [self backToAllApps:nil];
     } else {
       [_panel orderOut:nil];
     }
