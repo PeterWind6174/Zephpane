@@ -686,10 +686,28 @@ def verify_motion(viewer, probe, idle, samples, wheels, acks, result, *, sender_
 def device_page(mac, host, probe):
     """One initial pairing, then view-only and control on separate viewer launches."""
     require("FAIL!" not in mac and mac.count("PASS   : ViewerTests::liveDevicePage()") == 1
-            and mac.count(" PAIR ") == 1 and mac.count("home-launch ") == 3,
+            and mac.count("home-launch ") == 3,
             "the page test must finish with only one paired identity")
     viewers, pcs = cuts(mac, r'\bICE "'), cuts(host, r'(?m)^ICE ')
     require(len(viewers) == len(pcs) == 3, "missing or extra page connection")
+    methods = re.findall(r"(?m)\bhome-nearby (pin|allow)[ \t]*$", viewers[0])
+    nearby = len(methods) == 1
+    require(mac.count("home-nearby") == int(nearby) and
+            mac.count(" PAIR ") == int(not nearby), "missing or repeated initial pairing")
+    method = methods[0] if nearby else "legacy"
+    for kind, prompt in (("pin", "Awaiting one nearby code on stdin"),
+                         ("allow", "Waiting for explicit local approval on the test PC")):
+        require(mac.count(prompt) == int(method == kind), "unexpected pairing prompt")
+        if method == kind:
+            first = viewers[0]
+            require(0 <= first.find(prompt) < first.find("home-nearby " + kind)
+                    < first.find("home-launch 0"), "out-of-order nearby approval")
+    if nearby:
+        require(mac.count("home-choice") == 1 and
+                viewers[2].count("home-choice standard") == 1 and
+                viewers[2].find("home-choice") > viewers[2].find("home-launch 2"),
+                "missing or unexpected Fusion choice")
+    scope = 130575 if nearby else 15
     restarted = "home-await-restart" in mac
     for trace, section, marker in ((mac, viewers[0], "home-await-restart"),
                                    (mac, viewers[0], "home-resume-after-restart"),
@@ -712,9 +730,9 @@ def device_page(mac, host, probe):
                     ("mode", True)]
     control += [("activate", True), ("text", True)]
     expected = [
-        ("0 false true false 15", []),
+        (f"0 false true false {scope}", []),
         ("1 true true true 3", [("text", False), ("mode", True), ("text", False)]),
-        ("2 false false true 15", control),
+        (f"2 false false true {scope}", control),
     ]
     for viewer, pc, (signature, events) in zip(viewers, pcs, expected):
         require(trial_routes(viewer, pc) == ["host/udp"], "unexpected device page route")
@@ -722,9 +740,17 @@ def device_page(mac, host, probe):
                             r'rights (\d+) tucked true\b', viewer)
         require(len(record) == 1 and " ".join(record[0]) == signature,
                 "wrong device page action, view, permissions or presentation")
+        # A PC click consumes the pending offer directly. Only a submitted
+        # code or a subsequent signed connection produces peer=verified.
+        local = method == "allow" and record[0][0] == "0"
         require(re.findall(r"(?m)^grants=(\d+)\s*$", pc) == [record[0][-1]]
-                and pc.count("consent=approved") == pc.count("peer=verified") ==
-                pc.count("stop=viewer-quit") == 1, "device page grant or exit mismatch")
+                and pc.count("consent=approved") == pc.count("stop=viewer-quit") == 1
+                and pc.count("peer=verified") == int(not local),
+                "device page grant or exit mismatch")
+        if nearby:
+            require(re.findall(r"(?m)^consent=(\w+)\s*$", pc) == ["pending", "approved"] and
+                    pc.find("consent=pending") < pc.find("grants=") < pc.find("consent=approved")
+                    < pc.find("stop=viewer-quit"), "out-of-order nearby grant")
         require(operations(viewer, pc) == events, "wrong or repeated device page operation")
     presses = re.findall(r"(?m)^down=(\w+) tick=(\d+)\s*$", probe)
     require(len(presses) == probe.count("down=") == int(fallback),
@@ -740,7 +766,7 @@ def device_page(mac, host, probe):
                                              marks[0]) and
             probe.count("destroyed=A") == probe.count("destroyed=B") == 1,
             "wrong target, repeated marker or incomplete cleanup")
-    return dict(route="host/udp", pairings=1, viewer_instances=3, watch_denied=2,
+    return dict(route="host/udp", pairings=1, pair_method=method, viewer_instances=3, watch_denied=2,
                 rejoined_views=["standard", "desktop"], accepted_markers=1,
                 host_restarted=restarted, foreground_recovered=fallback)
 

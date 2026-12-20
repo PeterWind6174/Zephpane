@@ -480,7 +480,8 @@ void ViewerTests::desktopReturnGuards() {
   }
 }
 
-void ViewerTests::enterNearbyCode(Viewer &v) {
+void ViewerTests::enterNearbyCode(
+    Viewer &v, const std::function<bool(const QString &)> &submit) {
   QVERIFY2(QTest::qWaitFor([&] { return !v.busy() || v.awaitingPairCode(); }, 20000),
            "No pairing offer");
   QVERIFY2(v.awaitingPairCode(), qPrintable(v.status()));
@@ -493,9 +494,11 @@ void ViewerTests::enterNearbyCode(Viewer &v) {
   char digits[8]{};
   const bool valid = v.awaitingPairCode() && (input.revents & POLLIN) &&
                      ::read(STDIN_FILENO, digits, sizeof(digits)) == 7 &&
-                     digits[6] == '\n' && v.submitPairCode(QString::fromLatin1(digits, 6));
+                     digits[6] == '\n';
+  const auto answer = valid ? QString::fromLatin1(digits, 6) : QString{};
   std::fill(std::begin(digits), std::end(digits), 0);
-  QVERIFY(valid);
+  QVERIFY(valid && QRegularExpression("^[0-9]{6}$").match(answer).hasMatch());
+  QVERIFY(submit ? submit(answer) : v.submitPairCode(answer));
   QTRY_VERIFY_WITH_TIMEOUT(!v.busy() || v.connected(), 20000);
   QVERIFY2(v.connected(), qPrintable(v.status()));
   QVERIFY(v.pairVerified && !v.awaitingReceipt);
@@ -725,6 +728,9 @@ void ViewerTests::nearbyPairing() {
     }
     QTRY_VERIFY_WITH_TIMEOUT(v.connected(), 5000);
     QVERIFY(!v.awaitingPairCode() && v.trusted() && v.personalPair);
+    QCOMPARE(v.pairVerified, mode != 1 && mode != 5);
+    QCOMPARE(v.localConfirmation, mode == 5);
+    QVERIFY(!v.awaitingReceipt && !v.nearbyPair && v.pairChallenge.isEmpty());
     QCOMPARE(v.rights, rights);
     QCOMPARE(v.trustDays, -1);
     QVERIFY(Viewer::activeTrust(v.settings.value(v.trustRecord()).toMap(), utcSeconds()));

@@ -1,5 +1,6 @@
 from contextlib import redirect_stderr
 from io import StringIO
+import re
 import unittest
 
 from check_trusted_live import (activation_receipts, compare_block, continuity, cuts, device_page,
@@ -740,6 +741,35 @@ class TrustedLiveTest(unittest.TestCase):
         logs = ["\n".join(mac), "\n".join(pc), probe]
         self.assertEqual(device_page(*logs)["viewer_instances"], 3)
         self.assertFalse(device_page(*logs)["host_restarted"])
+        # One nearby grant, either entered in the Mac field or approved on
+        # Windows. The other two launches must never prompt or grant Agent.
+        for method in ("pin", "allow"):
+            prompt = ("Awaiting one nearby code on stdin" if method == "pin" else
+                      "Waiting for explicit local approval on the test PC")
+            current = logs[0].replace("test PAIR example", "").replace(
+                "home-launch 0", f"{prompt}\nhome-nearby {method}\nhome-launch 0"
+            ).replace("rights 15", "rights 130575")
+            current = current.replace('op 2 "activate"', 'home-choice standard\nop 2 "activate"')
+            pc_current = logs[1].replace("grants=15", "grants=130575")
+            pc_current = re.sub(r"consent=approved\npeer=verified\n(grants=\d+)",
+                                r"consent=pending\npeer=verified\n\1\nconsent=approved", pc_current)
+            if method == "allow":
+                pc_current = pc_current.replace("peer=verified\n", "", 1)
+            self.assertEqual(device_page(current, pc_current, probe)["pair_method"], method)
+            for bad, server in [
+                    (current + "\n" + prompt, pc_current),
+                    (current.replace(prompt, ""), pc_current),
+                    (current, pc_current.replace("consent=pending", "consent=expired", 1)),
+                    (current, pc_current.replace("grants=", "peer=verified\ngrants=", 1)),
+                    (current.replace("home-choice standard", "home-choice hd"), pc_current),
+                    (current.replace("home-nearby", "home-nearby invalid"), pc_current),
+                    (current + "\ntest PAIR unexpected", pc_current),
+                    (current.replace("rights 130575", "rights 15"), logs[1]),
+                    (current, pc_current.replace("grants=3", "grants=130575")),
+                    (current.replace("rights 130575", "rights 130815"),
+                     pc_current.replace("grants=130575", "grants=130815"))]:
+                with self.assertRaises(ValueError):
+                    device_page(bad, server, probe)
         waiting = logs[0].replace('ICE "host/udp A:101',
                                   'home-await-restart\nhome-resume-after-restart\nICE "host/udp A:101')
         boot = logs[1].replace("ICE host/udp B:201", "qa-home-host-exited\nICE host/udp B:201")

@@ -9,6 +9,15 @@ void ViewerTests::liveDevicePage() {
   const auto token = qEnvironmentVariable("ZP_TEST_PAIR_TOKEN");
   QVERIFY(QRegularExpression("^[a-f0-9]{6,24}$").match(token).hasMatch());
   const auto title = "Zephpane QA " + token;
+  const auto method = qEnvironmentVariable("ZP_TEST_HOME_NEARBY");
+  const bool personal = !method.isEmpty();
+  QVERIFY(!personal || method == "pin" || method == "allow");
+  if (personal) {
+    QVERIFY(address.count(':') == 1 && address.endsWith(":48730"));
+    QVERIFY(QHostAddress(address.section(':', 0, 0)).isPrivateUse());
+    QVERIFY(qEnvironmentVariableIntValue("ZP_TEST_MEMORY_BOARD") == 1);
+  }
+  const auto scope = personal ? zeph::personalRights : zeph::standard;
   const auto restart = qEnvironmentVariable("ZP_TEST_HOME_RESTART");
   QVERIFY(restart.isEmpty() || !QFile::exists(restart));
   QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
@@ -95,16 +104,38 @@ void ViewerTests::liveDevicePage() {
       v.observeDevices(false);
     });
     if (!launch) {
-      QVERIFY(v.devices().isEmpty() && !v.memoryKey && !v.preferences()["lanKey"].toBool());
-      QVERIFY(click("usePairKey"));
-      QVERIFY(v.preferences()["lanKey"].toBool());
-      QVERIFY(click("查找附近设备"));
+      QVERIFY(v.devices().isEmpty() && !v.memoryKey);
+      QVERIFY(v.preferences()["lanKey"].toBool() &&
+              v.preferences()["rememberDevices"].toBool());
+      // The new picker scans on first display. Do not hide a broken scan by
+      // calling findHosts or pre-populating the manual address.
       QTRY_VERIFY_WITH_TIMEOUT(v.nearby().contains(address), 12500);
       QVERIFY(click(address + "  ·  开始配对"));
-      QTRY_VERIFY_WITH_TIMEOUT(v.checkCodes() || !v.busy(), 30000);
-      QVERIFY2(v.checkCodes() && !v.connected(), qPrintable(v.status()));
-      qInfo().noquote() << "PAIR" << v.comparison;
-      QVERIFY(click("pairConfirm"));
+      if (personal) {
+        QTRY_VERIFY_WITH_TIMEOUT(v.awaitingPairCode() || !v.busy(), 20000);
+        QVERIFY(!v.connected() && !v.rights && v.awaitingPairCode() && !v.checkCodes());
+        QTRY_VERIFY(item("nearbyPin") && item("confirmNearby"));
+        QVERIFY(!item("pairConfirm") && !item("confirmNearby")->isEnabled());
+        if (method == "pin") {
+          enterNearbyCode(v, [&](const QString &answer) {
+            auto *pin = item("nearbyPin");
+            if (!pin || !pin->hasActiveFocus())
+              return false;
+            for (auto digit : answer)
+              QTest::keyClick(w, Qt::Key(Qt::Key_0 + digit.digitValue()));
+            return click("confirmNearby");
+          });
+          if (QTest::currentTestFailed())
+            return;
+        } else {
+          qInfo("Waiting for explicit local approval on the test PC");
+        }
+      } else {
+        QTRY_VERIFY_WITH_TIMEOUT(v.checkCodes() || !v.busy(), 30000);
+        QVERIFY2(v.checkCodes() && !v.connected(), qPrintable(v.status()));
+        qInfo().noquote() << "PAIR" << v.comparison;
+        QVERIFY(click("pairConfirm"));
+      }
     } else {
       QVERIFY(v.memoryKey && v.preferences()["lanKey"].toBool());
       QTRY_VERIFY_WITH_TIMEOUT(v.liveEndpoint(device) == address, 8500);
@@ -114,16 +145,32 @@ void ViewerTests::liveDevicePage() {
               card["canInput"].toBool() && card["direct"].toBool());
       QCOMPARE(card["key"].toString(), device);
       QCOMPARE(card["view"].toString(), watch ? "standard" : "desktop");
-      QCOMPARE(card["validUntil"].toLongLong(), since + 7 * 86400);
+      QCOMPARE(card["personal"].toBool(), personal);
+      QCOMPARE(card["validUntil"].toLongLong(), personal ? -1 : since + 7 * 86400);
+      if (personal) {
+        QVERIFY(!card["agentAllowed"].toBool());
+        QVERIFY(item("alternateView") && item("controlDevice") && item("watchDevice"));
+      }
       QVERIFY(click("lanDevice0Heading"));
       QTRY_COMPARE(home->property("detailsKey").toString(), device);
-      QVERIFY(item("deviceTrustLimit") && item("deviceViews"));
+      QVERIFY((personal || item("deviceTrustLimit")) && item("deviceViews"));
       QVERIFY(click(watch ? "watchDevice" : "controlDevice"));
     }
     QVERIFY(QTest::qWaitFor([&] {
-      return !v.busy() || v.connected() || (launch && v.checkCodes());
+      return !v.busy() || v.connected() || (launch && (v.checkCodes() || v.awaitingPairCode()));
     }, launch ? 22000 : 98000));
-    QVERIFY2(v.connected() && v.trusted() && !v.checkCodes(), qPrintable(v.status()));
+    QVERIFY2(v.connected() && v.trusted() && !v.checkCodes() && !v.awaitingPairCode(),
+             qPrintable(v.status()));
+    QCOMPARE(v.personalPair, personal);
+    if (personal && !launch) {
+      // Only the code path receives a pairReceipt. A click on the PC is
+      // a distinct grant, without a code or a submitted proof.
+      QCOMPARE(v.pairVerified, method == "pin");
+      QVERIFY(v.confirmedPair && !v.awaitingReceipt && !v.nearbyPair &&
+              !v.localConfirmation && v.pairChallenge.isEmpty());
+      QVERIFY(!item("nearbyPin"));
+      qInfo().noquote() << "home-nearby" << method;
+    }
     if (!launch) {
       device = v.deviceKey();
       since = v.trustSince;
@@ -133,9 +180,9 @@ void ViewerTests::liveDevicePage() {
     QCOMPARE(v.watchOnly, watch);
     QCOMPARE(v.quickPair, launch != 0);
     QCOMPARE(v.isFusion, launch != 2);
-    QCOMPARE(v.trustDays, 7);
-    QCOMPARE(v.trustScope, zeph::standard);
-    QCOMPARE(v.rights, watch ? zeph::viewingRights : zeph::standard);
+    QCOMPARE(v.trustDays, personal ? -1 : 7);
+    QCOMPARE(v.trustScope, scope);
+    QCOMPARE(v.rights, watch ? zeph::viewingRights : scope);
     auto source = [&]() -> QJsonObject {
       for (const auto &row : std::as_const(v.sources)) {
         if (v.isFusion && (row["title"] != title || row["width"].toInt() < 1000))
@@ -168,8 +215,22 @@ void ViewerTests::liveDevicePage() {
       QVERIFY(v.watchOnly && v.rights == zeph::viewingRights);
       QVERIFY(ack(send(source(), {}), false));
     } else if (launch == 2) {
+      const bool firstChoice = v.fusionTarget().isEmpty();
+      QSignalSpy choice(&v, &Viewer::fusionChoiceNeeded);
       QVERIFY(click("进入融合"));
+      QCOMPARE(choice.size(), firstChoice ? 1 : 0);
+      if (firstChoice) {
+        // Personal connections have Layout. Switching from the desktop
+        // for the first time asks for a mode instead of moving any window.
+        auto standard = [&] { return find(find, w->contentItem(), "standardFusion"); };
+        QTRY_VERIFY(standard() && standard()->isEnabled() && standard()->hasActiveFocus());
+        QTest::mouseClick(w, Qt::LeftButton, {},
+                          standard()->mapToScene(standard()->boundingRect().center()).toPoint());
+        QTRY_VERIFY(!standard());
+        qInfo("home-choice standard");
+      }
       QTRY_VERIFY_WITH_TIMEOUT(v.isFusion && !source().isEmpty(), 16000);
+      QCOMPARE(v.fusionTarget(), QString("standard"));
       const auto row = source();
       const auto app = row["app"].toString();
       v.focusApp(app);
@@ -205,7 +266,7 @@ void ViewerTests::liveDevicePage() {
         QTRY_VERIFY_WITH_TIMEOUT(!v.isFusion && v.sources.size() == 1 && !source().isEmpty(), 16000);
         const auto desk = source();
         QTRY_VERIFY_WITH_TIMEOUT(testArea.value(desk["track"].toInteger()), 12000);
-        QVERIFY(!v.suspended && v.trusted() && v.rights == zeph::standard &&
+        QVERIFY(!v.suspended && v.trusted() && v.rights == scope &&
                 desk["display"] == row["display"] && source()["track"] == desk["track"]);
         auto button = [&](const QString &action) {
           return v.send({{"id", desk["id"]}, {"track", desk["track"]},
