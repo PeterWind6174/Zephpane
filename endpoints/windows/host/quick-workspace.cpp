@@ -1,6 +1,7 @@
 #include "quick-workspace.h"
 #include <utility>
 #include "quick-tray.h"
+#include "managed-session.h"
 #include "session-recovery.h"
 #include "trust-store.h"
 #include <QClipboard>
@@ -160,6 +161,8 @@ QString HostWorkspaceModel::recoveryStatus() const {
     return "off";
   if (recoveryDelayed)
     return "cooldown";
+  if (serviceRecovery)
+    return "managed";
   if (recovery && recovery->active())
     return "armed";
   return recoveryIssue ? "failed" : "idle";
@@ -170,7 +173,13 @@ void HostWorkspaceModel::updateRecovery() {
   const bool enabled = !exiting && launched && tray && run && !home.folder &&
                        home.prefs.recoverCrash && !recoveryDelayed &&
                        ((home.prefs.standby && canListen()) || account.automatic());
-  if (!enabled) {
+  if (!home.managedLease.empty()) {
+    // One supervisor only. Do not arm the portable crash helper alongside
+    // the service or spawn a replacement after service shutdown.
+    const bool armed = zeph::managed::recover(home.managedLease, enabled);
+    serviceRecovery = enabled && armed;
+    recoveryIssue = enabled && !armed;
+  } else if (!enabled) {
     recoveryCheck.stop();
     recovery.reset();
     recoveryIssue = false;
@@ -204,6 +213,8 @@ bool HostWorkspaceModel::toTray() {
 void HostWorkspaceModel::quit() {
   exiting = true;
   recovery.reset();
+  if (!home.managedLease.empty())
+    zeph::managed::recover(home.managedLease, false);
   retry.stop();
   // A signed-in lobby has no media worker. Leave it before Qt sends
   // close events or the QML close handler will still see an occupied
@@ -465,8 +476,9 @@ void HostWorkspaceModel::refresh() {
             {"standby", p.standby}, {"nearby", p.nearby},
             {"confirmEach", p.confirmEach},
             {"recoverCrash", p.recoverCrash},
-            {"canLogin", !home.isolated && tray != nullptr},
-            {"login", !home.isolated && tray && HostTray::atLogin()},
+            {"managed", !home.managedLease.empty()},
+            {"canLogin", home.managedLease.empty() && !home.isolated && tray != nullptr},
+            {"login", home.managedLease.empty() && !home.isolated && tray && HostTray::atLogin()},
             {"address", QString::fromStdWString(endpoint())},
             {"delay", int(p.delay / 1000)},
             {"folderSelected", bool(home.folder)},
@@ -577,7 +589,7 @@ bool HostWorkspaceModel::setPreference(const QString &key,
     options.closeToTray = value.toBool();
   else if (key == "hideOnShare")
     options.hideOnShare = value.toBool();
-  else if (key == "login" && !home.isolated && tray) {
+  else if (key == "login" && home.managedLease.empty() && !home.isolated && tray) {
     if (!HostTray::setAtLogin(value.toBool())) {
       Q_EMIT notice("login");
       return false;
@@ -1108,7 +1120,23 @@ static int enter(Workspace *workspace, std::function<int()> start,
   if (!model.load(engine))
     return 1;
   if (!smoke) {
+    QTimer monitor;
+    if (!workspace->managedLease.empty()) {
+      if (!zeph::managed::active(workspace->managedLease))
+        return ERROR_CANCELLED;
+      // Re-open rather than keeping the service's event alive. Losing the
+      // service process releases this host even after an unexpected exit.
+      QObject::connect(&monitor, &QTimer::timeout, &model, [&] {
+        if (!zeph::managed::active(workspace->managedLease)) {
+          monitor.stop();
+          model.quit();
+        }
+      });
+      monitor.start(500);
+    }
     model.initializeDesktop(login);
+    if (!workspace->managedLease.empty() && !zeph::managed::ready(workspace->managedLease))
+      QTimer::singleShot(0, &model, &HostWorkspaceModel::quit);
     return app.exec();
   }
   for (int page : {0, 5, 1, 2, 4, 3}) {

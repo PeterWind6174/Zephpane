@@ -318,6 +318,14 @@ PageFlow {
             objectName: "accountRestore"; on: access.s.server.reconnect
             onUpdateValue: value => access.s.server.loginOption("retry", value)
         }
+        ZText {
+            objectName: "serviceState"
+            d: access.ui; Layout.fillWidth: true; visible: !!access.s.local.managed
+            wrap: true; maximumLineCount: 4
+            text: d.t("Windows 服务已连接。只在你登录后运行，锁屏或出现系统授权窗口时暂停远程操作。",
+                      "Windows 服務已連線。只在你登入後執行，鎖定螢幕或出現系統授權視窗時暫停遠端操作。",
+                      "Windows service connected. Runs after sign-in. Remote control pauses on lock or a secure prompt.")
+        }
         ZToggle {
             d: access.ui; Layout.fillWidth: true; enabled: !access.occupied || access.s.idleAccess; visible: !!access.s.local.canLogin
             text: d.t("登录 Windows 后自动启动","登入 Windows 後自動啟動","Launch when I sign in to Windows")
@@ -329,7 +337,9 @@ PageFlow {
             text: d.t("异常退出后重新启动","意外結束後重新啟動","Restart after a crash")
             objectName: "recoverCrash"
             on: !!access.s.local.recoverCrash
-            caption: access.s.recoveryStatus === "armed"
+            caption: access.s.recoveryStatus === "managed"
+                ? d.t("Windows 服务会在本次登录期间尝试恢复一次。主动退出后不会重启。","Windows 服務會在此次登入期間嘗試復原一次。主動結束後不會重啟。","The Windows service can retry once per sign-in. Quitting prevents a restart.")
+                : access.s.recoveryStatus === "armed"
                 ? d.t("本次恢复进程正在运行。正常退出会一同关闭。","此次復原程序正在執行。正常結束會一同關閉。","Recovery helper running. Quitting closes both processes.")
                 : access.s.recoveryStatus === "cooldown"
                 ? d.t("已恢复，三分钟内不会重复重启。","已復原，三分鐘內不會重複啟動。","Recovered. Further restarts paused for three minutes.")

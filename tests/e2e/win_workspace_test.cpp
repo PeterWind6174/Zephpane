@@ -2,6 +2,8 @@
 #include "quick-workspace.h"
 #include "quick-tray.h"
 #include "session-recovery.h"
+#include "managed-session.h"
+#include <QUuid>
 #include "start-menu.h"
 #include "service.h"
 #include "trust-store.h"
@@ -114,6 +116,24 @@ private Q_SLOTS:
     QVERIFY(!HostOptions::load(home.state).recoverCrash);
     QCOMPARE(model.recoveryStatus(), QString("off"));
     QCOMPARE(changed.count(), 2);
+  }
+  void managedLifecycle() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Workspace home(dir.path().toStdWString());
+    home.managedLease = std::wstring(zeph::service::leasePrefix) +
+        QUuid::createUuid().toString(QUuid::Id128).toStdWString();
+    QVERIFY(!zeph::managed::active(home.managedLease));
+    // A same-name user object must never impersonate the installed service.
+    winrt::handle fake(CreateEventW(nullptr, TRUE, FALSE, home.managedLease.c_str()));
+    QVERIFY(fake && GetLastError() != ERROR_ALREADY_EXISTS);
+    QVERIFY(!zeph::managed::active(home.managedLease));
+    QVERIFY(!zeph::managed::ready(home.managedLease));
+    HostWorkspaceModel model(home, {});
+    QVERIFY(model.local()["managed"].toBool());
+    QVERIFY(!model.local()["canLogin"].toBool());
+    QVERIFY(!model.setPreference("login", true));
+    QVERIFY(!model.local()["login"].toBool());
   }
   void interruptedSessionHint() {
     QTemporaryDir folder;

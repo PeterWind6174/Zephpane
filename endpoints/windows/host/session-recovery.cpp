@@ -1,4 +1,5 @@
 #include "session-recovery.h"
+#include "../service/lifecycle.h"
 #include "catalog.h"
 #include <objbase.h>
 #include <cstdint>
@@ -46,22 +47,7 @@ winrt::handle startSelf(const std::wstring &exe, const std::wstring &args) {
 }
 } // namespace
 
-bool SessionRecovery::crash(DWORD code) {
-  // Normal exits, closing the console, task-manager termination and
-  // shutdown must not cause a relaunch. Limit this to known crash statuses.
-  switch (code) {
-  case EXCEPTION_ACCESS_VIOLATION:
-  case EXCEPTION_ILLEGAL_INSTRUCTION:
-  case EXCEPTION_INT_DIVIDE_BY_ZERO:
-  case EXCEPTION_STACK_OVERFLOW:
-  case 0xc0000374u: // heap corruption
-  case 0xc0000409u: // fail-fast
-  case 0xe06d7363u: // unhandled MSVC exception
-    return true;
-  default:
-    return false;
-  }
-}
+bool SessionRecovery::crash(DWORD code) { return zeph::service::crash(code); }
 
 DWORD SessionRecovery::readExit(const wchar_t *arg) {
   // Accept just the canonical decimal form of a known exception status.

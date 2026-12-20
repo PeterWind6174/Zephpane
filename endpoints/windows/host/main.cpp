@@ -34,6 +34,9 @@
 #include "workspace.h"
 #ifdef ZP_WINDOWS_QUICK
 #include "quick-entry.h"
+#include "managed-session.h"
+#include <QDir>
+#include <QTemporaryDir>
 #include "session-recovery.h"
 #include "start-menu.h"
 #endif
@@ -4134,15 +4137,19 @@ public:
 int wmain(int argc, wchar_t **argv) {
   const bool login = argc == 2 && !wcscmp(argv[1], L"--login");
 #ifdef ZP_WINDOWS_QUICK
+  const bool managedTest = argc == 3 && !wcscmp(argv[1], L"--managed-test");
+  const bool managed = managedTest || (argc == 3 && !wcscmp(argv[1], L"--managed"));
+  if (managed && !zeph::managed::active(argv[2]))
+    return ERROR_ACCESS_DENIED;
   const bool recovered = argc >= 2 && !wcscmp(argv[1], L"--recovered");
   const DWORD previousExit =
       recovered && argc == 4 ? SessionRecovery::readExit(argv[3]) : 0;
   if (recovered && argc != 3 && !previousExit)
     return 2;
 #else
-  constexpr bool recovered = false;
+  constexpr bool recovered = false, managed = false;
 #endif
-  const bool gui = login || recovered || argc == 1 ||
+  const bool gui = login || recovered || managed || argc == 1 ||
                    (argc == 3 && !wcscmp(argv[1], L"--workspace"));
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 #ifdef ZP_WINDOWS_QUICK
@@ -4217,6 +4224,8 @@ int wmain(int argc, wchar_t **argv) {
         CreateMutexW(nullptr, FALSE, L"Local\\ZephpanePhaseOneHost"));
     if (!exclusive || GetLastError() == ERROR_ALREADY_EXISTS) {
 #ifdef ZP_WINDOWS_QUICK
+      if (managed)
+        return ERROR_ALREADY_EXISTS;
       if (exclusive && gui && !login && !recovered && revealQuickWorkspace())
         return 0;
 #endif
@@ -4228,9 +4237,24 @@ int wmain(int argc, wchar_t **argv) {
       DWORD owners[2]{};
       if (GetConsoleProcessList(owners, 2) == 1)
         FreeConsole();
-      Workspace home((recovered || argc == 3) &&
-                             !(recovered && !wcscmp(argv[2], L"-"))
-                         ? argv[2] : L"");
+      std::filesystem::path folder;
+      if (!managed && (recovered || argc == 3) &&
+          !(recovered && !wcscmp(argv[2], L"-")))
+        folder = argv[2];
+#ifdef ZP_WINDOWS_QUICK
+      // The validation installation never opens the user's daily profile.
+      std::unique_ptr<QTemporaryDir> trial;
+      if (managedTest) {
+        trial = std::make_unique<QTemporaryDir>(
+            QDir::tempPath() + "/ZephpaneServiceTrial-XXXXXX");
+        if (!trial->isValid())
+          return ERROR_PATH_NOT_FOUND;
+        folder = trial->path().toStdWString();
+      }
+#endif
+      Workspace home(folder);
+      if (managed)
+        home.managedLease = argv[2];
       if (recovered && !home.prefs.recoverCrash)
         return 0;
       home.recovered = recovered;
@@ -4242,7 +4266,7 @@ int wmain(int argc, wchar_t **argv) {
       return runQuickWorkspace(home, [&home] {
         Host host(to_string(home.address), home.state / L"blacklist.txt", &home);
         return host.run();
-      }, login);
+      }, login || managed);
 #else
       while (home.show()) {
         try {

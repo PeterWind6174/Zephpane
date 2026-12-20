@@ -158,7 +158,7 @@ private:
   QPointer<QWindow> window;
   std::unique_ptr<HostTray> tray;
   std::unique_ptr<SessionRecovery> recovery;
-  bool recoveryDelayed{}, recoveryIssue{};
+  bool recoveryDelayed{}, recoveryIssue{}, serviceRecovery{};
   QString lastRecoveryStatus;
   QVariantMap interruption;
   QTimer interruptionExpiry;
