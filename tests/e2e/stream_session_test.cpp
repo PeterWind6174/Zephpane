@@ -438,7 +438,10 @@ struct Endpoint {
     if (now - since >= config.period) {
       if (phase + 1 == config.phases) {
         report(now);
-        send('D');
+        // D is the host's final ordered message. Keep polling for K while
+        // allowing the transport to drain on either side of the handshake.
+        check(thaw == Time{} && delayed.empty(), "early host close");
+        check(peer.finish("{D 0 0 0 0 0}"), "close request");
         closing = true;
         return;
       }
