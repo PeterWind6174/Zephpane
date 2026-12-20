@@ -7,7 +7,7 @@ PageFlow {
     readonly property Design ui: d
     readonly property var s: ui.session
     readonly property bool permitted: ui.allowed(16)
-    readonly property var eligible: s.entries.filter(row => row.open && row.inspectable)
+    readonly property var eligible: ui.appCatalog.rows.filter(row => row.open && row.inspectable)
     property var picked: []
     property bool limited: true
     property bool allowInput: false

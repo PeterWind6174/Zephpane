@@ -6,6 +6,9 @@ QtObject {
     required property var session
     required property var shell
     property bool hostSide: false
+    readonly property AppCatalog appCatalog: AppCatalog {
+        session: d.hostSide ? null : d.session
+    }
     readonly property var pref: session.preferences
     readonly property string lang: pref.language
     readonly property bool dark: pref.theme === "dark" || (pref.theme === "system" && Application.styleHints.colorScheme === Qt.Dark)

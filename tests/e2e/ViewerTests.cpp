@@ -15,6 +15,7 @@
 #include <QImage>
 #include <QJsonDocument>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QScopeGuard>
@@ -22,6 +23,19 @@
 #include <QtEndian>
 #include <QtTest>
 #include <iostream>
+class CatalogReadProbe : public QObject {
+  Q_OBJECT
+public:
+  QVariantList rows;
+  int reads = 0;
+  Q_INVOKABLE QVariantList catalogEntries() {
+    ++reads;
+    return rows;
+  }
+signals:
+  void catalogChanged();
+};
+
 class ViewerTests : public QObject {
   Q_OBJECT
   enum class FileTest { Local, LiveRead, LocalEdit, LiveEdit, Personal };
@@ -1008,6 +1022,74 @@ private slots:
     v.disconnectHost();
     QVERIFY(v.agents.empty());
     QVERIFY(v.sources.isEmpty());
+  }
+  void catalogReads() {
+    CatalogReadProbe data;
+    for (int i = 0; i < 128; ++i)
+      data.rows.append(QVariantMap{{"name", "App" + QString::number(i)},
+                                   {"open", i % 2 == 0}});
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData(R"qml(
+      import QtQml
+      import "."
+      QtObject {
+        id: root
+        required property var session
+        readonly property AppCatalog catalog: AppCatalog { session: root.session }
+        property string query: ""
+        property string edit: ""
+        readonly property int matches: catalog.rows.filter(x => x.name.includes(query)).length
+        readonly property int active: catalog.rows.filter(x => x.open).length
+        readonly property bool editing: !!catalog.rows.find(x => x.name === edit)
+      }
+    )qml", QUrl("qrc:/ui/CatalogProbe.qml"));
+    QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+    std::unique_ptr<QObject> model(component.createWithInitialProperties(
+        {{"session", QVariant::fromValue(&data)}}));
+    QVERIFY2(model, qPrintable(component.errorString()));
+    QCOMPARE(model->property("matches").toInt(), 128);
+    QCOMPARE(model->property("active").toInt(), 64);
+    const auto initial = data.reads;
+    model->setProperty("query", "App12");
+    QCOMPARE(model->property("matches").toInt(), 9);
+    model->setProperty("edit", "App127");
+    QVERIFY(model->property("editing").toBool());
+    const auto filtered = data.reads;
+    data.rows.clear();
+    emit data.catalogChanged();
+    QCOMPARE(model->property("matches").toInt(), 0);
+    QCOMPARE(model->property("active").toInt(), 0);
+    QVERIFY(!model->property("editing").toBool());
+    qInfo() << "catalog-reads" << initial << filtered - initial << data.reads - filtered;
+    QCOMPARE(initial, 1);
+    QCOMPARE(filtered, initial);
+    QCOMPARE(data.reads, filtered + 1);
+
+    // Rebind to the real viewer model. Late changes from the previous session
+    // cannot restore its rows. A host-only shell has no catalog at all.
+    Viewer v;
+    v.timer.stop();
+    v.epoch = 42;
+    v.rights = zeph::Fusion | zeph::Launch;
+    v.catalogItem({{"app", "sample"}, {"title", "App127"}, {"launchable", true}});
+    QVERIFY(model->setProperty("session", QVariant::fromValue(&v)));
+    QCOMPARE(model->property("matches").toInt(), 1);
+    QVERIFY(model->property("editing").toBool());
+    emit data.catalogChanged();
+    QCOMPARE(data.reads, filtered + 1);
+    QCOMPARE(model->property("matches").toInt(), 1);
+    v.rights &= ~zeph::Launch;
+    emit v.catalogChanged();
+    QCOMPARE(model->property("matches").toInt(), 0);
+    QVERIFY(!model->property("editing").toBool());
+    v.sources[8] = {{"app", "sample"}, {"id", 8}, {"track", 38}};
+    emit v.catalogChanged();
+    QCOMPARE(model->property("active").toInt(), 1);
+    QVERIFY(model->setProperty("session", QVariant::fromValue<QObject *>(nullptr)));
+    QCOMPARE(model->property("active").toInt(), 0);
+    emit v.catalogChanged();
+    QCOMPARE(model->property("matches").toInt(), 0);
   }
   void catalogBatch() {
     Viewer v;

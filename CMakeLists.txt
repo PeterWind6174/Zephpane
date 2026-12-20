@@ -396,6 +396,16 @@ if(APPLE)
       discovery savedAccess deviceHome scopedWriteback agentInput)
   set_tests_properties(viewer_noninteractive PROPERTIES
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+  # No visible windows, input synthesis, Finder or system clipboard. These
+  # tests exercise the same model and catalog bindings as the live viewer.
+  add_test(NAME viewer_catalog_offscreen COMMAND viewer_test
+      catalogReads catalogBatch lateIcon shortcutBackground shortcutStaleJobs)
+  add_test(NAME viewer_performance_offscreen COMMAND viewer_test
+      recentIntervals recentReports recentFramePeaks senderTailReports)
+  set_tests_properties(viewer_catalog_offscreen viewer_performance_offscreen PROPERTIES
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;ZP_TEST_MEMORY_BOARD=1;QML_DISABLE_DISK_CACHE=1"
+      ENVIRONMENT_MODIFICATION "ZP_TEST_FINDER=unset:;ZP_CAPTURE_WORKSPACE=unset:;ZP_TEST_START_MENU=unset:"
+      LABELS "offline" TIMEOUT 45)
   add_test(NAME viewer_transfer_isolated COMMAND viewer_test transferCenter personalTransfer)
   set_tests_properties(viewer_transfer_isolated PROPERTIES
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;ZP_TEST_MEMORY_BOARD=1"

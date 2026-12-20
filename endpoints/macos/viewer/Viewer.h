@@ -228,6 +228,7 @@ public:
   QVariantList monitors() const;
   QVariantList screens() const;
   QVariantList entries() const;
+  Q_INVOKABLE QVariantList catalogEntries() const { return entries(); }
   Q_INVOKABLE QString appIcon(const QString &key) const {
     return icons.value(key);
   }

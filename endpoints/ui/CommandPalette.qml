@@ -24,7 +24,7 @@ Popup {
         if (d.allowed(16) && !s.agentsPaused)
             add("pause", "pause", d.t("暂停 Agent","暫停 Agent","Pause agents"), "zanting", "pause", 0)
         if (!d.hostSide && s.fusion && !s.inBackground) {
-            for (const item of s.entries)
+            for (const item of d.appCatalog.rows)
                 add("a" + item.uid, "grid", item.title, item.keywords + " " + item.name, "app", item)
         }
         if (!d.hostSide && !s.busy) {

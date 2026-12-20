@@ -24,14 +24,14 @@ Item {
     readonly property bool ready: s.fusion && !s.inBackground
     readonly property bool viewOnly: ready && !d.allowed(4)
     readonly property var items: {
-        const matches = s.entries.filter(x => (filter === "all" || (filter === "pin" && x.pinned)
+        const matches = d.appCatalog.rows.filter(x => (filter === "all" || (filter === "pin" && x.pinned)
             || (filter === "recent" && x.recent >= 0) || (filter === "open" && x.open)
             || (filter === "launch" && !x.open)) && d.match(query.text, x.title + " " + x.name + " " + x.keywords))
         if (filter === "recent") matches.sort((a,b) => a.recent - b.recent)
         return matches
     }
     readonly property var current: items.find(x => x.uid === selectionKey)
-    readonly property var editing: s.entries.find(x => x.uid === editingKey)
+    readonly property var editing: d.appCatalog.rows.find(x => x.uid === editingKey)
     readonly property var hd: s.monitors.filter(x => x.virtualScreen)
     component LiveIcon: EntryIcon {
         id: image
