@@ -267,7 +267,7 @@ python3 -B tests/e2e/check_workspace_account.py \
   ZephpanePhase1/tools/Qt/6.11.1/msvc2022_64/bin
 ```
 
-默认分测普通授权、普通拒绝、单次协助和拒绝后重新生成协助码。另加 `--scenario expire` 单独等待 5 分钟，检查协助码过期后消失，在线状态保留，且能再次生成。均不改变系统时钟。
+默认分测普通授权、普通拒绝、单次协助和拒绝后重新生成协助码。加 `--scenario assist-watch` 使用两个临时账号验证仅观看邀请、Windows 显示的授权范围以及禁止键鼠和文件传输的双端票据上限。另加 `--scenario expire` 单独等待 5 分钟，检查协助码过期后消失，在线状态保留，且能再次生成。均不改变系统时钟。
 
 可选 `--scenario interrupt` 会暂时挂起本次创建的回环服务进程。Windows 工作区离线期间隐藏协助码和操作按钮，恢复后只接受新的确认。Mac 本机用 `python3 -B tests/e2e/check_service_idle.py build/server-qa/dist-target/release/zephpane-server build/mac/service_test` 验证待机时一至两次请求超时、断网期间撤销设备、旧指令失效、持续断网和写操作不重试。测试不改变系统网络，要求驱动脚本运行在支持进程暂停和恢复信号的系统上。
 

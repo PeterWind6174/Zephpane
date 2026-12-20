@@ -109,7 +109,7 @@ def run(server, viewer, host, qt_bin, scenario, linux=None):
         admin = request("/v1/setup", {
             **login, "code": setup})
         helper = login
-        temporary = scenario in ("assist", "assist-deny")
+        temporary = scenario in ("assist", "assist-deny", "assist-watch")
         if temporary:
             helper = {"login": "beta", "password": secrets.token_urlsafe(32)}
             invite = request("/v1/admin", {"op": "invite"}, admin["token"])
@@ -145,7 +145,15 @@ def connect(win, viewer, args, scenario, temporary, automatic):
         cmd = {"op": "connect", "host": identity}
         if temporary:
             cmd["code"] = code
+            if scenario == "assist-watch":
+                cmd["limit"] = 3  # Desktop and Fusion, no Input, Launch or data.
         mac.pump(cmd)
+        if scenario == "assist-watch":
+            read_status(win, False, marker=b"fixture-watch-ready")
+            mac.wait(lambda: mac.has("grant"))
+            require(mac.event("grant") == "grant 3 1" and not mac.has("binding"),
+                    "assistance must be temporary and view-only")
+            win.stdin.write(b"watch-checked\n")
         read_status(win, False)
         if scenario in ("deny", "assist-deny"):
             mac.wait(lambda: mac.has("error") or mac.has("grant"), allow_error=True)
@@ -247,7 +255,7 @@ def main():
     parser.add_argument("viewer", type=Path)
     parser.add_argument("host", help="SSH-home-relative path to win_workspace_test.exe")
     parser.add_argument("qt_bin", help="SSH-home-relative path to Qt/bin")
-    parser.add_argument("--scenario", choices=["accept", "deny", "assist", "assist-deny", "expire", "interrupt", "reconnect", "view-control", "personal"],
+    parser.add_argument("--scenario", choices=["accept", "deny", "assist", "assist-deny", "assist-watch", "expire", "interrupt", "reconnect", "view-control", "personal"],
                         action="append", help="repeatable, timeouts and interruption are opt-in")
     parser.add_argument("--linux-controller", nargs=2, metavar=("QA_ROOT", "SHA256"),
                         help="use a verified private Linux service over SSH")

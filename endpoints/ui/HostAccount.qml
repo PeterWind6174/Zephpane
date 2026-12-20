@@ -115,6 +115,10 @@ Popup {
                     text: {
                         if (panel.info.trusted && panel.server.waiting)
                             return d.t("正在验证受信任的 Mac…","正在驗證受信任的 Mac…","Verifying the trusted Mac…")
+                        if (panel.incoming && panel.info.watchOnly)
+                            return d.t("对方仅申请观看本次画面。接受后仍需核对代码。对方不能操作键鼠、传输文件或使用 Agent。",
+                                       "對方只申請觀看本次畫面。接受後仍需核對代碼。對方無法操作鍵盤滑鼠、傳輸檔案或使用 Agent。",
+                                       "View-only request. Verify the codes after accepting. Remote input, file transfer and Agent access are unavailable.")
                         if (panel.incoming)
                             return panel.info.temporary
                                 ? d.t("单次协助。接受后仍须核对代码并选择本次权限。协助者不能使用 Agent。",
@@ -221,7 +225,8 @@ Popup {
             }
             Decision {
                 visible: panel.incoming; operation: "accept"; objectName: "acceptConnection"; primary: true
-                text: d.t("接受连接","接受連線","Accept")
+                text: panel.info.watchOnly ? d.t("允许观看","允許觀看","Allow viewing")
+                                           : d.t("接受连接","接受連線","Accept")
             }
             Decision {
                 visible: panel.server.reviewing; operation: "back"; objectName: "cancelApproval"

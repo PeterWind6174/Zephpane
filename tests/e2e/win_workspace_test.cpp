@@ -597,6 +597,26 @@ private Q_SLOTS:
       QTRY_VERIFY(form.item("acceptConnection")->isVisible() &&
                   !form.item("manageCode")->isVisible());
       QVERIFY(form.item("incomingKey")->property("text").toString() == key);
+      // A view-only badge is tied to the signed request. Relabeling an
+      // old approval, or narrowing a request made for control, is unsafe.
+      QVERIFY(!server->status()["watchOnly"].toBool());
+      const auto oldTitle = form.item("acceptConnection")->property("text").toString();
+      request["requested"] = int(zeph::viewingRights);
+      request["mask"] = int(zeph::Desktop);
+      state["incoming"] = request;
+      server->update(state);
+      QVERIFY(server->status()["watchOnly"].toBool());
+      QTRY_VERIFY(form.item("acceptConnection")->property("text").toString() != oldTitle);
+      const auto watchTicket = server->ticket();
+      QVERIFY(server->command("accept", invitation).isEmpty());
+      QCOMPARE(server->command("accept", watchTicket)["limit"].toInt(), int(zeph::Desktop));
+      QVERIFY(!server->command("reject", watchTicket).contains("limit"));
+      request["requested"] = int(zeph::standard);
+      state["incoming"] = request;
+      server->update(state);
+      QVERIFY(!server->status()["watchOnly"].toBool());
+      QVERIFY(server->command("accept", watchTicket).isEmpty());
+      QTRY_COMPARE(form.item("acceptConnection")->property("text").toString(), oldTitle);
       request["id"] = QString(24, 'T');
       state["incoming"] = request;
       server->update(state);
@@ -709,7 +729,8 @@ private Q_SLOTS:
     QVERIFY(QRegularExpression("^http://127[.]0[.]0[.]1:[0-9]{4,5}$")
                 .match(origin)
                 .hasMatch());
-    const bool temporary = scenario == "assist" || scenario == "assist-deny";
+    const bool assistWatch = scenario == "assist-watch";
+    const bool temporary = assistWatch || scenario == "assist" || scenario == "assist-deny";
     const bool deny = scenario == "deny" || scenario == "assist-deny";
     const bool expiry = scenario == "expire";
     const bool interrupt = scenario == "interrupt";
@@ -733,7 +754,14 @@ private Q_SLOTS:
       auto &client = home.account;
       verified = client && client->ready() &&
                  client->temporary() == temporary &&
-                 client->ceiling() == (temporary ? 15u : 31u);
+                 client->ceiling() == (assistWatch ? zeph::viewingRights : temporary ? 15u : 31u);
+      if (assistWatch && verified) {
+        // Keep the single-use offer alive until the Mac has independently
+        // checked its grant. No real desktop or input worker is attached.
+        std::cout << "fixture-watch-ready" << std::endl;
+        std::string reply;
+        verified = std::getline(std::cin, reply) && reply == "watch-checked";
+      }
       ++starts;
       return 0;
     });
@@ -862,6 +890,10 @@ private Q_SLOTS:
       QTRY_VERIFY_WITH_TIMEOUT(field("incomingKey") == key, 25000);
       QVERIFY(!starts && !home.account && !session.busy());
       QVERIFY(server->status().value("temporary").toBool() == temporary);
+      QCOMPARE(server->status().value("watchOnly").toBool(), assistWatch);
+      if (assistWatch)
+        QCOMPARE(server->command("accept", server->ticket())["limit"].toInt(),
+                 int(zeph::viewingRights));
     }
     if (reconnect) {
       if (viewOnly) {

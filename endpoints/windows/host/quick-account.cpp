@@ -409,6 +409,16 @@ void QuickAccount::update(const QJsonObject &event) {
         nextRequest = sid;
         view["incomingKey"] = identity;
         view["temporary"] = incoming["temporary"].toBool();
+        // Mark a viewer's explicit one-time viewing request, never a
+        // control request narrowed only by the server. Keep its exact
+        // ceiling on the approval ticket if the visible request changes.
+        const auto requested = uint32_t(incoming["requested"].toInt(-1));
+        const auto mask = uint32_t(incoming["mask"].toInt(-1));
+        if (incoming["temporary"].toBool() && mask && !(mask & ~requested) &&
+            !(requested & ~zeph::viewingRights)) {
+          view["watchOnly"] = true;
+          view["watchLimit"] = mask;
+        }
       }
     }
   }
@@ -458,8 +468,12 @@ QJsonObject QuickAccount::command(const QString &action,
             {"key", shown.value("pendingKey").toString()}};
   if (checking)
     return {};
-  if ((action == "accept" || action == "reject") && !request.isEmpty())
-    return {{"op", action}, {"session", request}};
+  if ((action == "accept" || action == "reject") && !request.isEmpty()) {
+    QJsonObject answer{{"op", action}, {"session", request}};
+    if (action == "accept" && shown.value("watchOnly").toBool())
+      answer["limit"] = shown.value("watchLimit").toInt();
+    return answer;
+  }
   if (shown.value("state") == "online" &&
       action == (shown.contains("code") ? "cancel_assist" : "assist"))
     return {{"op", action}};
