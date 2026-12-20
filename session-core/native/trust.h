@@ -45,6 +45,9 @@ struct LocalGrant {
     Personal = 1, Browse = 2, OpenDocuments = 4, WriteBack = 8, Recycle = 16
   };
   static constexpr uint32_t defaults = Personal | Browse | OpenDocuments | WriteBack;
+  // These additional option bits are denials, even when the master Agent
+  // switch is off. Re-enabling it must not erase a prior restriction.
+  static constexpr uint32_t agentDenials = CaptureWindow | Automate | Background;
   uint32_t options{};
   bool operator==(const LocalGrant &) const = default;
   bool personal() const { return options & Personal; }
@@ -53,9 +56,26 @@ struct LocalGrant {
     return {personalRights, now, indefinite, defaults};
   }
   bool setAgent(bool enable) {
-    if (!personal() || !valid(since) || (enable && !(rights & Input)))
+    if (!personal() || !valid(since) || (enable && !granted(rights, Input | Fusion)))
       return false;
-    rights = (rights & ~agentRights) | (enable ? interactiveAgent : 0u);
+    rights = (rights & ~agentRights) | (enable ? interactiveAgent & ~options : 0u);
+    return true;
+  }
+  bool setLimits(uint32_t human, uint32_t flags) {
+    if (!personal() || !valid(since) || (human & ~personalRights) ||
+        (flags & ~(defaults | Recycle | agentDenials)) || !(flags & Personal) ||
+        (!(human & Input) && (human & ~viewingRights)) ||
+        ((flags & (Browse | Recycle)) && !granted(human, fileRights)) ||
+        ((flags & OpenDocuments) && !granted(human, FileReceive | Launch)))
+      return false;
+    auto proposed = *this;
+    proposed.rights = human;
+    proposed.options = flags;
+    if (agentEnabled() && granted(human, Input | Fusion))
+      proposed.rights |= interactiveAgent & ~flags;
+    if (!proposed.valid(since))
+      return false;
+    *this = proposed;
     return true;
   }
   static constexpr bool period(int days) {
@@ -70,9 +90,10 @@ struct LocalGrant {
       return false;
     if (!options)
       return rights == savedScope(rights, optionalSavedRights);
-    return personal() && days == indefinite && !(options & ~(defaults | Recycle)) &&
+    return personal() && days == indefinite && !(options & ~(defaults | Recycle | agentDenials)) &&
            sanitize(rights) == rights && !(rights & AgentConnect) &&
-           (!(rights & agentRights) || (rights & agentRights) == interactiveAgent) &&
+           (!(rights & agentRights) || granted(rights, Inspect | Input | Fusion)) &&
+           !(rights & options & agentDenials) &&
            (!(options & (Browse | OpenDocuments | Recycle)) || (rights & FileReceive)) &&
            (!(options & WriteBack) ||
             ((options & OpenDocuments) && (rights & FileSend)));

@@ -207,7 +207,7 @@ def reconnect(win, viewer, config):
             seen = set()
             grants = [3, 3, 15, 3, 3] if config["viewOnly"] else [15, 3, 15, 447, 434, 65551, 15, 15]
             if config["personal"]:
-                grants = [130575, 3, 130815, 130575]
+                grants = [130575, 3, 130815, 114399, 130575]
             for number, rights in enumerate(grants, start=1):
                 if number > 1:
                     mac.stdin.write(b"ready\n")
@@ -222,7 +222,7 @@ def reconnect(win, viewer, config):
                 quick = config["personal"] or number not in ((1, 3) if config["viewOnly"] else (1, 4, 6))
                 if not quick:
                     mac.stdin.write(b"match\n")
-                if not config["viewOnly"] and number == 5:
+                if not config["personal"] and not config["viewOnly"] and number == 5:
                     expect(mac, "Mac", rb"fixture-agent scoped-once")
                     print("workspace MCP independent scoped handoff=ok", flush=True)
                 if number == len(grants) and not config["personal"]:

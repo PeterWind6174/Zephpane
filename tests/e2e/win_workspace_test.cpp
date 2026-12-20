@@ -839,12 +839,22 @@ private Q_SLOTS:
           QCOMPARE(session.standbyGrants()["watch"].toInt(), viewOnly ? 1 : 0);
           QVERIFY(!w->findChild<QObject *>("accountDialog")->property("visible").toBool());
           QVERIFY(!form.item("pairMac")->isVisible() && !form.item("readyRemote")->isVisible());
-          if (personal && (n == 2 || n == 3)) {
+          if (personal && n >= 2) {
             // The device owner changes the Windows switch, no viewer override.
             const auto devices = session.devices();
             QCOMPARE(devices.size(), 1);
             const auto device = devices.first().toMap();
-            QVERIFY(session.grantAgent(device.value("ticket").toString(), n == 2));
+            const auto ticket = device.value("ticket").toString();
+            if (n == 2)
+              QVERIFY(session.grantAgent(ticket, true));
+            else if (n == 3)
+              QVERIFY(session.limitDevice(ticket, zeph::personalRights & ~zeph::Forward,
+                                          zeph::LocalGrant::defaults | zeph::CaptureWindow));
+            else {
+              QVERIFY(session.grantAgent(ticket, false));
+              const auto fresh = session.devices().first().toMap()["ticket"].toString();
+              QVERIFY(session.limitDevice(fresh, zeph::personalRights, zeph::LocalGrant::defaults));
+            }
           }
           std::cout << "fixture-returned " << n << std::endl;
         }
@@ -876,6 +886,89 @@ private Q_SLOTS:
     QVERIFY(!home.account && !server->client && home.address.empty());
     QVERIFY(server->status().isEmpty() && warnings.isEmpty());
     QCOMPARE(starts.load(), deny ? 0 : 1);
+  }
+  void deviceLimits() {
+    using namespace zeph;
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    LocalTrust trust;
+    const auto now = utcSeconds();
+    const std::string key(64, 'C');
+    QVERIFY(trust.rememberPersonal(key, LocalGrant::owner(now), now));
+    QVERIFY(saveTrust(home.state, trust));
+    HostWorkspaceModel session(home, {});
+    QVERIFY(session.setPreference("language", "en"));
+    QQmlApplicationEngine engine;
+    QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+    QVERIFY(session.load(engine));
+    auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(w);
+    w->resize(1036, 806);
+    QTRY_VERIFY(w->isExposed());
+    const Form form{w};
+    auto *dialog = w->findChild<QObject *>("limitDialog");
+    QVERIFY(dialog);
+    auto edit = [&] {
+      form.click("trustDetails0");
+      QTRY_VERIFY(form.item("deviceLimits") && form.item("deviceLimits")->isVisible());
+      form.click("deviceLimits");
+      QTRY_VERIFY(dialog->property("visible").toBool());
+      QTRY_VERIFY(form.item("limitRead") && form.item("limitRead")->isVisible());
+    };
+    auto stored = [&] { return loadTrust(home.state).entries.at(key); };
+    auto ticket = [&] { return session.devices().first().toMap()["ticket"].toString(); };
+    edit();
+    if (QTest::currentTestFailed())
+      return;
+    QCOMPARE(dialog->property("scope").toUInt(), personalRights);
+    QVERIFY(!form.item("limitsSave")->isEnabled());
+    form.click("limitRead");
+    QVERIFY(!form.item("limitFilePaste")->isEnabled() &&
+            !form.item("limitFilePaste")->property("on").toBool());
+    QVERIFY(!form.item("limitWrite")->property("on").toBool());
+    form.click("limitsCancel");
+    QTRY_VERIFY(!dialog->property("visible").toBool());
+    QVERIFY(stored() == LocalGrant::owner(now));
+    edit();
+    if (QTest::currentTestFailed())
+      return;
+    const auto previous = ticket();
+    form.click("limitRead");
+    form.click("limitTcp");
+    form.click("limitsSave");
+    QTRY_VERIFY(!dialog->property("visible").toBool());
+    QCOMPARE(stored().rights, personalRights & ~(FileSend | ClipFile | Forward));
+    QCOMPARE(stored().options, uint32_t(LocalGrant::Personal | LocalGrant::OpenDocuments));
+    QVERIFY(!session.limitDevice(previous, personalRights, LocalGrant::defaults));
+    QVERIFY(!session.limitDevice(ticket(), knownRights, LocalGrant::defaults));
+    QVERIFY(!session.limitDevice(ticket(), standard, LocalGrant::defaults));
+    edit();
+    if (QTest::currentTestFailed())
+      return;
+    QVERIFY(!form.item("limitRead")->property("on").toBool());
+    form.click("limitsReset");
+    form.click("limitsSave");
+    QTRY_VERIFY(!dialog->property("visible").toBool());
+    QVERIFY(stored() == LocalGrant::owner(now));
+    QVERIFY(session.grantAgent(ticket(), true));
+    QVERIFY(session.limitDevice(ticket(), personalRights, LocalGrant::defaults | CaptureWindow));
+    QCOMPARE(stored().rights, personalRights | (interactiveAgent & ~CaptureWindow));
+    QVERIFY(session.grantAgent(ticket(), false));
+    QVERIFY(session.grantAgent(ticket(), true));
+    QVERIFY(!(stored().rights & CaptureWindow));
+    edit();
+    if (QTest::currentTestFailed())
+      return;
+    form.click("limitInput");
+    QCOMPARE(dialog->property("scope").toUInt(), viewingRights);
+    form.click("limitDesktop");
+    QVERIFY(!form.item("limitFusion")->isEnabled());
+    form.click("limitsSave");
+    QTRY_VERIFY(!dialog->property("visible").toBool());
+    QCOMPARE(stored().rights, uint32_t(Fusion));
+    QVERIFY(!stored().agentEnabled() && !session.grantAgent(ticket(), true));
+    QVERIFY(warnings.isEmpty());
   }
   void trustReview() {
     QTemporaryDir folder;
@@ -1520,6 +1613,7 @@ private Q_SLOTS:
       auto other = !account ? TrustDomain::Account : TrustDomain::Lan;
       auto id = ticket(account, 'B');
       QVERIFY(!id.isEmpty());
+      QVERIFY(!session.limitDevice(ticket(account, 'D'), personalRights, LocalGrant::defaults));
       QVERIFY(!session.grantAgent(ticket(account, 'D'), true));
       QVERIFY(!session.grantAgent(ticket(account, 'E'), true));
       QVERIFY(session.grantAgent(id, true));

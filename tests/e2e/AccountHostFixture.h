@@ -14,8 +14,8 @@ struct AccountHostFixture {
     const auto [expected, rights, quick, watch, view] = AccountRound::get(viewOnly, n, personal);
     const bool extra = n > 1 && !quick;
     const bool handoff = !personal && !viewOnly && n == 4;
-    const bool agent = !viewOnly && n == 5;
-    const auto saved = personal ? personalRights | (n == 3 ? interactiveAgent : 0u)
+    const bool agent = !personal && !viewOnly && n == 5;
+    const auto saved = personal ? AccountRound::ownerScope(n)
                                 : viewOnly ? viewingRights : standard;
     if (!service || !service->ready() || service->temporary() ||
         service->personal() != personal ||

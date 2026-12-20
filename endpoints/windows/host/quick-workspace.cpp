@@ -501,6 +501,7 @@ void HostWorkspaceModel::loadDevices() {
         rows.push_back(QVariantMap{
             {"ticket", ticket}, {"account", hosted},
             {"personal", grant.personal()}, {"agentAllowed", grant.agentEnabled()},
+            {"options", grant.options},
             {"name", "Mac  ·  " + QString::fromStdString(key.substr(0, 16)) +
                          QStringLiteral("…") + QString::fromStdString(key.substr(58))},
             {"days", days}, {"validUntil", qint64(until)},
@@ -605,7 +606,11 @@ bool HostWorkspaceModel::revokeTrust(const QString &ticket) {
 bool HostWorkspaceModel::grantAgent(const QString &ticket, bool enabled) {
   return changeTrust(ticket, enabled);
 }
-bool HostWorkspaceModel::changeTrust(const QString &ticket, std::optional<bool> agent) {
+bool HostWorkspaceModel::limitDevice(const QString &ticket, unsigned rights, unsigned options) {
+  return changeTrust(ticket, std::nullopt, LimitChange{rights, options});
+}
+bool HostWorkspaceModel::changeTrust(const QString &ticket, std::optional<bool> agent,
+                                     std::optional<LimitChange> limits) {
   // QML only sees an opaque reference into this exact list. A stale
   // confirmation must not revoke a newer pairing or a similar prefix.
   if (!canReview() || !deviceChoices.contains(ticket))
@@ -622,11 +627,13 @@ bool HostWorkspaceModel::changeTrust(const QString &ticket, std::optional<bool> 
     if (it != current.entries.end() && it->second.rights == choice.rights &&
         it->second.since == choice.since && it->second.days == choice.days &&
         it->second.options == choice.options) {
-      if (agent) {
+      if (agent || limits) {
         auto &grant = it->second;
-        if (!grant.valid(zeph::utcSeconds()) || !grant.setAgent(*agent))
+        if (!grant.valid(zeph::utcSeconds()) ||
+            !(limits ? grant.setLimits(limits->rights, limits->options)
+                     : grant.setAgent(*agent)))
           return false;
-        if (grant.rights == choice.rights)
+        if (grant.rights == choice.rights && grant.options == choice.options)
           return true;
       } else {
         current.revoke(choice.key, choice.account);
@@ -638,7 +645,7 @@ bool HostWorkspaceModel::changeTrust(const QString &ticket, std::optional<bool> 
           home.grantPeer == choice.key) {
         // Never widen a signed live session. End just the affected stream
         // and let its next connection negotiate the replacement policy.
-        home.grantChanged = agent.has_value();
+        home.grantChanged = agent.has_value() || limits.has_value();
         home.grantRevoked = true;
       }
     }
@@ -654,7 +661,7 @@ bool HostWorkspaceModel::changeTrust(const QString &ticket, std::optional<bool> 
   }
   if (saved)
     home.layoutRecovery.requestNow();
-  Q_EMIT notice(saved ? (agent ? "saved" : "revoked") : "trust");
+  Q_EMIT notice(saved ? (agent || limits ? "saved" : "revoked") : "trust");
   return saved;
 }
 void HostWorkspaceModel::updateConsent() {

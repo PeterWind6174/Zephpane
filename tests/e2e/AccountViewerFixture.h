@@ -160,7 +160,7 @@ void ViewerTests::accountSessions() {
                v.service->personal() && !v.newApproval, qPrintable(v.status()));
       QCOMPARE(v.service->ceiling(), ceiling);
       QCOMPARE(v.rights, grant);
-      QCOMPARE(v.trustScope, zeph::personalRights | (n == 3 ? zeph::interactiveAgent : 0u));
+      QCOMPARE(v.trustScope, AccountRound::ownerScope(n));
       QCOMPARE(v.personalControl(), !watch);
       QCOMPARE(v.watchOnly, watch);
       QCOMPARE(v.isFusion, QString(view) != "desktop");

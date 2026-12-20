@@ -102,6 +102,24 @@ int main() {
     VERIFY(grant.setAgent(true) && grant.agentEnabled());
     VERIFY(!(grant.rights & AgentConnect));
     VERIFY(grant.setAgent(false) && grant.rights == personalRights);
+    auto limits = grant;
+    VERIFY(!limits.setLimits(0, LocalGrant::Personal));
+    VERIFY(!limits.setLimits(Desktop | Audio, LocalGrant::Personal));
+    VERIFY(!limits.setLimits(knownRights, LocalGrant::defaults));
+    VERIFY(!limits.setLimits(standard, LocalGrant::defaults));
+    VERIFY(!limits.setLimits(standard | FileReceive, LocalGrant::Personal | LocalGrant::Browse));
+    VERIFY(!limits.setLimits(standard, LocalGrant::Personal | AgentConnect));
+    VERIFY(limits == grant);
+    const auto flags = LocalGrant::Personal | CaptureWindow | Background;
+    VERIFY(limits.setLimits(standard, flags));
+    VERIFY(!limits.agentEnabled() && limits.rights == standard);
+    VERIFY(limits.setAgent(true) && limits.rights == (standard | Inspect | Automate));
+    VERIFY(limits.setAgent(false) && limits.setAgent(true) &&
+           !(limits.rights & (CaptureWindow | Background)));
+    VERIFY(limits.setLimits(Desktop, flags) && !limits.agentEnabled());
+    VERIFY(!limits.setAgent(true));
+    VERIFY(limits.setLimits(personalRights, LocalGrant::defaults) && limits == grant);
+    VERIFY(!(LocalGrant{standard, now, 30}).setLimits(personalRights, LocalGrant::defaults));
     mine.revoke(id, true);
     VERIFY(!mine.allows(id, now) && !mine.personalOffer(id, now).rights);
     VERIFY(!mine.personalOffer("unknown", now).rights);

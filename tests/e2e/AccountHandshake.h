@@ -17,12 +17,18 @@ struct AccountRound {
   bool watch;
   const char *view;
   static constexpr int count(bool viewOnly, bool personal = false) {
-    return personal ? 4 : viewOnly ? 5 : 8;
+    return personal || viewOnly ? 5 : 8;
+  }
+  static constexpr uint32_t ownerScope(int n) {
+    using namespace zeph;
+    if (n == 4)
+      return (personalRights | interactiveAgent) & ~(CaptureWindow | Forward);
+    return personalRights | (n == 3 ? interactiveAgent : 0u);
   }
   static AccountRound get(bool viewOnly, int n, bool personal = false) {
     using namespace zeph;
     if (personal) {
-      const auto mask = personalRights | (n == 3 ? interactiveAgent : 0u);
+      const auto mask = ownerScope(n);
       if (n == 2)
         return {viewingRights, viewingRights, true, true, "desktop"};
       return {mask, mask, true, false, n == 3 ? "hd" : "standard"};

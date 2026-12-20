@@ -119,6 +119,7 @@ public:
   Q_INVOKABLE bool saveMac(const QString &address);
   Q_INVOKABLE bool revokeTrust(const QString &ticket);
   Q_INVOKABLE bool grantAgent(const QString &ticket, bool enabled);
+  Q_INVOKABLE bool limitDevice(const QString &ticket, unsigned rights, unsigned options);
   Q_INVOKABLE bool pairNearby();
   Q_INVOKABLE bool share(bool listen, const QString &address);
   Q_INVOKABLE void openLocal(const QString &which);
@@ -148,7 +149,11 @@ private:
   QTimer poll, announceTimer, retry, expiryTimer, recoveryCheck, agentTimer;
   int agentState{};
   void refreshAgentStatus();
-  bool changeTrust(const QString &ticket, std::optional<bool> agent);
+  struct LimitChange {
+    uint32_t rights, options;
+  };
+  bool changeTrust(const QString &ticket, std::optional<bool> agent,
+                   std::optional<LimitChange> limits = {});
   int64_t earliestExpiry{};
   QPointer<QWindow> window;
   std::unique_ptr<HostTray> tray;

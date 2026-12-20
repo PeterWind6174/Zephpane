@@ -6,6 +6,7 @@ import QtQuick.Layouts
 Popup {
     id: trust
     required property Design d
+    signal editLimits(var device)
     property var choice: ({})
     property bool confirming: false
     readonly property int rights: Number(choice.grants || 0)
@@ -65,7 +66,7 @@ Popup {
                       "Any session using this grant ends immediately. Verify both codes again to reconnect.")
                 : trust.choice.personal
                 ? (trust.rights & 4
-                    ? d.t("我的设备长期有效。可使用文件、文档写回、高清融合和端口转发。","我的裝置長期有效。可使用檔案、文件寫回、高畫質融合和連接埠轉送。","This device stays paired for files, document updates, HD fusion and port forwarding.")
+                    ? d.t("信任长期有效。可在高级限制中调整文件、高清融合和端口转发等权限。","信任長期有效。可在進階限制中調整檔案、高畫質融合和連接埠轉送等權限。","This Mac stays paired. Manage files, HD fusion and port forwarding in Advanced limits.")
                     : d.t("该设备只能观看，不能操作或访问文件。","該裝置只能檢視，不能操作或存取檔案。","This Mac can only view the screen. Input and files are unavailable."))
                 : d.t("本机待命且双方身份验证通过后，可免确认使用以上权限。Agent、端口、写回和移动到虚拟屏仍需本次授权。",
                       "本機待命且雙方身分驗證通過後，可免確認使用以上權限。Agent、連接埠、寫回和移至虛擬螢幕仍需本次授權。",
@@ -81,6 +82,17 @@ Popup {
                     const ticket = trust.choice.ticket
                     trust.close()
                     trust.d.session.revokeTrust(ticket)
+                }
+            }
+            ZButton {
+                objectName: "deviceLimits"; d: trust.d
+                visible: !trust.confirming && !!trust.choice.personal && !!trust.rights
+                enabled: visible && d.session.canReview
+                text: d.t("高级限制","進階限制","Advanced limits")
+                onClicked: {
+                    const item = trust.choice
+                    trust.close()
+                    trust.editLimits(item)
                 }
             }
             Item { Layout.fillWidth: true }

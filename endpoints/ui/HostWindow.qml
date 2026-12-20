@@ -74,9 +74,15 @@ ApplicationWindow {
         target: root.session
         function onServerFormReady() { serverPanel.open() }
         function onNotice(code: string) { notification.showMessage(root.explain(code)) }
-        function onSettingsChanged() { if (trusted.visible) trusted.close() }
+        function onSettingsChanged() {
+            if (trusted.visible) trusted.close()
+            if (limits.visible) limits.close()
+        }
         function onActivityChanged() {
-            if (!root.session.canReview) trusted.close()
+            if (!root.session.canReview) {
+                trusted.close()
+                limits.close()
+            }
             if (root.quitting && !root.session.busy) Qt.callLater(root.close)
         }
     }
@@ -96,7 +102,7 @@ ApplicationWindow {
         }
     }
     component NavShortcut: Shortcut {
-        enabled: !commands.visible && !appScope.visible && !trusted.visible && !confirmQuit.visible && !serverPanel.visible && !consent.visible
+        enabled: !commands.visible && !appScope.visible && !trusted.visible && !limits.visible && !confirmQuit.visible && !serverPanel.visible && !consent.visible
     }
     NavShortcut { sequence: "Ctrl+Q"; onActivated: root.occupied ? confirmQuit.open() : root.session.quit() }
     NavShortcut { sequence: "Ctrl+K"; onActivated: commands.open() }
@@ -261,7 +267,14 @@ ApplicationWindow {
         }
     }
     CommandPalette { id: commands; objectName: "hostCommands"; d: design; pages: design.pages; onGo: value => root.navigate(value) }
-    HostTrust { id: trusted; objectName: "trustDialog"; d: design }
+    HostTrust {
+        id: trusted; objectName: "trustDialog"; d: design
+        onEditLimits: device => limits.review(device)
+    }
+    HostLimits {
+        id: limits; objectName: "limitDialog"; d: design
+        onManageApps: appScope.edit(false)
+    }
     HostConsent { id: consent; objectName: "consentDialog"; d: design }
     HostAppScope { id: appScope; objectName: "appScopeDialog"; d: design }
     HostAccount {
