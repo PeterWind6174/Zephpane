@@ -569,7 +569,7 @@ private:
     quint32 scope{}, rights{};
     qint64 since{};
     int days{};
-    bool watch{}, attempted{}, issuing{};
+    bool watch{}, personal{}, attempted{}, issuing{};
     QDeadlineTimer delay{2000}, deadline{35000};
   };
   std::optional<Reconnect> recovery;

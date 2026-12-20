@@ -1,5 +1,6 @@
 #include "../../ui/ServiceFields.h"
 #include "Viewer.h"
+#include "LinkRetry.h"
 #include "trust.h"
 #include <QDateTime>
 #include "lan-presence.h"
@@ -170,8 +171,9 @@ bool Viewer::acceptKey(QString code) {
     return false;
   }
   const bool ownerTicket = selfHosted() && service && service->personal();
-  if (ownerTicket && (!persistentKey || newApproval || agentLink ||
-                      expectedKey != key || (known && !stored.value("personal").toBool()))) {
+  if ((recovery && selfHosted() && recovery->personal != ownerTicket) ||
+      (ownerTicket && (!persistentKey || newApproval || agentLink ||
+                       expectedKey != key || (known && !stored.value("personal").toBool())))) {
     disconnectHost();
     note = "设备身份与本次连接不一致";
     emit changed();
@@ -285,7 +287,9 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
                     reset["mode"] != "fusion"))
     return false;
   if (recovery && (!quick || !saved || recovery->alias != alias ||
-                   recovery->rights != granted || !sameGrant(*recovery)))
+                   recovery->rights != granted ||
+                   recovery->personal != reset.value("personal").toBool() ||
+                   !sameGrant(*recovery)))
     return false;
   if (quick != quickPair || (quick && !saved) ||
       (retained && (!saved || !retainable || quick)) ||
@@ -1072,6 +1076,22 @@ bool Viewer::prepareAccountConnection(QVariantMap &args) {
   if (watchOnly)
     args["limit"] = args.value("limit", zeph::viewingRights).toUInt() &
                     zeph::viewingRights;
+  if (recovery) {
+    // A reconnect cannot acquire a new owner binding or request a broader
+    // service ticket while waiting for the original Windows receipt.
+    if (!recovery->issuing || !recovery->attempted || !sameGrant(*recovery) ||
+        recovery->binding != expectedBinding || recovery->key != expectedKey ||
+        recovery->watch != watchOnly || recovery->view != requestedView ||
+        args.value("personal").toBool() != recovery->personal || newApproval ||
+        !zeph::granted(args.value("limit").toUInt(), recovery->rights)) {
+      // Let reconnectTick stop immediately rather than await a request that
+      // was never submitted.
+      expectedKey.clear();
+      expectedBinding.clear();
+      return false;
+    }
+    args["limit"] = recovery->rights;
+  }
   if (requestedView != "desktop" && !hd)
     requestedView = "standard";
   sequence = revision = 0;
@@ -1230,6 +1250,7 @@ bool Viewer::sameGrant(const Reconnect &attempt, bool explicitRequest) const {
          receipt.value("publicKey") == attempt.key &&
          receipt.value("keyHint") == attempt.hint &&
          receipt.value("profile").toString() == attempt.domain &&
+         receipt.value("personal").toBool() == attempt.personal &&
          receipt.value("trustScope").toUInt() == attempt.scope &&
          receipt.value("trustSince").toLongLong() == attempt.since &&
          receipt.value("trustDays").toInt() == attempt.days;
@@ -1242,13 +1263,13 @@ bool Viewer::beginReconnect(const QString &failure) {
       !quickPair || newApproval || legacyScope || !persistentKey ||
       (hostPaused && !linkPause) || manualPause || hiddenView ||
       !movedDisplay.isEmpty() || requestedView == "hd" || recovery ||
-      !retryCooldown.hasExpired() || !rights || (trustScope & ~zeph::standard) ||
-      rights != (watchOnly ? trustScope & zeph::viewingRights : trustScope) ||
+      !retryCooldown.hasExpired() || automationPaused ||
+      !zeph::canRetryLink(trustScope, rights, watchOnly, personalPair) ||
       (selfHosted() && (!service || service->temporary())))
     return false;
   Reconnect attempt{trustRecord(), peerKey, keyHint, pairAlias, accountDomain,
                     expectedBinding, isFusion ? "standard" : "desktop",
-                    trustScope, rights, trustSince, trustDays, watchOnly};
+                    trustScope, rights, trustSince, trustDays, watchOnly, personalPair};
   if (!sameGrant(attempt))
     return false;
   closeSession(!attempt.domain.isEmpty());

@@ -838,6 +838,7 @@ private slots:
   void liveWriteback();
   void lanPairing();
   void nearbyPairing();
+  void retryReceipt();
   void desktopReturnGuards();
   void agentInput();
   void framePipe_data();

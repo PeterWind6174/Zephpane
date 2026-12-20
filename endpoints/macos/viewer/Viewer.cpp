@@ -1657,7 +1657,7 @@ bool Viewer::desktopTransition(const QJsonObject &j) {
       return reject();
     Reconnect saved{trustRecord(), peerKey, keyHint, pairAlias, accountDomain,
                     expectedBinding, isFusion ? "standard" : "desktop",
-                    trustScope, rights, trustSince, trustDays, false};
+                    trustScope, rights, trustSince, trustDays, false, personalPair};
     saved.deadline = QDeadlineTimer(zeph::DesktopReturn::timeoutMs);
     desktopPause = DesktopPause{std::move(saved), {}, false, inputVersion};
     if (!canResumeDesktop())

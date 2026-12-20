@@ -261,7 +261,8 @@ QString Viewer::handOffAgent(QString name, bool input, bool capture) {
     return {};
   AgentLink link;
   link.grant = {trustRecord(), peerKey, keyHint, pairAlias, accountDomain,
-                expectedBinding, "standard", trustScope, rights, trustSince, trustDays};
+                expectedBinding, "standard", trustScope, rights, trustSince, trustDays,
+                false, personalPair};
   constexpr int seconds = zeph::AgentInvitation::seconds;
   link.grant.deadline = QDeadlineTimer(seconds * 1000);
   if (!sameGrant(link.grant, true))

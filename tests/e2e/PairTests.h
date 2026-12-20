@@ -5,6 +5,79 @@
 #include <poll.h>
 #include <unistd.h>
 
+// Pure settings and connection-request tests. No live host, OS input,
+// credential store, desktop helper or media session is involved.
+void ViewerTests::retryReceipt() {
+  using namespace zeph;
+  const auto key = QString::fromStdString(DeviceKey{}.publicId());
+  const auto token = QString::fromLatin1(QByteArray::fromHex(key.toLatin1()).toBase64(
+      QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+  const auto now = utcSeconds();
+  const QString binding(64, 'A');
+  for (bool watch : {false, true}) {
+    Viewer v;
+    v.timer.stop();
+    v.prefs["recoverLink"] = true;
+    v.prefs["rememberDevices"] = true;
+    v.accountDomain = "fixture";
+    v.keyHint = "this-mac";
+    const auto scope = uint32_t(standard | Audio);
+    const auto rights = watch ? viewingRights : scope;
+    const auto record = "serviceReceipts/" + binding;
+    const QVariantMap saved{{"trusted", true}, {"personal", true},
+        {"trustScope", scope}, {"trustSince", qint64(now)}, {"trustDays", -1},
+        {"profile", v.accountDomain}, {"publicKey", key}, {"keyHint", v.keyHint}};
+    v.settings.setValue(record, saved);
+    v.accountInfo["personalDevices"] = true;
+    v.accountInfo["devices"] = QVariantList{QVariantMap{
+        {"device", "office"}, {"public_key", token}, {"binding", binding}}};
+    Viewer::Reconnect attempt{record, key, v.keyHint, "host", v.accountDomain,
+                              binding, "desktop", scope, rights, now, -1, watch, true};
+    QVERIFY(v.sameGrant(attempt));
+    auto changed = saved;
+    changed["personal"] = false;
+    // This is still a valid indefinite legacy grant. Its owner category
+    // changed, so accepting it as the old personal grant would be incorrect.
+    QVERIFY(Viewer::activeTrust(changed, now));
+    v.settings.setValue(record, changed);
+    QVERIFY(!v.sameGrant(attempt));
+    v.settings.setValue(record, saved);
+    v.prefs["recoverLink"] = false;
+    QVERIFY(!v.sameGrant(attempt));
+    v.prefs["recoverLink"] = true;
+    v.recovery = attempt;
+    v.recovery->issuing = v.recovery->attempted = true;
+    const QVariantMap connect{{"op", "connect"}, {"host", "office"},
+        {"key", token}, {"view", "desktop"}, {"watch", watch}};
+    auto args = connect;
+    QVERIFY(v.prepareAccountConnection(args));
+    QVERIFY(v.recovery && args["personal"].toBool());
+    QCOMPARE(args["limit"].toUInt(), rights);
+    QCOMPARE(v.expectedBinding, binding);
+    QCOMPARE(v.expectedKey, key);
+    // Fail before asking the server, including a formerly valid owner
+    // record being republished with a different binding or view intent.
+    v.recovery->binding = QString(64, 'B');
+    args = connect;
+    QVERIFY(!v.prepareAccountConnection(args));
+    v.recovery->binding = binding;
+    args = connect;
+    args["watch"] = !watch;
+    QVERIFY(!v.prepareAccountConnection(args));
+    v.settings.setValue(record, changed);
+    args = connect;
+    QVERIFY(!v.prepareAccountConnection(args));
+    v.settings.setValue(record, saved);
+    args = connect;
+    args["view"] = "hd";
+    QVERIFY(!v.prepareAccountConnection(args));
+    v.accountInfo["personalDevices"] = false;
+    args = connect;
+    QVERIFY(!v.prepareAccountConnection(args));
+    v.recovery.reset();
+  }
+}
+
 void ViewerTests::deviceHome() {
   using namespace zeph;
   Viewer v;
