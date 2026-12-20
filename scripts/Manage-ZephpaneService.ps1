@@ -367,10 +367,31 @@ function Invoke-VersionCleanup($State) {
     return $report
 }
 function Start-Managed {
+    param([switch] $Reopen)
     $svc = Get-Service -Name $name
-    if ($svc.Status -ne 'Running') { Start-Service -Name $name }
-    $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(18))
-    $svc.Dispose()
+    try {
+        if ($svc.Status -ne 'Running') {
+            Start-Service -Name $name
+            $svc.WaitForStatus('Running', [TimeSpan]::FromSeconds(18))
+            return
+        }
+        if (!$Reopen) { return }
+        # Start is also the local operator's explicit way back after Quit.
+        # Never stop a live workspace or queue a request for a future logon.
+        $idle = @('Exited','RecoveryLimit','StartFailed')
+        $snapshot = Get-ItemProperty -LiteralPath $parameters
+        if ($snapshot.PSObject.Properties['HostState'] -and $snapshot.HostState -in $idle -and
+            $snapshot.PSObject.Properties['HostPid'] -and $snapshot.HostPid -eq 0) {
+            $svc.ExecuteCommand(128)
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            do {
+                Start-Sleep -Milliseconds 100
+                $status = Get-ItemProperty -LiteralPath $parameters
+                if ($status.HostState -notin $idle) { return }
+            } while ($timer.ElapsedMilliseconds -lt 5000)
+            throw 'Workspace is still stopped. Check the installed version and Windows sign-in state.'
+        }
+    } finally { $svc.Dispose() }
 }
 function Stop-Managed {
     $svc = Get-Service -Name $name
@@ -520,7 +541,7 @@ try {
         if ($Action -eq 'Cleanup') { Invoke-VersionCleanup $state; return }
         if ($Action -ne 'Stop') { Confirm-Installation $state }
         switch ($Action) {
-            'Start'     { Start-Managed }
+            'Start'     { Start-Managed -Reopen }
             'Stop'      { Stop-Managed }
             'Upgrade'   { Switch-InstalledVersion $state (Open-Package) }
             'Rollback'  { Switch-InstalledVersion $state $null }

@@ -47,7 +47,9 @@ $manage = '.\scripts\Manage-ZephpaneService.ps1'
 & $manage -Action Stop -TestInstance
 ```
 
-`-TestInstance` 只使用手动启动的 `ZephpaneTest` 和独立临时配置，不与日常主机并用。新包用 `Upgrade` 代替 `Install`，带上新目录和校验值。用 `Rollback` 在当前和上一版间切换。所有操作都要保留 `-TestInstance`。若之前用旧版脚本安装，请使用新包中可信的脚本维护。
+`-TestInstance` 只使用手动启动的 `ZephpaneTest` 和独立临时配置，不与日常主机并用。托管工作台主动退出后，服务仍可显示 Running。用安装账号在本机管理员终端再次运行 `-Action Start`，只重新启动当前已解锁的工作台。已经在运行时不打断连接，不在锁屏期间保存启动请求。状态中的 Ready 表示工作台已初始化。Exited 表示已退出，Recovery 表示等待首次恢复，RecoveryLimit 表示本次登录的自动恢复次数已用完，Retry 和 StartFailed 分别表示正在重试和启动重试用尽。旧版服务不支持同次登录重开，须先升级或在确认没有连接后停止再启动。
+
+新包用 `Upgrade` 代替 `Install`，带上新目录和校验值。用 `Rollback` 在当前和上一版间切换。所有操作都要保留 `-TestInstance`。若之前用旧版脚本安装，请使用新包中可信的脚本维护。
 
 ```powershell
 & $manage -Action Cleanup -TestInstance

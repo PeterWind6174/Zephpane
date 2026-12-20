@@ -28,7 +28,7 @@ enum class End { Requested, Quit, Recoverable };
 
 class Lifecycle {
   std::optional<Logon> running, suppressed, failure, recovered;
-  bool stopping{};
+  bool stopping{}, recoveryPending{}, recoveryLimit{};
   unsigned failures{};
   uint64_t after{};
 
@@ -45,12 +45,41 @@ public:
       return Decision::Idle;
     return Decision::Start;
   }
+  // Only the lifecycle knows whether there really is a pending restart.
+  // Recompute this after unlock instead of keeping the last transient state.
+  const wchar_t *idleState(const Console &console) const {
+    if (!console.eligible() || !console.unlocked)
+      return L"Waiting";
+    if (suppressed == console.id)
+      return recoveryLimit ? L"RecoveryLimit" : L"Exited";
+    if (failure == console.id)
+      return recoveryPending ? L"Recovery" : failures >= 3 ? L"StartFailed" : L"Retry";
+    return L"Waiting";
+  }
+  // One explicit operator request, limited to this terminal state and
+  // this unlocked logon. It cannot grant another automatic recovery.
+  bool reopen(const Console &console) {
+    if (running || !console.eligible() || !console.unlocked)
+      return false;
+    if (suppressed == console.id) {
+      suppressed.reset();
+      recoveryLimit = false;
+      return true;
+    }
+    if (failure == console.id && failures >= 3) {
+      failure.reset();
+      return true;
+    }
+    return false;
+  }
   void started(Logon id) {
     running = id;
+    recoveryPending = false;
     failure.reset();
     stopping = false;
   }
   void failed(Logon id, uint64_t now) {
+    recoveryPending = false;
     failures = failure == id ? failures + 1 : 1;
     failure = id;
     after = now + 5000;
@@ -67,8 +96,10 @@ public:
       // reported opt-in and reached its normal ready state.
       recovered = last;
       failed(last, now);
+      recoveryPending = true;
     } else {
       suppressed = last;
+      recoveryLimit = reason == End::Recoverable;
     }
   }
 };

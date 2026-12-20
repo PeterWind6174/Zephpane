@@ -37,7 +37,9 @@ struct Installation {
   bool test{};
 };
 Installation package;
-Handle stopEvent, wakeEvent;
+Handle stopEvent, wakeEvent, reopenEvent;
+// SCM user-defined control. No caller-supplied command, path or session.
+constexpr DWORD reopenWorkspace = 128;
 SERVICE_STATUS_HANDLE reportHandle{};
 
 bool regular(const fs::path &path, bool directory = false) {
@@ -206,6 +208,10 @@ DWORD WINAPI control(DWORD code, DWORD, void *, void *) {
   case SERVICE_CONTROL_SHUTDOWN:
     SetEvent(stopEvent.get());
     break;
+  case reopenWorkspace:
+    SetEvent(reopenEvent.get());
+    SetEvent(wakeEvent.get());
+    break;
   case SERVICE_CONTROL_SESSIONCHANGE:
     SetEvent(wakeEvent.get());
     break;
@@ -259,6 +265,8 @@ DWORD supervise() {
   uint64_t started{};
   while (!signaled(stopEvent.get())) {
     auto now = GetTickCount64();
+    // Never carry an Open request made while running across a later Quit.
+    const bool reopen = signaled(reopenEvent.get()) && !child.process;
     if (child.process && signaled(child.process.get())) {
       DWORD code{};
       const bool crashed = GetExitCodeProcess(child.process.get(), &code) &&
@@ -269,16 +277,17 @@ DWORD supervise() {
                       restart ? End::Recoverable : End::Quit, now);
       child = {};
       draining = false;
-      status.set(restart ? L"Recovery" : L"Exited");
+      status.set(L"Waiting");
     }
     // Close the token before waiting. A missed notification cannot leave a
     // previous logon running permanently, even on fast user switching.
     {
       auto user = currentUser(raw);
+      if (reopen)
+        policy.reopen(user.console);
       switch (policy.poll(user.console, now)) {
       case Decision::Idle:
-        if (!user.console.eligible() || !user.console.unlocked)
-          status.set(L"Waiting");
+        status.set(policy.idleState(user.console));
         break;
       case Decision::Start:
         if (child.begin(user, text)) {
@@ -288,7 +297,7 @@ DWORD supervise() {
         } else {
           child = {};
           policy.failed(user.console.id, now);
-          status.set(L"StartFailed");
+          status.set(policy.idleState(user.console));
         }
         break;
       case Decision::Keep:
@@ -350,7 +359,8 @@ int wmain(int argc, wchar_t **argv) {
     return ERROR_INVALID_PARAMETER;
   stopEvent.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
   wakeEvent.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-  if (!stopEvent || !wakeEvent)
+  reopenEvent.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+  if (!stopEvent || !wakeEvent || !reopenEvent)
     return ERROR_NOT_ENOUGH_MEMORY;
   SERVICE_TABLE_ENTRYW table[]{{const_cast<LPWSTR>(package.name), serviceMain},
                               {nullptr, nullptr}};

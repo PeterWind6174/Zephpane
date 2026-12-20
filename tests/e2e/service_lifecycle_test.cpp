@@ -44,6 +44,15 @@ int main() {
   CHECK(state.poll(unknown, 100080) == Decision::Idle);
   CHECK(state.poll(locked, 100090) == Decision::Idle);
   CHECK(state.poll(owner, 999999) == Decision::Idle);
+  CHECK(state.idleState(owner) == std::wstring_view(L"Exited"));
+  CHECK(state.idleState(locked) == std::wstring_view(L"Waiting"));
+  CHECK(!state.reopen(locked) && !state.reopen(other) && !state.reopen(next));
+  CHECK(state.poll(owner, 999999) == Decision::Idle);
+  auto manual = state;
+  CHECK(manual.reopen(owner) && !manual.reopen(owner));
+  CHECK(manual.poll(owner, 999999) == Decision::Start);
+  manual.started(owner.id);
+  CHECK(!manual.reopen(owner) && manual.poll(owner, 999999) == Decision::Keep);
   CHECK(state.poll(next, 1000000) == Decision::Start);
   state.started(next.id);
   CHECK(state.poll(owner, 1000010) == Decision::Drain);
@@ -54,11 +63,20 @@ int main() {
   crash.started(owner.id);
   crash.finished(End::Recoverable, 250);
   CHECK(crash.poll(owner, 5249) == Decision::Idle);
+  CHECK(crash.idleState(owner) == std::wstring_view(L"Recovery"));
+  CHECK(!crash.reopen(owner));
   CHECK(crash.poll(locked, 5250) == Decision::Idle);
   CHECK(crash.poll(owner, 5250) == Decision::Start);
   crash.started(owner.id);
   crash.finished(End::Recoverable, 5300);
   CHECK(crash.poll(owner, 5000000) == Decision::Idle);
+  CHECK(crash.idleState(owner) == std::wstring_view(L"RecoveryLimit"));
+  CHECK(crash.idleState(locked) == std::wstring_view(L"Waiting"));
+  CHECK(crash.reopen(owner) && crash.poll(owner, 5000000) == Decision::Start);
+  crash.started(owner.id);
+  crash.finished(End::Recoverable, 5000010);
+  CHECK(crash.poll(owner, 5010000) == Decision::Idle);
+  CHECK(crash.idleState(owner) == std::wstring_view(L"RecoveryLimit"));
   CHECK(crash.poll(next, 5000000) == Decision::Start);
 
   Lifecycle transient;
@@ -69,6 +87,9 @@ int main() {
   transient.failed(owner.id, 5010);
   transient.failed(owner.id, 10010);
   CHECK(transient.poll(owner, 600000) == Decision::Idle);
+  CHECK(transient.idleState(owner) == std::wstring_view(L"StartFailed"));
+  CHECK(!transient.reopen(disconnected) && !transient.reopen(next));
+  CHECK(transient.reopen(owner) && transient.poll(owner, 600000) == Decision::Start);
   CHECK(transient.poll(next, 10011) == Decision::Start);
 
   CHECK(validLeaseName(L"Global\\Zephpane.host.1234567890abcdef1234567890abcdef"));
