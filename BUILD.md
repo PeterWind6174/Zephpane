@@ -39,6 +39,7 @@ python -B scripts/check-change.py --build-dir build/win menu
 
 ```powershell
 .\tests\e2e\check-service-setup.ps1
+.\tests\e2e\check-service-listing.ps1
 .\tests\e2e\check-service-start.ps1
 .\tests\e2e\check-service-cleanup.ps1
 ```
@@ -49,7 +50,7 @@ python -B scripts/check-change.py --build-dir build/win menu
 
 在已核对的包目录运行 `.\Setup-ZephpaneService.ps1` 仅校验管理脚本、卸载入口、清单和所有载荷，核对输出的构建号和清单摘要。也可用可信管理脚本的 `-Action Verify -Bundle $bundle -ManifestHash $digest` 独立检查清单及载荷。两个入口都不会启动主程序或注册服务。
 
-正式安装前从托盘退出便携版，用已登录的本人管理员账号双击包内 `Install-ZephpaneService.cmd`，按 Windows 提示确认。该入口安装自动启动的 Zephpane 服务，仅托管安装账号下的普通工作台。受执行策略限制时请停止并检查来源，不要降低安全策略。卸载时双击安装目录 `%ProgramFiles%\Zephpane\Uninstall-ZephpaneService.cmd`。更新已有安装请用管理脚本的 `Upgrade`。下面的隔离试验不能双击正式安装入口。
+正式安装前从托盘退出便携版，用已登录的本人管理员账号双击包内 `Install-ZephpaneService.cmd`，按 Windows 提示确认。该入口安装自动启动的 Zephpane 服务，仅托管安装账号下的普通工作台。受执行策略限制时请停止并检查来源，不要降低安全策略。新版全新安装会登记到 Windows「设置 → 应用 → 已安装的应用」，可选择 Zephpane 并点击「卸载」，也可双击安装目录 `%ProgramFiles%\Zephpane\Uninstall-ZephpaneService.cmd`。这两种入口都要求原安装账号确认。更新已有安装请用管理脚本的 `Upgrade`。下面的隔离试验不能双击正式安装入口。
 
 ### 独立测试实例
 
@@ -63,7 +64,7 @@ $manage = '.\scripts\Manage-ZephpaneService.ps1'
 & $manage -Action Stop -TestInstance
 ```
 
-`-TestInstance` 只使用手动启动的 `ZephpaneTest` 和独立临时配置，不与日常主机并用。托管工作台主动退出后，服务仍可显示 Running。用安装账号在本机管理员终端再次运行 `-Action Start`，只重新启动当前已解锁的工作台。已经在运行时不打断连接，不在锁屏期间保存启动请求。状态中的 Ready 表示工作台已初始化。Exited 表示已退出，Recovery 表示等待首次恢复，RecoveryLimit 表示本次登录的自动恢复次数已用完，Retry 和 StartFailed 分别表示正在重试和启动重试用尽。旧版服务不支持同次登录重开，须先升级或在确认没有连接后停止再启动。
+`-TestInstance` 只使用手动启动的 `ZephpaneTest` 和独立临时配置，不与日常主机并用。新装实例在已安装的应用中显示为 `Zephpane (validation)`。用 `Status` 的 `AppEntry` 检查卸载项是否存在。升级和回退会同步更新此项的版本和图标。旧版未登记卸载项的安装继续使用原卸载入口。托管工作台主动退出后，服务仍可显示 Running。用安装账号在本机管理员终端再次运行 `-Action Start`，只重新启动当前已解锁的工作台。已经在运行时不打断连接，不在锁屏期间保存启动请求。状态中的 Ready 表示工作台已初始化。Exited 表示已退出，Recovery 表示等待首次恢复，RecoveryLimit 表示本次登录的自动恢复次数已用完，Retry 和 StartFailed 分别表示正在重试和启动重试用尽。旧版服务不支持同次登录重开，须先升级或在确认没有连接后停止再启动。
 
 新包用 `Upgrade` 代替 `Install`，带上新目录和校验值。用 `Rollback` 在当前和上一版间切换。所有操作都要保留 `-TestInstance`。若之前用旧版脚本安装，请使用新包中可信的脚本维护。
 

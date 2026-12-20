@@ -45,6 +45,7 @@ $versions = Join-Path $base 'versions'
 $record = Join-Path $base 'installation.json'
 $reg = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
 $parameters = "$reg\Parameters"
+$listingPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\org.zephpane.$name"
 $helpers = @('Manage-ZephpaneService.ps1', 'Uninstall-ZephpaneService.cmd')
 $format = 'org.zephpane.installed/1'
 $buildPattern = '^phase1-[0-9a-f]{12}$'
@@ -405,11 +406,21 @@ function Stop-Managed {
         }
     }
 }
-function Remove-Registration {
+function Remove-Registration($State = $null) {
+    if ($State -and $State.PSObject.Properties['Listing'] -and (Test-Path -LiteralPath $listingPath)) {
+        Confirm-AppEntry $State
+    }
     Stop-Managed
     $svc = Get-InstalledService
-    if (!$svc -or (Invoke-CimMethod -InputObject $svc -MethodName Delete).ReturnValue -ne 0) {
-        throw 'SCM could not remove the service.'
+    $wasListed = $State -and $State.PSObject.Properties['Listing'] -and (Test-Path -LiteralPath $listingPath)
+    if ($wasListed) { Remove-AppEntry $State }
+    try {
+        if (!$svc -or (Invoke-CimMethod -InputObject $svc -MethodName Delete).ReturnValue -ne 0) {
+            throw 'SCM could not remove the service.'
+        }
+    } catch {
+        if ($wasListed -and (Get-InstalledService)) { Add-AppEntry $State }
+        throw
     }
     for ($i=0; $i -lt 60; $i++) {
         if (!(Test-Path -LiteralPath $reg) -and !(Get-InstalledService)) {return}
@@ -426,7 +437,77 @@ function Set-Image([string] $Id) {
         throw 'SCM failed to set the version path.'
     }
 }
+# The Windows "Installed apps" entry uses one fixed key per flavor. The
+# protected receipt records its random ownership marker. Older installations
+# without a marker never acquire or delete a key during maintenance.
+function Get-AppValues($State) {
+    if ($State.Listing -isnot [string] -or $State.Listing -cnotmatch '^[0-9a-f]{32}$' -or $State.Current -cnotmatch $buildPattern) {
+        throw 'Invalid installed app receipt.'
+    }
+    $engine = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $command = '"{0}" -NoLogo -NoProfile -File "{1}\Manage-ZephpaneService.ps1" -Action Uninstall -InteractiveUninstall' -f $engine,$base
+    if ($TestInstance) { $command += ' -TestInstance' }
+    $label = if ($TestInstance) { 'Zephpane (validation)' } else { 'Zephpane' }
+    return [ordered]@{
+        ZephpaneInstallId=$State.Listing; DisplayName=$label; Publisher='Zephpane'
+        InstallLocation=$base; UninstallString=$command; NoModify=1; NoRepair=1
+        DisplayVersion=$State.Current; DisplayIcon=('"{0}\{1}\ZephpaneHost.exe",0' -f $versions,$State.Current)
+    }
+}
+function Assert-AppValues($Values,$Actual,[switch] $ChangingVersion) {
+    if ($Actual.Count -ne $Values.Count) { throw 'Unknown installed app fields.' }
+    foreach ($field in $Values.Keys) {
+        if (!$Actual.Contains($field)) { throw 'Incomplete installed app entry.' }
+        if ($ChangingVersion -and $field -in 'DisplayIcon','DisplayVersion') { continue }
+        if (($Actual[$field] -isnot [string] -and $Actual[$field] -isnot [int]) -or
+            $Actual[$field].GetType() -ne $Values[$field].GetType() -or
+            $Actual[$field] -cne $Values[$field]) { throw "Unexpected installed app field: $field" }
+    }
+}
+function Confirm-AppEntry($State,[switch] $ChangingVersion) {
+    $values = Get-AppValues $State
+    $item = Get-Item -LiteralPath $listingPath
+    try {
+        if ($item.SubKeyCount) { throw 'Unexpected subkeys in installed app entry.' }
+        $actual = @{}
+        foreach ($field in $item.GetValueNames()) {
+            $actual[$field] = $item.GetValue($field,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        }
+        Assert-AppValues $values $actual -ChangingVersion:$ChangingVersion
+    } finally { $item.Dispose() }
+}
+function Add-AppEntry($State) {
+    $values = Get-AppValues $State
+    # Never take over an existing uninstall entry, even one with our name.
+    $newKey = New-Item -Path $listingPath -ErrorAction Stop
+    $newKey.Dispose()
+    try {
+        foreach ($field in $values.Keys) {
+            $kind = if ($values[$field] -is [int]) { 'DWord' } else { 'String' }
+            [void](New-ItemProperty -LiteralPath $listingPath -Name $field -PropertyType $kind -Value $values[$field])
+        }
+        Confirm-AppEntry $State
+    } catch {
+        Remove-Item -LiteralPath $listingPath
+        throw
+    }
+}
+function Update-AppEntry($State) {
+    Confirm-AppEntry $State -ChangingVersion
+    $values = Get-AppValues $State
+    foreach ($field in 'DisplayIcon','DisplayVersion') {
+        Set-ItemProperty -LiteralPath $listingPath -Name $field -Value $values[$field]
+    }
+    Confirm-AppEntry $State
+}
+function Remove-AppEntry($State) {
+    if (!$State.PSObject.Properties['Listing'] -or !(Test-Path -LiteralPath $listingPath)) { return }
+    Confirm-AppEntry $State
+    Remove-Item -LiteralPath $listingPath
+}
 function Add-Installation($Package) {
+    if (Test-Path -LiteralPath $listingPath) { throw 'Installed app entry already exists. No changes.' }
+    $listed = $false
     if ((Test-Path -LiteralPath $base) -or (Test-Path -LiteralPath $reg) -or (Get-InstalledService)) {
         throw 'Installation or service already exists. No files changed.'
     }
@@ -448,7 +529,7 @@ function Add-Installation($Package) {
             $tools[$file] = (Get-ProgramHash "$base\$file")
         }
         $state = [pscustomobject]@{Format=$format; Name=$name; Owner=$owner; Current=$entry.Id;
-            Previous=''; Versions=@($entry); Tools=[pscustomobject]$tools}
+            Previous=''; Versions=@($entry); Tools=[pscustomobject]$tools; Listing=[guid]::NewGuid().ToString('N')}
         Write-Receipt $state
         Confirm-Installation $state
         $startMode = if ($TestInstance) {'Manual'} else {'Automatic'}
@@ -459,8 +540,11 @@ function Add-Installation($Package) {
         [void](New-Item -Path $parameters)
         [void](New-ItemProperty -Path $parameters -Name 'OwnerSid' -Value $owner -PropertyType String)
         [void](Read-Receipt)
+        Add-AppEntry $state
+        $listed = $true
         if (!$NoStart) { Start-Managed }
     } catch {
+        if ($listed) { Remove-AppEntry $state }
         if ($created) { Remove-Registration }
         if (!(Get-InstalledService) -and !(Test-Path -LiteralPath $reg)) {
             [IO.Directory]::Delete($base, $true)
@@ -470,6 +554,8 @@ function Add-Installation($Package) {
 }
 
 function Switch-InstalledVersion($State, $Package) {
+    $listed = [bool]$State.PSObject.Properties['Listing']
+    if ($listed) { Confirm-AppEntry $State }
     $old = $State.Current
     $oldPrevious = $State.Previous
     $oldVersions = $State.Versions
@@ -494,6 +580,7 @@ function Switch-InstalledVersion($State, $Package) {
         $State.Previous = $old
         if ($newEntry) { $State.Versions = @($oldVersions) + @($newEntry) }
         Write-Receipt $State
+        if ($listed) { Update-AppEntry $State }
         if ($wasRunning -and !$NoStart) { Start-Managed }
     } catch {
         $failure = $_
@@ -503,6 +590,7 @@ function Switch-InstalledVersion($State, $Package) {
         $State.Previous = $oldPrevious
         $State.Versions = $oldVersions
         Write-Receipt $State
+        if ($listed) { Update-AppEntry $State }
         if ($newEntry) { [IO.Directory]::Delete((Join-Path $versions $newEntry.Id), $true) }
         if ($wasRunning) { Start-Managed }
         throw $failure
@@ -512,14 +600,15 @@ function Show-Installation {
     $svc = Get-InstalledService
     $folderExists = Test-Path -LiteralPath $base
     $registered = Test-Path -LiteralPath $reg
+    $listed = Test-Path -LiteralPath $listingPath
     if (!$svc) {
-        return [pscustomobject]@{Name=$name; Service='Absent'; Folder=$folderExists; Registration=$registered}
+        return [pscustomobject]@{Name=$name; Service='Absent'; Folder=$folderExists; Registration=$registered; AppEntry=$listed}
     }
     $state = Read-Receipt
     $info = Get-ItemProperty -LiteralPath $parameters
     [pscustomobject]@{
         Name=$name; Service=$svc.State; Startup=$svc.StartMode; Current=$state.Current
-        Previous=$state.Previous; Directory=$base; OwnerMatches=($state.Owner -ceq $owner)
+        Previous=$state.Previous; Directory=$base; OwnerMatches=($state.Owner -ceq $owner); AppEntry=$listed
         HostState=($info | Select-Object -ExpandProperty HostState -ErrorAction Ignore)
         HostPid=($info | Select-Object -ExpandProperty HostPid -ErrorAction Ignore)
     }
@@ -552,7 +641,7 @@ try {
             'Upgrade'   { Switch-InstalledVersion $state (Open-Package) }
             'Rollback'  { Switch-InstalledVersion $state $null }
             'Uninstall' {
-                Remove-Registration
+                Remove-Registration $state
                 [IO.Directory]::Delete($base, $true)
             }
         }
