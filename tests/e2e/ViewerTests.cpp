@@ -94,6 +94,7 @@ private slots:
   void livePreparation();
   void officeSampleTargets();
   void senderTailReports();
+  void interruptedReceipt();
   void scrollSampleTags();
   void liveAgentHandoff();
   void livePinnedFiles();

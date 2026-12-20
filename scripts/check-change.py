@@ -13,7 +13,7 @@ HOST = {"darwin": "mac", "win32": "win"}.get(sys.platform)
 # Keep this an allowlist. An unfiltered QtTest run also starts desktop helpers.
 CHECKS = {
     "pacing": ("frame_pacing_test", "", ""),
-    "video": ("frame_pacing_test", "delaySampling frameTurns recentFramePeaks senderTailReports", ""),
+    "video": ("frame_pacing_test", "delaySampling frameTurns recentFramePeaks senderTailReports interruptedReceipt", ""),
     "focus": ("activation_intent_test foreground_change_test", "", ""),
     "input": ("pointer_test selection_input_test policy_test", "cursorOwnership smartHandoff inputStatusAndPause", ""),
     "recovery": ("link_retry_test", "retryReceipt viewerLinkRecovery smartHandoff", "interruptedSessionHint"),

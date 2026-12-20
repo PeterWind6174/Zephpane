@@ -1,6 +1,7 @@
 #pragma once
 #include "DesktopMarker.h"
 #include "ScrollMarker.h"
+#include <chrono>
 
 namespace {
 // Observe two distinct reports for the selected sender after the final
@@ -22,7 +23,30 @@ struct SenderTailReports {
   }
   bool complete() const { return reports >= 2; }
 };
+
+// send() checks the receipt's timestamp before the next Qt poll can set
+// suspended. The diagnostic must notice this interval too. Never resubmit
+// the operation that exposed it or turn a failed segment into a passing one.
+bool inputGap(const zeph::ViewerPulse &pulse, uint64_t now, bool linkPaused) {
+  return linkPaused || pulse.overdue(now);
+}
 } // namespace
+
+void ViewerTests::interruptedReceipt() {
+  zeph::ViewerPulse pulse;
+  pulse.observe(1000, 1, 0, 1500);
+  pulse.observe(1300, 2, 1, 1500);
+  QVERIFY(!inputGap(pulse, 2499, false));
+  QVERIFY(inputGap(pulse, 2500, false));
+  QVERIFY(!pulse.waiting() && !pulse.stats().timeouts);
+  pulse.poll(2501);
+  pulse.observe(4300, 3, 2, 1500);
+  QVERIFY(inputGap(pulse, 4300, false));
+  pulse.observe(4600, 4, 3, 1500);
+  QVERIFY(!inputGap(pulse, 4600, false));
+  QVERIFY(inputGap(pulse, 4600, true));
+  QCOMPARE(pulse.stats().recovered, 1ull);
+}
 
 void ViewerTests::senderTailReports() {
   SenderTailReports tail{5};
@@ -1064,6 +1088,41 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
               find()["id"] == row["id"] && find()["track"] == row["track"] &&
               find()["geometry"] == row["geometry"]);
     }
+    // Diagnostic runs on failure only, after the local timers and marker
+    // callbacks are disconnected. Do not retry a failed click, key or wheel.
+    const auto session = v.epoch;
+    const auto startingVersion = v.inputVersion;
+    auto onFailure = qScopeGuard([&] {
+      if (!QTest::currentTestFailed() || !v.connected() || v.epoch != session ||
+          v.manualPause || v.desktopPause || !validGrant())
+        return;
+      auto gap = [&] {
+        using namespace std::chrono;
+        const auto ms = duration_cast<milliseconds>(steady_clock::now().time_since_epoch());
+        return inputGap(v.viewerPulse, ms.count(), v.linkPaused());
+      };
+      if (!gap())
+        return;
+      QElapsedTimer elapsed;
+      elapsed.start();
+      const auto before = v.shown.value(track);
+      const auto stillHere = [&] {
+        return v.connected() && v.epoch == session && !v.manualPause && !v.desktopPause &&
+               validGrant() && v.routeKind() == path && probe()["id"] == row["id"] &&
+               probe()["geometry"] == row["geometry"] && probe()["track"] == row["track"];
+      };
+      const auto controlBack = [&] {
+        return !gap() && !v.suspended && v.inputVersion > startingVersion;
+      };
+      QTest::qWaitFor([&] {
+        return !stillHere() || (controlBack() && v.shown.value(track) > before);
+      }, 7500);
+      qInfo() << "failure-observation" << mode << "elapsed-ms" << elapsed.elapsed()
+              << "same-session-target" << stillHere()
+              << "control-returned" << (stillHere() && controlBack())
+              << "new-layer" << (stillHere() && v.shown.value(track) > before)
+              << "reselect" << v.reselectAfterLink;
+    });
     if (!fusion) {
       // The synthetic surface covers the primary monitor. Require the known
       // color from the previous mode before touching any point on it.
@@ -1319,15 +1378,6 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
                 << "connected" << v.connected() << "ready" << ready(row)
                 << "suspended" << v.suspended << "route" << v.routeKind()
                 << "last-layer" << observed << "gap" << life.maxGapMs;
-        // Keep the same assertion below. Report the recovery outcome without
-        // resending a single action or excluding a failed run from results.
-        if (v.suspended && v.connected()) {
-          bool resumed = QTest::qWaitFor([&] {
-            return !v.connected() || !v.suspended;
-          }, 7500);
-          qInfo() << "wheel-recovered" << (resumed && v.connected())
-                  << "ms" << continuous.elapsed();
-        }
       }
       QCOMPARE(events.size(), wheels);
       QCOMPARE(wheelReceipts.size(), events.size());
