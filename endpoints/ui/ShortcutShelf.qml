@@ -11,7 +11,11 @@ Popup {
     property string requested: ""
     property bool connecting: false
     property string removing: ""
-    property var cards: s.shortcuts
+    readonly property var cards: {
+        const rows = s.shortcuts
+        if (!requested) return rows
+        return rows.filter(x => x.key === requested).concat(rows.filter(x => x.key !== requested))
+    }
     property string home: "~/Applications/Zephpane"
     anchors.centerIn: Overlay.overlay
     width: 546
@@ -23,6 +27,7 @@ Popup {
         requested = key
         removing = ""
         message = ""
+        form.contentY = 0
         open()
     }
     function run(key: string) {
@@ -78,6 +83,7 @@ Popup {
                 required property var modelData
                 readonly property string token: modelData.key
                 readonly property bool confirm: shelf.removing === token
+                readonly property bool outdated: !!modelData.outdated
                 Layout.fillWidth: true; implicitHeight: line.implicitHeight + 26; radius: 10
                 color: shelf.requested === token ? shelf.d.active : shelf.d.canvas
                 border.color: shelf.requested === token ? shelf.d.accent : shelf.d.line
@@ -85,9 +91,18 @@ Popup {
                     id: line
                     anchors.fill: parent; anchors.margins: 12; spacing: 8
                     ColumnLayout {
-                        Layout.fillWidth: true; spacing: 4
+                        Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 4
                         ZText { d: shelf.d; Layout.fillWidth: true; text: box.modelData.title; strong: true }
                         ZText { d: shelf.d; Layout.fillWidth: true; text: box.modelData.deviceName; muted: true; px: 12 }
+                        ZText {
+                            d: shelf.d; Layout.fillWidth: true; wrap: true; px: 12; color: d.warning
+                            visible: box.outdated || !box.modelData.exists
+                            text: box.outdated
+                                ? d.t("此入口绑定其他版本。请移除旧入口，再从「应用」中的应用设置重新创建。",
+                                      "此捷徑綁定其他版本。請移除舊捷徑，再從「應用程式」中的應用設定重新建立。",
+                                      "This shortcut uses another build. Remove it, then recreate it in the app’s settings under Apps.")
+                                : d.t("入口已丢失或损坏。","捷徑已遺失或損壞。","The shortcut is missing or damaged.")
+                        }
                     }
                     ZButton {
                         d: shelf.d; small: true
@@ -98,7 +113,9 @@ Popup {
                     }
                     ZButton {
                         d: shelf.d; danger: true; small: true
-                        text: box.confirm ? d.t("移到废纸篓","移至垃圾桶","Move to Trash") : d.t("移除","移除","Remove")
+                        text: box.confirm ? d.t("移到废纸篓","移至垃圾桶","Move to Trash")
+                            : box.outdated ? d.t("移除旧入口","移除舊捷徑","Remove old shortcut")
+                            : d.t("移除","移除","Remove")
                         onClicked: {
                             if (!box.confirm) { shelf.removing = box.token; return }
                             if (!shelf.s.removeShortcut(box.token)) shelf.message = d.t("入口文件已改变，未移除。","捷徑檔案已變更，未移除。","The shortcut has changed. It was left untouched.")

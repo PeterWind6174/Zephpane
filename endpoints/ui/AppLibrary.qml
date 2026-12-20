@@ -11,6 +11,7 @@ Item {
     signal toast(string message)
     readonly property var s: d.session
     property string filter: "all"
+    property bool reviewingShortcut: false
     function shortcutResult(saved: bool) {
         toast(saved ? d.t("已保存至 ~/Applications/Zephpane，可在顶部管理。","已存至 ~/Applications/Zephpane，可於頂部管理。","Saved in ~/Applications/Zephpane. Manage from the toolbar.")
                     : d.t("未保存快捷应用，请检查连接和应用目录。","未儲存捷徑，請檢查連線和應用程式目錄。","Shortcut not saved. Check the connection and Applications folder."))
@@ -18,6 +19,7 @@ Item {
     Connections {
         target: apps.s
         function onShortcutFinished(saved: bool) { apps.shortcutResult(saved) }
+        function onShortcutRequested(key: string) { apps.reviewingShortcut = !!key }
     }
     property string selectionKey: ""
     property string editingKey: ""
@@ -285,9 +287,10 @@ Item {
                 hint: "~/Applications/Zephpane"
                 onClicked: {
                     if (!preferences.row) return
+                    apps.reviewingShortcut = false
                     const key = apps.s.createShortcut(preferences.row.app)
                     preferences.close()
-                    if (!apps.s.creatingShortcut) apps.shortcutResult(!!key)
+                    if (!apps.s.creatingShortcut && !apps.reviewingShortcut) apps.shortcutResult(!!key)
                 }
             }
             PanelTitle { d: apps.d; visible: !!preferences.row?.open; text: d.t("高清融合","高畫質融合","HD Fusion"); glyph: "pc" }

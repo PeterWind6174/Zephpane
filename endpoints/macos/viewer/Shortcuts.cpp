@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QXmlStreamWriter>
+#include <CommonCrypto/CommonDigest.h>
 #include <unistd.h>
 
 namespace {
@@ -124,6 +125,43 @@ QByteArray info(const QVariantMap &row, bool icon) {
 }
 constexpr auto target = "/Contents/Resources/Target.zplnk";
 
+// Match the exact executable checked by the Finder launcher in Shortcut.mm.
+// Only the current viewer is hashed, once per process, never a path supplied
+// by a shortcut or a file-open event.
+QByteArray viewerFingerprint(const QString &viewerFile) {
+  static const QByteArray digest = [&viewerFile]() -> QByteArray {
+    QFile viewer(viewerFile);
+    if (!viewer.open(QIODevice::ReadOnly))
+      return {};
+    const auto size = viewer.size();
+    if (size <= 0 || size > 256 * 1024 * 1024)
+      return {};
+    const auto *bytes = viewer.map(0, size);
+    if (!bytes)
+      return {};
+    unsigned char result[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes, CC_LONG(size), result);
+    return QByteArray(reinterpret_cast<const char *>(result), sizeof(result));
+  }();
+  return digest;
+}
+
+enum class ShortcutBuild { Invalid, Current, Other };
+// Call only after the marker and its enclosing path passed validShortcut().
+ShortcutBuild shortcutBuild(const QString &marker) {
+  const QFileInfo file(QFileInfo(marker).dir().filePath("Viewer.sha256"));
+  if (!ordinary(file) || !file.isFile() || file.size() != CC_SHA256_DIGEST_LENGTH)
+    return ShortcutBuild::Invalid;
+  QFile binding(file.filePath());
+  if (!binding.open(QIODevice::ReadOnly))
+    return ShortcutBuild::Invalid;
+  const auto stored = binding.read(CC_SHA256_DIGEST_LENGTH + 1);
+  const auto current = viewerFingerprint(QCoreApplication::applicationFilePath());
+  if (current.isEmpty() || stored.size() != current.size())
+    return ShortcutBuild::Invalid;
+  return stored == current ? ShortcutBuild::Current : ShortcutBuild::Other;
+}
+
 // The worker only receives a snapshot of the inputs. It never sees the
 // Viewer, its settings, a peer, or the final destination.
 bool sign(const QStringList &arguments) {
@@ -140,9 +178,8 @@ bool prepareShortcut(const QString &bundle, const QVariantMap &row,
                      const QString &viewerFile, const QString &launcher,
                      const QString &image) {
   const auto contents = bundle + "/Contents";
-  QFile viewer(viewerFile);
-  QCryptographicHash sha(QCryptographicHash::Sha256);
-  if (!viewer.open(QIODevice::ReadOnly) || !sha.addData(&viewer))
+  const auto digest = viewerFingerprint(viewerFile);
+  if (digest.isEmpty())
     return false;
   const auto icon = iconFor(image);
   // Only create children of the existing temporary directory. A cancelled
@@ -152,7 +189,7 @@ bool prepareShortcut(const QString &bundle, const QVariantMap &row,
          QFile::copy(launcher, contents + "/MacOS/ZephpaneShortcut") &&
          store(contents + "/Info.plist", info(row, !icon.isEmpty())) &&
          store(bundle + target, content(row)) &&
-         store(contents + "/Resources/Viewer.sha256", sha.result()) &&
+         store(contents + "/Resources/Viewer.sha256", digest) &&
          (icon.isEmpty() || store(contents + "/Resources/App.icns", icon)) &&
          sign({"--force", "--sign", "-", bundle}) &&
          sign({"--verify", "--strict", bundle});
@@ -272,7 +309,9 @@ QVariantList Viewer::shortcuts() const {
       if (!name.isEmpty())
         row["deviceName"] = label(name);
     }
-    row["exists"] = ordinary(QFileInfo(path));
+    const auto build = validShortcut(key) ? shortcutBuild(path) : ShortcutBuild::Invalid;
+    row["exists"] = build != ShortcutBuild::Invalid;
+    row["outdated"] = build == ShortcutBuild::Other;
     row.remove("app");
     out.append(row);
   }
@@ -296,8 +335,18 @@ QString Viewer::createShortcut(QString app) {
     auto path = shortcutFile(key);
     if (path.isEmpty())
       return {};
-    if (QFileInfo::exists(path))
-      return validShortcut(key) ? key : QString{};
+    if (QFileInfo::exists(path)) {
+      if (!validShortcut(key))
+        return {};
+      const auto build = shortcutBuild(path);
+      if (build == ShortcutBuild::Current)
+        return key;
+      // Never overwrite an older app. Open its management row so removal
+      // remains a separate, confirmed action before the user recreates it.
+      emit shortcutsChanged();
+      emit shortcutRequested(key);
+      return {};
+    }
   }
   auto path = root + "/" + filename(row);
   if (QFileInfo(path).exists() || QFileInfo(path).isSymLink())

@@ -1486,6 +1486,22 @@ private slots:
     const auto found = root.entryList({"*.app"}, QDir::Dirs);
     QCOMPARE(found.size(), 1);
     const auto path = root.filePath(found.first());
+    // Simulate a shortcut made by another version in the temporary workspace.
+    QFile stamp(path + "/Contents/Resources/Viewer.sha256");
+    QVERIFY(stamp.open(QIODevice::ReadWrite));
+    QCOMPARE(stamp.readAll().size(), 32);
+    QVERIFY(stamp.seek(0));
+    QCOMPARE(stamp.write(QByteArray(32, 'x')), 32);
+    stamp.close();
+    QSignalSpy manage(&v, &Viewer::shortcutRequested);
+    QVERIFY(v.createShortcut("editor").isEmpty());
+    QCOMPARE(manage.size(), 1);
+    const auto entries = v.shortcuts();
+    QCOMPARE(entries.size(), 1);
+    QVERIFY(entries.first().toMap().value("outdated").toBool());
+    QVERIFY(stamp.open(QIODevice::ReadOnly));
+    QCOMPARE(stamp.readAll(), QByteArray(32, 'x'));
+    stamp.close();
     QVERIFY(v.removeShortcut(key));
     QCOMPARE(v.createShortcut("editor"), key);
     QFile other(path); // the final name becomes occupied during preparation
