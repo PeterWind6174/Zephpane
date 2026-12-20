@@ -123,7 +123,7 @@ void ViewerTests::accountSessions() {
   config = {};
   std::fill(input.begin(), input.end(), 0);
   auto state = [&] { return v.accountInfo.value("state").toString(); };
-  if (const auto *failure = enrollmentError(v))
+  if (const auto *failure = enrollmentError(v, true))
     QFAIL(failure);
   std::cout << "fixture-key " << v.accountInfo["key"].toString().toStdString()
             << std::endl;
@@ -160,6 +160,11 @@ void ViewerTests::accountSessions() {
       QVERIFY(row()["trusted"].toBool());
     }
     QCOMPARE(row()["canInput"].toBool(), !viewOnly || n == 1);
+    // Replay the old connector's first non-owner request on a modern
+    // service. Only the advertised capability seen by this test viewer
+    // changes. Both peers still authenticate and require manual consent.
+    if (n == 1)
+      v.accountInfo["personalDevices"] = false;
     const auto [ceiling, grant, quick, watch, view] = AccountRound::get(viewOnly, n);
     QVariantMap request{{"op", "connect"}, {"host", host},
                         {"key", row()["public_key"]}, {"watch", watch},
@@ -218,6 +223,8 @@ void ViewerTests::accountSessions() {
       QVERIFY(v.recovery && !v.peer);
       v.recovery->delay = QDeadlineTimer(0);
     } else {
+      if (viewOnly && n == 1) // Refusal refreshed the advertised capabilities.
+        v.accountInfo["personalDevices"] = false;
       v.accountCommand(request);
     }
     QVERIFY(QTest::qWaitFor([&] {
@@ -226,8 +233,8 @@ void ViewerTests::accountSessions() {
     QVERIFY2(v.peer && !v.comparison.isEmpty(), qPrintable(v.status()));
     QVERIFY(v.comparison != last);
     last = v.comparison;
-    accountChallenge(last.toStdString());
     QCOMPARE(v.quickPair, quick);
+    accountChallenge(last.toStdString());
     if (!quick) {
       QVERIFY(!v.connected() && v.checkCodes());
       QVERIFY(std::getline(std::cin, input));

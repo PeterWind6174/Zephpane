@@ -104,6 +104,7 @@ def run(server, viewer, host, qt_bin, scenario, linux=None):
     with controller(server, linux) as (request, setup, child):
         info = request("/v1/info")
         base = {"origin": info["origin"], "pin": info["public_key"]}
+        automatic = info.get("personal_devices") is True
         login = {"login": "alpha", "password": secrets.token_urlsafe(32)}
         admin = request("/v1/setup", {
             **login, "code": setup})
@@ -113,7 +114,8 @@ def run(server, viewer, host, qt_bin, scenario, linux=None):
             helper = {"login": "beta", "password": secrets.token_urlsafe(32)}
             invite = request("/v1/admin", {"op": "invite"}, admin["token"])
             request("/v1/register", {**helper, "code": invite["code"]})
-        with workspace(host, qt_bin, {**base, **login, "scenario": scenario}) as win:
+        with workspace(host, qt_bin, {**base, **login, "scenario": scenario,
+                                      "autoEnroll": automatic}) as win:
             if scenario in ("reconnect", "view-control"):
                 reconnect(win, viewer, {**base, **login, "viewOnly": scenario == "view-control"})
             elif scenario == "expire":
@@ -125,15 +127,15 @@ def run(server, viewer, host, qt_bin, scenario, linux=None):
                 read_status(win, False)
             else:
                 args = {**base, **helper, "rights": 31, "mode": "direct", "node": ""}
-                connect(win, viewer, args, scenario, temporary)
+                connect(win, viewer, args, scenario, temporary, automatic)
     print(f"Windows workspace {scenario}: verified", flush=True)
 
 
-def connect(win, viewer, args, scenario, temporary):
+def connect(win, viewer, args, scenario, temporary, automatic):
     identity, code = read_status(win, True)
     require((code != "-") == temporary, "unexpected assistance code")
     with Desk(viewer, "viewer", args) as mac:
-        state = "online" if temporary else "pending"
+        state = "online" if temporary or automatic else "pending"
         mac.wait(lambda: mac.state.get("state") == state)
         win.stdin.write(mac.state["key"].encode("ascii") + b"\n")
         mac.wait(lambda: mac.state.get("state") == "online")

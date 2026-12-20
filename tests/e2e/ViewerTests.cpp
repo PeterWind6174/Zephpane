@@ -39,7 +39,7 @@ class ViewerTests : public QObject {
   void checkDocuments(TransferCenter &model, Viewer &v, QQuickWindow *w,
                       QString root, QString remote, QString captures,
                       zeph::Exchange &host, zeph::Peer &control);
-  static const char *enrollmentError(const Viewer &v) {
+  static const char *enrollmentError(const Viewer &v, bool sameAccount = false) {
     // A new account admits its first device immediately. In these fixtures
     // that device must be Windows. Never wait for a second login, approve
     // anything on behalf of that device or print its public key by mistake.
@@ -48,6 +48,12 @@ class ViewerTests : public QObject {
           return !v.busy() || state() == "pending" || state() == "online";
         }, 20000))
       return "Timed out waiting for the Windows test host to review enrollment";
+    if (sameAccount && v.accountInfo.value("personalDevices").toBool()) {
+      if (state() != "online" || v.connected() || !v.busy() ||
+          v.accountInfo.value("key").toString().isEmpty())
+        return "Expected same-account enrollment without a session grant";
+      return nullptr;
+    }
     if (state() == "online")
       return "Viewer already online. Sign in on Windows first with a fresh test account.";
     if (!v.busy() || state() != "pending" || v.accountInfo.value("key").toString().isEmpty())

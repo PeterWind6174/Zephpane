@@ -185,6 +185,13 @@ def run(server, peer, port, secret, temporary, via, hold=0, windows=None, outage
                         host.pump({"op": "assist"})
                         host.wait(lambda: bool(host.state.get("assist")), viewer)
                         cmd["code"] = host.state["assist"]["code"]
+                    elif info.get("personal_devices") is True:
+                        viewer.wait(lambda: viewer.state.get("state") == "online" and
+                                    len(host.state["devices"]) == 2, host)
+                        require(all(d["state"] == "active" for d in host.state["devices"]),
+                                "same-account device was not enrolled")
+                        require(not viewer.has("grant") and not host.has("grant"),
+                                "enrollment is not a session grant")
                     else:
                         viewer.wait(lambda: viewer.state.get("state") == "pending" and
                                     len(host.state["devices"]) == 2, host)

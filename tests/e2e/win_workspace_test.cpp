@@ -781,7 +781,9 @@ private Q_SLOTS:
     QVERIFY(std::getline(std::cin, input));
     auto key = QString::fromStdString(input).trimmed();
     QVERIFY(key.size() == 43);
-    if (!temporary) {
+    if (!temporary && cfg["autoEnroll"].toBool()) {
+      QVERIFY(field("pendingKey").isEmpty());
+    } else if (!temporary) {
       QTRY_VERIFY_WITH_TIMEOUT(field("pendingKey") == key, 20000);
       form.click("reviewAccountKey");
       QVERIFY(server->reviewing() && field("pendingKey") == key);
