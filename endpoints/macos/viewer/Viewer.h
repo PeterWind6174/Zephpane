@@ -104,6 +104,7 @@ public:
 #else
   Viewer();
 #endif
+  explicit Viewer(const QTemporaryDir &offlineProfile);
   ~Viewer();
   QObject *sound() { return &soundCenter; }
   QVariantMap video() const;
@@ -342,6 +343,8 @@ private:
     bool writing{};
     int target{};
   } pending;
+  const bool offlineCheck{};
+  void initializeWorkspace();
   void setupAutomation();
   void automationCall(QString client, QJsonObject args, AgentBridge::Done done);
   void automationReply(const QJsonObject &j);

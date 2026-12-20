@@ -592,6 +592,8 @@ void Viewer::findHosts(bool start) {
 }
 
 void Viewer::openDiscovery(bool manual) {
+  if (offlineCheck)
+    return;
   auto socket = new QUdpSocket(this);
   if (!socket->bind(QHostAddress::AnyIPv4, 48733,
                     QAbstractSocket::DontShareAddress)) {

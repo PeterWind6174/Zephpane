@@ -27,7 +27,7 @@ python -B scripts/check-change.py --platform win --dry-run menu pairing
 python -B scripts/check-change.py --build-dir build/win menu
 ```
 
-`--list` 列出本平台的功能组、目标和可单选的 QtTest 函数。只选本次改动涉及的组。例如 Mac 的 `placement` 检查切回融合后的窗口位置，`lock` 检查桌面中断后的原设备重连，`pacing` 只构建并运行 `frame_pacing_test`，`menu` 在 Mac 选 `localStartMenu`，在 Windows 选 `startMenuRanks`。不指定组或用例时脚本会提示用法并退出。
+`--list` 列出本平台的功能组、目标和可单选的 QtTest 函数。`startup` 检查 Mac 的独立自检配置，或 Windows 的安装版首次待命。Mac 开发包可执行 `Zephpane.app/Contents/MacOS/Zephpane --smoke`，会在临时目录读写偏好，跳过自动登录、附近发现和 Finder 事件，使用离屏渲染后自行退出。只选本次改动涉及的组。例如 Mac 的 `placement` 检查切回融合后的窗口位置，`lock` 检查桌面中断后的原设备重连，`pacing` 只构建并运行 `frame_pacing_test`，`menu` 在 Mac 选 `localStartMenu`，在 Windows 选 `startMenuRanks`。不指定组或用例时脚本会提示用法并退出。
 
 脚本一次增量构建所选目标及其 CMake 依赖，每个独立测试运行一次，QtTest 函数去重后合并到一个 `viewer_test` 或 `win_workspace_test` 进程。测试进程限时 60 秒，失败即停。请通过脚本执行，子进程会清除真机测试变量，使用离屏 Qt、软件渲染和内存剪贴板。用例只用本机数据或回环连接，不发起局域网发现。
 

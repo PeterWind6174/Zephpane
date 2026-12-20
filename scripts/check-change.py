@@ -12,6 +12,7 @@ HOST = {"darwin": "mac", "win32": "win"}.get(sys.platform)
 # Standalone tests (no arguments), Mac QtTest functions, Windows QtTest functions.
 # Keep this an allowlist. An unfiltered QtTest run also starts desktop helpers.
 CHECKS = {
+    "startup": ("", "isolatedStartup", "installedNearby"),
     "pacing": ("frame_pacing_test", "", ""),
     "video": ("frame_pacing_test", "delaySampling frameTurns recentFramePeaks senderTailReports interruptedReceipt", ""),
     "focus": ("activation_intent_test foreground_change_test", "", ""),

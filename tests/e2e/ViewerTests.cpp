@@ -95,6 +95,24 @@ private slots:
   void officeSampleTargets();
   void senderTailReports();
   void interruptedReceipt();
+  void isolatedStartup() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Viewer check(folder);
+    QCOMPARE(check.settings.fileName(), folder.filePath("smoke.ini"));
+    QVERIFY(!check.timer.isActive() && !check.busy() && !check.hasLogin());
+    check.observeDevices(true);
+    check.findHosts(true);
+    QVERIFY(!check.discovery && !check.finding());
+    check.setPreference("language", "en");
+    check.settings.sync();
+    QCOMPARE(QSettings(check.settings.fileName(), QSettings::IniFormat)
+                 .value("language").toString(), QString("en"));
+    Viewer ordinary(&folder);
+    QVERIFY(ordinary.timer.isActive());
+    QVERIFY(ordinary.settings.fileName() != check.settings.fileName());
+    QCOMPARE(ordinary.preferences()["language"].toString(), QString("zh-Hans"));
+  }
   void scrollSampleTags();
   void liveAgentHandoff();
   void livePinnedFiles();

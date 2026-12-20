@@ -55,6 +55,14 @@ Viewer::Viewer(const QTemporaryDir *profile)
 #else
 Viewer::Viewer() {
 #endif
+  initializeWorkspace();
+}
+Viewer::Viewer(const QTemporaryDir &offlineProfile)
+    : offlineCheck(true),
+      settings(offlineProfile.filePath("smoke.ini"), QSettings::IniFormat) {
+  initializeWorkspace();
+}
+void Viewer::initializeWorkspace() {
   soundCenter.command = [this](QJsonObject request) { return send(request); };
   connect(this, &Viewer::devicesChanged, this, &Viewer::homeChanged);
   connect(this, &Viewer::accountChanged, this, &Viewer::homeChanged);
@@ -107,6 +115,9 @@ Viewer::Viewer() {
     auto value = settings.value(it.key(), it.value());
     prefs[it.key()] = validateKeys(it.key(), value) ? value : it.value();
   }
+  // Bundle verification must not resume a saved account or run session jobs.
+  if (offlineCheck)
+    return;
   timer.setTimerType(Qt::PreciseTimer);
   timer.setInterval(15);
   connect(&timer, &QTimer::timeout, this, &Viewer::tick);
