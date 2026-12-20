@@ -91,7 +91,7 @@ def sender_intervals(host, groups, wheels, viewer=None):
                 "missing or duplicate sender counter")
         key = values["video_sender"]
         row = {k: int(v) for k, v in values.items()}
-        row["after"] = key in runs
+        row["wheels_seen"] = runs.get(key, 0)
         samples.setdefault(key, []).append(row)
     require(len(runs) == len(groups) and all(n == wheels for n in runs.values()),
             "wheel groups and publications differ")
@@ -102,21 +102,32 @@ def sender_intervals(host, groups, wheels, viewer=None):
             p["packets"] > 0 and p["queue_us"] >= 0 and
             p["avc"] == int(group["codec"] == "H264") for p in points),
             "unavailable or mismatched sender statistics")
-        before, after = [], []
+        before, after, following = [], [], []
+        crossing = None
         for prev, current in zip(points, points[1:]):
             packets = current["packets"] - prev["packets"]
             delay = current["queue_us"] - prev["queue_us"]
             require(current["tick_ms"] > prev["tick_ms"] and packets >= 0 and
                     delay >= 0 and (packets or not delay), "sender counter reset")
             if packets:
-                bucket = after if current["after"] else before
-                bucket.append(round(delay / packets / 1000, 3))
+                mean = round(delay / packets / 1000, 3)
+                bucket = after if current["wheels_seen"] else before
+                bucket.append(mean)
+                # Use the host log order, never subtract timestamps across
+                # machines. A straddling interval also contains earlier packets.
+                if prev["wheels_seen"] == wheels:
+                    following.append(mean)
+                elif current["wheels_seen"] == wheels:
+                    crossing = mean
         require(after, "no sender updates after wheel input")
         targets = [p["target_kbps"] for p in points if p["target_kbps"] > 0]
         result.append(dict(intervals=len(before) + len(after),
                            peak_interval_mean_before_ms=max(before, default=None),
                            peak_interval_mean_after_ms=max(after),
-                           min_target_kbps=min(targets, default=None)))
+                           min_target_kbps=min(targets, default=None),
+                           after_last=dict(reports=sum(p["wheels_seen"] == wheels for p in points),
+                                           crossing_mean_ms=crossing, intervals=len(following),
+                                           peak_mean_ms=max(following, default=None))))
         if reports is not None:
             result[-1]["viewer"] = verify_viewer(track, points, reports)
         # Older traces only report RTP. Require a complete, monotonic chain
@@ -131,7 +142,7 @@ def sender_intervals(host, groups, wheels, viewer=None):
             for prev, current in zip(points, points[1:]):
                 delta = {key: current[key] - prev[key] for key in counters}
                 require(min(delta.values()) >= 0, "sender pipeline reset")
-                if current["after"]:
+                if current["wheels_seen"]:
                     periods.append(delta)
             result[-1]["pipeline"] = {
                 **{k: sum(p[k] for p in periods) for k in counters},

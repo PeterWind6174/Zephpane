@@ -74,6 +74,7 @@ class ViewerTests : public QObject {
 private slots:
   void livePreparation();
   void officeSampleTargets();
+  void senderTailReports();
   void scrollSampleTags();
   void liveAgentHandoff();
   void livePinnedFiles();

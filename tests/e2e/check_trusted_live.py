@@ -617,12 +617,12 @@ def activation_receipts(viewer, console, count):
     return count
 
 
-def single_smoke(mac, host, probe, console):
+def single_smoke(mac, host, probe, console, *, sender=False):
     """L1 has its own fixed sizes. Never infer them from an incomplete L2 log."""
     body = single_body(mac, host)
     result = verify_motion(body, probe, 0, 10, 30, operations(body, host),
                            dict(route="host/udp", single_use=True, level="L1"),
-                           smoke=True)
+                           sender_host=host if sender else None, smoke=True)
     result["confirmed_activations"] = activation_receipts(body, console, 2)
     return result
 
@@ -924,8 +924,8 @@ def parse_args(argv=None):
     parser.add_argument("--reselect", action="store_true",
                         help="check new target selections after a pause in an observation")
     args = parser.parse_args(argv)
-    if args.smoke and (not args.single_use or not args.activation_log or args.sender):
-        parser.error("--smoke requires --single-use and --activation-log, without --sender")
+    if args.smoke and (not args.single_use or not args.activation_log):
+        parser.error("--smoke requires --single-use and --activation-log")
     if args.activation_log and (not args.single_use or args.observe or args.passive):
         parser.error("--activation-log requires a single-use motion run")
     if args.sender and (args.observe is not None or args.passive is not None or args.device_page):
@@ -959,7 +959,8 @@ def main():
             report = passive_session(*texts, args.passive, require_gap=args.require_gap,
                                      after_gap=args.after_gap, after_gap_keys=args.after_gap_keys)
         elif args.smoke:
-            report = single_smoke(*texts, args.activation_log.read_text(errors="replace"))
+            report = single_smoke(*texts, args.activation_log.read_text(errors="replace"),
+                                  sender=args.sender)
         elif args.single_use:
             texts = tuple(texts)
             report = single_use(*texts, observe=args.observe, progress=args.progress,

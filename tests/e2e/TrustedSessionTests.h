@@ -2,6 +2,47 @@
 #include "DesktopMarker.h"
 #include "ScrollMarker.h"
 
+namespace {
+// Observe two distinct reports for the selected sender after the final
+// wheel receipt. A different track or a refresh of the same UI data does
+// not establish a new interval. Only compare ticks from the same host.
+struct SenderTailReports {
+  qint64 track;
+  qint64 tick{-1};
+  int reports{};
+  void begin(qint64 last) {
+    if (tick < 0)
+      tick = last;
+  }
+  void observe(qint64 current, qint64 at) {
+    if (tick >= 0 && track == current && at > tick) {
+      tick = at;
+      ++reports;
+    }
+  }
+  bool complete() const { return reports >= 2; }
+};
+} // namespace
+
+void ViewerTests::senderTailReports() {
+  SenderTailReports tail{5};
+  tail.observe(5, 1000);
+  QCOMPARE(tail.reports, 0);
+  tail.begin(1000);
+  tail.observe(5, 1000);
+  tail.observe(3, 2000);
+  tail.observe(5, 2000);
+  tail.observe(5, 2000);
+  tail.observe(5, 1200);
+  QCOMPARE(tail.reports, 1);
+  QVERIFY(!tail.complete());
+  tail.begin(1000);
+  tail.observe(5, 2000);
+  QVERIFY(!tail.complete());
+  tail.observe(5, 3000);
+  QVERIFY(tail.complete());
+}
+
 void ViewerTests::scrollSampleTags() {
   zeph::Frame f;
   f.width = 640;
@@ -1190,13 +1231,21 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       QTRY_COMPARE_WITH_TIMEOUT(observed, 0, 3600);
       continuous.restart();
       QMap<quint64, qint64> wheelReceipts;
+      const bool traceTail = qEnvironmentVariable("ZP_TEST_PAIR_TAIL_REPORTS") == "1";
+      SenderTailReports tail{track};
       QTimer next;
       connect(&v, &Viewer::operationFinished, &next, [&](const QJsonObject &reply) {
-        if (reply["action"] == "wheel")
-          wheelReceipts.insert(reply["op"].toInteger(), continuous.nsecsElapsed());
+        if (reply["action"] != "wheel")
+          return;
+        const auto op = quint64(reply["op"].toInteger());
+        wheelReceipts.insert(op, continuous.nsecsElapsed());
+        if (traceTail && events.size() == wheels && op == events.last())
+          tail.begin(v.lastHostTime);
       });
       connect(&v, &Viewer::videoChanged, &next, [&] {
         const auto current = stats();
+        if (traceTail && current["interest"].toInt() >= 2)
+          tail.observe(current["track"].toLongLong(), v.lastHostTime);
         QVariantMap trace;
         for (auto key : {"capturedRate", "pushedRate", "encodedRate", "sentRate",
                          "decodedRate", "shownRate", "encodeMs", "decodeMs",
@@ -1298,6 +1347,12 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       // Include sender statistics, which are polled asynchronously.
       QTest::qWait(1150);
       QTRY_VERIFY_WITH_TIMEOUT(nativeLayer >= 0, 3800);
+      // Only an opt-in timing run may wait longer. Leave both the native
+      // frame timeout and the measured presentation timestamps unchanged.
+      if (traceTail && !tail.complete() &&
+          !QTest::qWaitFor([&] { return tail.complete() || !v.connected() || v.suspended; },
+                           1100))
+        qInfo() << "wheel-tail-incomplete" << mode << "reports" << tail.reports;
       QCOMPARE(stale, 0);
       QCOMPARE(v.routeKind(), path);
       qInfo() << qSetRealNumberPrecision(10) << "wheel-resolution" << mode

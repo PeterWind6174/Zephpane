@@ -337,6 +337,20 @@ class TrustedLiveTest(unittest.TestCase):
         console = "".join(f"confirmed_activation op={op} id=9 key=1 active=1\n" for op in ops)
         result = single_smoke(mac, pc, probe, console)
         self.assertEqual((result["confirmed_activations"], result["wheels"]), (2, 120))
+        args = ["mac", "host", "probe", "--smoke", "--single-use", "--sender"]
+        self.assertTrue(parse_args(args + ["--activation-log", "console"]).sender)
+        with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+            parse_args(args)
+        with self.assertRaises(ValueError):
+            single_smoke(mac, pc, probe, console, sender=True)
+        traced = self.sender_logs(pc, 30, 4)
+        traced_result = single_smoke(mac, traced, probe, console, sender=True)
+        means = [r.pop("sender")["peak_interval_mean_after_ms"]
+                 for r in traced_result["groups"]]
+        self.assertEqual(means, [1, 2, 3, 4])
+        self.assertEqual(traced_result, result)
+        with self.assertRaises(ValueError):
+            single_smoke(mac, traced, probe, "", sender=True)
         with self.assertRaises(ValueError):
             single_use(mac, pc, probe, samples=10, wheels=30)
         with self.assertRaises(ValueError):
@@ -376,26 +390,29 @@ class TrustedLiveTest(unittest.TestCase):
             with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
                 parse_args(args + invalid)
 
+    def sender_logs(self, pc, size, groups):
+        lines, wheels = [], 0
+        for line in pc.splitlines():
+            if "action=wheel " in line:
+                track = wheels // size + 1
+                if wheels % size == 0:
+                    lines += [f"source=9 track={track} geometry=1",
+                              f"video_sender={track} avc=1 packets=1 queue_us=0 "
+                              "target_kbps=1300 tick_ms=1000"]
+                wheels += 1
+            lines.append(line)
+            if "action=wheel " in line and wheels % size == 0:
+                lines += [f"video_sender={track} avc=1 packets=3 queue_us={2000*track} "
+                          "target_kbps=1200 tick_ms=2000"]
+        self.assertEqual(wheels, size * groups)
+        return "\n".join(lines)
+
     def test_sender_intervals_are_specific_to_the_selected_lan_track(self):
         for checker, logs in ((single_use, self.single_logs()), (verify, example(0))):
             mac, pc, probe = logs
             with self.assertRaises(ValueError):
                 checker(mac, pc, probe, samples=2, wheels=3, sender=True)
-            lines, wheels = [], 0
-            for line in pc.splitlines():
-                if "action=wheel " in line:
-                    track = wheels // 3 + 1
-                    if wheels % 3 == 0:
-                        lines += [f"source=9 track={track} geometry=1",
-                                  f"video_sender={track} avc=1 packets=1 queue_us=0 "
-                                  "target_kbps=1300 tick_ms=1000"]
-                    wheels += 1
-                lines.append(line)
-                if "action=wheel " in line and wheels % 3 == 0:
-                    lines += [f"video_sender={track} avc=1 packets=3 queue_us={2000*track} "
-                              "target_kbps=1200 tick_ms=2000"]
-            self.assertEqual(wheels, 36)
-            traced = "\n".join(lines)
+            traced = self.sender_logs(pc, 3, 12)
             actual = checker(mac, traced, probe, samples=2, wheels=3, sender=True)
             delays = [r.pop("sender")["peak_interval_mean_after_ms"] for r in actual["groups"]]
             self.assertEqual(delays, list(range(1, 13)))

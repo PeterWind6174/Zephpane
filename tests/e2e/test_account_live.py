@@ -84,7 +84,9 @@ video_sender=4 avc=1 packets=11 queue_us=90000 target_kbps=300 tick_ms=4002"""
         groups = [{"codec": "VP8"}, {"codec": "H264"}]
         first, second = sender_intervals(host, groups, 1)
         self.assertEqual(first, dict(intervals=2, peak_interval_mean_before_ms=6,
-                                     peak_interval_mean_after_ms=2.5, min_target_kbps=2300))
+                                     peak_interval_mean_after_ms=2.5, min_target_kbps=2300,
+                                     after_last=dict(reports=2, crossing_mean_ms=None,
+                                                     intervals=1, peak_mean_ms=2.5)))
         self.assertIsNone(second["peak_interval_mean_before_ms"])
         self.assertEqual(second["peak_interval_mean_after_ms"], 40)
         for old, new in [("packets=25", "packets=20"), ("avc=0", "avc=1"),
@@ -96,6 +98,26 @@ video_sender=4 avc=1 packets=11 queue_us=90000 target_kbps=300 tick_ms=4002"""
                          ("queue_us=90000", "queue_us=500")]:
             with self.subTest(old=old, new=new), self.assertRaises(ValueError):
                 sender_intervals(host.replace(old, new, 1), groups, 1)
+
+    def test_sender_samples_after_final_wheel(self):
+        host = """source=1 track=3 geometry=7
+video_sender=3 avc=1 packets=1 queue_us=0 target_kbps=3200 tick_ms=1000
+op=7 source=1 geom=7 action=wheel ok=1 target=1
+video_sender=3 avc=1 packets=3 queue_us=8000 target_kbps=3200 tick_ms=2000
+op=8 source=1 geom=7 action=wheel ok=1 target=1
+"""
+        def tail():
+            return sender_intervals(host, [{"codec": "H264"}], 2)[0]["after_last"]
+
+        # Good coverage of the burst does not cover the time after release.
+        self.assertEqual(tail(), dict(reports=0, crossing_mean_ms=None,
+                                      intervals=0, peak_mean_ms=None))
+        host += "video_sender=3 avc=1 packets=5 queue_us=34000 target_kbps=2500 tick_ms=3000\n"
+        self.assertEqual(tail(), dict(reports=1, crossing_mean_ms=13,
+                                      intervals=0, peak_mean_ms=None))
+        host += "video_sender=3 avc=1 packets=7 queue_us=36000 target_kbps=2500 tick_ms=4000\n"
+        self.assertEqual(tail(), dict(reports=2, crossing_mean_ms=13,
+                                      intervals=1, peak_mean_ms=1))
 
     def test_sender_checks_reported_packet_means_in_publication_order(self):
         host = """source=1 track=3 geometry=7 rect=0,0,1000,1000
