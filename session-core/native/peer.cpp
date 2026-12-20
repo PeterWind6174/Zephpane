@@ -21,6 +21,7 @@
 #include "ice-routing.h"
 #include "interactive.h"
 #include "libyuv.h"
+#include "media-sample.h"
 #include "media/base/video_broadcaster.h"
 #include "modules/audio_device/include/audio_device_default.h"
 #include "p2p/base/port.h"
@@ -303,11 +304,6 @@ struct BinaryPort final : DataPort, w::DataChannelObserver {
     return data;
   }
 };
-struct MediaSample {
-  std::mutex mutex;
-  bool pending{};
-  std::vector<StreamStats> latest;
-};
 class StatsReport : public w::RTCStatsCollectorCallback {
   std::shared_ptr<MediaSample> data;
   bool sending;
@@ -413,9 +409,7 @@ public:
         result.push_back(std::move(st));
       }
     }
-    std::lock_guard guard(data->mutex);
-    data->latest = std::move(result);
-    data->pending = false;
+    data->delivered(std::move(result), sending);
   }
 };
 struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
@@ -970,17 +964,16 @@ bool Peer::configureVideo(uint64_t track, unsigned fps, unsigned kbps,
             : w::DegradationPreference::MAINTAIN_FRAMERATE;
   return sender->SetParameters(params).ok();
 }
-std::vector<StreamStats> Peer::statistics() {
+double Peer::takeSendDelay(uint64_t track, SendWindow &window,
+                           FrameClock::time_point now) {
+  return p->media->takeDelay(track, window, now);
+}
+std::vector<StreamStats> Peer::statistics(bool snapshot) {
   if (p->failed || !p->auth.complete())
     return {};
   std::vector<StreamStats> result;
-  {
-    std::lock_guard guard(p->media->mutex);
-    result = p->media->latest;
-    if (p->media->pending)
-      return result;
-    p->media->pending = true;
-  }
+  if (!p->media->request(snapshot ? &result : nullptr))
+    return result;
   std::map<std::string, uint64_t> ids;
   for (auto &[track, pub] : p->publications)
     if (auto m = pub.transceiver->mid())

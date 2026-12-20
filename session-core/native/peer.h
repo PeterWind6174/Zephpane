@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 namespace zeph {
+class SendWindow;
 struct Frame {
   uint64_t track{};
   int width{}, height{};
@@ -96,7 +97,11 @@ public:
   bool publish(uint64_t track, VideoCodec codec = VideoCodec::VP8,
                bool interactive = false);
   bool configureVideo(uint64_t track, unsigned fps, unsigned kbps, bool sharp);
-  std::vector<StreamStats> statistics();
+  // The foreground monitor can request a new report without copying the
+  // previous full snapshot. Only takeSendDelay consumes a fresh sample.
+  std::vector<StreamStats> statistics(bool snapshot = true);
+  double takeSendDelay(uint64_t track, SendWindow &window,
+                       std::chrono::steady_clock::time_point now);
   const PeerStartup &startup() const;
   bool localNetwork() const;
   bool streamRelay() const;

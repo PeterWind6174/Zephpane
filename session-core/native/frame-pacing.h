@@ -208,6 +208,24 @@ inline std::chrono::milliseconds videoRepeatDelay(bool starting, bool paced,
 // Just beyond a 30 Hz capture interval. A newer image supersedes this timer.
 inline constexpr std::chrono::milliseconds localTailDelay{42};
 
+inline FrameClock::duration framePeriod(unsigned hz) {
+  using namespace std::chrono;
+  if (!hz)
+    return FrameClock::duration::zero();
+  return ceil<FrameClock::duration>(nanoseconds((1000000000LL + hz - 1) / hz));
+}
+
+// Another accepted input may be waiting on its first desktop update when
+// the old image's retry expires. Give the new pixels one frame to arrive.
+// Even continuous input with no visual change cannot postpone it again.
+inline bool videoRepeatDue(FrameClock::time_point now,
+                           FrameClock::time_point deadline, bool localTail,
+                           FrameClock::time_point waitingSince, unsigned hz) {
+  return now >= deadline &&
+         (!localTail || waitingSince == FrameClock::time_point{} || !hz ||
+          now - std::min(waitingSince, deadline) >= framePeriod(hz));
+}
+
 // Use only on a new source image. An ordinary repeat must not arm another
 // short retry. The sender calls this after applying the current pacing cap.
 inline std::chrono::milliseconds
@@ -237,18 +255,27 @@ void captureFirst(Iterator begin, Iterator end, Iterator preferred,
 class CaptureCadence {
   FrameClock::time_point next{};
   unsigned rate{};
+  bool retried{};
 
 public:
   bool due(FrameClock::time_point now) const { return now >= next; }
-  void captured(FrameClock::time_point now, unsigned hz) {
+  void captured(FrameClock::time_point now, unsigned hz,
+                bool waitingDuplicate = false) {
     using namespace std::chrono;
     if (!hz) {
       *this = {};
       return;
     }
+    // A WGC update can still have the previous pixels. During input allow
+    // one more read at the next poll without spending a submission slot.
+    // Repeated identical frames go back to the regular readback cadence.
+    if (waitingDuplicate && !retried && hz >= 30 && (!rate || rate == hz)) {
+      retried = true;
+      return;
+    }
+    retried = waitingDuplicate;
     using Duration = FrameClock::duration;
-    const auto period =
-        ceil<Duration>(nanoseconds((1000000000LL + hz - 1) / hz));
+    const auto period = framePeriod(hz);
     const auto late = now - next;
     auto credit = Duration::zero();
     if (rate == hz && late > Duration::zero() && late < period &&

@@ -1,4 +1,5 @@
 #include "frame-pacing.h"
+#include "media-sample.h"
 #include <deque>
 #include <iostream>
 #include <limits>
@@ -121,6 +122,50 @@ bool nativeRetry() {
   return !scroll.takeNativeRetry(t + 260ms, true);
 }
 
+bool inputTail() {
+  using namespace zeph;
+  using namespace std::chrono_literals;
+  const auto t = FrameClock::time_point{} + 10s;
+  const auto deadline = t + localTailDelay;
+  const auto input = t + 40ms;
+  // The previous pixels are still valid if the new input doesn't change
+  // them. Give the new image one turn, then allow the original retry once.
+  if (videoRepeatDue(deadline - 1ms, deadline, true, {}, 30) ||
+      !videoRepeatDue(deadline, deadline, true, {}, 30) ||
+      !videoRepeatDue(deadline, deadline, false, input, 30) ||
+      videoRepeatDue(deadline, deadline, true, input, 30) ||
+      videoRepeatDue(input + 33ms, deadline, true, input, 30) ||
+      !videoRepeatDue(input + 34ms, deadline, true, input, 30) ||
+      !videoRepeatDue(input + 17ms, deadline, true, input, 60) ||
+      !videoRepeatDue(deadline + 34ms, deadline, true, deadline + 31ms, 30))
+    return false;
+  CaptureCadence cadence;
+  cadence.captured(t, 30);
+  if (!cadence.due(t + 34ms))
+    return false;
+  // A duplicate readback after input must not cost the next 60 Hz
+  // desktop update an additional 30 Hz submission interval.
+  cadence.captured(t + 34ms, 30, true);
+  if (!cadence.due(t + 50ms))
+    return false;
+  cadence.captured(t + 50ms, 30);
+  if (cadence.due(t + 65ms) || !cadence.due(t + 84ms))
+    return false;
+  // At most one extra read per changed picture, even if WGC keeps
+  // reporting identical images. A reduced rate takes effect immediately.
+  cadence.captured(t + 84ms, 30, true);
+  if (!cadence.due(t + 87ms))
+    return false;
+  cadence.captured(t + 87ms, 30, true);
+  if (cadence.due(t + 90ms) || !cadence.due(t + 121ms))
+    return false;
+  cadence.captured(t + 121ms, 30, true);
+  if (cadence.due(t + 124ms))
+    return false;
+  cadence.captured(t + 156ms, 30);
+  cadence.captured(t + 190ms, 15, true);
+  return !cadence.due(t + 230ms) && cadence.due(t + 257ms);
+}
 bool cadence() {
   using namespace zeph;
   using namespace std::chrono;
@@ -181,7 +226,7 @@ struct Result {
 };
 struct Link {
   unsigned fps{60}, feedbackMs{8}, busyMs{30}, durationMs{2000}, serviceMs{11};
-  bool confirm{}, local{};
+  bool confirm{}, local{}, nextPoll{};
 };
 // A 60 fps capture source with a temporary 33 fps service limit. Run a
 // deterministic, FIFO path with an 8 ms control return. This is a model of a
@@ -200,15 +245,23 @@ Result simulate(bool enabled, bool congestion, Link link = {},
   std::deque<Entry> frames, control;
   // 120 ticks a second represents all planned and limited frame rates.
   unsigned last{}, nextTick{120};
-  PacketSendDelay packets;
+  MediaSample samples;
+  SendWindow window;
   uint64_t count{}, total{};
-  double pending = -1;
   for (unsigned t = 1000; t < endMs; ++t) {
     auto now = FrameClock::time_point{} + milliseconds(t);
+    // Compare consuming a completed report on the next host poll with
+    // waiting for the next request. Both request at the same cadence.
+    if (link.local && t % 200 == (link.nextPoll ? 3u : 0u))
+      pace.sender(samples.takeDelay(1, window, now), now);
     if (link.local && t % 200 == 0) {
-      // One asynchronous update behind, as in Peer::statistics().
-      pace.sender(pending, now);
-      pending = packets.observe(count, double(total));
+      StreamStats report;
+      report.track = 1;
+      report.sampled = now + 1ms;
+      report.packets = count;
+      report.packetDelayMs = double(total);
+      samples.request(nullptr);
+      samples.delivered({report}, true);
     }
     while (!control.empty() && control.front().ready <= t) {
       const auto delay = control.front().value;
@@ -287,6 +340,47 @@ bool windowSummary() {
   window = {}; // retired, hidden or republished
   return !window.takeSummary(t + 3500ms).count;
 }
+bool freshSenderSample() {
+  using namespace zeph;
+  using namespace std::chrono_literals;
+  MediaSample media;
+  SendWindow window;
+  StreamStats a, b;
+  const auto t = FrameClock::time_point{} + 5s;
+  a.track = 7;
+  b.track = 9;
+  a.sampled = b.sampled = t;
+  a.packets = 100;
+  a.packetDelayMs = 5;
+  std::vector<StreamStats> snapshot;
+  if (!media.request(&snapshot) || !snapshot.empty() || media.request(nullptr))
+    return false;
+  media.delivered({b, a}, true);
+  if (media.takeDelay(7, window, t + 3ms) != -1 || !media.request(nullptr))
+    return false;
+  a.sampled = b.sampled = t + 200ms;
+  a.packets += 10;
+  a.packetDelayMs += 3000;
+  media.delivered({b, a}, true);
+  if (media.takeDelay(7, window, t + 199ms) != -1 ||
+      media.takeDelay(7, window, t + 203ms) != 300 ||
+      media.takeDelay(7, window, t + 206ms) != -1 ||
+      !media.request(&snapshot) || snapshot.size() != 2 ||
+      snapshot[1].packets != 110 || snapshot[1].packetDelayMs != 3005)
+    return false;
+  a.sampled = t + 400ms;
+  a.packets += 10;
+  a.packetDelayMs += 5000;
+  media.delivered({a}, false); // receiving
+  if (media.takeDelay(7, window, t + 403ms) != -1 || !media.request(nullptr))
+    return false;
+  media.delivered({a}, true);
+  if (media.takeDelay(9, window, t + 406ms) != -1 ||
+      media.takeDelay(7, window, t + 409ms) != -1)
+    return false;
+  const auto summary = window.takeSummary(t + 1s);
+  return summary.count == 1 && summary.peakMs == 300;
+}
 bool localPressure() {
   using namespace zeph;
   using namespace std::chrono_literals;
@@ -323,7 +417,7 @@ bool localPressure() {
   pace.sender(1080, t + 1200ms);
   if (!pace.recovered(0, t + 1300ms) || pace.limit(30, t + 1300ms) > 8)
     return false;
-  unsigned faster = 0, trials = 0;
+  unsigned faster = 0, prompt = 0, trials = 0;
   for (unsigned hz : {30u, 60u})
     for (unsigned rtt : {8u, 90u, 180u, 480u})
       for (unsigned cost : {11u, 45u, 75u, 125u, 180u}) {
@@ -333,8 +427,14 @@ bool localPressure() {
         auto before = simulate(true, true, link, 26000);
         link.local = true;
         auto after = simulate(true, true, link, 26000);
+        link.nextPoll = true;
+        auto fresh = simulate(true, true, link, 26000);
         ++trials;
         faster += after.wirePeak < before.wirePeak;
+        prompt += fresh.wirePeak < after.wirePeak;
+        if (fresh.wirePeak > after.wirePeak || fresh.late > after.late ||
+            (cost == 11 && fresh.sent != after.sent) || fresh.tail != hz)
+          return false;
         if (after.peak > before.peak || after.late > before.late ||
             (cost == 11 && after.sent != before.sent) ||
             after.wirePeak > before.wirePeak || before.tail != hz ||
@@ -346,8 +446,9 @@ bool localPressure() {
           return false;
         }
       }
-  std::cout << "sender_models=" << trials << " lower_peak=" << faster << "\n";
-  return faster > 0;
+  std::cout << "sender_models=" << trials << " lower_peak=" << faster
+            << " next_poll_lower_peak=" << prompt << "\n";
+  return faster > 0 && prompt > 0;
 }
 bool isolatedRecovery() {
   using namespace zeph;
@@ -421,6 +522,10 @@ int main() {
     return 22;
   if (!windowSummary())
     return 24;
+  if (!freshSenderSample())
+    return 26;
+  if (!inputTail())
+    return 27;
   if (!localPressure())
     return 23;
   if (!isolatedRecovery())

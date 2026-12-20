@@ -2476,8 +2476,6 @@ class Host {
       detailEnabled = false;
       send(message(L"detailReset"));
     }
-    if (now < nextReport && now < nextSendSample)
-      return;
     // Query only while the user is operating the active publication or
     // while its queue is draining. Do not send extra reports to the viewer.
     auto active = live.find(inputSource);
@@ -2485,24 +2483,21 @@ class Host {
                          active->second.interest >= 2 &&
                          (now < active->second.responsiveUntil ||
                           active->second.pacing.sendingSlowly(now));
-    if (!monitor && now < nextReport)
-      return;
-    nextSendSample = now + zeph::SendWindow::period;
-    auto stats = peer.statistics();
+    // Consume a completed sample on the next host poll. Waiting for
+    // another statistics request adds a full interval to backpressure.
     if (monitor) {
       auto &l = active->second;
-      for (auto &m : stats) {
-        if (m.track != l.track)
-          continue;
-        const auto mean =
-            l.sendWindow.observe(m.packets, m.packetDelayMs, m.sampled, now);
+      const auto mean = peer.takeSendDelay(l.track, l.sendWindow, now);
+      if (mean >= 0) {
         l.pacing.sender(mean, now);
-        if (mean >= 0)
-          zeph::traceVideo("queue", " track=", l.track, " ms=", mean,
-                           " cap=", l.pacing.limit(policy.hz, now));
-        break;
+        zeph::traceVideo("queue", " track=", l.track, " ms=", mean,
+                         " cap=", l.pacing.limit(policy.hz, now));
       }
     }
+    if (now < nextReport && (!monitor || now < nextSendSample))
+      return;
+    nextSendSample = now + zeph::SendWindow::period;
+    auto stats = peer.statistics(now >= nextReport);
     if (now < nextReport)
       return;
     nextReport = now + 1s;
@@ -2762,14 +2757,17 @@ class Host {
             peer.startup().mark(firstReadback);
           ++l.captures;
           zeph::traceVideo("capture", " track=", l.track, " n=", l.captures);
-          // Polling an empty pool must not spend a frame interval.
-          l.cadence.captured(now, fps);
           if (l.source.window)
             l.cornerInsets =
                 zeph::WindowCorners::measure(pixels, width, height, stride);
-          if (detailEnabled && detail &&
-              !detail->observe(l.track, width, height, pixels, stride,
-                               &resumed))
+          const bool changed = !detailEnabled || !detail ||
+              detail->observe(l.track, width, height, pixels, stride, &resumed);
+          const bool waitingDuplicate =
+              !changed && afterInput && !paced && fps == policy.hz &&
+              peer.localNetwork() &&
+              (l.localTail || l.operated != Clock::time_point{});
+          l.cadence.captured(now, fps, waitingDuplicate);
+          if (!changed)
             return;
           if (l.avc && !l.videoConfirmed &&
               l.videoDeadline == Clock::time_point{})
@@ -2817,7 +2815,10 @@ class Host {
               peer.localNetwork(), peer.nonLocalUdp());
           l.repeat = l.lastFrame + delay;
           l.localTail = delay == zeph::localTailDelay;
-        } else if (l.presented && (now >= l.repeat || restored || nativeRetry)) {
+        } else if (l.presented &&
+                   (restored || nativeRetry ||
+                    zeph::videoRepeatDue(now, l.repeat, l.localTail, l.operated,
+                                         fps))) {
           // A held, lossless image is already native. Never replace it with
           // a stale repeat, even if its video preview was downscaled.
           if (!detail || !detail->stats(l.track).held) {
