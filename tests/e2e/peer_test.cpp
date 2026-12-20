@@ -190,6 +190,11 @@ int main(int argc, char **argv) {
         std::cerr << "LAN route not applied after idle pairing\n";
         return 18;
       }
+      if ((host && udp[1] && !host->udpPath()) ||
+          (viewer && udp[0] && !viewer->udpPath())) {
+        std::cerr << "host/udp did not enable backlog recovery\n";
+        return 19;
+      }
       if (host && viewer && udp[0] && udp[1] &&
           host->localNetwork() != viewer->localNetwork()) {
         std::cerr << "different host/udp classification: sender="

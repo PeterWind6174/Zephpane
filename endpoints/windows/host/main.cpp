@@ -2390,7 +2390,7 @@ class Host {
           l.geometry == number(j, L"geometry")) {
         const auto now = Clock::now();
         if (recovered) {
-          if (l.avc && peer.nonLocalUdp() &&
+          if (l.avc && peer.udpPath() &&
               l.pacing.recovered(unsigned(lag), now))
             timing.recovered(l.track, unsigned(lag));
         } else if (lag >= zeph::videoDelayThresholdMs) {

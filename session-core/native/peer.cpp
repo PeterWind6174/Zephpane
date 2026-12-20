@@ -651,7 +651,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         pair.local.protocol(), pair.remote.protocol());
     // Neither a public host pair nor an address learned from STUN grants
     // the high LAN bitrate. Both can use interactive encoding on direct UDP.
-    q->put('B', local ? "lan"
+    q->put('B', local ? (direct ? "lan-udp" : "lan")
                       : ice::streamRelay(path) ? "stream-relay"
                       : path == ice::Path::TurnUdp ? "udp-relay"
                       : direct ? "udp-direct" : "network");
@@ -800,10 +800,10 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       // Both ends consume the selected path. The viewer uses it to send
       // backlog reports, while only the host sets outgoing video rates.
       if (type == 'B') {
-        localPair = s == "lan";
+        localPair = s == "lan" || s == "lan-udp";
         streamRelay = s == "stream-relay";
         udpRelay = s == "udp-relay";
-        directUdp = s == "udp-direct";
+        directUdp = s == "udp-direct" || s == "lan-udp";
       }
       if (type == 'B' && host) {
         // The default camera ramp-up starves the last of several simultaneous
@@ -956,7 +956,8 @@ void Peer::allowLinkRecovery() { p->linkRecovery = true; }
 bool Peer::localNetwork() const { return p->localPair; }
 bool Peer::streamRelay() const { return p->streamRelay; }
 bool Peer::udpRelay() const { return p->udpRelay; }
-bool Peer::nonLocalUdp() const { return p->directUdp || p->udpRelay; }
+bool Peer::udpPath() const { return p->directUdp || p->udpRelay; }
+bool Peer::nonLocalUdp() const { return !localNetwork() && udpPath(); }
 const PeerStartup &Peer::startup() const { return p->startup; }
 uint64_t Peer::controlBuffered() const { return p->channel->buffered_amount(); }
 bool Peer::configureVideo(uint64_t track, unsigned fps, unsigned kbps,

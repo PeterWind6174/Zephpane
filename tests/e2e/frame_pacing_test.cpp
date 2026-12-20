@@ -522,6 +522,7 @@ bool isolatedRecovery() {
     ++trials;
     improved += fast.sent > base.sent;
     return fast.peak <= base.peak && fast.late <= base.late &&
+           fast.wirePeak <= base.wirePeak && fast.tail >= base.tail &&
            fast.recovery <= base.recovery && fast.sent >= base.sent &&
            (!fast.confirmations || fast.sent > base.sent);
   };
@@ -538,7 +539,22 @@ bool isolatedRecovery() {
     }
   }
   std::cout << "queue_models=" << trials << " faster_recovery=" << improved << "\n";
-  return trials == 496 && improved > 0 && improved < trials;
+  if (trials != 496 || improved == 0 || improved == trials)
+    return false;
+  // A private UDP pair also consumes independent, asynchronous sender
+  // reports. Confirming one drained receiver backlog must leave both
+  // sustained overload and the sender's own rate cap intact.
+  trials = improved = 0;
+  for (unsigned fps : {30u, 60u})
+    for (unsigned feedback : {3u, 8u, 20u, 40u, 90u})
+      for (unsigned cost : {10u, 25u, 30u, 35u, 50u, 75u, 125u, 190u,
+                            220u, 255u, 285u, 340u, 415u, 600u})
+        for (unsigned ms : {1000u / fps, 225u, 600u, 2000u})
+          for (unsigned normal : {4u, 10u, 15u})
+            if (!compare({fps, feedback, cost, ms, normal, false, true, true}))
+              return false;
+  std::cout << "lan_queue_models=" << trials << " faster_recovery=" << improved << "\n";
+  return trials == 1680 && improved > 0 && improved < trials;
 }
 } // namespace
 

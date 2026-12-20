@@ -110,6 +110,8 @@ public:
   bool localNetwork() const;
   bool streamRelay() const;
   bool udpRelay() const;
+  // The actual direct or TURN transport, independently of LAN bitrate policy.
+  bool udpPath() const;
   // Direct or TURN UDP outside the private-host policy. Retain WAN rates.
   bool nonLocalUdp() const;
   uint64_t controlBuffered() const;

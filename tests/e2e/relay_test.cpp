@@ -411,12 +411,13 @@ static void transfer(const std::string &url, const std::string &user,
     if (delivered && ack) {
       const auto verifyPolicy = [](const Peer &peer, std::string_view route) {
         if (route.starts_with("relay/")) {
-          require(!peer.localNetwork() &&
+          require(!peer.localNetwork() && peer.udpPath() == route.ends_with("/udp") &&
                       peer.nonLocalUdp() == route.ends_with("/udp") &&
                       peer.udpRelay() == peer.nonLocalUdp(),
                   "TURN video policy");
         } else if (directTestPath(route) || route == "host+srflx/udp") {
           require(!peer.udpRelay() && !peer.streamRelay() &&
+                      peer.udpPath() == route.ends_with("/udp") &&
                       peer.nonLocalUdp() == (!peer.localNetwork() &&
                                              route.ends_with("/udp")),
                   "direct video policy");

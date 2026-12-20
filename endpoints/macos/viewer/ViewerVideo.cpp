@@ -233,7 +233,7 @@ void Viewer::receivedVideo(qint64 track, unsigned backlogMs) {
     alert = peer && (peer->localNetwork() || peer->streamRelay() ||
                      peer->nonLocalUdp()) && !linkPaused() &&
             sample.report.due(backlogMs, zeph::FrameClock::now(),
-                              peer->nonLocalUdp());
+                              peer->udpPath());
   }
   if (seen && !alert)
     return;
