@@ -617,12 +617,16 @@ def activation_receipts(viewer, console, count):
     return count
 
 
-def single_smoke(mac, host, probe, console, *, sender=False):
+def single_smoke(mac, host, probe, console, *, sender=False, burst=False):
     """L1 has its own fixed sizes. Never infer them from an incomplete L2 log."""
     body = single_body(mac, host)
-    result = verify_motion(body, probe, 0, 10, 30, operations(body, host),
-                           dict(route="host/udp", single_use=True, level="L1"),
+    require(not burst or sender, "burst requires sender counters")
+    result = verify_motion(body, probe, 0, 10, 240 if burst else 30, operations(body, host),
+                           dict(route="host/udp", single_use=True, level="L1-4x240" if burst else "L1"),
                            sender_host=host if sender else None, smoke=True)
+    if burst:
+        require("native_stop_p95_ms" in result.get("scroll_summary", {}),
+                "burst needs per-input timelines and visible native redraws")
     result["confirmed_activations"] = activation_receipts(body, console, 2)
     return result
 
@@ -930,6 +934,8 @@ def parse_args(argv=None):
     group.add_argument("--device-page", action="store_true")
     group.add_argument("--smoke", action="store_true",
                        help="L1: one balanced series, 10 markers and 30 wheels per view")
+    group.add_argument("--burst", action="store_true",
+                       help="L1: one balanced series, 10 markers and 240 wheels per view")
     parser.add_argument("--activation-log", type=Path,
                         help="match every selection with the real Mac agent key window")
     parser.add_argument("--single-use", action="store_true")
@@ -950,6 +956,8 @@ def parse_args(argv=None):
     parser.add_argument("--reselect", action="store_true",
                         help="check new target selections after a pause in an observation")
     args = parser.parse_args(argv)
+    if args.burst and not (args.single_use and args.activation_log and args.sender):
+        parser.error("--burst requires --single-use, --activation-log and --sender")
     if args.smoke and (not args.single_use or not args.activation_log):
         parser.error("--smoke requires --single-use and --activation-log")
     if args.activation_log and (not args.single_use or args.observe or args.passive):
@@ -984,9 +992,9 @@ def main():
         elif args.passive is not None:
             report = passive_session(*texts, args.passive, require_gap=args.require_gap,
                                      after_gap=args.after_gap, after_gap_keys=args.after_gap_keys)
-        elif args.smoke:
+        elif args.smoke or args.burst:
             report = single_smoke(*texts, args.activation_log.read_text(errors="replace"),
-                                  sender=args.sender)
+                                  sender=args.sender, burst=args.burst)
         elif args.single_use:
             texts = tuple(texts)
             report = single_use(*texts, observe=args.observe, progress=args.progress,

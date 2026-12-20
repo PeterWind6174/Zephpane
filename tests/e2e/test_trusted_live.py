@@ -202,7 +202,7 @@ class PassiveObserver(unittest.TestCase):
                 passive_session(mac, invalid, probe, 12)
 
 
-def example(idle, *, smoke=False):
+def example(idle, *, smoke=False, burst=False):
     """Small fixture using the same three independent log formats as the live run."""
     mac, pc, probe = [], [], []
     tick = 1000
@@ -274,13 +274,25 @@ def example(idle, *, smoke=False):
             mac.append(f'compare-summary "{mode}" {samples} p50 {60+(samples-1)//2} '
                        f'p95 {59+samples} max {59+samples}')
             mark("W")
-            wheels = 30 if smoke else 3
+            wheels = 240 if burst else (30 if smoke else 3)
             for n in range(1, wheels+1):
                 action("wheel")
                 probe.append(f"wheel={n} delta=-120 tick={tick}")
                 tick += 10
                 if n != 2:
                     mac.append(f'wheel-layer "{mode}" {n} latency 44 sent {10*n} layer {10*n+44}')
+                    if burst:
+                        mac[-1] += " pixels 1920 1080"
+            if burst:
+                for first in range(1, wheels + 1, 30):
+                    timeline = []
+                    for i in range(first, first + 30):
+                        stamp = 10_000_000 * i
+                        dispatch = 0 if i == 2 else stamp + 40_000_000
+                        timeline.append(f"{stamp}/{stamp + 5_000_000}/{dispatch}")
+                    mac.append(f"wheel-timeline {mode} {first} " + ",".join(timeline))
+                mac += [f'wheel-native "{mode}" 240 pixels 1920 1080 sent 2400 dispatch 2440 layer 2444',
+                        f'wheel-resolution "{mode}" reduced 0 native-after-last-ms 40 native-layer-ms 44']
             fps = 100 * (wheels - 2) / (wheels - 1)
             mac.append(f'wheel-summary "{mode}" events {wheels} hz 100 frames {wheels-1} fps {fps:g} unreadable 0 '
                        'repeated 0 p50 44 p95 44 max 44')
@@ -321,8 +333,8 @@ class TrustedLiveTest(unittest.TestCase):
                 compare_block(broken, "single", 2, 30)
 
     @staticmethod
-    def single_logs(*, smoke=False):
-        mac, pc, probe = example(0, smoke=smoke)
+    def single_logs(*, smoke=False, burst=False):
+        mac, pc, probe = example(0, smoke=smoke, burst=burst)
         mac = ('ICE "host/udp A:111 -> B:211"\ntest PAIR example\nlan-single-use approved\n' +
                mac[mac.index("compare-profile "):].replace(
                    "PASS   :", "lan-single-use closed\nPASS   :") +
@@ -365,6 +377,28 @@ class TrustedLiveTest(unittest.TestCase):
                       ["--smoke", "--activation-log", "console"]):
             with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
                 parse_args(["mac", "host", "probe", *flags])
+
+    def test_burst_needs_four_full_timelines_and_sender_evidence(self):
+        mac, pc, probe = self.single_logs(smoke=True, burst=True)
+        ops = re.findall(r"activation-yield (\d+) ", mac)
+        console = "".join(f"confirmed_activation op={op} id=9 key=1 active=1\n" for op in ops)
+        traced = self.sender_logs(pc, 240, 4)
+        result = single_smoke(mac, traced, probe, console, sender=True, burst=True)
+        self.assertEqual(result["level"], "L1-4x240")
+        self.assertEqual((result["samples"], result["wheels"]), (40, 960))
+        self.assertEqual(result["scroll_summary"]["native_stop_p95_ms"], 44)
+        args = ["mac", "host", "probe", "--burst", "--single-use", "--activation-log", "console"]
+        self.assertTrue(parse_args(args + ["--sender"]).burst)
+        for invalid in (args, args + ["--sender", "--smoke"], args[:5] + ["--sender"]):
+            with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                parse_args(invalid)
+        for wrong in (mac.replace("wheel-timeline", "missing"), mac.replace("wheel-native", "missing")):
+            with self.assertRaises(ValueError):
+                single_smoke(wrong, traced, probe, console, sender=True, burst=True)
+        with self.assertRaises(ValueError):
+            single_smoke(mac, traced, probe, console, sender=True)
+        with self.assertRaises(ValueError):
+            single_use(mac, traced, probe, samples=10, wheels=240, sender=True)
 
     def test_single_use_motion_cannot_report_trusted_reconnects(self):
         mac, pc, probe = self.single_logs()

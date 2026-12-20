@@ -154,6 +154,12 @@ python3 -B tests/e2e/check_trusted_live.py viewer.log host.log probe.log
 python3 -B tests/e2e/check_trusted_live.py --single-use viewer.log host.log probe.log
 ```
 
+L1 单次比较长滚动时，沿用上面的仅本次配置，改为 `ZP_TEST_PAIR_PROFILES=balanced ZP_TEST_PAIR_SAMPLES=10 ZP_TEST_PAIR_WHEELS=240 ZP_TEST_PAIR_TAIL_REPORTS=1`。双端开启 `ZP_TRACE_TIMING=1`，Mac 用 `-o viewer.log,txt > console.log 2>&1` 分开保存用例记录和代理回执。结束后运行以下命令。四段都要有完整的 240 格时间线、原尺寸显示回执和发送计数，还要核实两次窗口激活。命令成功表示证据完整，是否流畅查看 `scroll_summary`。这个结果不参与 L2 的 12 段验收。
+
+```sh
+python3 -B tests/e2e/check_trusted_live.py --single-use --burst --sender --activation-log console.log viewer.log host.log probe.log
+```
+
 检查发送端排队时，在 Windows 主机进程启用 `ZP_TRACE_TIMING=1`，在上述滚动命令后追加 `--sender`。局域网的十次重连与仅本次授权均可使用，静置、连续前台输入和设备页测试不适用。按输入对应的来源、几何版本与视频轨道分别检查发送计数。首次滚动前后分别报告每个采样区间内累计排队时间增量除以发包增量所得均值的最大值。计数异步返回，不能把一个区间的均值当作某一帧的延迟，也不能将同一区间提交数与编码数之差当作丢帧数。
 
 诊断页按轨道显示“发送前每包平均排队”和“编码目标”。前一项来自相邻报告的 `totalPacketSendDelay` 与 `packetsSent` 增量，单位为毫秒，后一项是编码器报告的 `targetBitrate` 换算的 kbps。两项均可缺省。首个区间、未发送新包或切换线路时不把缺数显示成 0。历史中的 `peakPacketSendMs` 只取同次采样内仍在播放、可见的各轨道区间均值中最大的一项。见 [W3C 出站 RTP 统计定义](https://www.w3.org/TR/webrtc-stats/#dom-rtcoutboundrtpstreamstats-totalpacketsenddelay)。
