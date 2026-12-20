@@ -137,8 +137,10 @@ class HardwareEncoder final : public w::VideoEncoder {
     unsigned gop =
         avcGopFrames(fps, width, height, interactive, forceSupported);
     bool applied = set(CODECAPI_AVEncMPVGOPSize, gop);
-    if (!applied && gop != fps * 2) {
-      gop = fps * 2;
+    // Drivers may cap the number of pictures. Try the previous HD
+    // interval before reverting to the conservative default.
+    while (!applied && gop > fps * 2) {
+      gop /= 2;
       applied = set(CODECAPI_AVEncMPVGOPSize, gop);
     }
     extended = applied && gop > fps * 2;

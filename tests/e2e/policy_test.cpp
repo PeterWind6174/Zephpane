@@ -545,6 +545,11 @@ int main() {
   static_assert(!preferAvc(PreferHardware, 1920, 1080, true, false, 2));
   static_assert(!preferAvc(Automatic, 1920, 1080, true, true, 0));
   static_assert(!preferAvc(Software, 1920, 1080, true, false, 0));
+  static_assert(avcGopFrames(60, 2560, 1440, true, true) == 480);
+  static_assert(avcGopFrames(30, 1440, 2560, true, true) == 240);
+  static_assert(avcGopFrames(60, 2560, 1438, true, true) == 240);
+  static_assert(avcGopFrames(60, 2560, 1440, true, false) == 120);
+  static_assert(avcGopFrames(15, 2560, 1440, true, true) == 30);
   static_assert(avcGopFrames(60, 1920, 1080, true, true) == 240);
   static_assert(avcGopFrames(30, 1080, 1920, true, true) == 120);
   static_assert(avcGopFrames(60, 3840, 2160, false, true) == 120);

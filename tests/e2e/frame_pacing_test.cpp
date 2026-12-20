@@ -59,11 +59,13 @@ bool scrollBurst() {
   scroll.input(true, start + 25ms);
   scroll.input(true, start + 130ms);
   scroll.input(true, start + 145ms);
-  if (reduced(start + 145ms))
+  if (reduced(start + 145ms) || scroll.active(start + 145ms))
     return false;
   const auto at = start + 160ms;
   scroll.input(true, at);
-  if (!reduced(at) || !reduced(at + 259ms) || reduced(at + 260ms) ||
+  if (scroll.active(at - 1ms) || !scroll.active(at) ||
+      !scroll.active(at + 259ms) || scroll.active(at + 260ms) ||
+      !reduced(at) || !reduced(at + 259ms) || reduced(at + 260ms) ||
       reduced(start) || scroll.reduce(at, 1920, 1080, false, false, false) ||
       scroll.reduce(at, 2560, 1440, true, true, false) ||
       scroll.reduce(at, 2560, 1440, true, false, true) ||
@@ -76,7 +78,7 @@ bool scrollBurst() {
   static_assert(zeph::scrollDivisor(1920, 1080) == 2);
   static_assert(zeph::scrollDivisor(2560, 1440) == 3);
   static_assert(zeph::scrollDivisor(3840, 2160) == 4);
-  return !reduced(at + 360ms);
+  return !reduced(at + 360ms) && !scroll.active(at + 360ms);
 }
 
 bool nativeRetry() {

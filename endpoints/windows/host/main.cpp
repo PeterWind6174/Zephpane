@@ -2699,9 +2699,12 @@ class Host {
       if (!l.capture || !l.interest)
         return;
       if (!l.cadence.due(now)) {
-        // A 60 Hz monitor can fill both WGC buffers between balanced
-        // frames. Keep the newest one without an extra copy or encode.
-        if ((!l.source.window || l.pacing.sendingSlowly(now)) &&
+        // A scrolling window can fill both WGC slots between 30 Hz
+        // captures, just like a monitor. Drain on the active LAN track
+        // without a GPU readback or changing the encode deadline.
+        const bool scrollingHere = inputSource == id && l.avc &&
+                                   l.scrolling.active(now) && peer.localNetwork();
+        if ((!l.source.window || scrollingHere || l.pacing.sendingSlowly(now)) &&
             l.interest >= 2 && now < l.responsiveUntil &&
             policy.hz >= 30 && (peer.localNetwork() || peer.nonLocalUdp()) &&
             l.pacing.limit(policy.hz, now) <= 30) {

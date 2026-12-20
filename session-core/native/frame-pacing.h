@@ -150,9 +150,12 @@ public:
     nativeRetry = {};
     return due;
   }
+  bool active(FrameClock::time_point now) const {
+    return count == 3 && now >= previous && now < until;
+  }
   bool reduce(FrameClock::time_point now, int width, int height,
               bool nonLocalUdp, bool avc, bool sharp) const {
-    return count == 3 && now >= previous && now < until && nonLocalUdp && !avc &&
+    return active(now) && nonLocalUdp && !avc &&
            !sharp && width >= 1280 && height >= 720 &&
            uint64_t(width) * height >= 1920u * 1080u;
   }
