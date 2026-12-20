@@ -31,6 +31,11 @@ qint64 resident() {
   return qint64(info.resident_size);
 }
 } // namespace
+RecentPerformance::Bucket *Viewer::recentSample() {
+  if (!connectionClock.isValid() || hiddenView)
+    return nullptr;
+  return &recent.sample(connectionClock.elapsed(), isFusion, isPreview);
+}
 void Viewer::startConnection() {
   documentCenter.cancelOpening();
   if (agentLink && !agentLink->requested)
@@ -40,6 +45,8 @@ void Viewer::startConnection() {
   const bool hadDiagnostics = hasLastDiagnostics();
   lastDiagnostics.clear();
   archivedRoute.clear();
+  recent = {};
+  lastRecentReport = 0;
   connectionClock.start();
   milestones.clear();
   remoteMilestones.clear();
@@ -67,6 +74,8 @@ void Viewer::stopConnection() {
     archivedRoute = routeKind();
   }
   connectionClock.invalidate();
+  recent = {};
+  lastRecentReport = 0;
   emit startupChanged();
   emit videoChanged();
 }
@@ -203,8 +212,16 @@ void Viewer::receivedVideo(qint64 track, unsigned backlogMs) {
     return;
   const bool seen = videoSeen.contains(track);
   bool alert = false;
-  if (seen && supportsDelay && !hiddenView && !held.contains(track) &&
-      !retiredForWake.contains(track) && interest.value(track, 2) >= 2) {
+  const bool visible = !hiddenView && !held.contains(track) &&
+                       !retiredForWake.contains(track) && interest.value(track, 2) >= 2;
+  if (seen && visible) {
+    if (auto *b = recentSample()) {
+      ++b->received;
+      if (supportsDelay && backlogMs <= 5000)
+        b->excessPeakMs = std::max(b->excessPeakMs, int(backlogMs));
+    }
+  }
+  if (seen && supportsDelay && visible) {
     auto &sample = delays[track];
     sample.peak = std::max(sample.peak, int(backlogMs));
     alert = peer && (peer->localNetwork() || peer->streamRelay() ||
@@ -230,6 +247,10 @@ void Viewer::receivedVideo(qint64 track, unsigned backlogMs) {
       }
       send(report);
       break;
+    }
+    if (visible) {
+      if (auto *b = recentSample())
+        ++b->received; // First frame has no comparable delay baseline.
     }
     if (!row["avc"].toBool() || send({{"action", "videoSeen"},
                                       {"id", row["id"]},
@@ -278,6 +299,16 @@ void Viewer::updateInterest(const QJsonObject &row, int level) {
     return;
   auto old = interest.value(track, 2);
   interest[track] = level;
+  // Level 3 is AppKit's key window. This does not imply that Windows
+  // also accepted a foreground change.
+  if ((old == 3) != (level == 3)) {
+    if (auto *b = recentSample()) {
+      if (level == 3)
+        ++b->focusGains;
+      else
+        ++b->focusLosses;
+    }
+  }
   if (level < 2)
     delays.remove(track);
   if (!level || (old == 1 && level > 1)) {
@@ -322,6 +353,8 @@ bool Viewer::permitsStill(uint64_t track, int width, int height) const {
   return false;
 }
 void Viewer::mediaTick() {
+  if (connectionClock.isValid())
+    recent.advance(connectionClock.elapsed());
   if (!supportsMedia || !peer)
     return;
   if (detail && !detail->tick([this](auto t, int w,
@@ -351,6 +384,8 @@ void Viewer::mediaEvent(const QJsonObject &j) {
   if (type == "report") {
     if (controlProbe && j["op"].toInteger() == qint64(controlProbe)) {
       lastControlMs = controlTime.elapsed();
+      if (auto *b = recentSample())
+        b->controlPeakMs = std::max(b->controlPeakMs, lastControlMs);
       controlProbe = 0;
     }
   } else if (type == "still" && detail) {
@@ -385,6 +420,32 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       if (!remoteMilestones.isEmpty())
         emit startupChanged();
     }
+    const auto hostAt = j["time"].toInteger();
+    const auto rawRows = j["rows"].toArray();
+    QHash<qint64, int> sourceByTrack;
+    for (const auto &row : std::as_const(sources))
+      sourceByTrack.insert(row["track"].toInteger(), row["id"].toInt());
+    // Take the short foreground peak even when a burst of reports cannot
+    // provide a usable rate denominator. These are observations at arrival,
+    // never a subtraction of timestamps from different machines.
+    if (hostAt > lastRecentReport) {
+      lastRecentReport = hostAt;
+      if (auto *b = recentSample()) {
+        ++b->reports;
+        QSet<qint64> sampled;
+        for (int i = 0; i < rawRows.size() && i < 96; ++i) {
+          const auto raw = rawRows.at(i).toObject();
+          const auto id = raw["track"].toInteger();
+          const int level = raw["interest"].toInt();
+          if (id <= 0 || !sourceByTrack.value(id) || sampled.contains(id) ||
+              held.contains(id) || retiredForWake.contains(id) ||
+              interest.value(id, 2) < 2 || (level != 2 && level != 3))
+            continue;
+          sampled.insert(id);
+          b->sender(raw);
+        }
+      }
+    }
     // Delayed reports can arrive back to back. Keep the last full set of
     // counter baselines and fold the burst into the next usable interval.
     // Layer timestamps are recorded independently, including the full stall.
@@ -399,7 +460,6 @@ void Viewer::mediaEvent(const QJsonObject &j) {
     auto cpu = qint64(1000. * double(std::clock()) / CLOCKS_PER_SEC);
     // GetProcessTimes is in 100 ns units. JSON milliseconds are fractional.
     const double cpuHost = j["cpuMs"].toDouble(-1);
-    auto hostAt = j["time"].toInteger();
     double winMs = lastHostTime > 0 && hostAt > lastHostTime
                        ? double(hostAt - lastHostTime)
                        : 0;
@@ -415,21 +475,19 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       inbound[m.track] = m;
     QVariantList rows;
     double total = 0;
+    bool hasRate = false;
     double shownRate = -1;
     double peakPacketSendMs = -1;
     qint64 peak = -1;
     int busyStreams = 0;
-    for (auto value : j["rows"].toArray()) {
+    for (auto value : rawRows) {
       if (rows.size() >= 96)
         break;
       auto raw = value.toObject();
       auto id = raw["track"].toInteger();
       if (!id)
         continue;
-      int source = 0;
-      for (auto &row : std::as_const(sources))
-        if (row["track"].toInteger() == id)
-          source = row["id"].toInt();
+      const int source = sourceByTrack.value(id);
       if (!source)
         continue;
       auto m = inbound.find(id);
@@ -448,6 +506,10 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       const double sendMs = raw["packetSendMs"].toDouble(-1);
       if (sendMs >= 0 && sendMs <= 60000)
         row["packetSendMs"] = sendMs;
+      if (const int count = RecentPerformance::Bucket::shortSamples(raw)) {
+        row["shortSendPeakMs"] = raw["shortSendPeakMs"].toDouble();
+        row["shortSendSamples"] = count;
+      }
       const double encoderKbps = raw["encoderKbps"].toDouble(-1);
       if (encoderKbps > 0 && encoderKbps <= 64000)
         row["encoderKbps"] = encoderKbps;
@@ -503,6 +565,8 @@ void Viewer::mediaEvent(const QJsonObject &j) {
         row[QString(key) + "Rate"] = rate(key, winMs);
       for (auto key : {"shown", "decoded", "received"})
         row[QString(key) + "Rate"] = rate(key, now);
+      hasRate |= row.value("bytesRate").toDouble() >= 0 ||
+                 row.value("detailBytesRate").toDouble() >= 0;
       total += std::max(0., row.value("bytesRate").toDouble()) +
                std::max(0., row.value("detailBytesRate").toDouble());
       row["sourceW"] = sources.value(source)["width"].toInt();
@@ -521,6 +585,10 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       previousStats[id] = row;
       row["label"] = sources.value(source)["title"].toString().left(120);
       rows.append(row);
+    }
+    if (hasRate) {
+      if (auto *b = recentSample())
+        b->mediaKbps = std::max(b->mediaKbps, total * 8 / 1000.);
     }
     // No device names, titles, addresses, user content or key data in history.
     QVariantMap sample{{"hostCpu", remoteCpu},
@@ -607,6 +675,15 @@ QString Viewer::diagnostics() const {
     streams.append(row);
   }
   view["rows"] = streams;
+  if (connectionClock.isValid()) {
+    const auto at = connectionClock.elapsed();
+    const auto values = recent.values(at);
+    if (!values.isEmpty()) {
+      view["recentAtMs"] = at;
+      view["recentPeriodMs"] = RecentPerformance::periodMs;
+      view["recent30s"] = values;
+    }
+  }
   view["startupMs"] = startup();
   view["version"] = QStringLiteral(ZP_BUILD);
   return QString::fromUtf8(

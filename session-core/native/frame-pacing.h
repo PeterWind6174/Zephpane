@@ -58,6 +58,19 @@ using FrameClock = std::chrono::steady_clock;
 // Foreground-only sampling uses its own baseline so the one-second
 // statistics exchanged with the viewer retain their existing meaning.
 class SendWindow {
+public:
+  struct Summary {
+    double peakMs{-1};
+    unsigned count{};
+  };
+
+private:
+  // Accumulate only the already measured foreground windows between regular
+  // video reports. A delayed report must not carry an old queue spike into
+  // an unrelated interval. This never drives the pacing policy itself.
+  Summary pending;
+  FrameClock::time_point first{};
+  static constexpr std::chrono::milliseconds maxAge{1500};
   PacketSendDelay delta;
   FrameClock::time_point previous{};
 
@@ -70,7 +83,21 @@ public:
     if (sample - previous > 2 * period)
       delta = {};
     previous = sample;
-    return delta.observe(packets, delayMs);
+    const double mean = delta.observe(packets, delayMs);
+    if (mean >= 0 && mean <= 60000) {
+      if (!pending.count || now - first > maxAge) {
+        pending = {};
+        first = sample;
+      }
+      ++pending.count;
+      pending.peakMs = std::max(pending.peakMs, mean);
+    }
+    return mean;
+  }
+  Summary takeSummary(FrameClock::time_point now) {
+    const auto result = pending;
+    pending = {};
+    return now >= previous && now - first <= maxAge ? result : Summary{};
   }
 };
 

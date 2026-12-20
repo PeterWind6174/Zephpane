@@ -683,6 +683,12 @@ void Viewer::checkPulse(uint64_t now, uint64_t token, uint64_t confirmed,
     viewerPulse.poll(now);
   if (waiting == viewerPulse.waiting())
     return;
+  if (auto *b = recentSample()) {
+    if (viewerPulse.waiting())
+      ++b->linkHolds;
+    else
+      ++b->linkReturns;
+  }
   // No new media report may arrive during a control outage. Keep the chart
   // history but don't present the previous RTT as a current measurement.
   if (viewerPulse.waiting()) {
@@ -887,9 +893,15 @@ void Viewer::confirmActivation(const QJsonObject &ack) {
       actual["geometry"] != ack["targetGeometry"]) {
     const bool denied = current && ack["ok"].isBool() && !ack["ok"].toBool() &&
                         ack["reason"] == "foreground";
+    if (denied) {
+      if (auto *b = recentSample())
+        ++b->foregroundDenied;
+    }
     note = denied ? activationDenied : QStringLiteral("窗口激活未确认，请重新选择");
     return;
   }
+  if (auto *b = recentSample())
+    ++b->activateConfirmed;
   presentSelection(*it->second, actual["id"].toInt(), ack["op"].toInteger());
 }
 void Viewer::presentSelection(Agent &agent, int id, qint64 op) {
@@ -1298,6 +1310,10 @@ void Viewer::readAgent(Agent &a) {
           !retiredForWake.contains(a.outstanding)) {
         a.shownTrack = a.outstanding;
         ++shown[a.shownTrack];
+        if (interest.value(a.shownTrack, 2) >= 2) {
+          if (auto *b = recentSample())
+            ++b->shown;
+        }
         resumeDisplayed(a.shownTrack, a.frameSerial);
 #ifdef ZP_FIXTURE_BINARY
         if (layerProbe)

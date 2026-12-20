@@ -5,6 +5,7 @@
 #include "DocumentCenter.h"
 #include "DropCenter.h"
 #include "FrameMemory.h"
+#include "RecentPerformance.h"
 #include "SoundCenter.h"
 #include "StartMenuBridge.h"
 #include "TransferCenter.h"
@@ -362,6 +363,9 @@ private:
   void selectedRoute(const QString &value);
   QVariantMap videoView;
   QElapsedTimer connectionClock;
+  RecentPerformance recent;
+  qint64 lastRecentReport{};
+  RecentPerformance::Bucket *recentSample();
   QVariantMap milestones, remoteMilestones;
   QString lastDiagnostics; // One already-redacted in-memory snapshot.
   QString archivedRoute; // Candidate types and protocol only.

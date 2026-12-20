@@ -255,9 +255,13 @@ Box {
                     ZText { d: panel.d; Layout.fillWidth: true; px: 12; muted: true; wrap: true
                         objectName: "streamSendDelay" + stream.index
                         visible: !stream.row.fixed && (stream.row.packetSendMs !== undefined ||
+                                                       stream.row.shortSendPeakMs !== undefined ||
                                                        stream.row.encoderKbps !== undefined)
                         text: d.t("发送前每包平均排队 ","傳送前每包平均排隊 ","Avg. send queue per packet ") +
                             panel.num(stream.row.packetSendMs,1) + " ms  ·  " +
+                            (stream.row.shortSendPeakMs !== undefined ?
+                                d.t("短时均值峰值 ","短時均值峰值 ","Peak short-term average ") +
+                                panel.num(stream.row.shortSendPeakMs,1) + " ms  ·  " : "") +
                             d.t("编码目标 ","編碼目標 ","Encoder target ") +
                             panel.num(stream.row.encoderKbps,0) + " kbps" }
                     ZText { d: panel.d; Layout.fillWidth: true; px: 12; muted: true; wrap: true
@@ -325,6 +329,12 @@ Box {
                 text: d.t("清除记录","清除紀錄","Clear report")
                 onClicked: panel.d.session.forgetDiagnostics()
             }
+        }
+        ZText {
+            d: panel.d; visible: panel.preview; Layout.fillWidth: true; wrap: true; muted: true; px: 12
+            text: d.t("有采样时，报告会附上最近 30 秒的性能时间线。时间线只记录数值，不含画面、标题或输入内容。",
+                      "有取樣時，報告會附上最近 30 秒的效能時間軸。時間軸只記錄數值，不含畫面、標題或輸入內容。",
+                      "When available, the report includes a 30-second performance timeline with numeric data only. It contains no images, titles or typed text.")
         }
         ScrollView {
             visible: panel.preview

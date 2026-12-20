@@ -210,6 +210,41 @@ Result simulate(bool enabled, bool congestion, Link link = {},
   }
   return result;
 }
+bool windowSummary() {
+  using namespace zeph;
+  using namespace std::chrono_literals;
+  const auto t = FrameClock::time_point{} + 5s;
+  SendWindow window;
+  window.observe(10, 0, t, t);
+  if (window.takeSummary(t).count)
+    return false;
+  // Five queued packets among a hundred hide an entire short stall in
+  // the one-second mean (24 ms). The short samples still see the 480 ms.
+  window.observe(15, 2400, t + 200ms, t + 200ms);
+  window.observe(20, 8000, t + 200ms, t + 210ms); // repeated sample
+  window.observe(100, 2400, t + 400ms, t + 400ms);
+  window.observe(110, 2400, t + 600ms, t + 600ms);
+  auto summary = window.takeSummary(t + 1s);
+  if (summary.count != 3 || summary.peakMs != 480 ||
+      window.takeSummary(t + 1s).count)
+    return false;
+  // A report is independent of the comparison baseline. Zero is real,
+  // a discontinuity is missing and an expired peak is not replayed.
+  window.observe(120, 2400, t + 1s, t + 1s);
+  summary = window.takeSummary(t + 1s);
+  if (summary.count != 1 || summary.peakMs != 0)
+    return false;
+  window.observe(130, 2500, t + 1200ms, t + 1200ms);
+  if (window.takeSummary(t + 2800ms).count)
+    return false;
+  window.observe(240, 2600, t + 3s, t + 3s);
+  window.observe(241, 65000, t + 3200ms, t + 3200ms);
+  if (window.takeSummary(t + 3200ms).count)
+    return false;
+  window.observe(242, 65050, t + 3400ms, t + 3400ms);
+  window = {}; // retired, hidden or republished
+  return !window.takeSummary(t + 3500ms).count;
+}
 bool localPressure() {
   using namespace zeph;
   using namespace std::chrono_literals;
@@ -342,6 +377,8 @@ int main() {
   using namespace std::chrono_literals;
   if (!packetSendDelay())
     return 22;
+  if (!windowSummary())
+    return 24;
   if (!localPressure())
     return 23;
   if (!isolatedRecovery())

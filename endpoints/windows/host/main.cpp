@@ -2561,6 +2561,11 @@ class Host {
       row.Insert(L"fallback",
                  JsonValue::CreateBooleanValue(l.softwareFallback));
       num(row, L"target", l.interest ? l.target : 0u);
+      const auto windows = l.sendWindow.takeSummary(now);
+      if (l.interest >= 2 && windows.count) {
+        num(row, L"shortSendPeakMs", windows.peakMs);
+        num(row, L"shortSendSamples", windows.count);
+      }
       row.Insert(L"configured", JsonValue::CreateBooleanValue(l.configured));
       bool measured = false;
       for (auto &m : stats)

@@ -687,10 +687,12 @@ private slots:
     };
     QTRY_VERIFY(sendLabel() && !sendLabel()->isVisible());
     v.videoView["rows"] = QVariantList{QVariantMap{{"packetSendMs", 1099.367},
+                                                 {"shortSendPeakMs", 1302.28},
                                                  {"encoderKbps", 852.0}}};
     Q_EMIT v.videoChanged();
     QTRY_VERIFY(sendLabel() && sendLabel()->isVisible());
     QTRY_VERIFY(sendLabel()->property("text").toString().contains("1099.4 ms"));
+    QVERIFY(sendLabel()->property("text").toString().contains("1302.3 ms"));
     QVERIFY(sendLabel()->property("text").toString().endsWith("852 kbps"));
     v.videoView["rows"] = QVariantList{QVariantMap{{"encoderKbps", 490.0}}};
     Q_EMIT v.videoChanged();
@@ -1236,6 +1238,185 @@ private slots:
     for (int id = 1; id <= 8; ++id)
       QVERIFY(count[id] >= 99);
   }
+  void recentIntervals() {
+    RecentPerformance perf;
+    QVERIFY(perf.values(0).isEmpty());
+    perf.sample(0, false, false).received = 1;
+    perf.sample(199, true, false).shown = 2;
+    perf.sample(200, true, true).focusGains = 1;
+    auto values = perf.values(29999);
+    QCOMPARE(values.size(), 2);
+    QCOMPARE(values.first().toMap()["atMs"].toLongLong(), 0);
+    QCOMPARE(values.first().toMap()["modes"].toInt(), 3);
+    QCOMPARE(values.last().toMap()["modes"].toInt(), 4);
+    QCOMPARE(values.last().toMap()["atMs"].toLongLong(), 200);
+    QCOMPARE(perf.values(30000).size(), 1);
+    QVERIFY(perf.values(30200).isEmpty());
+    for (int i = 0; i < 500; ++i)
+      perf.sample(i * 200 + 50000, false, false).received = i + 1;
+    values = perf.values(149999);
+    QCOMPARE(values.size(), 150);
+    for (int i = 0; i < values.size(); ++i) {
+      const auto s = values.at(i).toMap();
+      QCOMPARE(s["received"].toInt(), 351 + i);
+      QCOMPARE(s["atMs"].toLongLong(), 120000 + 200 * i);
+    }
+    perf.advance(180000);
+    QVERIFY(perf.values(180000).isEmpty());
+    perf.sample(180012, false, false).linkHolds++;
+    perf.sample(17, true, false).linkReturns++;
+    values = perf.values(190000);
+    QVERIFY(values.isEmpty()); // never resurface a previous clock epoch
+    QCOMPARE(perf.values(17).size(), 1);
+  }
+  void recentReports() {
+    using J = QJsonObject;
+    Viewer v;
+    v.timer.stop();
+    v.startConnection();
+    QTcpServer unused;
+    QVERIFY(unused.listen(QHostAddress::LocalHost));
+    const auto address = "127.0.0.1:" + std::to_string(unused.serverPort());
+    unused.close();
+    // Unpaired, local-only peer. No window, input device or live session.
+    v.peer = std::make_unique<zeph::Peer>(true, address);
+    v.supportsMedia = true;
+    for (int id = 1; id <= 5; ++id)
+      v.sources[id] = {{"id", id}, {"track", 100 + id}, {"title", "PrivateWindow"}};
+    v.updateInterest(v.sources[1], 3);
+    v.updateInterest(v.sources[1], 3); // duplicate key-window hint
+    v.updateInterest(v.sources[1], 2);
+    v.held[103] = 99;
+    v.interest[104] = 1;
+    v.retiredForWake.insert(105);
+    J live{{"track", 101}, {"interest", 3}, {"rtt", 64.5},
+           {"packetSendMs", 24}, {"encoderKbps", 1200},
+           {"shortSendPeakMs", 480}, {"shortSendSamples", 3},
+           {"PrivateNumber", 90807060}, {"device", "PrivateDevice"}};
+    J other{{"track", 102}, {"interest", 2}, {"packetSendMs", 0},
+            {"shortSendPeakMs", "9999"}, {"shortSendSamples", 4},
+            {"encoderKbps", 3400}, {"rtt", true}};
+    QJsonArray rows{live, other};
+    for (int track : {101, 103, 104, 105, 900}) {
+      J invalid = live;
+      invalid["track"] = track;
+      invalid["rtt"] = 1200;
+      invalid["shortSendPeakMs"] = 55000;
+      rows.append(invalid);
+    }
+    const auto feed = [&](int tick, QJsonArray items) {
+      v.mediaEvent({{"type", "videoStats"}, {"time", tick}, {"rows", items}});
+    };
+    feed(1000, rows);
+    const auto streams = v.video().value("rows").toList();
+    QCOMPARE(streams.first().toMap()["shortSendPeakMs"].toDouble(), 480.);
+    QVERIFY(!streams.at(1).toMap().contains("shortSendPeakMs"));
+    live["shortSendPeakMs"] = 1099.367;
+    live["shortSendSamples"] = 1;
+    feed(2000, {live}); // compressed delivery still preserves the new peak
+    live["shortSendPeakMs"] = 9999;
+    feed(2000, {live});
+    feed(1100, {live});
+    v.hiddenView = true;
+    feed(3000, {live});
+    v.hiddenView = false;
+    v.clearVideo(false);
+    const auto data = v.diagnostics().toUtf8();
+    QVERIFY(!data.contains("Private") && !data.contains("90807060"));
+    const auto report = QJsonDocument::fromJson(data).object();
+    QCOMPARE(report["recentPeriodMs"].toInt(), 200);
+    int reports = 0, samples = 0, gains = 0, losses = 0;
+    double peak = -1, rtt = -1, encoderMax = -1, encoderMin = 64000;
+    for (auto it : report["recent30s"].toArray()) {
+      const auto s = it.toObject();
+      for (auto value : s)
+        QVERIFY(value.isDouble());
+      QVERIFY(!s.contains("track") && !s.contains("source"));
+      gains += s["focusGains"].toInt();
+      losses += s["focusLosses"].toInt();
+      reports += s["reports"].toInt();
+      samples += s["shortSendSamples"].toInt();
+      peak = qMax(peak, s["shortSendPeakMs"].toDouble(-1));
+      rtt = qMax(rtt, s["rttPeakMs"].toDouble(-1));
+      encoderMax = qMax(encoderMax, s["encoderMaxKbps"].toDouble(-1));
+      encoderMin = qMin(encoderMin, s["encoderMinKbps"].toDouble(64000));
+    }
+    QCOMPARE(reports, 2);
+    QCOMPARE(gains, 1);
+    QCOMPARE(losses, 1);
+    QCOMPARE(samples, 4);
+    QCOMPARE(rtt, 64.5);
+    QCOMPARE(peak, 1099.367);
+    QCOMPARE(encoderMin, 1200.);
+    QCOMPARE(encoderMax, 3400.);
+    v.disconnectHost();
+    const auto frozen = v.diagnostics();
+    QVERIFY(frozen.contains("1099.367"));
+    QVERIFY(v.exportStats());
+    QDir out(v.bundles.path() + "/Diagnostics");
+    const auto files = out.entryList({"video-*.json"}, QDir::Files);
+    QCOMPARE(files.size(), 1);
+    QFile file(out.filePath(files.first()));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), frozen.toUtf8());
+    v.forgetDiagnostics();
+    QVERIFY(!v.hasLastDiagnostics());
+    RecentPerformance::Bucket rejected;
+    for (QJsonValue q : {QJsonValue(true), QJsonValue("500"), QJsonValue(-1),
+                         QJsonValue(64001), QJsonValue()}) {
+      rejected.sender({{"rtt", q}, {"encoderKbps", q}, {"packetSendMs", q},
+                       {"shortSendPeakMs", q}, {"shortSendSamples", 1}});
+      rejected.sender({{"shortSendPeakMs", 0}, {"shortSendSamples", q}});
+    }
+    QCOMPARE(rejected.exportValues().size(), 2);
+    rejected.sender({{"packetSendMs", 0}, {"rtt", 0}, {"encoderKbps", 0}});
+    const auto legacy = rejected.exportValues();
+    QVERIFY(legacy.contains("rttPeakMs") && legacy.contains("packetSendPeakMs"));
+    QVERIFY(!legacy.contains("shortSendPeakMs") && !legacy.contains("encoderMinKbps"));
+  }
+  void recentFramePeaks() {
+    Viewer v;
+    v.timer.stop();
+    v.startConnection();
+    v.sources[3] = {{"id", 3}, {"track", 17}, {"geometry", 4},
+                    {"title", "PrivateWindow"}};
+    v.supportsMedia = v.supportsDelay = true;
+    v.receivedVideo(999, 4000); // unbound
+    v.receivedVideo(17, 700); // first frame sets the baseline
+    v.receivedVideo(17, 443);
+    v.receivedVideo(17, 9);
+    v.interest[17] = 1;
+    v.receivedVideo(17, 1100);
+    v.interest[17] = 3;
+    v.held[17] = 91;
+    v.receivedVideo(17, 1300);
+    v.held.clear();
+    v.hiddenView = true;
+    v.receivedVideo(17, 1500);
+    v.hiddenView = false;
+    // No one-second videoStats report has arrived yet.
+    v.stopConnection();
+    const auto bytes = v.diagnostics().toUtf8();
+    const auto samples = QJsonDocument::fromJson(bytes).object()["recent30s"].toArray();
+    QVERIFY(!samples.isEmpty());
+    int frames = 0, peak = -1;
+    for (auto value : samples) {
+      const auto sample = value.toObject();
+      frames += sample["received"].toInt();
+      peak = qMax(peak, sample["excessPeakMs"].toInt(-1));
+      QVERIFY(!sample.contains("track") && !sample.contains("id"));
+    }
+    QCOMPARE(frames, 3);
+    QCOMPARE(peak, 443);
+    QVERIFY(!bytes.contains("PrivateWindow"));
+    v.forgetDiagnostics();
+    QVERIFY(!v.diagnostics().contains("recent30s"));
+    v.startConnection();
+    QVERIFY(!v.diagnostics().contains("recent30s"));
+    v.recordStage("cancelled");
+    v.stopConnection();
+    QVERIFY(!v.hasLastDiagnostics());
+  }
   void delaySampling() {
     Viewer v;
     v.timer.stop();
@@ -1416,6 +1597,7 @@ private slots:
     }
     Viewer v;
     v.timer.stop();
+    v.startConnection();
     v.epoch = 7;
     v.isFusion = true;
     v.sequence = 37;
@@ -1472,6 +1654,13 @@ private slots:
     const auto report =
         QJsonDocument::fromJson(v.diagnostics().toUtf8()).object();
     QCOMPARE(report["controlTimeouts"].toInt(), 2);
+    int holds = 0, returns = 0;
+    for (auto s : report["recent30s"].toArray()) {
+      holds += s.toObject()["linkHolds"].toInt();
+      returns += s.toObject()["linkReturns"].toInt();
+    }
+    QCOMPARE(holds, 2);
+    QCOMPARE(returns, 2);
     QCOMPARE(report["lastControlHoldMs"].toInt(), 500);
     QCOMPARE(report["longestControlHoldMs"].toInt(), 1000);
     QCOMPARE(report["maxProbeGapMs"].toInt(), 1900);
