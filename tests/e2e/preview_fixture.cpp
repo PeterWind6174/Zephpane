@@ -59,10 +59,14 @@ int marker(const Frame &frame) {
 }
 } // namespace
 
-int previewFixture(const std::string &address) try {
-  require(address.starts_with("127.0.0.1:"), "loopback only");
+void previewSession(Peer &sender, Peer &receiver, bool relay) {
   Page page;
-  Peer sender(true, address), receiver(false, address);
+  bool route[2]{};
+  SendWindow queue;
+  CapturePacing pacing;
+  double rttMs = -1, peakMs = -1;
+  auto opened = FrameClock::time_point{};
+  bool early = false;
   bool published = false, configured = false, warm = false, encoded = false;
   auto start = FrameClock::now(), nextFrame = start, nextStats = start;
   auto submitted = start, nativeAt = start;
@@ -74,19 +78,35 @@ int previewFixture(const std::string &address) try {
       for (const auto &e : peer->poll()) {
         if (e.kind == Event::Fault)
           throw std::runtime_error(e.text);
+        if (e.kind == Event::Signal) {
+          auto &other = peer == &sender ? receiver : sender;
+          require(relay && other.acceptSignal(e.text), "invalid preview signal");
+        }
+        if (relay && e.kind == Event::Route) {
+          require(e.text.substr(0, e.text.find(' ')) == "relay/udp",
+                  "unexpected TURN preview route");
+          route[peer == &sender] = true;
+        }
         if (e.kind == Event::Control) {
           if (peer == &sender && closing && e.text == "{received}") {
             require(sender.finish("{bye}"), "sender finish");
             sentReply = true;
           } else if (peer == &receiver && sentReply && e.text == "{bye}") {
+            if (relay) {
+              require(route[0] && route[1] && sender.udpRelay() && receiver.udpRelay(),
+                      "unconfirmed preview relay");
+              std::cout << "preview=relay/udp rtt_ms=" << rttMs
+                        << " short_send_peak_ms=" << peakMs << std::endl;
+            }
             std::cout << "preview=closed" << std::endl;
-            return 0;
+            return;
           } else
             throw std::runtime_error("unexpected control");
         }
         if (peer == &sender && e.kind == Event::Open) {
           require(peer->publish(id, VideoCodec::VP8, true), "publish");
           published = true;
+          opened = FrameClock::now();
         }
       }
     }
@@ -98,14 +118,22 @@ int previewFixture(const std::string &address) try {
     if (published && !configured)
       configured = sender.configureVideo(id, 30, 4200, false);
     if (published && now >= nextStats) {
-      for (auto &s : sender.statistics())
-        if (s.track == id && s.frames && s.implementation == "libvpx")
-          encoded = true;
-      nextStats = now + 200ms;
+      for (auto &s : sender.statistics()) {
+        if (s.track != id || !s.frames || s.implementation != "libvpx")
+          continue;
+        encoded = true;
+        const auto mean = queue.observe(s.packets, s.packetDelayMs, s.sampled, now);
+        pacing.sender(mean, now);
+        peakMs = std::max(peakMs, mean);
+        if (s.rttMs > 0)
+          rttMs = s.rttMs;
+      }
+      nextStats = now + SendWindow::period;
     }
-    const bool retry = burst.takeNativeRetry(now, true);
+    const bool eligible = pacing.limit(30, now) == 30;
+    const bool retry = burst.takeNativeRetry(now, eligible);
     if (published && (now >= nextFrame || retry)) {
-      if (!warm || !configured) {
+      if (!warm || !configured || now - opened < 1700ms) {
         page.send(sender, 0, false);
         nextFrame = now + 100ms;
       } else if (step < steps) {
@@ -119,7 +147,9 @@ int previewFixture(const std::string &address) try {
         sender.repeat(id);
         if (++attempts == 1)
           nativeAt = now;
-        burst.submitted(now, attempts == 1, true);
+        if (attempts == 2)
+          early = retry;
+        burst.submitted(now, attempts == 1, eligible);
         nextFrame = now + videoRepeatDelay(false, false, false);
       }
     }
@@ -148,13 +178,22 @@ int previewFixture(const std::string &address) try {
       }
       require(encoded, "missing VP8 sender statistics");
       std::cout << "preview=vp8 native_after_drop_ms=" << elapsed
-                << " attempts=" << attempts << " marker=" << seen << std::endl;
+                << " attempts=" << attempts << " early=" << early
+                << " marker=" << seen << std::endl;
+      require(early || peakMs >= videoDelayThresholdMs, "missed uncongested retry");
       require(receiver.send("{received}"), "receiver acknowledgement");
       closing = true;
     }
     std::this_thread::sleep_for(2ms);
   }
   throw std::runtime_error("preview timeout");
+}
+
+int previewFixture(const std::string &address) try {
+  require(address.starts_with("127.0.0.1:"), "loopback only");
+  Peer sender(true, address), receiver(false, address);
+  previewSession(sender, receiver, false);
+  return 0;
 } catch (const std::exception &e) {
   std::cerr << "preview failed: " << e.what() << std::endl;
   return 1;

@@ -80,7 +80,7 @@ add_test(NAME exchange_resume_and_permissions COMMAND peer_test 127.0.0.1:48758 
 add_executable(identity_test tests/e2e/identity_test.cpp)
 target_link_libraries(identity_test PRIVATE transport)
 add_test(NAME paired_identity_and_trust COMMAND identity_test)
-add_executable(relay_test tests/e2e/relay_test.cpp)
+add_executable(relay_test tests/e2e/relay_test.cpp tests/e2e/preview_fixture.cpp)
 target_link_libraries(relay_test PRIVATE transport)
 add_test(NAME service_bound_media COMMAND relay_test)
 add_test(NAME automatic_tcp_fallback COMMAND relay_test --tcp-start)

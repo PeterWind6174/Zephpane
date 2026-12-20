@@ -1,4 +1,5 @@
 #include "ice-gathering.h"
+#include "input-pulse.h"
 #include "peer.h"
 #include "route-selection.h"
 #include "video-policy.h"
@@ -160,14 +161,98 @@ static std::string loopback(const std::string &sdp, bool mapped) {
   require(found, "requested loopback candidates unavailable");
   return result;
 }
+// Delayed SCTP data can arrive in a burst without an ICE disconnection.
+// Only numeric probes and synthetic video travel over these two loopback peers.
+// A deliberately different viewer clock makes cross-clock comparisons fail.
+struct PulseTrial {
+  ControlGate gate;
+  InputPulse host;
+  ViewerPulse viewer;
+  LinkContinuity continuity;
+  uint32_t initial = gate.version();
+  uint64_t heldAt{}, resumedAt{}, rejected{};
+  static uint64_t now() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count());
+  }
+  static constexpr uint64_t offset = 90000;
+  void begin() { host.begin(false, now()); }
+  void check(uint64_t t) {
+    if (gate.waitingForLink() && !heldAt) {
+      require(continuity.begin(gate, t), "cannot begin short hold");
+      heldAt = t;
+    }
+    if (heldAt) {
+      require(!gate.accepts(initial), "stale generation accepted");
+      if (!gate.waitingForLink() && !resumedAt) {
+        require(continuity.matches(gate, t), "control history changed");
+        resumedAt = t;
+      }
+    }
+  }
+  void poll(Peer &sender) {
+    const auto t = now();
+    viewer.poll(t + offset);
+    const auto token = host.poll(gate, t);
+    check(t);
+    if (token)
+      require(sender.send("{probe " + std::to_string(token) + " " +
+                          std::to_string(host.confirmed()) + "}"), "send probe");
+  }
+  void observe(bool sending, const Event &e, Peer &receiver) {
+    const auto t = now();
+    if (e.kind == Event::Interrupted || e.kind == Event::Rejoined) {
+      const bool down = e.kind == Event::Interrupted;
+      if (sending)
+        host.transport(gate, down, t);
+      else
+        viewer.transport(down, t + offset);
+      check(t);
+    }
+    if (e.kind != Event::Control)
+      return;
+    if (!sending && e.text.starts_with("{probe ")) {
+      std::istringstream packet(e.text.substr(7));
+      uint64_t token{}, confirmed{};
+      require(bool(packet >> token >> confirmed), "invalid probe");
+      viewer.observe(t + offset, token, confirmed, host.timeoutMs());
+      require(receiver.send("{echo " + std::to_string(token) + "}"), "send echo");
+    }
+    if (sending && e.text.starts_with("{echo ")) {
+      std::istringstream packet(e.text.substr(6));
+      uint64_t token{};
+      require(bool(packet >> token), "invalid echo");
+      if (!host.echo(gate, token, t))
+        ++rejected;
+      check(t);
+    }
+  }
+  bool recovered() const {
+    return resumedAt && !gate.paused() && viewer.stats().recovered &&
+           !viewer.waiting();
+  }
+  void verify() const {
+    const auto &s = viewer.stats();
+    require(recovered() && !gate.accepts(initial) && gate.accepts(gate.version()) &&
+                s.timeouts == s.recovered && rejected && s.maxGapMs >= 3000,
+            "incomplete pause evidence");
+    std::cout << "pulse=restored host_hold_ms=" << resumedAt - heldAt
+              << " viewer_hold_ms=" << s.lastHoldMs << " gap_ms=" << s.maxGapMs
+              << " rejected_echoes=" << rejected << " old_version=blocked" << std::endl;
+  }
+};
+void previewSession(Peer &, Peer &, bool);
 struct TransferCase {
   bool badKey{}, fallback{}, batch{}, tcpStart{}, loss{}, permanent{}, mapped{};
+  bool preview{}, stall{};
 };
 // No signaling socket is used. A production service adapter only forwards the
 // two SDP blobs after verifying the signed grant and encrypted signaling.
 static void transfer(const std::string &url, const std::string &user,
                      const std::string &password, TransferCase test = {}) {
-  const auto [badKey, fallback, batch, tcpStart, loss, permanent, mapped] = test;
+  const auto [badKey, fallback, batch, tcpStart, loss, permanent, mapped,
+              preview, stall] = test;
   DeviceKey first, second;
   ServiceRoute a, b;
   a.remoteDevice = publicBytes(second);
@@ -194,10 +279,13 @@ static void transfer(const std::string &url, const std::string &user,
     a.mode = RouteMode::Automatic;
   }
   Peer host(true, first, a), viewer(false, second, b);
+  if (preview)
+    return previewSession(host, viewer, true);
   std::string codes[2], path[2];
   bool published = false, delivered = false, ack = false;
   bool probeSent = false, probeReply = false;
   bool armed = false, newFrame = false, newAck = false, green = false;
+  PulseTrial pulse;
   unsigned held = 0, resumed = 0;
   unsigned receipt = 0;
   std::vector<uint8_t> pixels(192 * 108 * 4, 0);
@@ -206,10 +294,14 @@ static void transfer(const std::string &url, const std::string &user,
   auto until = std::chrono::steady_clock::now() + (loss ? 75s : 18s);
   auto next = std::chrono::steady_clock::now();
   while (std::chrono::steady_clock::now() < until) {
+    if (armed && stall)
+      pulse.poll(host);
     for (auto *p : {&host, &viewer}) {
       bool sending = p == &host;
       auto &dest = sending ? viewer : host;
       for (const auto &e : p->poll()) {
+        if (armed && stall)
+          pulse.observe(sending, e, viewer);
         if (armed && e.kind == Event::Interrupted) {
           held |= 1u << unsigned(sending);
           std::cout << "interrupted=" << sending << std::endl;
@@ -349,13 +441,16 @@ static void transfer(const std::string &url, const std::string &user,
           require(expected, "wrong route");
         }
       }
-      if (loss && !armed) {
+      if ((loss || stall) && !armed) {
+        if (stall)
+          pulse.begin();
         host.allowLinkRecovery();
         viewer.allowLinkRecovery();
         armed = true;
         std::cout << "media-ready" << std::endl;
       }
-      if (armed && held && held == resumed && !green) {
+      if (armed && held == resumed && !green &&
+          (stall ? pulse.recovered() : held != 0)) {
         green = true;
         for (size_t i = 0; i < pixels.size(); i += 4) {
           pixels[i + 1] = 244;
@@ -366,6 +461,8 @@ static void transfer(const std::string &url, const std::string &user,
         std::this_thread::sleep_for(6ms);
         continue;
       }
+      if (stall)
+        pulse.verify();
       require(host.finish(R"({"goodbye":true})"), "finish");
       std::cout << "route=" << path[1] << "," << path[0]
                 << " video=192x108 digest=" << (armed ? "green" : "red")
@@ -392,7 +489,9 @@ int main(int argc, char **argv) try {
   const bool batch = argc == 2 && std::string(argv[1]) == "--turn-batched";
   const bool timeout = argc == 2 && std::string(argv[1]) == "--turn-timeout";
   const bool recover = argc == 2 && std::string(argv[1]) == "--turn-recovery";
-  if (recover || timeout || batch ||
+  const bool preview = argc == 2 && std::string(argv[1]) == "--turn-preview";
+  const bool stall = argc == 2 && std::string(argv[1]) == "--turn-stall";
+  if (recover || timeout || preview || stall || batch ||
       (argc == 2 && std::string(argv[1]) == "--turn")) {
     std::string url, user, password;
     std::getline(std::cin, url);
@@ -401,6 +500,10 @@ int main(int argc, char **argv) try {
     require(url.starts_with("turn:127.0.0.1:") && !user.empty() &&
                 !password.empty(),
             "missing test relay");
+    if (preview || stall) {
+      transfer(url, user, password, {.preview = preview, .stall = stall});
+      return 0;
+    }
     if (recover || timeout) {
       transfer(url, user, password, {.loss = true, .permanent = timeout});
       return 0;
