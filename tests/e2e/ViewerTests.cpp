@@ -1157,6 +1157,27 @@ private slots:
         QCOMPARE(entry.value("id").toInt(), 2);
     }
     QCOMPARE(next, rows.size());
+
+    // The previous key must stop resolving before the next snapshot even
+    // when the numeric ID and track have not changed.
+    const auto firstKey = rows.first().toObject().value("key").toString();
+    QCOMPARE(menu.currentTarget(firstKey).value("id").toInt(), 29);
+    v.sources[29]["owner"] = 5;
+    QVERIFY(menu.currentTarget(firstKey).isEmpty());
+    v.sources[29]["owner"] = 0;
+    v.sources[29]["restricted"] = true;
+    QVERIFY(menu.currentTarget(firstKey).isEmpty());
+    v.sources[29]["restricted"] = false;
+    v.sources[29]["track"] = 10030;
+    QVERIFY(menu.currentTarget(firstKey).isEmpty());
+    v.sources[29]["track"] = 10029;
+    v.suspended = true;
+    QVERIFY(menu.currentTarget(firstKey).isEmpty());
+    v.suspended = false;
+    ++v.epoch;
+    QVERIFY(menu.currentTarget(firstKey).isEmpty());
+    --v.epoch;
+    QCOMPARE(menu.currentTarget(firstKey).value("id").toInt(), 29);
     const auto payload = QJsonDocument(packet).toJson(QJsonDocument::Compact);
     QVERIFY(!payload.contains("PrivateCaption") && !payload.contains("tool-"));
     std::sort(listMs.begin(), listMs.end());

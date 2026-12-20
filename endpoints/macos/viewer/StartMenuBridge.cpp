@@ -168,6 +168,30 @@ QJsonObject StartMenuBridge::snapshot() {
           {"paused", paused}};
 }
 
+// A menu snapshot can be out of date while its next refresh is pending.
+// Recheck the current app, instance and window role before selecting it.
+QVariantMap StartMenuBridge::currentTarget(const QString &key) const {
+  if (!eligible() || generation != viewer.epoch || viewer.suspended)
+    return {};
+  const auto entry = targets.value(key);
+  const auto app = entry.value("app").toString();
+  if (app.isEmpty() || !viewer.apps.contains(app))
+    return {};
+  const int id = entry.value("id").toInt();
+  if (id) {
+    const auto source = viewer.sources.value(id);
+    if (source["app"] != app || source["restricted"].toBool() ||
+        source["owner"].toInt() ||
+        entry.value("uid").toString() != app + "/" + QString::number(id) +
+            "/" + QString::number(source["track"].toInteger()))
+      return {};
+  } else if (!(viewer.rights & zeph::Launch) ||
+             !viewer.apps.value(app).value("launchable").toBool()) {
+    return {};
+  }
+  return entry;
+}
+
 bool StartMenuBridge::accept(const QJsonObject &request) {
   if (!eligible() || generation != viewer.epoch)
     return false;
@@ -184,16 +208,8 @@ bool StartMenuBridge::accept(const QJsonObject &request) {
     else
       viewer.showDesktop({}, true, false);
   } else if (action == "open") {
-    const auto entry = targets.value(request.value("key").toString());
-    const auto app = entry.value("app").toString();
-    const int id = entry.value("id").toInt();
-    const auto source = viewer.sources.value(id);
-    if (app.isEmpty() || !viewer.apps.contains(app) ||
-        (id && (source.value("app") != app || source.value("restricted").toBool() ||
-                entry.value("uid").toString() != app + "/" + QString::number(id) +
-                    "/" + QString::number(source.value("track").toInteger()))) ||
-        (!id && (!(viewer.rights & zeph::Launch) ||
-                 !viewer.apps.value(app).value("launchable").toBool())))
+    const auto entry = currentTarget(request.value("key").toString());
+    if (entry.isEmpty())
       return false;
     viewer.selectEntry(entry);
   } else {

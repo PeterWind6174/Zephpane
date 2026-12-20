@@ -28,6 +28,7 @@ class StartMenuBridge final : public QObject {
   void start();
   void sync();
   QJsonObject snapshot();
+  QVariantMap currentTarget(const QString &key) const;
   bool accept(const QJsonObject &request);
 public:
   explicit StartMenuBridge(Viewer &viewer);
