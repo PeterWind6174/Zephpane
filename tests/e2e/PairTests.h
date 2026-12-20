@@ -578,8 +578,26 @@ void ViewerTests::liveNearby() {
   QVERIFY(!key.isEmpty());
   const auto app = menu.targets.value(key).value("app").toString();
   QVERIFY(!app.isEmpty() && !v.suspended && v.trusted() && !v.watchOnly);
-  QVERIFY(menu.accept({{"action", "open"}, {"key", key}}));
-  QVERIFY(v.launchOp);
+  const bool interactive = qEnvironmentVariable("ZP_TEST_MENU_OPERATOR") == "1";
+  if (interactive) {
+    // Leave the real Dock helper running. Only an actual menu selection
+    // may launch the sample in this mode. Never fall back to direct dispatch.
+    QSignalSpy receipts(&v, &Viewer::operationFinished);
+    qInfo("Waiting for the operator to open the sample from the Dock menu");
+    auto launched = [&] {
+      for (const auto &args : receipts) {
+        const auto ack = args.first().toJsonObject();
+        if (ack["action"].toString() == "launch")
+          return ack["ok"].toBool();
+      }
+      return false;
+    };
+    QVERIFY(QTest::qWaitFor([&] { return launched() || !v.connected(); }, 150000));
+    QVERIFY(v.connected() && launched());
+  } else {
+    QVERIFY(menu.accept({{"action", "open"}, {"key", key}}));
+    QVERIFY(v.launchOp);
+  }
   auto visible = [&] {
     for (const auto &row : std::as_const(v.sources)) {
       auto it = v.agents.find(app);
@@ -591,6 +609,18 @@ void ViewerTests::liveNearby() {
   };
   QTRY_VERIFY_WITH_TIMEOUT(visible(), 15000);
   qInfo("Start menu launched the isolated sample and its frame arrived");
+  if (interactive) {
+    qInfo("Operator sample visible. Type done on the test terminal to close");
+    pollfd input{STDIN_FILENO, POLLIN, 0};
+    QVERIFY(QTest::qWaitFor([&] {
+      return !v.connected() || ::poll(&input, 1, 0) > 0;
+    }, 120000));
+    char done[6]{};
+    QVERIFY(v.connected() && (input.revents & POLLIN) &&
+            ::read(STDIN_FILENO, done, sizeof(done)) == 5 &&
+            QByteArray(done) == "done\n");
+    qInfo("Operator menu launch confirmed");
+  }
 }
 
 // Loopback with synthetic IDs, using the host's real pre-session messages.
