@@ -1789,7 +1789,10 @@ private Q_SLOTS:
       auto now = GetTickCount64();
       auto id = home.consent.begin(L"old codes", zeph::knownRights, true,
                                    L"", now, true);
-      if (!home.consent.nearby(id, now, L"001234", true, mode == 2))
+      const bool ready = mode == 4
+          ? home.consent.requireLocal(id, now, zeph::personalRights, false)
+          : home.consent.nearby(id, now, L"001234", true, mode == 2);
+      if (!ready)
         return 1;
       while (!home.cancel) {
         if (auto choice = home.consent.decision(id)) {
@@ -1809,15 +1812,32 @@ private Q_SLOTS:
     QVERIFY(session.load(engine));
     Form form{qobject_cast<QQuickWindow *>(engine.rootObjects().first())};
     form.w->resize(812, 555);
+    auto *page = form.w->findChild<QObject *>("hostAccessPage");
+    QVERIFY(page);
     QString old;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
       mode = i;
       QVERIFY(session.setPreference("language", i == 1 ? "en" :
                                     i == 2 ? "zh-Hant" : "zh-Hans"));
       QVERIFY(session.setPreference("theme", i % 2 ? "dark" : "light"));
       QVERIFY(session.share(true, "127.0.0.1"));
-      QTRY_VERIFY(form.item("nearbyCode") && form.item("nearbyCode")->isVisible());
+      QTRY_VERIFY(form.item("consentAllow") && form.item("consentAllow")->isVisible());
       form.settle();
+      const auto hint = page->property("guidance").toString();
+      QCOMPARE(form.item("connectionGuide")->property("text").toString(), hint);
+      QVERIFY(!hint.contains("001234") && !hint.contains("001 234"));
+      if (i == 4) {
+        QVERIFY2(hint.contains("每次确认"), qPrintable(hint));
+        QVERIFY(!form.item("nearbyCode")->isVisible());
+        QVERIFY(!form.item("consentCode0")->isVisible());
+        form.click("consentDeny");
+        QTRY_VERIFY(!session.busy());
+        QCOMPARE(result.scope, 0u);
+        continue;
+      }
+      QVERIFY2(hint.contains(i == 1 ? "six-digit" : i == 2 ? "六位碼" : "六位码"),
+               qPrintable(hint));
+      QVERIFY(form.item("nearbyCode") && form.item("nearbyCode")->isVisible());
       QVERIFY(!session.allowNearby(old) && !session.rememberNearby(old, false));
       old = session.request().value("ticket").toString();
       auto *code = form.item("nearbyCode");

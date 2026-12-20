@@ -54,6 +54,14 @@ PageFlow {
                    "No current LAN access. Pair a Mac to get started.")
     }
     readonly property string guidance: {
+        if (s.request.localOnly)
+            return ui.t("已开启每次确认。请在这台电脑上允许或拒绝本次连接。",
+                        "已開啟每次確認。請在這部電腦上允許或拒絕本次連線。",
+                        "Confirmation is on. Allow or deny this connection on this PC.")
+        if (s.request.pin)
+            return ui.t("在 Mac 输入六位码，或在这台电脑上点「允许」。",
+                        "在 Mac 輸入六位碼，或在這部電腦上按「允許」。",
+                        "Enter the six-digit code on your Mac or click Allow on this PC.")
         if (s.agentStatus === 2)
             return ui.t("Agent 正在后台访问你允许的窗口。可在此暂停或结束本次连接。","Agent 正在背景存取你允許的視窗。可在此暫停或結束本次連線。","An agent is accessing approved windows in the background. Pause or end it here.")
         if (sharing && s.viewOnly)
@@ -86,7 +94,9 @@ PageFlow {
             ? ui.t("在 Mac 的「手动连接」输入下方地址。","在 Mac 的「手動連線」輸入下方位址。","Enter this address in Manual connection on your Mac.")
             : ui.t("在 Mac 查找附近设备，选择这台电脑。","在 Mac 尋找附近裝置，選取這部電腦。","Choose this PC in Nearby on your Mac.")
         case "connecting": return ui.t("请保持 Mac 上的 Zephpane 打开，等待连接。","請保持 Mac 上的 Zephpane 開啟，等候連線。","Keep Zephpane open on the Mac while connecting.")
-        case "verify": return ui.t("请核对两端显示的代码，在本机的连接请求中选择本次权限。","請核對兩端顯示的代碼，在本機連線要求中選擇本次權限。","Check both codes, then choose permissions in the connection request on this PC.")
+        case "verify": return !s.request.codes
+            ? ui.t("正在核对连接请求。","正在核對連線要求。","Checking the connection request.")
+            : ui.t("请核对两端显示的代码，在本机的连接请求中选择本次权限。","請核對兩端顯示的代碼，在本機連線要求中選擇本次權限。","Check both codes, then choose permissions in the connection request on this PC.")
         case "desktopAway": return ui.t("画面与输入已暂停。回到原桌面并在 Mac 确认后才能继续。","畫面與輸入已暫停。回到原桌面並在 Mac 確認後才能繼續。","Video and input are paused. Return to the same desktop and confirm on the Mac to continue.")
         case "paused": return ui.t("远程输入已暂停，画面仍在共享。结束共享可断开连接。","遠端輸入已暫停，畫面仍在共享。結束共享可中斷連線。","Remote input is paused. The screen is still shared. End sharing to disconnect.")
         case "local": return ui.t("本机键鼠优先。停止操作后会自动交还远程控制。","本機鍵鼠優先。停止操作後將自動交回遠端控制。","Local input takes priority. Remote control resumes after you stop.")
