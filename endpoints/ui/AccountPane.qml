@@ -256,10 +256,26 @@ ColumnLayout {
     }
     ZText { d: account.d; visible: account.online; strong: true; text: d.t("临时协助","臨時協助","Temporary assistance") }
     RowLayout {
+        id: invitation
         visible: account.online
+        readonly property bool ready: account.available && !!account.dataView.device &&
+                                      hostId.text.trim() !== account.dataView.device &&
+                                      /^[A-Za-z0-9_-]{24}$/.test(hostId.text.trim()) &&
+                                      /^[A-Za-z0-9_-]{16}$/.test(code.text.trim())
+        // Cancel a held press on any edit without copying the code into a button.
+        readonly property string destination: [account.dataView.device, account.dataView.extended,
+                                               account.assistRevision, account.assistExtended].join("/")
+        function submit(watch: bool) {
+            if (!ready) return
+            const request = {op:"connect", host:hostId.text.trim(), code:code.text.trim(),
+                             watch:watch, assistExtended:!watch && account.assistExtended}
+            code.text = ""
+            account.s.accountCommand(request)
+        }
         ZInput {
             id: hostId; objectName: "assistHost"; d: account.d; Layout.fillWidth: true
             maximumLength: 36; placeholderText: d.t("主机 ID","主機 ID","Host ID")
+            enabled: account.available
             onTextChanged: account.resetAssistScope()
         }
         ZInput {
@@ -272,28 +288,28 @@ ColumnLayout {
             onVisibleChanged: if (!visible) text = ""
         }
         DeviceButton {
-            id: sendAssist; objectName: "sendAssist"
-            // Cancel a held press on any edit without copying the code into the button.
-            target: [account.dataView.device, account.assistRevision, account.assistExtended].join("/")
-            text: d.t("协助","協助","Assist")
-            enabled: account.available && /^[A-Za-z0-9_-]{24}$/.test(hostId.text.trim()) && /^[A-Za-z0-9_-]{16}$/.test(code.text.trim())
-            onChosen: {
-                const request = {op:"connect", host:hostId.text.trim(), code:code.text.trim(),
-                                 assistExtended:account.assistExtended}
-                code.text = ""
-                account.s.accountCommand(request)
-            }
+            objectName: "watchAssist"; target: "watch/" + invitation.destination
+            text: d.t("仅观看","僅觀看","View only")
+            hint: d.t("只请求画面，不申请控制或扩展权限。","只請求畫面，不申請控制或額外權限。","View the screen without requesting control or extra access.")
+            enabled: invitation.ready
+            onChosen: invitation.submit(true)
+        }
+        DeviceButton {
+            objectName: "sendAssist"; target: "control/" + invitation.destination
+            text: d.t("申请控制","申請控制","Request control")
+            enabled: invitation.ready
+            onChosen: invitation.submit(false)
         }
     }
     ZToggle {
         objectName: "assistExtended"; d: account.d; Layout.fillWidth: true
         visible: account.online && !account.dataView.extended
-        enabled: sendAssist.enabled
+        enabled: invitation.ready
         on: account.assistExtended
         text: d.t("本次申请扩展权限","本次申請額外權限","Request extra access this time")
-        caption: d.t("Windows 可逐项允许文件、剪贴板、声音等权限，断开后失效。",
-                     "Windows 可逐項允許檔案、剪貼簿、聲音等權限，中斷後失效。",
-                     "Windows can approve files, clipboard, audio and more individually. Access ends on disconnect.")
+        caption: d.t("仅在申请控制时生效。Windows 可逐项允许文件、剪贴板和声音等权限，断开后失效。",
+                     "僅在申請控制時生效。Windows 可逐項允許檔案、剪貼簿和聲音等權限，中斷後失效。",
+                     "Only when requesting control. Windows can approve files, clipboard and audio individually until disconnect.")
         onUpdateValue: value => account.assistExtended = value
     }
     ZButton { d: account.d; visible: account.s.busy; danger: true; text: account.online ? d.t("退出账号","登出帳號","Sign out") : d.stopTitle; onClicked: account.online || account.dataView.state === "offline" ? account.s.signOut() : account.s.disconnectHost() }

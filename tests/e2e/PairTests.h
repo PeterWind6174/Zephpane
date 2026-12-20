@@ -114,7 +114,9 @@ void ViewerTests::retryReceipt() {
     request["limit"] = knownRights;
     QVERIFY(v.currentAccountTarget(request) && v.prepareAccountConnection(request));
     QCOMPARE(request["limit"].toUInt(), expected);
-    QVERIFY(!request.contains("assistExtended") && !request.contains("personal"));
+    QCOMPARE(v.watchOnly, expected == viewingRights);
+    QVERIFY(!v.newApproval && !request.contains("watch") &&
+            !request.contains("assistExtended") && !request.contains("personal"));
     QVERIFY(v.expectedBinding.isEmpty() && v.expectedKey.isEmpty());
   };
   auto once = invitation;
@@ -125,6 +127,10 @@ void ViewerTests::retryReceipt() {
   once["watch"] = true;
   ask(once, viewingRights);
   v.accountExtended = true;
+  ask(invitation, knownRights & ~agentRights);
+  once["requestControl"] = true;
+  once["fresh"] = true;
+  ask(once, viewingRights);
   ask(invitation, knownRights & ~agentRights);
 }
 
@@ -200,6 +206,12 @@ void ViewerTests::deviceHome() {
   QCOMPARE(selected().toString(), "desktop");
   accountGrant["last"] = 4;
   QCOMPARE(selected().toString(), "standard");
+  accountGrant["view"] = "standard";
+  v.setPreference("startFusion", false);
+  QCOMPARE(selected().toString(), "standard");
+  accountGrant["view"] = "desktop";
+  v.setPreference("startFusion", true);
+  QCOMPARE(selected().toString(), "desktop");
   accountGrant["view"] = "hd";
   QCOMPARE(selected().toString(), "hd");
   lanGrant["last"] = 5;

@@ -1023,6 +1023,13 @@ QString Viewer::accountKey(const QString &token) {
           .toHex().toUpper());
 }
 
+static QString accountStartView(const QVariantMap &receipt, bool startFusion) {
+  const auto saved = receipt.value("view").toString();
+  if (saved == "standard" || saved == "desktop" || saved == "hd")
+    return saved;
+  return startFusion ? "standard" : "desktop";
+}
+
 bool Viewer::prepareAccountConnection(QVariantMap &args) {
   startConnection();
   watchOnly = args.value("watch").toBool();
@@ -1042,12 +1049,14 @@ bool Viewer::prepareAccountConnection(QVariantMap &args) {
   expectedKey.clear();
   expectedBinding.clear();
   if (temporary) {
-    // Only raise the request ceiling for this invitation. Windows still
-    // chooses each grant, with no Agent access or saved device binding.
-    const bool extras = accountExtended ||
-        (assistExtended.typeId() == QMetaType::Bool && assistExtended.toBool());
-    args["limit"] = extras ? zeph::standard | zeph::dataRights | zeph::Layout
-                           : zeph::standard;
+    // A watch invitation uses only the viewingRights cap below, even on
+    // an extended login. Windows still approves each invitation separately.
+    if (!watchOnly) {
+      const bool extras = accountExtended ||
+          (assistExtended.typeId() == QMetaType::Bool && assistExtended.toBool());
+      args["limit"] = extras ? zeph::standard | zeph::dataRights | zeph::Layout
+                             : zeph::standard;
+    }
   } else {
     if (!accountExtended)
       args["limit"] = zeph::standard;
@@ -1067,8 +1076,8 @@ bool Viewer::prepareAccountConnection(QVariantMap &args) {
     }
     const auto receipt = accountReceipt(expectedBinding, expectedKey);
     const auto scope = receipt.value("trustScope").toUInt();
-    if (requestedView.isEmpty() && !receipt.isEmpty())
-      requestedView = receipt.value("view").toString();
+    if (requestedView.isEmpty())
+      requestedView = accountStartView(receipt, prefs.value("startFusion").toBool());
     // A signed personal ticket is always capped at the saved rights.
     // An explicit one-session request from a view-only card must follow
     // the attended approval path instead, without updating that receipt.
@@ -1171,9 +1180,7 @@ void Viewer::refreshAccountTrust() {
       }
     }
     row["canInput"] = !expiry || (receipt.value("trustScope").toUInt() & zeph::Input);
-    const auto preferred = receipt.value("view").toString();
-    row["view"] = expiry && (preferred == "desktop" || preferred == "hd")
-                      ? preferred : "standard";
+    row["view"] = accountStartView(receipt, prefs.value("startFusion").toBool());
     value = row;
   }
   accountInfo["extended"] = accountExtended;

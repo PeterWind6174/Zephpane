@@ -515,7 +515,8 @@ void Viewer::setPreference(QString key, QVariant value) {
     cancelOpening();
   if (key == "lanKey" || key == "rememberDevices")
     emit devicesChanged();
-  if (key == "rememberDevices" && !peer && accountInfo.value("state") == "online") {
+  if ((key == "rememberDevices" || key == "startFusion") && !peer &&
+      accountInfo.value("state") == "online") {
     refreshAccountTrust();
     emit accountChanged();
   }

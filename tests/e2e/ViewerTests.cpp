@@ -172,6 +172,16 @@ private slots:
     v.setPreference("rememberDevices", true);
     v.accountInfo = {{"state", "online"}, {"personalDevices", true},
                      {"devices", QVariantList{row}}};
+    v.refreshAccountTrust();
+    auto firstView = [&] {
+      return v.accountInfo.value("devices").toList().first().toMap().value("view").toString();
+    };
+    QCOMPARE(firstView(), "standard");
+    v.setPreference("startFusion", false);
+    QCOMPARE(firstView(), "desktop");
+    QVariantMap first{{"op", "connect"}, {"host", host}, {"key", key}};
+    QVERIFY(v.currentAccountTarget(first) && v.prepareAccountConnection(first));
+    QCOMPARE(v.requestedView, "desktop");
     auto request = [&](bool watch, bool temporary, bool owner, bool advanced,
                        const QString &view, bool fresh, uint32_t scope) {
       v.accountExtended = advanced;
@@ -397,12 +407,22 @@ private slots:
             !v.currentAccountTarget(connectTo));
     QVERIFY(v.currentAccountTarget(assist));
     auto *code = item("assistCode"), *start = item("sendAssist");
-    QVERIFY(code && start && item("assistHost"));
+    auto *watch = item("watchAssist"), *extras = item("assistExtended");
+    QVERIFY(code && start && watch && extras && item("assistHost"));
     item("assistHost")->setProperty("text", alternate);
     code->setProperty("text", QString(16, '+'));
-    QVERIFY(!start->isEnabled());
+    QVERIFY(!start->isEnabled() && !watch->isEnabled());
     code->setProperty("text", QString(16, 'C'));
-    QTRY_VERIFY(start->isEnabled());
+    QTRY_VERIFY(start->isEnabled() && watch->isEnabled());
+    QVERIFY(QMetaObject::invokeMethod(extras, "click"));
+    QVERIFY(pane->property("assistExtended").toBool());
+    QVERIFY(QMetaObject::invokeMethod(watch, "click"));
+    // No service in this fixture. Consume the invitation without connecting.
+    QTRY_VERIFY(code->property("text").toString().isEmpty() &&
+                !pane->property("assistExtended").toBool() &&
+                !start->isEnabled() && !watch->isEnabled());
+    QVERIFY(!v.opening() && !v.accountInfo.value("submitting").toBool());
+    code->setProperty("text", QString(16, 'C'));
     auto findRow = [&](auto &&self, QQuickItem *p) -> QQuickItem * {
       if (p->objectName() == "accountChoose0" && p->isVisible())
         return p;
@@ -494,6 +514,11 @@ private slots:
     auto *quick = visual(visual, w->contentItem(), "accountChoose0");
     QVERIFY(quick && quick->property("target").toString().endsWith("/standard"));
     QVERIFY(visual(visual, w->contentItem(), "accountWatch0"));
+    v.setPreference("startFusion", false);
+    QTRY_VERIFY(shortcut() && shortcut()->property("target").toString().endsWith("/standard"));
+    quick = visual(visual, w->contentItem(), "accountChoose0");
+    QVERIFY(quick && quick->property("target").toString().endsWith("/desktop"));
+    v.setPreference("startFusion", true);
     row["paused"] = true;
     update();
     QTRY_VERIFY(!shortcut());
@@ -501,11 +526,16 @@ private slots:
     v.accountStatus(R"({"state":"offline"})");
     QVERIFY(!v.currentAccountTarget(assist) &&
             !v.currentAccountTarget(approve));
-    QTRY_VERIFY(!start->isVisible() &&
+    QTRY_VERIFY(!start->isVisible() && !watch->isVisible() &&
                 code->property("text").toString().isEmpty());
     update();
     QVERIFY(v.currentAccountTarget(assist));
+    code->setProperty("text", QString(16, 'C'));
+    QTRY_VERIFY(start->isEnabled() && watch->isEnabled());
     v.accountInfo["submitting"] = true;
+    Q_EMIT v.accountChanged();
+    QTRY_VERIFY(!start->isEnabled() && !watch->isEnabled() &&
+                code->property("text").toString().isEmpty());
     QVERIFY(!v.currentAccountTarget(assist));
     v.accountStatus(R"({"state":"action-error"})");
     QVERIFY(v.currentAccountTarget(assist));
