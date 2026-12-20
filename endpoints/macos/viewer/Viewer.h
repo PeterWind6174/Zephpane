@@ -5,6 +5,7 @@
 #include "DocumentCenter.h"
 #include "DropCenter.h"
 #include "FrameMemory.h"
+#include "FusionPlacement.h"
 #include "RecentPerformance.h"
 #include "SoundCenter.h"
 #include "StartMenuBridge.h"
@@ -574,6 +575,7 @@ private:
   void configure(Agent &a);
   unsigned long long epoch = 0, sequence = 0, revision = 0;
   QMap<int, QJsonObject> sources;
+  FusionPlacement placement;
   QMap<QString, QJsonObject> apps;
   QStringList displays;
   std::map<QString, std::unique_ptr<Agent>> agents;
@@ -599,6 +601,7 @@ private:
     int days{};
     bool watch{}, personal{}, attempted{}, issuing{}, afterDesktop{};
     QDeadlineTimer delay{2000}, deadline{35000};
+    FusionPlacement::Snapshot origins{};
   };
   std::optional<Reconnect> recovery;
   QDeadlineTimer retryCooldown{0};
@@ -663,5 +666,6 @@ private:
   void pump(Agent &);
   void readAgent(Agent &);
   static void write(Agent &, QByteArray data);
+  void presentSource(Agent &, const QJsonObject &);
   void sendIcon(Agent &);
 };

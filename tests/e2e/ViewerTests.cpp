@@ -871,6 +871,54 @@ private slots:
   void lanPairing();
   void nearbyPairing();
   void retryReceipt();
+  void fusionPlacement() {
+    FusionPlacement p;
+    QJsonObject row{{"id", 4}, {"app", "notepad"}, {"title", "notes"},
+                    {"width", 780}, {"height", 510}, {"x", 20}, {"y", 25},
+                    {"track", 11}, {"geometry", 6}, {"epoch", 7}, {"dpi", 96}};
+    QJsonObject move{{"id", 4}, {"track", 11}, {"geometry", 6},
+                     {"epoch", 7}, {"left", -100.5}, {"top", 420}};
+    QMap<int, QJsonObject> catalog{{4, row}};
+    p.moved(row, move, "other");
+    QVERIFY(p.snapshot(catalog, true).isEmpty());
+    for (const auto field : {"id", "track", "geometry", "epoch", "top", "left"}) {
+      auto stale = move;
+      stale[field] = 9999999;
+      p.moved(row, stale, "notepad");
+      QVERIFY(p.snapshot(catalog, true).isEmpty());
+    }
+    p.moved(row, move, "notepad");
+    const auto saved = p.snapshot(catalog, true);
+    QCOMPARE(saved.size(), 1);
+    auto duplicate = row;
+    duplicate["id"] = 5;
+    catalog.insert(5, duplicate);
+    QVERIFY(p.snapshot(catalog, true).isEmpty());
+    p.reset(saved);
+    p.reset(p.snapshot({}, false)); // temporary full desktop
+    row["epoch"] = 1;
+    row["id"] = 21;
+    row["track"] = 45;
+    row["geometry"] = 2;
+    row["macOrigin"] = QJsonArray{1, 2}; // never trust a remote position
+    for (const auto field : {"app", "title", "width", "display", "x"}) {
+      auto other = row;
+      other[field] = "different";
+      QVERIFY(!p.forAgent(other).contains("macOrigin"));
+    }
+    for (const auto field : {"restricted", "menu", "activeDialog", "owner"}) {
+      auto other = row;
+      other[field] = QString(field) == "owner" ? QJsonValue(20) : QJsonValue(true);
+      QVERIFY(!p.forAgent(other).contains("macOrigin"));
+    }
+    const QJsonArray expected{-100.5, 420};
+    QCOMPARE(p.forAgent(row)["macOrigin"].toArray(), expected);
+    QVERIFY(!p.forAgent(row).contains("macOrigin"));
+    p.forget(21);
+    QVERIFY(p.snapshot({{21, row}}, true).isEmpty());
+    p.reset();
+    QVERIFY(!p.forAgent(row).contains("macOrigin"));
+  }
   void desktopReturnGuards();
   void desktopReconnectGuards();
   void desktopReconnectProtocol();

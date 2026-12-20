@@ -753,6 +753,19 @@ static int layerFrameProbe() {
 }
 
 static int surfaceProbe() {
+  @autoreleasepool {
+    NSWindow *window = makeRemoteWindow(NO, NSMakeRect(0, 0, 270, 150));
+    const NSRect screen = NSScreen.mainScreen.visibleFrame;
+    const CGFloat x = NSMinX(screen) + 20, top = NSMaxY(screen) - 20;
+    if (!restoreMacOrigin(window, @[@(x), @(top)]) ||
+        fabs(NSMinX(window.frame) - x) > 1 || fabs(NSMaxY(window.frame) - top) > 1 ||
+        restoreMacOrigin(window, @[@(-999999), @(-999999)]) ||
+        restoreMacOrigin(window, @[@"no", @17]) ||
+        !restoreMacOrigin(window, @[@(NSMaxX(screen) - 3), @(NSMinY(screen) + 3)]) ||
+        !NSContainsRect(NSInsetRect(screen, -1, -1), window.frame))
+      return 214;
+    [window orderOut:nil];
+  }
   if (int error = layerFrameProbe())
     return error;
   if (int error = resizeCoverProbe())

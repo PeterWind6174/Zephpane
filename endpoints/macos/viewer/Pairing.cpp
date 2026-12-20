@@ -1304,6 +1304,8 @@ bool Viewer::beginReconnect(const QString &failure) {
   Reconnect attempt{trustRecord(), peerKey, keyHint, pairAlias, accountDomain,
                     expectedBinding, isFusion ? "standard" : "desktop",
                     trustScope, rights, trustSince, trustDays, watchOnly, personalPair};
+  if (personalControl())
+    attempt.origins = placement.snapshot(sources, isFusion);
   return queueReconnect(std::move(attempt));
 }
 

@@ -15,6 +15,7 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #include <arpa/inet.h>
+#include <cmath>
 #include <unistd.h>
 
 static zeph::FrameMemory sharedPixels;
@@ -1776,6 +1777,20 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
                self.dragPoint.y - self.lastMouse.y);
 }
 - (void)traceCaptionPosition {
+  // Send the final Mac position only, not each drag sample. This private
+  // message never requests a Windows move or sends a keyboard/mouse event.
+  if (self.ready && self.window && ![self isDesktop] &&
+      ![self.meta[@"owner"] longLongValue] && ![self.meta[@"menu"] boolValue] &&
+      ![self.meta[@"restricted"] boolValue] && !self.window.miniaturized &&
+      !(self.window.styleMask & NSWindowStyleMaskFullScreen) &&
+      !NSEqualPoints(self.window.frame.origin, self.dragStart.origin)) {
+    const NSRect frame = self.window.frame;
+    emitJSON(@{@"type" : @"macPlacement", @"id" : self.meta[@"id"],
+               @"epoch" : self.meta[@"epoch"], @"geometry" : self.meta[@"geometry"],
+               @"track" : self.meta[@"track"], @"left" : @(NSMinX(frame)),
+               @"top" : @(NSMaxY(frame)),
+               @"viewerGeneration" : self.config[@"viewerGeneration"] ?: @0});
+  }
   [self clickTrace:YES].record(
       NSEqualPoints(self.window.frame.origin, self.dragStart.origin)
           ? "local-still"
@@ -2553,6 +2568,29 @@ static zeph::ActivationIntent::Target activationTarget(NSDictionary *row) {
   return {[row[@"id"] longLongValue], [row[@"epoch"] longLongValue],
           [row[@"track"] longLongValue]};
 }
+// Use the original top-left only when that display is still present.
+// Keep the whole window inside the visible frame after a Dock/size change.
+static bool restoreMacOrigin(NSWindow *w, NSArray *origin) {
+  if (![origin isKindOfClass:NSArray.class] || origin.count != 2 ||
+      ![origin[0] isKindOfClass:NSNumber.class] ||
+      ![origin[1] isKindOfClass:NSNumber.class])
+    return false;
+  const NSPoint top = NSMakePoint([origin[0] doubleValue], [origin[1] doubleValue]);
+  if (!std::isfinite(top.x) || !std::isfinite(top.y))
+    return false;
+  for (NSScreen *screen in NSScreen.screens) {
+    const NSRect safe = screen.visibleFrame;
+    if (!NSPointInRect(NSMakePoint(top.x, top.y - 1), screen.frame) ||
+        NSWidth(w.frame) > NSWidth(safe) || NSHeight(w.frame) > NSHeight(safe))
+      continue;
+    const CGFloat x = MIN(MAX(top.x, NSMinX(safe)), NSMaxX(safe) - NSWidth(w.frame));
+    const CGFloat y = MAX(MIN(top.y, NSMaxY(safe)), NSMinY(safe) + NSHeight(w.frame));
+    [w setFrameTopLeftPoint:NSMakePoint(x, y)];
+    return true;
+  }
+  return false;
+}
+
 @interface Agent : NSObject <NSApplicationDelegate, SurfaceFocus> {
   zeph::ActivationIntent wake;
 }
@@ -3108,13 +3146,15 @@ static zeph::ActivationIntent::Target activationTarget(NSDictionary *row) {
   }
   [(Surface *)w.contentView update:j];
   if (fresh) {
-    [w center];
-    NSRect available = (w.screen ?: NSScreen.mainScreen).visibleFrame;
-    auto offset = 14 * ((self.windows.count - 1) % 7);
-    [w setFrameOrigin:NSMakePoint(MIN(NSMaxX(available) - NSWidth(w.frame),
-                                      NSMinX(w.frame) + offset),
-                                  MIN(NSMaxY(available) - NSHeight(w.frame),
-                                      NSMinY(w.frame) + offset))];
+    if (!restoreMacOrigin(w, j[@"macOrigin"])) {
+      [w center];
+      NSRect available = (w.screen ?: NSScreen.mainScreen).visibleFrame;
+      auto offset = 14 * ((self.windows.count - 1) % 7);
+      [w setFrameOrigin:NSMakePoint(MIN(NSMaxX(available) - NSWidth(w.frame),
+                                        NSMinX(w.frame) + offset),
+                                    MIN(NSMaxY(available) - NSHeight(w.frame),
+                                        NSMinY(w.frame) + offset))];
+    }
     [w orderFront:nil];
   }
   for (RemoteWindow *child in self.windows.allValues) {

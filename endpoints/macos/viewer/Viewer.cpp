@@ -185,6 +185,7 @@ void Viewer::clear() {
   while (!agents.empty())
     stopAgent(agents.begin()->first);
   sources.clear();
+  placement.reset();
   apps.clear();
   icons.clear();
   keywords.clear();
@@ -945,7 +946,7 @@ void Viewer::focusApp(const QString &app) {
           (!agents.contains(name) || waking.contains(name))) {
         if (auto *a = ensureAgent(name)) {
           updateInterest(row, 2);
-          write(*a, wire(row));
+          presentSource(*a, row);
           waking.insert(name);
         }
       }
@@ -967,6 +968,11 @@ void Viewer::write(Agent &a, QByteArray data) {
   quint32 n = qToBigEndian(quint32(data.size()));
   a.process.write(reinterpret_cast<const char *>(&n), 4);
   a.process.write(data);
+}
+void Viewer::presentSource(Agent &a, const QJsonObject &row) {
+  if (a.starting || a.process.state() != QProcess::Running)
+    return;
+  write(a, wire(placement.forAgent(row)));
 }
 void Viewer::sendIcon(Agent &a) {
   // Only a validated 32 x 32 image should change a running Dock item.
@@ -1070,7 +1076,7 @@ Viewer::Agent *Viewer::ensureAgent(const QString &key) {
     sendIcon(*a);
     for (const auto &row : std::as_const(sources))
       if (row["app"].toString() == a->app)
-        write(*a, wire(row));
+        presentSource(*a, row);
     pump(*a);
   });
   connect(&process, &QProcess::errorOccurred, this, [failed, a](QProcess::ProcessError error) {
@@ -1215,7 +1221,7 @@ void Viewer::source(const QJsonObject &j) {
       activationOp = 0;
     }
   }
-  write(*a, wire(j));
+  presentSource(*a, j);
 }
 void Viewer::readAgent(Agent &a) {
   while (a.process.canReadLine()) {
@@ -1262,6 +1268,11 @@ void Viewer::readAgent(Agent &a) {
           list << QUrl(url.toString(), QUrl::StrictMode);
         documentCenter.inspect(list, a.app, {}, true);
       }
+      continue;
+    }
+    if (j["type"] == "macPlacement") {
+      if (fresh && personalControl() && isFusion && !desktopPause && !hiddenView)
+        placement.moved(sources.value(j["id"].toInt()), j, a.app);
       continue;
     }
     if (j["type"] == "visibility") {
@@ -1627,6 +1638,8 @@ void Viewer::rememberDesktop() {
   Reconnect saved{trustRecord(), peerKey, keyHint, pairAlias, accountDomain,
                   expectedBinding, isFusion ? "standard" : "desktop",
                   trustScope, rights, trustSince, trustDays, false, personalPair};
+  if (personalControl() && movedDisplay.isEmpty())
+    saved.origins = placement.snapshot(sources, isFusion);
   saved.deadline = QDeadlineTimer(zeph::DesktopReturn::timeoutMs);
   desktopPause = DesktopPause{std::move(saved), {}, false, inputVersion};
 }
@@ -1832,6 +1845,13 @@ void Viewer::receive(QJsonObject j) {
   revision = next;
   if (t == "reset") {
     bool first = !epoch;
+    FusionPlacement::Snapshot origins;
+    if (desktopPause)
+      origins = desktopPause->grant.origins;
+    else if (first && recovery)
+      origins = recovery->origins;
+    else if (!first && personalControl() && movedDisplay.isEmpty() && !hiddenView)
+      origins = placement.snapshot(sources, isFusion);
     clearVideo(false);
     cancelAutomation("view-changed", false);
     for (auto v : broker.clients()) {
@@ -1862,6 +1882,8 @@ void Viewer::receive(QJsonObject j) {
     isFusion = j["mode"] == "fusion";
     note = isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
+    if (personalControl() && movedDisplay.isEmpty() && !hiddenView)
+      placement.reset(std::move(origins));
     if (restored && (rights & zeph::Input)) {
       reselectAfterLink = true;
       reselectAfterLocal = false;
@@ -1950,6 +1972,7 @@ void Viewer::receive(QJsonObject j) {
       int id = key.mid(1).toInt();
       windowKeywords.remove(id);
       const auto removed = sources.take(id);
+      placement.forget(id);
       releaseOnPause.remove(id);
       if (pointerTarget == id)
         pointerTarget = 0;
