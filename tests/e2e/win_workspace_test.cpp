@@ -154,17 +154,22 @@ private Q_SLOTS:
       auto *edition = form.item("workspaceEdition");
       auto *state = form.item("serviceState");
       auto *scope = form.item("serviceScope");
-      QVERIFY(edition && state && scope && !state->isVisible());
+      auto *quit = form.w->findChild<QObject *>("quitDialog");
+      QVERIFY(edition && state && scope && quit && !state->isVisible());
       QVERIFY(form.w->setProperty("section", 3));
       QVERIFY(!session.build().isEmpty());
       QCOMPARE(edition->property("hint").toString(), session.build());
       struct Labels {
         const char *language, *installed, *portable, *supervised, *standalone, *unlock;
+        const char *tray, *nextLogin, *administrator;
       };
       for (const auto &labels : {
-          Labels{"zh-Hans", "安装版", "便携版", "启动并管理", "独立运行", "解锁"},
-          Labels{"zh-Hant", "安裝版", "可攜版", "啟動並管理", "獨立執行", "解鎖"},
-          Labels{"en", "Installed", "Portable", "starts and manages", "independently", "unlock"}}) {
+          Labels{"zh-Hans", "安装版", "便携版", "启动并管理", "独立运行", "解锁",
+                 "收起到托盘", "下次登录", "管理员"},
+          Labels{"zh-Hant", "安裝版", "可攜版", "啟動並管理", "獨立執行", "解鎖",
+                 "收合至系統匣", "下次登入", "系統管理員"},
+          Labels{"en", "Installed", "Portable", "starts and manages", "independently", "unlock",
+                 "Hide to tray", "next Windows sign-in", "administrator"}}) {
         QVERIFY(session.setPreference("language", labels.language));
         form.settle();
         QVERIFY(edition->isVisible() && state->isVisible() && scope->isVisible());
@@ -176,6 +181,32 @@ private Q_SLOTS:
         QVERIFY(limit.contains("UAC") && limit.contains(QString::fromUtf8(labels.unlock)));
         QVERIFY(!scope->property("truncated").toBool());
         QVERIFY(scope->mapRectToScene(scope->boundingRect()).bottom() <= form.w->height());
+        // The managed tray calls this method even for an idle workspace.
+        // Inspect the portable dialog directly, without quitting the test app.
+        if (managed)
+          QVERIFY(QMetaObject::invokeMethod(form.w, "requestQuit"));
+        else
+          QVERIFY(QMetaObject::invokeMethod(quit, "open"));
+        QTRY_VERIFY(quit->property("visible").toBool());
+        form.settle();
+        auto *info = form.item("managedQuitInfo");
+        auto *tray = form.item("keepInTray");
+        auto *exit = form.item("confirmExit");
+        QVERIFY(info && tray && exit && exit->isVisible());
+        QCOMPARE(info->isVisible(), managed);
+        QCOMPARE(tray->isVisible(), managed);
+        if (managed) {
+          const auto text = info->property("text").toString();
+          QVERIFY(text.contains(QString::fromUtf8(labels.nextLogin)));
+          QVERIFY(text.contains(QString::fromUtf8(labels.administrator)));
+          QVERIFY(!info->property("truncated").toBool());
+          QCOMPARE(tray->property("text").toString(), QString::fromUtf8(labels.tray));
+          QVERIFY(!tray->isEnabled()); // No system tray in this fixture.
+          QVERIFY(exit->mapRectToScene(exit->boundingRect()).bottom() <= form.w->height());
+        }
+        form.click("cancelExit");
+        QTRY_VERIFY(!quit->property("visible").toBool());
+        QVERIFY(form.w->isVisible() && !form.w->property("quitting").toBool());
       }
       QVERIFY(form.w->setProperty("section", 5));
       QVERIFY(!state->isVisible());

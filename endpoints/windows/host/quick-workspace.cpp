@@ -117,7 +117,14 @@ void HostWorkspaceModel::initializeDesktop(bool fromLogin) {
       case HostTray::Show: tray->reveal(); break;
       case HostTray::Pause: pause(stage != Stage::Paused); break;
       case HostTray::Stop: stop(); break;
-      case HostTray::Exit: quit(); break;
+      case HostTray::Exit:
+        if (home.managedLease.empty()) {
+          quit();
+        } else if (!exiting && window) {
+          tray->reveal();
+          QMetaObject::invokeMethod(window.data(), "requestQuit");
+        }
+        break;
       }
     });
     refresh();
@@ -207,7 +214,8 @@ void HostWorkspaceModel::updateRecovery() {
   }
 }
 bool HostWorkspaceModel::toTray() {
-  if (!tray || !tray->available() || !window || !home.prefs.closeToTray ||
+  // Automatic callers check closeToTray. An explicit hide is one-time.
+  if (!tray || !tray->available() || !window ||
       !incoming.isEmpty() || exiting)
     return false;
   window->hide();
@@ -1012,7 +1020,7 @@ void HostWorkspaceModel::hideForSharing() {
     if (!home.managedLease.empty())
       std::cout << "approval-foreground=" << front << " offered=" << offered << "\n";
   }
-  if (!toTray() && windows)
+  if (windows && (!home.prefs.closeToTray || !toTray()))
     window->showMinimized();
 }
 void HostWorkspaceModel::tick() {

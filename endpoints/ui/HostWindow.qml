@@ -15,6 +15,7 @@ ApplicationWindow {
     readonly property string phase: session.phase
     readonly property bool signedIn: session.server.active && !!session.server.status.state
     readonly property bool occupied: session.busy || signedIn
+    readonly property bool managedWorkspace: !!session.local.managed
     readonly property bool serverOffline: signedIn && session.server.status.state === "offline"
     readonly property bool sharing: ["sharing", "local", "link", "paused", "desktopAway"].includes(phase)
     readonly property bool held: phase === "paused" || phase === "local" || phase === "link" || phase === "desktopAway"
@@ -86,13 +87,20 @@ ApplicationWindow {
             if (root.quitting && !root.session.busy) Qt.callLater(root.close)
         }
     }
+    // Only explicit user commands come here. A service stop still calls
+    // the model's quit() directly, without waiting for a dialog.
+    function requestQuit(): void {
+        if (quitting) return
+        if (managedWorkspace || occupied) confirmQuit.open()
+        else session.quit()
+    }
     onClosing: close => {
         if (consent.visible) {
             close.accepted = false
             consent.deny()
             return
         }
-        if (!quitting && session.toTray()) {
+        if (!quitting && session.local.closeToTray && session.toTray()) {
             close.accepted = false
             return
         }
@@ -104,7 +112,7 @@ ApplicationWindow {
     component NavShortcut: Shortcut {
         enabled: !commands.visible && !appScope.visible && !trusted.visible && !limits.visible && !confirmQuit.visible && !serverPanel.visible && !consent.visible
     }
-    NavShortcut { sequence: "Ctrl+Q"; onActivated: root.occupied ? confirmQuit.open() : root.session.quit() }
+    NavShortcut { sequence: "Ctrl+Q"; onActivated: root.requestQuit() }
     NavShortcut { sequence: "Ctrl+K"; onActivated: commands.open() }
     NavShortcut { sequence: "Ctrl+,"; onActivated: root.navigate(3) }
     NavShortcut { sequence: "Ctrl+1"; onActivated: root.navigate(0) }
@@ -265,7 +273,7 @@ ApplicationWindow {
                     d: design; sharing: root.sharing; stateText: root.stateText
                     onPage: value => root.navigate(value)
                     onServerRequested: root.session.showServer()
-                    onExitRequested: root.occupied ? confirmQuit.open() : root.session.quit()
+                    onExitRequested: root.requestQuit()
                 }
             }
         }
@@ -289,15 +297,30 @@ ApplicationWindow {
     }
     WorkspaceNotice { id: notification; objectName: "workspaceNotice"; d: design }
     Popup {
-        id: confirmQuit
+        id: confirmQuit; objectName: "quitDialog"
+        property bool trayFailed: false
         anchors.centerIn: Overlay.overlay
-        width: 388; padding: 20; modal: true; focus: true
+        width: root.managedWorkspace ? 444 : 388; padding: 20; modal: true; focus: true
+        onAboutToShow: trayFailed = false
+        onOpened: if (root.managedWorkspace) cancelExit.forceActiveFocus()
         background: Rectangle { radius: 15; color: design.panel; border.color: design.line }
         contentItem: ColumnLayout {
             spacing: 18
             ZText {
                 d: design; strong: true; wrap: true; Layout.fillWidth: true; px: 16
-                text: root.signedIn ? d.t("停止接入并退出 Zephpane？","停止接入並結束 Zephpane？","Stop accepting connections and quit Zephpane?") : root.sharing ? d.t("结束共享并退出？","結束共享並離開？","End sharing and quit?") : d.t("停止连接并退出？","停止連線並離開？","Cancel the connection and quit?")
+                text: root.managedWorkspace ? d.t("退出 Zephpane？","結束 Zephpane？","Quit Zephpane?")
+                    : root.signedIn ? d.t("停止接入并退出 Zephpane？","停止接入並結束 Zephpane？","Stop accepting connections and quit Zephpane?") : root.sharing ? d.t("结束共享并退出？","結束共享並離開？","End sharing and quit?") : d.t("停止连接并退出？","停止連線並離開？","Cancel the connection and quit?")
+            }
+            ZText {
+                objectName: "managedQuitInfo"
+                d: design; wrap: true; Layout.fillWidth: true
+                visible: root.managedWorkspace
+                text: (keepInTray.enabled
+                       ? d.t("收起到托盘会保留当前接入状态。","收合至系統匣會保留目前的連線狀態。","Hiding to the tray keeps current connections and access settings unchanged. ")
+                       : d.t("当前无法收起到托盘。","目前無法收合至系統匣。","Hiding to the tray is unavailable right now. ")) +
+                      d.t("退出将停止接入。本次登录 Windows 期间，工作台不会自动重启。可请管理员重新启动工作台，或等到下次登录 Windows。",
+                          "結束後將停止接入。本次登入 Windows 期間，工作台不會自動重新啟動。可請系統管理員重新啟動工作台，或等到下次登入 Windows。",
+                          "Quitting stops remote access. The workspace won’t reopen automatically until your next Windows sign-in. An administrator can restart it sooner.")
             }
             ZText {
                 d: design; wrap: true; Layout.fillWidth: true
@@ -308,7 +331,17 @@ ApplicationWindow {
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                ZButton { d: design; text: d.t("取消","取消","Cancel"); onClicked: confirmQuit.close() }
+                ZButton { id: cancelExit; objectName: "cancelExit"; d: design; text: d.t("取消","取消","Cancel"); onClicked: confirmQuit.close() }
+                ZButton {
+                    id: keepInTray; objectName: "keepInTray"; d: design
+                    visible: root.managedWorkspace
+                    enabled: !!root.session.local.tray && !consent.visible && !confirmQuit.trayFailed
+                    text: d.t("收起到托盘","收合至系統匣","Hide to tray")
+                    onClicked: {
+                        if (root.session.toTray()) confirmQuit.close()
+                        else confirmQuit.trayFailed = true
+                    }
+                }
                 ZButton {
                     objectName: "confirmExit"; d: design; danger: true; text: d.t("结束并退出","結束並離開","End and quit")
                     onClicked: {
