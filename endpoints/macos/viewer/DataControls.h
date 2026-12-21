@@ -30,7 +30,8 @@ class DataControls final : public QObject {
 public:
   explicit DataControls(TransferCenter &files);
   void bind(zeph::Peer *peer, uint32_t rights, QString root,
-            QSettings *store = nullptr, QString key = {}, bool personal = false);
+            QSettings *store = nullptr, QString key = {}, bool personal = false,
+            zeph::ClipboardProtocol protocol = zeph::ClipboardProtocol::Basic);
   void close();
   bool listening() const;
   void forget(const QString &key);
@@ -40,12 +41,15 @@ public:
   QVariantMap clip() const { return clipView; }
   Q_INVOKABLE bool synchronize(int mode, int formats, bool rich);
   Q_INVOKABLE bool pasteFiles();
+  Q_INVOKABLE bool prepareFinder(const QString &offer);
+  Q_INVOKABLE bool cancelFinder(const QString &ticket);
   zeph::ClipboardStatus clipboardStatus() const;
   bool submitDrop(zeph::Clip item, uint32_t generation);
   void expectCopy();
   void cancelCopy();
 #ifdef ZP_FIXTURE_BINARY
   zeph::ClipboardDevice *isolatedBoard() { return clipboardDevice.get(); }
+  std::weak_ptr<zeph::ClipboardDevice> isolatedOwner() { return clipboardDevice; }
 #endif
   std::optional<zeph::Clip> dragDelivery();
 signals:
@@ -59,7 +63,7 @@ private:
   uint32_t scope{};
   QString root;
   QTimer timer;
-  std::unique_ptr<zeph::ClipboardDevice> clipboardDevice;
+  std::shared_ptr<zeph::ClipboardDevice> clipboardDevice;
   std::unique_ptr<zeph::ClipboardSync> clipboard;
   struct Rule {
     QString name;
@@ -74,6 +78,7 @@ private:
   std::unique_ptr<zeph::PortSharing> tcp;
   QVariantMap portView;
   bool checked{}, owner{}, manuallyConfigured{};
+  zeph::ClipboardProtocol clipboardProtocol{zeph::ClipboardProtocol::Basic};
   void refreshPorts();
   void storePorts();
   void readPorts();
@@ -82,20 +87,32 @@ private:
   struct FinderCopy {
     QDeadlineTimer waiting{0};
     uint64_t sequence{}, received{};
+    QString ticket;
     uint32_t epoch{};
     std::shared_ptr<QTemporaryDir> folder;
     QSet<uint64_t> jobs;
     std::vector<std::string> paths;
+    QList<QPair<QString, QString>> renames;
   } copy;
+  // Finder reads the file URLs lazily, possibly after the session has ended.
   std::shared_ptr<QTemporaryDir> pasted;
+  std::shared_ptr<zeph::ClipboardDevice> pastedBoard;
   uint64_t pastedSequence{};
+  QTimer pasteExpiry;
+  void releaseReplacedFiles();
   // Staged files can still back the system pasteboard after a newer
   // attempt failed. Describe only the most recent gesture in the UI.
-  enum class FinderResult { None, Ready, Failed };
+  enum class FinderResult { None, Ready, Failed, Limit, Busy };
   FinderResult finderResult{};
+  int finderCount{};
   uint64_t finderSequence{};
-  void copyFailed();
-  void acceptCopy();
+  static QString distinctLeaf(const QString &name, QSet<QString> &used);
+  void copyFailed(FinderResult reason = FinderResult::Failed);
+  uint64_t boardGeneration{}, finderAttempt{};
+  QString finderOffer() const;
+  void acceptCopy(bool changedSelection);
+  int visibleFileCount() const;
+  void stageCopy(uint64_t received);
   void copyFinished(const zeph::FileResult &item);
   void refreshClipboard();
   void update();

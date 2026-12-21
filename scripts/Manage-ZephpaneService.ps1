@@ -415,11 +415,15 @@ function Remove-Registration($State = $null) {
     $wasListed = $State -and $State.PSObject.Properties['Listing'] -and (Test-Path -LiteralPath $listingPath)
     if ($wasListed) { Remove-AppEntry $State }
     try {
+        if ($wasListed) { Sync-DesktopEntries $State $State.Current -Remove }
         if (!$svc -or (Invoke-CimMethod -InputObject $svc -MethodName Delete).ReturnValue -ne 0) {
             throw 'SCM could not remove the service.'
         }
     } catch {
-        if ($wasListed -and (Get-InstalledService)) { Add-AppEntry $State }
+        if ($wasListed -and (Get-InstalledService)) {
+            Add-AppEntry $State
+            Sync-DesktopEntries $State $State.Current
+        }
         throw
     }
     for ($i=0; $i -lt 60; $i++) {
@@ -505,6 +509,61 @@ function Remove-AppEntry($State) {
     Confirm-AppEntry $State
     Remove-Item -LiteralPath $listingPath
 }
+# The installation receipt owns two program-specific rules and the visible
+# Start menu entry. Keep these out of optional test instances and old installs.
+function Sync-DesktopEntries($State, [string] $From, [switch] $Remove) {
+    if ($TestInstance -or !$State.PSObject.Properties['DesktopEntries'] -or
+        $State.DesktopEntries -ne 1) { return }
+    if ($State.Listing -cnotmatch '^[0-9a-f]{32}$' -or
+        $State.Current -cnotmatch $buildPattern -or ($From -and $From -cnotmatch $buildPattern)) {
+        throw 'Invalid desktop entry receipt.'
+    }
+    $program = "$versions\$($State.Current)\ZephpaneHost.exe"
+    $marker = "org.zephpane.$($State.Listing)"
+    foreach ($protocol in 'TCP','UDP') {
+        $ruleId = "$marker.LAN.$protocol"
+        $rule = Get-NetFirewallRule -Name $ruleId -PolicyStore PersistentStore -ErrorAction SilentlyContinue
+        if ($rule -and ($rule.Group -cne $marker -or $rule.Direction -ne 'Inbound' -or $rule.Action -ne 'Allow')) {
+            Write-Warning "A different firewall rule uses $ruleId. It was left unchanged."
+            continue
+        }
+        if ($Remove) {
+            if ($rule) { Remove-NetFirewallRule -Name $ruleId -PolicyStore PersistentStore }
+        } elseif ($rule) {
+            # Preserve an explicit user decision to disable a rule.
+            Set-NetFirewallRule -Name $ruleId -PolicyStore PersistentStore -Profile Private -Program $program -RemoteAddress LocalSubnet
+        } else {
+            [void](New-NetFirewallRule -Name $ruleId -DisplayName "Zephpane LAN ($protocol)" -Group $marker -PolicyStore PersistentStore -Program $program -Direction Inbound -Protocol $protocol -Profile Private -RemoteAddress LocalSubnet -Action Allow)
+        }
+    }
+
+    $menu = [Environment]::GetFolderPath('CommonPrograms')
+    if (!$menu) { return }
+    try {
+        Assert-PlainPath $menu $true
+        $path = Join-Path $menu 'Zephpane.lnk'
+        $exists = Test-Path -LiteralPath $path
+        if ($exists) {
+            Assert-PlainPath $path $false
+            if ((Get-Item -LiteralPath $path -Force).LinkType) { return }
+        } elseif ($Remove) { return }
+        $shell = New-Object -ComObject WScript.Shell
+        $link = $shell.CreateShortcut($path)
+        if ($exists -and ($link.Arguments -or !$From -or
+            $link.TargetPath -notin @("$versions\$From\ZephpaneHost.exe", $program))) {
+            Write-Warning 'An unrelated Start menu shortcut was left unchanged.'
+            return
+        }
+        if ($Remove) { [IO.File]::Delete($path); return }
+        $link.TargetPath = $program
+        $link.WorkingDirectory = Split-Path $program
+        $link.IconLocation = "$program,0"
+        $link.Description = 'Zephpane'
+        $link.Save()
+    } catch {
+        Write-Warning "Open Zephpane from the notification area. Start menu update failed: $_"
+    }
+}
 function Add-Installation($Package) {
     if (Test-Path -LiteralPath $listingPath) { throw 'Installed app entry already exists. No changes.' }
     $listed = $false
@@ -530,11 +589,12 @@ function Add-Installation($Package) {
         }
         $state = [pscustomobject]@{Format=$format; Name=$name; Owner=$owner; Current=$entry.Id;
             Previous=''; Versions=@($entry); Tools=[pscustomobject]$tools; Listing=[guid]::NewGuid().ToString('N')}
+        if (!$TestInstance) { Add-Member -InputObject $state -NotePropertyName DesktopEntries -NotePropertyValue 1 }
         Write-Receipt $state
         Confirm-Installation $state
         $startMode = if ($TestInstance) {'Manual'} else {'Automatic'}
         $display = if ($TestInstance) {'Zephpane (validation)'} else {'Zephpane'}
-        $svc = New-Service -Name $name -DisplayName $display -StartupType $startMode -BinaryPathName (Get-Image $entry.Id) -Description 'Starts the ordinary Zephpane workspace for its signed-in Windows owner.'
+        $svc = New-Service -Name $name -DisplayName $display -StartupType $startMode -BinaryPathName (Get-Image $entry.Id) -Description 'Starts Zephpane for this computer and its paired devices.'
         $created = $true
         $svc.Dispose()
         [void](New-Item -Path $parameters)
@@ -542,9 +602,13 @@ function Add-Installation($Package) {
         [void](Read-Receipt)
         Add-AppEntry $state
         $listed = $true
+        Sync-DesktopEntries $state ''
         if (!$NoStart) { Start-Managed }
     } catch {
-        if ($listed) { Remove-AppEntry $state }
+        if ($listed) {
+            Sync-DesktopEntries $state $state.Current -Remove
+            Remove-AppEntry $state
+        }
         if ($created) { Remove-Registration }
         if (!(Get-InstalledService) -and !(Test-Path -LiteralPath $reg)) {
             [IO.Directory]::Delete($base, $true)
@@ -581,6 +645,7 @@ function Switch-InstalledVersion($State, $Package) {
         if ($newEntry) { $State.Versions = @($oldVersions) + @($newEntry) }
         Write-Receipt $State
         if ($listed) { Update-AppEntry $State }
+        Sync-DesktopEntries $State $old
         if ($wasRunning -and !$NoStart) { Start-Managed }
     } catch {
         $failure = $_
@@ -591,6 +656,7 @@ function Switch-InstalledVersion($State, $Package) {
         $State.Versions = $oldVersions
         Write-Receipt $State
         if ($listed) { Update-AppEntry $State }
+        Sync-DesktopEntries $State $target
         if ($newEntry) { [IO.Directory]::Delete((Join-Path $versions $newEntry.Id), $true) }
         if ($wasRunning) { Start-Managed }
         throw $failure
@@ -638,7 +704,19 @@ try {
         switch ($Action) {
             'Start'     { Start-Managed -Reopen }
             'Stop'      { Stop-Managed }
-            'Upgrade'   { Switch-InstalledVersion $state (Open-Package) }
+            'Upgrade'   {
+                $package = Open-Package
+                $targetId = $package.Manifest.Id
+                if ($targetId -in @($state.Current,$state.Previous)) {
+                    $installed = @($state.Versions | Where-Object { $_.Id -ceq $targetId })
+                    if ($installed.Count -ne 1 -or $installed[0].Hash -ine $package.Manifest.Hash) {
+                        throw 'The package does not match this installed build.'
+                    }
+                    if ($targetId -ceq $state.Previous) { Switch-InstalledVersion $state $null }
+                } else {
+                    Switch-InstalledVersion $state $package
+                }
+            }
             'Rollback'  { Switch-InstalledVersion $state $null }
             'Uninstall' {
                 Remove-Registration $state

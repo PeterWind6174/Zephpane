@@ -17,7 +17,10 @@ struct MemoryClipboard final : ClipboardDevice {
   uint64_t revision = 1;
   unsigned reads = 0, writes = 0;
   bool sensitive = false;
-  bool occupied{}, replacedDuringWrite{}, failed{};
+  bool occupied{}, replacedDuringWrite{}, failed{}, preparing{};
+  ImageReady prepareImage(std::shared_ptr<const Clip>) override {
+    return preparing ? ImageReady([this] { return !preparing; }) : ImageReady{};
+  }
   unsigned attempts{};
   bool busy() const override { return occupied; }
   Clip item{"before"};
@@ -71,10 +74,12 @@ void clipboardEchoCheck() {
   struct Wire : DataPort {
     Wire *other{};
     std::deque<Bytes> inbox;
+    size_t transferred{};
     bool begin() override { return true; }
     void end() override { inbox.clear(); }
     bool online() const override { return true; }
     Delivery send(std::span<const uint8_t> data) override {
+      transferred += data.size();
       other->inbox.emplace_back(data.begin(), data.end());
       return Delivery::Queued;
     }
@@ -221,6 +226,25 @@ void clipboardEchoCheck() {
   tick(50ms);
   check(m.writes == written && m.attempts == before + 1,
         "never retry partial writes");
+  m.preparing = true;
+  ++image.bgra[0];
+  w.copy(image);
+  tick();
+  tick(400ms);
+  check(m.writes == written && mac.status().delivery == ClipboardDelivery::Waiting,
+        "preparing an image does not use the OS busy timeout");
+  m.copy(Clip{"keep newer"});
+  m.preparing = false;
+  tick();
+  check(m.writes == written && m.item.text == "keep newer", "abandon obsolete conversion");
+  m.preparing = true;
+  ++image.bgra[0];
+  w.copy(image);
+  tick();
+  m.preparing = false;
+  tick(5100ms);
+  check(m.writes == written && mac.status().delivery == ClipboardDelivery::Failed,
+        "stale conversion cannot claim clipboard");
   auto received = mac.status().received;
   w.copy(picture());
   // The first tick queues a local copy. The second pumps a partial window
@@ -256,6 +280,135 @@ void clipboardEchoCheck() {
   check(m.writes == written && !mac.hasDelivery(m) &&
             mac.status().delivery == ClipboardDelivery::None,
         "permission change invalidates retry");
+
+  Wire c, d;
+  c.other = &d;
+  d.other = &c;
+  MemoryClipboard source, destination;
+  ClipboardSync from(c, false, ClipImage, ClipboardProtocol::Images), to(d, true, ClipImage);
+  source.copy(image);
+  check(from.configure(ToHost, ClipImage), "v2 configure");
+  auto exchange = [&] {
+    for (int i = 0; i < 6; ++i)
+      check(from.poll(source) && to.poll(destination), "v2 wire");
+  };
+  exchange();
+  check(from.status().confirms(ClipImage) && to.status().confirms(ClipImage) &&
+        !from.status().confirms(ClipText), "v2 agreement");
+  check(from.status().unsentRevision == source.revision && !from.status().sent &&
+            !destination.writes, "pre-existing image stays local");
+  auto screenshot = picture();
+  source.copy(screenshot);
+  destination.occupied = true;
+  const auto until = std::chrono::steady_clock::now() + 2s;
+  do {
+    exchange();
+    std::this_thread::sleep_for(1ms);
+  } while ((!from.status().sent || to.status().delivery != ClipboardDelivery::Waiting) &&
+           std::chrono::steady_clock::now() < until);
+  check(from.status().sent && to.status().delivery == ClipboardDelivery::Waiting &&
+            !destination.writes && c.transferred < screenshot.bgra.size() / 2 &&
+            from.status().pasteResult == ClipboardDelivery::Waiting,
+        "compressed bytes received before system write");
+  destination.occupied = false;
+  std::this_thread::sleep_for(20ms);
+  exchange();
+  check(destination.writes == 1 && destination.item.bgra == screenshot.bgra &&
+            from.status().pasteRevision == source.revision &&
+            from.status().pasteResult == ClipboardDelivery::Written, "image applied");
+  destination.copy(Clip{"replacement"});
+  exchange();
+  check(from.status().pasteResult == ClipboardDelivery::Replaced, "remote clipboard replaced");
+  destination.failed = true;
+  source.copy(image);
+  exchange();
+  check(from.status().pasteResult == ClipboardDelivery::Failed, "remote write failed");
+  destination.failed = false;
+  source.copy(screenshot);
+  exchange();
+  source.copy(image);
+  exchange();
+  check(from.status().pasteRevision == source.revision &&
+            from.status().pasteResult == ClipboardDelivery::Written &&
+            destination.item.bgra == image.bgra, "superseded image never wins");
+  check(!from.status().unsentRevision &&
+            from.submitDrop(source, image, from.status().epoch), "image drop");
+  exchange();
+  check(from.status().unsentRevision == source.revision &&
+            !from.status().pasteRevision, "drop cannot authorize paste");
+  source.copy(image);
+  exchange();
+  check(from.status().pasteRevision == source.revision && !from.status().unsentRevision &&
+            from.status().pasteResult == ClipboardDelivery::Written,
+        "fresh copy after an identical image drop");
+  // Stop at the transport receipt, before polling the decoder a second time.
+  auto sendScreenshot = [&] {
+    auto sent = from.status().sent;
+    ++screenshot.bgra[0];
+    source.copy(screenshot);
+    auto limit = std::chrono::steady_clock::now() + 2s;
+    while (std::chrono::steady_clock::now() < limit) {
+      check(from.poll(source), "send screenshot");
+      if (from.status().sent > sent)
+        return;
+      check(to.poll(destination), "receive screenshot");
+      std::this_thread::sleep_for(1ms);
+    }
+    check(false, "transport receipt");
+  };
+  const auto writes = destination.writes;
+  sendScreenshot();
+  destination.copy(Clip{"newer local text"});
+  auto finish = std::chrono::steady_clock::now() + 2s;
+  do {
+    exchange();
+    std::this_thread::sleep_for(1ms);
+  } while (from.status().pasteResult == ClipboardDelivery::Waiting &&
+           std::chrono::steady_clock::now() < finish);
+  check(from.status().pasteResult == ClipboardDelivery::Failed &&
+            destination.writes == writes && destination.item.text == "newer local text",
+        "local copy during decode wins");
+  sendScreenshot();
+  check(from.configure(ClipboardOff, 0), "image sync disabled");
+  exchange();
+  check(!from.status().pasteRevision && !to.status().confirms(ClipImage) &&
+            destination.writes == writes, "disable during decode retires image");
+
+  Wire e, f;
+  e.other = &f;
+  f.other = &e;
+  MemoryClipboard local, remote;
+  ClipboardSync sender(e, false, ClipText | ClipImage, ClipboardProtocol::Content);
+  ClipboardSync receiver(f, true, ClipText | ClipImage);
+  auto transfer = [&] {
+    for (int i = 0; i < 6; ++i)
+      check(sender.poll(local) && receiver.poll(remote), "v3 wire");
+  };
+  check(sender.configure(ToHost, ClipText | ClipImage, true), "v3 configure");
+  transfer();
+  check(sender.status().confirms(ClipText) && sender.status().confirms(ClipImage) &&
+            sender.status().unsentRevision == local.revision && !remote.writes, "v3 agreement");
+  remote.occupied = true;
+  local.copy(sample());
+  transfer();
+  check(sender.status().sent && !remote.writes &&
+            sender.status().pasteResult == ClipboardDelivery::Waiting, "text waits for write");
+  remote.occupied = false;
+  std::this_thread::sleep_for(20ms);
+  transfer();
+  check(sender.status().pasteRevision == local.revision && remote.item.text == sample().text &&
+            sender.status().pasteResult == ClipboardDelivery::Written, "text applied");
+  remote.copy(Clip{"replacement"});
+  transfer();
+  check(sender.status().pasteResult == ClipboardDelivery::Replaced, "text replaced");
+  remote.failed = true;
+  local.copy(sample());
+  transfer();
+  check(sender.status().pasteResult == ClipboardDelivery::Failed, "text re-copy needs new write");
+  check(sender.configure(ToHost, ClipImage), "v3 to v2");
+  transfer();
+  check(!sender.status().confirms(ClipText) && !sender.status().pasteRevision &&
+            sender.status().confirms(ClipImage), "text receipt retired");
 }
 struct Side {
   bool host;
@@ -317,7 +470,7 @@ struct Side {
                     !clipboard->poll(board),
                 "revoked");
           finished = true;
-          signal("{\"ok\":1}");
+          check(peer.finish("{\"ok\":1}"), "host finish");
           return;
         } else if (!host && e.text == "{\"ok\":1}") {
           check(stage == 7, "viewer writes");
@@ -401,7 +554,7 @@ struct Side {
         check(clipboard->poll(board) && board.reads == n && s.mode == 0 &&
                   !clipboard->submitDrop(board, Clip{"off"}, 3),
               "disabled");
-        signal("{\"end\":1}");
+        check(peer.finish("{\"end\":1}"), "viewer finish");
         stage = 7;
       }
     }

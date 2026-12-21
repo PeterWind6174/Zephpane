@@ -1,6 +1,7 @@
 // A dedicated local Dock application with a private pipe to its parent.
 // Everything used to draw the first frame (including search) is resident.
 #import <AppKit/AppKit.h>
+#include "CatalogImage.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -40,7 +41,7 @@ static NSInteger match(NSString *query, NSString *source) {
 }
 
 @interface StartEntry : NSObject
-@property(nonatomic, copy) NSString *key, *title, *normalized;
+@property(nonatomic, copy) NSString *key, *title, *normalized, *keywords;
 @property(nonatomic, copy) NSArray<NSString *> *terms;
 @property(nonatomic, strong) NSImage *icon;
 @property(nonatomic) NSInteger pin, recent, frequent, rank;
@@ -48,26 +49,6 @@ static NSInteger match(NSString *query, NSString *source) {
 @end
 @implementation StartEntry
 @end
-
-static NSImage *appIcon(NSString *raw) {
-  if (![raw isKindOfClass:NSString.class] || raw.length > 5600)
-    return nil;
-  NSData *data = [[NSData alloc] initWithBase64EncodedString:raw options:0];
-  if (data.length != 4096)
-    return nil;
-  CGDataProviderRef src = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
-  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-  CGImageRef img = CGImageCreate(32, 32, 8, 32, 128, space,
-      CGBitmapInfo(kCGBitmapByteOrder32Little) | CGBitmapInfo(kCGImageAlphaPremultipliedFirst), src,
-      nullptr, false, kCGRenderingIntentDefault);
-  CGColorSpaceRelease(space);
-  CGDataProviderRelease(src);
-  if (!img)
-    return nil;
-  NSImage *result = [[NSImage alloc] initWithCGImage:img size:NSMakeSize(22, 22)];
-  CGImageRelease(img);
-  return result;
-}
 
 static NSImage *startIcon() {
   return [NSImage imageWithSize:NSMakeSize(512, 512) flipped:NO
@@ -175,6 +156,10 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
 @property(nonatomic, copy) NSString *pressedKey;
 @end
 @implementation StartResults
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+  NSInteger row = [self rowAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
+  return row < 0 ? nil : [self viewAtColumn:0 row:row makeIfNecessary:NO].menu;
+}
 - (void)mouseDown:(NSEvent *)event {
   NSInteger row = [self rowAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
   self.pressedKey = row >= 0 ? [self viewAtColumn:0 row:row makeIfNecessary:NO].identifier : nil;
@@ -195,9 +180,11 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
 @property(nonatomic, strong) NSButton *fixedHeading, *recentHeading, *frequentHeading, *backButton;
 @property(nonatomic, strong) NSView *fixedTiles, *recentTiles;
 @property(nonatomic, copy) NSArray<StartEntry *> *apps, *fixedApps, *recentApps, *frequentApps, *results;
+@property(nonatomic, copy) NSDictionary<NSString *, StartEntry *> *byKey;
 @property(nonatomic, copy) NSString *lang;
 @property(nonatomic, strong) NSImage *fallback;
-@property(nonatomic) BOOL paused, hasDesktop, preview, canLaunch;
+@property(nonatomic) BOOL paused, hasDesktop, preview, canLaunch, canPin;
+@property(nonatomic, copy) NSString *chosenKey, *committedQuery;
 @property(nonatomic) NSInteger group;
 @property(nonatomic, copy) void (^output)(NSDictionary *);
 @end
@@ -330,6 +317,9 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   _desktop.title = _preview ? T("收起整屏","收起桌面","Hide preview")
                             : T("临时整屏","暫看桌面","Preview desktop");
   _desktop.enabled = _hasDesktop && !_paused;
+  _desktop.toolTip = _preview
+      ? T("回到融合窗口","回到融合視窗","Return to Fusion windows")
+      : T("查看整个 Windows 桌面，保留融合窗口","查看完整 Windows 桌面，保留融合視窗","Show the Windows desktop and keep Fusion windows");
   _files.title = T("文件","檔案","Files");
   _home.title = T("主窗口","主視窗","Main window");
   _disconnect.title = T("断开","中斷連線","Disconnect");
@@ -349,11 +339,10 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
     _panel.appearance = nil;
   _paused = [snapshot[@"paused"] boolValue];
   _canLaunch = [snapshot[@"launch"] boolValue];
+  _canPin = _canLaunch && !_paused && [snapshot[@"canPin"] boolValue];
   _preview = [snapshot[@"preview"] boolValue];
   _hasDesktop = [snapshot[@"desktop"] boolValue];
-  NSMutableDictionary<NSString *, StartEntry *> *old = [NSMutableDictionary new];
-  for (StartEntry *entry in _apps)
-    old[entry.key] = entry;
+  NSMutableDictionary<NSString *, StartEntry *> *current = [NSMutableDictionary new];
   NSMutableArray *items = [NSMutableArray new], *pins = [NSMutableArray new],
                  *recent = [NSMutableArray new], *frequent = [NSMutableArray new];
   NSDictionary *art = snapshot[@"icons"];
@@ -364,22 +353,27 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
     if (![key isKindOfClass:NSString.class] || ![title isKindOfClass:NSString.class] ||
         !key.length || !title.length)
       continue;
-    StartEntry *entry = old[key] ?: [StartEntry new];
+    if (current[key])
+      continue;
+    StartEntry *entry = _byKey[key] ?: [StartEntry new];
+    current[key] = entry;
     entry.key = key;
-    if (![entry.title isEqual:title]) {
+    NSString *keywords = [row[@"words"] isKindOfClass:NSString.class] ? row[@"words"] : @"";
+    if (![entry.title isEqual:title] || ![entry.keywords isEqual:keywords]) {
+      entry.keywords = keywords;
       entry.title = title;
       entry.normalized = fold(title);
       NSMutableArray *terms = [NSMutableArray new];
-      NSString *keywords = row[@"words"];
       for (NSString *part in [keywords componentsSeparatedByString:@" "]) {
         NSString *normalized = fold(part);
-        if (normalized.length && ![entry.normalized isEqual:normalized])
+        if (normalized.length && ![entry.normalized isEqual:normalized] &&
+            ![terms containsObject:normalized])
           [terms addObject:normalized];
       }
       entry.terms = terms;
     }
     if (art[key])
-      entry.icon = appIcon(art[key]);
+      entry.icon = catalogImage(art[key], 22);
     entry.running = [row[@"open"] boolValue];
     entry.pin = row[@"pin"] ? [row[@"pin"] integerValue] : -1;
     entry.recent = row[@"recent"] ? [row[@"recent"] integerValue] : -1;
@@ -392,9 +386,11 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
     if (entry.frequent > 0 && entry.frequent <= 12)
       [frequent addObject:entry];
   }
+  _byKey = current;
   _apps = [items sortedArrayUsingComparator:^NSComparisonResult(StartEntry *a,
                                                                 StartEntry *b) {
-    return [a.title localizedStandardCompare:b.title];
+    const auto order = [a.title localizedStandardCompare:b.title];
+    return order == NSOrderedSame ? [a.key compare:b.key] : order;
   }];
   _fixedApps = [pins sortedArrayUsingDescriptors:@[
       [NSSortDescriptor sortDescriptorWithKey:@"pin" ascending:YES],
@@ -404,6 +400,54 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   _frequentApps = [frequent sortedArrayUsingDescriptors:@[
       [NSSortDescriptor sortDescriptorWithKey:@"frequent" ascending:YES]]];
   [self filter:YES];
+}
+
+- (void)updateIcons:(NSDictionary *)icons {
+  // A late Shell image should never replace the view under a mouse-down,
+  // move the keyboard selection or disturb an in-progress IME composition.
+  for (NSString *key in icons) {
+    StartEntry *entry = _byKey[key];
+    if (entry)
+      entry.icon = catalogImage(icons[key], 22);
+  }
+  for (NSView *strip in @[_fixedTiles, _recentTiles]) {
+    for (NSButton *tile in strip.subviews) {
+      if (!icons[tile.identifier])
+        continue;
+      tile.image = [(_byKey[tile.identifier].icon ?: _fallback) copy];
+      tile.image.size = NSMakeSize(32, 32);
+      tile.needsDisplay = YES;
+    }
+  }
+  const NSRange range = [_table rowsInRect:_table.visibleRect];
+  for (NSUInteger i = range.location; i < NSMaxRange(range) && i < _results.count; ++i) {
+    StartEntry *entry = _results[i];
+    if (icons[entry.key]) {
+      NSTableCellView *cell = [_table viewAtColumn:0 row:i makeIfNecessary:NO];
+      if ([cell.identifier isEqual:entry.key])
+        cell.imageView.image = entry.icon ?: _fallback;
+    }
+  }
+}
+
+- (NSMenu *)menuForEntry:(StartEntry *)entry {
+  if (!_canPin)
+    return nil;
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:entry.title];
+  BOOL pinned = entry.pin == 0; // Windows pins start at 1 and remain untouched.
+  NSString *title = pinned ? T("取消在 Mac 上置顶","取消在 Mac 上置頂","Unpin on Mac")
+                           : T("在 Mac 上置顶","在 Mac 上置頂","Pin on Mac");
+  NSMenuItem *item = [menu addItemWithTitle:title action:@selector(setPin:) keyEquivalent:@""];
+  item.target = self;
+  item.image = symbol(pinned ? @"pin.slash" : @"pin");
+  item.representedObject = @{@"action": pinned ? @"unpin" : @"pin", @"key":entry.key};
+  return menu;
+}
+
+- (void)setPin:(NSMenuItem *)sender {
+  NSDictionary *choice = sender.representedObject;
+  if (_canPin && _output && _byKey[choice[@"key"]])
+    _output(choice);
 }
 
 - (CGFloat)tiles:(NSView *)strip heading:(NSButton *)heading
@@ -431,6 +475,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
     tile.font = [NSFont systemFontOfSize:11.5];
     tile.lineBreakMode = NSLineBreakByTruncatingTail;
     tile.toolTip = entry.title;
+    tile.menu = [self menuForEntry:entry];
     tile.frame = NSMakeRect(86 * i, 1, 84, 69);
     tile.enabled = !_paused;
     [strip addSubview:tile];
@@ -439,10 +484,13 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
 }
 
 - (void)filter:(BOOL)preserve {
-  NSString *query = fold(_search.stringValue);
-  NSString *selected = nil;
-  if (preserve && _table.selectedRow >= 0 && _table.selectedRow < (NSInteger)_results.count)
-    selected = _results[_table.selectedRow].key;
+  // Track only explicit navigation. As the first catalog arrives, a better
+  // match may supersede the automatic suggestion but never a user's choice.
+  if (!preserve)
+    _chosenKey = nil;
+  if (!preserve || ![(NSTextView *)_search.currentEditor hasMarkedText])
+    _committedQuery = fold(_search.stringValue);
+  NSString *query = _committedQuery ?: @"";
   auto source = _apps;
   if (_group == 1)
     source = _fixedApps;
@@ -459,7 +507,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
       for (NSString *term in item.terms) {
         NSInteger alt = match(query, term);
         if (alt != NSNotFound)
-          score = MIN(score, alt + 20);
+          score = MIN(score, alt + (alt == 0 ? 2 : 20));
       }
       if (score != NSNotFound) {
         item.rank = score;
@@ -474,6 +522,14 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
         return a.running ? NSOrderedAscending : NSOrderedDescending;
       if ((a.pin >= 0) != (b.pin >= 0))
         return a.pin >= 0 ? NSOrderedAscending : NSOrderedDescending;
+      // Keep the alphabetical list stable. Resolve equally good searches
+      // by usage, so two editions of the same app need fewer keystrokes.
+      if (a.recent != b.recent)
+        return a.recent >= 0 && (b.recent < 0 || a.recent < b.recent)
+            ? NSOrderedAscending : NSOrderedDescending;
+      if (a.frequent != b.frequent)
+        return a.frequent > 0 && (b.frequent <= 0 || a.frequent < b.frequent)
+            ? NSOrderedAscending : NSOrderedDescending;
       return NSOrderedSame;
     }];
   }
@@ -525,17 +581,15 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   [_table sizeLastColumnToFit];
   [_table reloadData];
   if (_results.count) {
-    NSInteger row = 0;
-    if (selected) {
-      NSUInteger i = [_results indexOfObjectPassingTest:
-          ^BOOL(StartEntry *obj, NSUInteger idx, BOOL *stop) {
-            return [obj.key isEqual:selected];
-          }];
-      if (i != NSNotFound)
-        row = i;
+    StartEntry *chosen = _chosenKey ? _byKey[_chosenKey] : nil;
+    NSUInteger row = chosen ? [_results indexOfObjectIdenticalTo:chosen] : _chosenKey ? NSNotFound : 0;
+    if (row == NSNotFound) {
+      // A selected instance closed. Return must not open its neighbour.
+      [_table deselectAll:nil];
+      return;
     }
     [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
-    if (!preserve)
+    if (!preserve || query.length)
       [_table scrollRowToVisible:row];
   }
 }
@@ -569,6 +623,15 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   [cell addSubview:title];
   cell.textField = title;
   cell.toolTip = entry.title;
+  cell.menu = [self menuForEntry:entry];
+  if (entry.pin == 0) {
+    NSImageView *pin = [NSImageView imageViewWithImage:
+        symbol(@"pin.fill", T("已在 Mac 上置顶","已在 Mac 上置頂","Pinned on Mac"))];
+    pin.frame = NSMakeRect(column.width - (entry.running ? 105 : 29), 11, 13, 13);
+    pin.autoresizingMask = NSViewMinXMargin;
+    pin.contentTintColor = NSColor.secondaryLabelColor;
+    [cell addSubview:pin];
+  }
   if (entry.running) {
     NSTextField *status = [NSTextField labelWithString:T("运行中","執行中","Running")];
     status.font = [NSFont systemFontOfSize:11];
@@ -584,8 +647,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
 - (void)dispatch:(NSString *)action key:(NSString *)key {
   if (_paused && ([action isEqual:@"open"] || [action isEqual:@"desktop"]))
     return;
-  if (key && ![_apps filteredArrayUsingPredicate:
-         [NSPredicate predicateWithFormat:@"key == %@", key]].count)
+  if (key && !_byKey[key])
     return;
   [_panel orderOut:nil];
   if (_output)
@@ -623,6 +685,13 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   else if (button == _disconnect)
     [self dispatch:@"disconnect" key:nil];
 }
+- (void)dismissMenu {
+  // Give focus back through AppKit. Never activate a cached application
+  // or send a synthetic key to the previous window.
+  [_panel orderOut:nil];
+  if (NSApp.active)
+    [NSApp hide:nil];
+}
 - (void)controlTextDidChange:(NSNotification *)n {
   if (![(NSTextView *)[_search currentEditor] hasMarkedText])
     [self filter:NO];
@@ -647,6 +716,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
     if (count) {
       NSInteger next = std::clamp<NSInteger>(
           row + (sel == @selector(moveDown:) ? 1 : -1), 0, count - 1);
+      _chosenKey = _results[next].key;
       [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:next] byExtendingSelection:NO];
       [_table scrollRowToVisible:next];
     }
@@ -656,7 +726,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
     if (_group || _search.stringValue.length) {
       [self backToAllApps:nil];
     } else {
-      [_panel orderOut:nil];
+      [self dismissMenu];
     }
     return YES;
   }
@@ -679,6 +749,8 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   x = MAX(NSMinX(visible), MIN(x, NSMaxX(visible) - width));
   y = MAX(NSMinY(visible), MIN(y, NSMaxY(visible) - height));
   [_panel setFrame:NSMakeRect(x, y, width, height) display:NO];
+  // Reopening an already visible panel must also reset its field editor.
+  [_search abortEditing];
   _group = 0;
   _search.stringValue = @"";
   [self filter:NO];
@@ -695,7 +767,14 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   return NO;
 }
 - (void)receive:(NSDictionary *)packet {
-  if (![packet isEqual:@{@"show":@YES}]) {
+  if (![packet isKindOfClass:NSDictionary.class])
+    return;
+  if (packet.count == 1 && [packet[@"icons"] isKindOfClass:NSDictionary.class]) {
+    [self updateIcons:packet[@"icons"]];
+    return;
+  }
+  BOOL toggle = [packet isEqual:@{@"toggle":@YES}];
+  if (!toggle && ![packet isEqual:@{@"show":@YES}]) {
     [self apply:packet];
     return;
   }
@@ -703,6 +782,12 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   // remains available for other actions, including files and disconnect.
   if (_paused || !_canLaunch)
     return;
+  if (toggle && _panel.keyWindow && _panel.visible) {
+    [self dismissMenu];
+    return;
+  }
+  if (NSApp.hidden)
+    [NSApp unhideWithoutActivation];
   if (@available(macOS 14.0, *))
     [NSApp activate];
   else

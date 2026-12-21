@@ -998,6 +998,9 @@ impl ClientState {
         let mut status = json!({"state":phase,"device":self.device["device"],"key":self.device["public_key"],
       "personalDevices":self.info["personal_devices"] == true,
       "incoming":incoming,"devices":devices,"nodes":state["nodes"],"assist":self.public_status});
+        if phase == "online" {
+            status["relayState"] = json!(relay_state(&self.mode, &self.node, &state["nodes"]));
+        }
         if self.remembered {
             status["loginUntil"] = self.device["renew_until"].clone();
             status["persistentLogin"] = json!(self.device["renew_until"] == UNTIL_REVOKED);
@@ -1126,6 +1129,28 @@ impl Drop for Service {
         }
     }
 }
+// A listing is a capacity hint, never proof that a network path works.
+// Use the in-memory selection for this login, not a saved profile.
+fn relay_state(mode: &str, node: &str, nodes: &J) -> &'static str {
+    if mode == "direct" {
+        return "direct";
+    }
+    let Some(nodes) = nodes.as_array() else {
+        return "unknown";
+    };
+    let listed = nodes
+        .iter()
+        .filter_map(J::as_str)
+        .any(|id| !id.is_empty() && valid_node(id) && (node.is_empty() || id == node));
+    if listed {
+        "listed"
+    } else if node.is_empty() {
+        "empty"
+    } else {
+        "missing"
+    }
+}
+
 fn valid_node(node: &str) -> bool {
     node.len() <= 32
         && node
@@ -1357,6 +1382,18 @@ pub unsafe extern "C" fn zp_service_poll(broker: &Service, ptr: *mut u8, capacit
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_state_respects_live_selection() {
+        let listed = json!(["west", "east"]);
+        assert_eq!(relay_state("direct", "", &listed), "direct");
+        assert_eq!(relay_state("auto", "", &listed), "listed");
+        assert_eq!(relay_state("auto", "", &json!([])), "empty");
+        assert_eq!(relay_state("relay", "east", &listed), "listed");
+        assert_eq!(relay_state("auto", "gone", &listed), "missing");
+        assert_eq!(relay_state("relay", "gone", &J::Null), "unknown");
+    }
+
     #[test]
     fn persistent_login_is_opt_in_and_must_match_the_signed_marker() {
         let info = json!({"personal_devices":true, "persistent_device":true});

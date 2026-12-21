@@ -41,6 +41,9 @@ for lang in en zh-Hans zh-Hant; do
     cmp "endpoints/macos/viewer/$strings" "$dest"
     test -n "$(plutil -extract NSLocalNetworkUsageDescription raw "$dest")"
 done
+for helper in MacOS/ZephpaneAgent MacOS/ZephpaneShortcut Helpers/ZephpaneStart.app; do
+    codesign --verify --strict "$app/Contents/$helper"
+done
 codesign --verify --deep --strict --verbose=2 "$app"
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1 \
     "$app/Contents/MacOS/Zephpane" --smoke
@@ -50,3 +53,6 @@ mv "$app" "$out/Zephpane.app"
 mv "$stage/Zephpane-mac-arm64.zip" "$out/"
 rmdir "$stage"
 shasum -a 256 "$out/Zephpane-mac-arm64.zip"
+if [ "${ZP_PACKAGE_DMG:-0}" = 1 ]; then
+    python3 -B scripts/package-dmg.py "$id"
+fi

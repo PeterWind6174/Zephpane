@@ -103,6 +103,7 @@ def archive(target, destination):
     print(target, count, "crate license directories,", len(files), "verified archive members")
     print("SHA-256", digest(files["zephpane-server"]), "zephpane-server")
     print("SHA-256", digest(release.read_bytes()), release.name)
+    return release
 
 
 if __name__ == "__main__":

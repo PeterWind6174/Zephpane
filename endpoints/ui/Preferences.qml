@@ -2,9 +2,14 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 
-PageFlow {
+ColumnLayout {
     id: prefs
+    objectName: "preferencesPage"
+    required property Design d
     readonly property Design ui: d
+    property string tab: "general"
+    spacing: 15
+    onTabChanged: scroll.contentY = 0
     readonly property var values: ui.pref
     function update(key: string, value) { ui.session.setPreference(key, value) }
     component SwitchLine: ZToggle {
@@ -27,195 +32,240 @@ PageFlow {
         }
     }
     signal accountSettings()
-    Box {
-        d: prefs.ui
-        PanelTitle {
-            d: prefs.ui; glyph: "link"
-            text: d.t("账号与自建服务","帳號與自架服務","Account & server")
-            ZButton {
-                objectName: "accountSettings"; d: prefs.ui; small: true
-                text: d.t("管理","管理","Manage")
-                enabled: !prefs.ui.session.busy || prefs.ui.session.selfHosted
-                onClicked: prefs.accountSettings()
-            }
-        }
+    ZChoice {
+        objectName: "settingsTabs"; d: prefs.ui; current: prefs.tab
+        Layout.leftMargin: scroll.inset; Layout.rightMargin: scroll.inset
+        Layout.fillWidth: true; spread: true
+        options: [["general",d.t("常用","常用","General")],
+                  ["display",d.t("显示","顯示","Display")],
+                  ["keyboard",d.t("键鼠与快捷键","鍵盤與滑鼠","Input & keys")],
+                  ["appearance",d.t("外观","外觀","Appearance")],
+                  ["advanced",d.t("高级","進階","Advanced")]]
+        onPicked: value => prefs.tab = value
     }
-    VideoPanel { d: prefs.ui }
-    Box {
-        d: prefs.ui
-        PanelTitle { d: prefs.ui; glyph: "prefs"; text: d.t("外观与语言","外觀與語言","Appearance & language") }
-        ChoiceLine {
-            setting: "language"; label: prefs.ui.t("语言","語言","Language")
-            items: [["zh-Hans","简体中文"],["zh-Hant","繁體中文"],["en","English"]]
-        }
-        ChoiceLine {
-            setting: "theme"; label: prefs.ui.t("主题","佈景主題","Appearance")
-            items: [["system",prefs.ui.t("跟随系统","跟隨系統","System")],["light",prefs.ui.t("浅色","淺色","Light")],["dark",prefs.ui.t("深色","深色","Dark")]]
-        }
-        RowLayout {
-            ZText { d: prefs.ui; text: d.t("强调色","強調色","Accent"); Layout.fillWidth: true }
-            ZButton {
-                d: prefs.ui; selected: prefs.values.useSystemAccent; small: true
-                text: d.t("系统","系統","System"); onClicked: prefs.update("useSystemAccent", true)
-            }
-            Repeater {
-                model: [["#1465e5",prefs.ui.t("蓝","藍","Blue")],["#007d7b",prefs.ui.t("青","青","Teal")],["#4e50ba",prefs.ui.t("靛","靛","Indigo")],["#b44532",prefs.ui.t("珊瑚","珊瑚","Coral")]]
+    PageFlow {
+        id: scroll; d: prefs.ui
+        Layout.fillWidth: true; Layout.fillHeight: true
+        Box {
+            visible: prefs.tab === "general"
+            d: prefs.ui
+            PanelTitle {
+                d: prefs.ui; glyph: "link"
+                text: d.t("账号与自建服务","帳號與自架服務","Account & server")
                 ZButton {
-                    id: swatch
-                    required property var modelData
-                    d: prefs.ui; small: true; hint: modelData[1]; quiet: true
-                    selected: !prefs.values.useSystemAccent && prefs.values.accent === modelData[0]
-                    onClicked: { prefs.update("useSystemAccent", false); prefs.update("accent", modelData[0]) }
-                    contentItem: Rectangle {
-                        radius: 14; color: swatch.modelData[0]
-                        Glyph { anchors.centerIn: parent; name: swatch.selected ? "tick" : ""; ink: "white"; size: 16 }
-                    }
+                    objectName: "accountSettings"; d: prefs.ui; small: true
+                    text: d.t("管理","管理","Manage")
+                    enabled: !prefs.ui.session.busy || prefs.ui.session.selfHosted
+                    onClicked: prefs.accountSettings()
                 }
             }
         }
-        SwitchLine { setting: "contrast"; text: d.t("增强对比度","增加對比","Increase contrast") }
-        SwitchLine { setting: "reduceMotion"; text: d.t("减少动态效果","減少動態效果","Reduce motion") }
-        SwitchLine { setting: "opaque"; text: d.t("减少透明度","降低透明度","Reduce transparency") }
-    }
-    Box {
-        d: prefs.ui
-        PanelTitle { d: prefs.ui; glyph: "devices"; text: d.t("工作区","工作區","Workspace") }
-        SwitchLine {
-            setting: "keepMenu"; text: d.t("关闭主窗口后留在菜单栏","關閉主視窗後保留在選單列","Keep running in the menu bar when the window closes")
-            caption: d.t("从菜单栏退出会结束连接。","從選單列結束會中斷連線。","Quitting from the menu bar ends the session.")
+        VideoPanel { d: prefs.ui; visible: prefs.tab === "general" }
+        Box {
+            d: prefs.ui; visible: prefs.tab === "general"
+            PanelTitle { d: prefs.ui; glyph: "devices"; text: d.t("工作区","工作區","Workspace") }
+            SwitchLine {
+                setting: "startFusion"; text: d.t("新设备优先使用标准融合","新裝置優先使用標準融合","Start new devices in standard Fusion")
+                caption: d.t("已配对设备沿用上次视图，也可在设备页单独选择。","已配對裝置沿用上次檢視，也能在裝置頁個別選擇。","Paired devices use their last view. You can change it in Devices.")
+            }
+            SwitchLine {
+                setting: "hideOnShare"; text: d.t("远程画面出现后自动收起主窗口","遠端畫面出現後自動收合主視窗","Hide the workspace when video appears")
+                caption: d.t("只在设备页自动收起。断开时恢复窗口。","僅在裝置頁自動收合。中斷時還原視窗。","Only on the Devices page. Restore the window when you disconnect.")
+            }
+            SwitchLine {
+                setting: "keepMenu"; text: d.t("关闭主窗口后留在菜单栏","關閉主視窗後保留在選單列","Keep running in the menu bar when the window closes")
+                caption: d.t("从菜单栏退出会结束连接。","從選單列結束會中斷連線。","Quitting from the menu bar ends the session.")
+            }
         }
-        SwitchLine {
-            setting: "rememberDevices"; text: d.t("保存最近连接的设备","儲存最近連線的裝置","Remember recent devices")
-            caption: d.t("历史记录本身不授予权限。开启后，同账号的「我的设备」默认可直接连接，Windows 可要求每次确认。临时协助仅限本次。",
-                         "歷史紀錄本身不授予權限。開啟後，同帳號的「我的裝置」預設可直接連線，Windows 可要求每次確認。臨時協助僅限本次。",
-                         "History alone grants no access. With this on, devices on the same account connect without a prompt by default. Windows can ask each time. Temporary assistance lasts one session.")
+        Box {
+            visible: prefs.tab === "display"
+            d: prefs.ui
+            PanelTitle { d: prefs.ui; glyph: "expand"; text: d.t("显示与高清融合","顯示與高畫質融合","Display & HD Fusion") }
+            ChoiceLine {
+                setting: "scaleMode"; label: prefs.ui.t("初始窗口尺寸","初始視窗尺寸","Initial window size")
+                items: [["auto",prefs.ui.t("自适应","自動調整","Auto fit")],["pixel",prefs.ui.t("原始像素","原始像素","Actual pixels")]]
+            }
+            ChoiceLine {
+                setting: "zoom"; label: prefs.ui.t("默认等比缩放","預設等比例縮放","Default scale")
+                items: [[0.75,"75%"],[1,"100%"],[1.25,"125%"],[1.5,"150%"]]
+            }
+            ZButton {
+                visible: prefs.ui.session.connected && d.allowed(2)
+                d: prefs.ui; glyph: "fusion"; text: d.t("选择这台设备的融合方式","選擇此裝置的融合方式","Fusion mode for this device")
+                detail: !d.session.fusionTarget ? "" : d.session.fusionTarget === "standard" ? d.t("标准","標準","Standard") : "HD"
+                onClicked: d.session.planFusion(false)
+            }
+            SwitchLine {
+                setting: "rememberMacFrames"; enabled: !!prefs.values.rememberDevices
+                text: d.t("记住融合窗口的位置和大小","記住融合視窗的位置與大小","Remember Fusion window positions and sizes")
+                caption: d.t("只在这台 Mac 上记住我的设备布局。","只在這部 Mac 上記住我的裝置佈局。","Remember layouts for your own devices on this Mac only.")
+            }
+            SwitchLine { setting: "toolbar"; text: d.t("显示传统桌面工具栏","顯示傳統桌面工具列","Show the desktop toolbar") }
+            SwitchLine {
+                setting: "keepLayout"; text: d.t("切换到整屏时保留高清布局","切換至整個桌面時保留高畫質佈局","Preserve HD layout when switching to desktop")
+                caption: d.t("正常断开时仍会还原。虚拟屏由 Windows 管理。","正常中斷時仍會還原。虛擬螢幕由 Windows 管理。","The original layout returns on disconnect. Windows manages the virtual display.")
+            }
+            ChoiceLine {
+                setting: "restoreDelay"; label: prefs.ui.t("意外断开后还原","意外中斷後還原","Restore after connection loss")
+                items: [[0,prefs.ui.t("立即","立即","Now")],[10,"10 s"],[30,"30 s"],[60,"60 s"],[120,"120 s"]]
+            }
         }
-        SwitchLine {
-            setting: "lanKey"; objectName: "rememberPairings"
-            enabled: !!prefs.values.rememberDevices && !prefs.ui.session.busy
-            text: d.t("在这台 Mac 上记住配对","在這部 Mac 上記住配對","Remember pairings on this Mac")
-            caption: !prefs.values.rememberDevices
-                ? d.t("先打开「保存最近连接的设备」。","請先開啟「儲存最近連線的裝置」。","Turn on “Remember recent devices” first.")
-                : d.t("使用钥匙串中的身份连接局域网设备。关闭后不再使用该身份。要撤销已授予的权限，请在 Windows 的设备页操作。",
-                      "使用鑰匙圈中的身分連線到區域網路裝置。關閉後不再使用該身分。若要撤銷已授予的權限，請在 Windows 的裝置頁操作。",
-                      "Use your Keychain identity for nearby PCs. Turning this off stops using that identity. Revoke saved access in Devices on Windows.")
+        Box {
+            d: prefs.ui; visible: prefs.tab === "display"
+            PanelTitle { d: prefs.ui; glyph: "grid"; text: d.t("融合应用","融合應用程式","Fusion apps") }
+            SwitchLine {
+                setting: "singleApp"; text: d.t("只显示从启动器选中的应用","只顯示從啟動器選取的應用程式","Focus on one app from the launcher")
+                caption: d.t("唤回一个窗口后，收起其他应用。保留需要处理的对话框。","喚回視窗後，隱藏其他應用程式。保留待處理的對話框。","After you show a window, other apps hide unless they have a pending dialog.")
+            }
+            SwitchLine { setting: "badge"; text: d.t("显示远程 Dock 角标","顯示遠端 Dock 角標","Show a remote badge in the Dock") }
+            ChoiceLine {
+                visible: prefs.values.badge; setting: "badgeStyle"; label: prefs.ui.t("角标","角標","Badge")
+                items: [["arrow","↗"],["platform","Win"],["zephpane","Z"]]
+            }
+            SwitchLine {
+                setting: "quitRemote"; text: d.t("⌘Q 同时请求退出 Windows 应用","⌘Q 同時要求結束 Windows 應用程式","Ask the Windows app to quit on ⌘Q")
+                caption: d.t("默认只退出本地代理。远端退出保留保存提示。","預設只結束本機代理。遠端結束時保留儲存提示。","By default only the Mac proxy quits. Windows keeps its save prompts.")
+            }
         }
-        SwitchLine {
-            setting: "startFusion"; text: d.t("新设备优先使用标准融合","新裝置優先使用標準融合","Start new devices in standard Fusion")
-            caption: d.t("已配对设备沿用上次视图，也可在设备页单独选择。","已配對裝置沿用上次檢視，也能在裝置頁個別選擇。","Paired devices use their last view. You can change it in Devices.")
+        Box {
+            d: prefs.ui; visible: prefs.tab === "keyboard"
+            PanelTitle { d: prefs.ui; glyph: "keyboard"; text: d.t("全局快捷键","全域快速鍵","Global shortcut") }
+            ChoiceLine {
+                setting: "hotkeyTarget"; label: prefs.ui.t("全局快捷键打开","全域快速鍵開啟","Global shortcut opens")
+                items: [["palette",prefs.ui.t("命令面板","命令面板","Command palette")],
+                        ["start",prefs.ui.t("Windows 开始菜单","Windows 開始功能表","Windows Start menu")]]
+            }
+            ChoiceLine {
+                setting: "hotkey"; label: prefs.ui.t("快捷键","快速鍵","Shortcut")
+                items: [["off",prefs.ui.t("关闭","關閉","Off")],["optSpace","⌥ Space"],["ctrlOptSpace","⌃⌥ Space"],["ctrlOptK","⌃⌥ K"],["cmdShiftK","⇧⌘ K"]]
+            }
+            ZText {
+                d: prefs.ui; Layout.fillWidth: true; wrap: true; color: d.quiet
+                visible: prefs.values.hotkeyTarget === "start"
+                text: d.t("从任意 Mac 应用打开开始菜单，再按一次收起。仅在融合模式下且允许启动应用时生效。",
+                          "從任何 Mac 應用程式開啟開始功能表，再按一次收起。僅在融合模式允許啟動應用程式時生效。",
+                          "Open Windows Start from any Mac app. Press again to dismiss. Requires Fusion and permission to launch apps.")
+            }
+            ZText {
+                d: prefs.ui; Layout.fillWidth: true; wrap: true; color: d.warning
+                visible: prefs.values.hotkey !== "off" && !prefs.ui.shell.hotkeyReady
+                text: prefs.ui.shell.anotherViewer
+                      ? d.t("请先退出另一个 Zephpane，再切回这里重试。","請先結束另一個 Zephpane，再切回此處重試。","Quit the other copy of Zephpane, then switch back to retry.")
+                      : d.t("该组合已被占用或无法注册，请更换。","此組合已被使用或無法註冊，請更換。","Shortcut unavailable. Choose another combination.")
+            }
         }
-        SwitchLine {
-            setting: "recoverLink"
-            text: d.t("断网后自动重连一次","斷網後自動重連一次","Retry once after a network outage")
-            caption: d.t("仅限已配对的日常控制或观看。恢复后请重新点击目标窗口。","僅限已配對的日常控制或觀看。恢復後請重新點選目標視窗。","Only for trusted everyday control or viewing. Click the window again to resume input.")
+        Box {
+            visible: prefs.tab === "keyboard"
+            d: prefs.ui
+            PanelTitle { d: prefs.ui; glyph: "keyboard"; text: d.t("键鼠与输入法","鍵盤、滑鼠與輸入法","Keyboard, mouse & input") }
+            KeyBindings {
+                objectName: "globalKeys"; d: prefs.ui; values: prefs.values
+                onEdit: (key, value) => prefs.update(key,value)
+            }
+            ChoiceLine {
+                setting: "desktopIme"; label: prefs.ui.t("整屏输入法","桌面輸入法","Desktop input method")
+                items: [["windows","Windows"],["mac","macOS"]]
+            }
+            ZText {
+                d: prefs.ui; Layout.fillWidth: true; muted: true; px: 12; wrap: true
+                text: d.t("融合使用 macOS 输入法。捏合控制 Windows 应用，按住 ⌥ 捏合只在 Mac 上围绕指针缩放。",
+                          "融合使用 macOS 輸入法。捏合控制 Windows 應用程式，按住 ⌥ 捏合只在 Mac 上以游標為中心縮放。",
+                          "Fusion uses the Mac input method. Pinch to zoom in Windows, or hold ⌥ and pinch to zoom around the pointer on your Mac only.")
+            }
+            ZText {
+                d: prefs.ui; Layout.fillWidth: true; muted: true; px: 12; wrap: true
+                text: d.t("整屏的「键盘」菜单可临时切换输入法、直通按键或发送 Alt + Tab。按 ⌃⌥Esc 释放按键，再点击远端继续输入。","桌面的「鍵盤」選單可暫時切換輸入法、直通按鍵或傳送 Alt + Tab。按 ⌃⌥Esc 釋放按鍵，再點選遠端繼續輸入。","The desktop Keyboard menu can switch input methods, pass through keys, or send Alt + Tab. Press ⌃⌥Esc to release keys, then click the desktop to type again.")
+            }
+            SwitchLine { setting: "rawKeys"; text: d.t("原样发送普通按键","原樣傳送一般按鍵","Send raw keystrokes") }
+            SwitchLine { setting: "momentum"; text: d.t("惯性滚动","慣性捲動","Inertial scrolling") }
+            SwitchLine { setting: "smooth"; text: d.t("平滑滚动","平滑捲動","Smooth scrolling") }
+            SwitchLine { setting: "invertWheel"; text: d.t("反转滚动方向","反轉捲動方向","Reverse scrolling direction") }
         }
-        SwitchLine {
-            setting: "hideOnShare"; text: d.t("远程画面出现后自动收起主窗口","遠端畫面出現後自動收合主視窗","Hide the workspace when video appears")
-            caption: d.t("只在设备页自动收起。断开时恢复窗口。","僅在裝置頁自動收合。中斷時還原視窗。","Only on the Devices page. Restore the window when you disconnect.")
-        }
-        SwitchLine {
-            setting: "singleApp"; text: d.t("只显示从启动器选中的应用","只顯示從啟動器選取的應用程式","Focus on one app from the launcher")
-            caption: d.t("唤回一个窗口后，收起其他应用。保留需要处理的对话框。","喚回視窗後，隱藏其他應用程式。保留待處理的對話框。","After you show a window, other apps hide unless they have a pending dialog.")
-        }
-        ChoiceLine {
-            setting: "hotkeyTarget"; label: prefs.ui.t("全局快捷键打开","全域快速鍵開啟","Global shortcut opens")
-            items: [["palette",prefs.ui.t("命令面板","命令面板","Command palette")],
-                    ["start",prefs.ui.t("Windows 开始菜单","Windows 開始功能表","Windows Start menu")]]
-        }
-        ChoiceLine {
-            setting: "hotkey"; label: prefs.ui.t("快捷键","快速鍵","Shortcut")
-            items: [["off",prefs.ui.t("关闭","關閉","Off")],["ctrlOptSpace","⌃⌥ Space"],["ctrlOptK","⌃⌥ K"],["cmdShiftK","⇧⌘ K"]]
-        }
-        ZText {
-            d: prefs.ui; Layout.fillWidth: true; wrap: true; color: d.quiet
-            visible: prefs.values.hotkeyTarget === "start"
-            text: d.t("仅在融合会话允许启动应用时生效。快捷键不会自动连接。",
-                      "僅在融合工作階段允許啟動應用程式時生效。快速鍵不會自動連線。",
-                      "Available in Fusion when app launch is allowed. The shortcut never starts a connection.")
-        }
-        ZText {
-            d: prefs.ui; Layout.fillWidth: true; wrap: true; color: d.warning
-            visible: prefs.values.hotkey !== "off" && !prefs.ui.shell.hotkeyReady
-            text: d.t("该组合已被占用或无法注册，请更换。","此組合已被使用或無法註冊，請更換。","Shortcut unavailable. Choose another combination.")
-        }
-        SwitchLine { setting: "badge"; text: d.t("显示远程 Dock 角标","顯示遠端 Dock 角標","Show a remote badge in the Dock") }
-        ChoiceLine {
-            visible: prefs.values.badge; setting: "badgeStyle"; label: prefs.ui.t("角标","角標","Badge")
-            items: [["arrow","↗"],["platform","Win"],["zephpane","Z"]]
-        }
-        SwitchLine {
-            setting: "quitRemote"; text: d.t("⌘Q 同时请求退出 Windows 应用","⌘Q 同時要求結束 Windows 應用程式","Ask the Windows app to quit on ⌘Q")
-            caption: d.t("默认只退出本地代理。远端退出保留保存提示。","預設只結束本機代理。遠端結束時保留儲存提示。","By default only the Mac proxy quits. Windows keeps its save prompts.")
-        }
-    }
-    Box {
-        d: prefs.ui
-        PanelTitle { d: prefs.ui; glyph: "expand"; text: d.t("显示与高清融合","顯示與高畫質融合","Display & HD Fusion") }
-        ChoiceLine {
-            setting: "scaleMode"; label: prefs.ui.t("初始窗口尺寸","初始視窗尺寸","Initial window size")
-            items: [["auto",prefs.ui.t("自适应","自動調整","Auto fit")],["pixel",prefs.ui.t("原始像素","原始像素","Actual pixels")]]
-        }
-        ChoiceLine {
-            setting: "zoom"; label: prefs.ui.t("默认等比缩放","預設等比例縮放","Default scale")
-            items: [[0.75,"75%"],[1,"100%"],[1.25,"125%"],[1.5,"150%"]]
-        }
-        ZButton {
-            visible: prefs.ui.session.connected && d.allowed(2)
-            d: prefs.ui; glyph: "fusion"; text: d.t("选择这台设备的融合方式","選擇此裝置的融合方式","Fusion mode for this device")
-            detail: !d.session.fusionTarget ? "" : d.session.fusionTarget === "standard" ? d.t("标准","標準","Standard") : "HD"
-            onClicked: d.session.planFusion(false)
-        }
-        SwitchLine { setting: "toolbar"; text: d.t("显示传统桌面工具栏","顯示傳統桌面工具列","Show the desktop toolbar") }
-        SwitchLine {
-            setting: "keepLayout"; text: d.t("切换到整屏时保留高清布局","切換至整個桌面時保留高畫質佈局","Preserve HD layout when switching to desktop")
-            caption: d.t("正常断开时仍会还原。虚拟屏由 Windows 管理。","正常中斷時仍會還原。虛擬螢幕由 Windows 管理。","The original layout returns on disconnect. Windows manages the virtual display.")
-        }
-        ChoiceLine {
-            setting: "restoreDelay"; label: prefs.ui.t("意外断开后还原","意外中斷後還原","Restore after connection loss")
-            items: [[0,prefs.ui.t("立即","立即","Now")],[10,"10 s"],[30,"30 s"],[60,"60 s"],[120,"120 s"]]
-        }
-    }
-    Box {
-        d: prefs.ui
-        PanelTitle { d: prefs.ui; glyph: "keyboard"; text: d.t("键鼠与输入法","鍵盤、滑鼠與輸入法","Keyboard, mouse & input") }
-        KeyBindings {
-            objectName: "globalKeys"; d: prefs.ui; values: prefs.values
-            onEdit: (key, value) => prefs.update(key,value)
-        }
-        ChoiceLine {
-            setting: "desktopIme"; label: prefs.ui.t("整屏输入法","桌面輸入法","Desktop input method")
-            items: [["windows","Windows"],["mac","macOS"]]
-        }
-        ZText {
-            d: prefs.ui; Layout.fillWidth: true; muted: true; px: 12; wrap: true
-            text: d.t("融合使用 macOS 输入法，候选词留在本地。直接捏合控制 Windows 应用，按住 ⌥ 捏合只放大本地画面。","融合使用 macOS 輸入法，候選字留在本機。直接捏合控制 Windows 應用程式，按住 ⌥ 捏合只放大本機畫面。","Fusion uses macOS input with local candidates. Pinch to zoom in Windows. Hold ⌥ and pinch to magnify just the Mac view.")
-        }
-        ZText {
-            d: prefs.ui; Layout.fillWidth: true; muted: true; px: 12; wrap: true
-            text: d.t("整屏的「键盘」菜单可临时切换输入法、直通按键或发送 Alt + Tab。按 ⌃⌥Esc 释放按键，再点击远端继续输入。","桌面的「鍵盤」選單可暫時切換輸入法、直通按鍵或傳送 Alt + Tab。按 ⌃⌥Esc 釋放按鍵，再點選遠端繼續輸入。","The desktop Keyboard menu can switch input methods, pass through keys, or send Alt + Tab. Press ⌃⌥Esc to release keys, then click the desktop to type again.")
-        }
-        SwitchLine { setting: "rawKeys"; text: d.t("原样发送普通按键","原樣傳送一般按鍵","Send raw keystrokes") }
-        SwitchLine { setting: "momentum"; text: d.t("惯性滚动","慣性捲動","Inertial scrolling") }
-        SwitchLine { setting: "smooth"; text: d.t("平滑滚动","平滑捲動","Smooth scrolling") }
-        SwitchLine { setting: "invertWheel"; text: d.t("反转滚动方向","反轉捲動方向","Reverse scrolling direction") }
-    }
-    Box {
-        d: prefs.ui
-        PanelTitle { d: prefs.ui; text: "Zephpane"; hint: d.shell.build }
-        ZText { d: prefs.ui; muted: true; wrap: true; text: d.t("标志候选 · 当前试用折带","標誌候選 · 目前試用摺帶","Icon studies · Ribbon is in use") }
-        RowLayout {
-            spacing: 26
-            Repeater {
-                model: [["Ribbon",prefs.ui.t("折带","摺帶","Ribbon")],["Pane",prefs.ui.t("窗口","視窗","Pane")],["Flow",prefs.ui.t("流线","流線","Flow")]]
-                ColumnLayout {
-                    required property var modelData
-                    id: mark
-                    spacing: 3
-                    RowLayout {
-                        Image { source: "marks/" + mark.modelData[0] + ".svg"; sourceSize.width: 144; sourceSize.height: 144; Layout.preferredWidth: 72; Layout.preferredHeight: 72 }
-                        Image { source: "marks/" + mark.modelData[0] + ".svg"; sourceSize.width: 44; sourceSize.height: 44; Layout.preferredWidth: 22; Layout.preferredHeight: 22 }
+        Box {
+            visible: prefs.tab === "appearance"
+            d: prefs.ui
+            PanelTitle { d: prefs.ui; glyph: "prefs"; text: d.t("外观与语言","外觀與語言","Appearance & language") }
+            ChoiceLine {
+                setting: "language"; label: prefs.ui.t("语言","語言","Language")
+                items: [["zh-Hans","简体中文"],["zh-Hant","繁體中文"],["en","English"]]
+            }
+            ChoiceLine {
+                setting: "theme"; label: prefs.ui.t("主题","佈景主題","Appearance")
+                items: [["system",prefs.ui.t("跟随系统","跟隨系統","System")],["light",prefs.ui.t("浅色","淺色","Light")],["dark",prefs.ui.t("深色","深色","Dark")]]
+            }
+            RowLayout {
+                ZText { d: prefs.ui; text: d.t("强调色","強調色","Accent"); Layout.fillWidth: true }
+                ZButton {
+                    d: prefs.ui; selected: prefs.values.useSystemAccent; small: true
+                    text: d.t("系统","系統","System"); onClicked: prefs.update("useSystemAccent", true)
+                }
+                Repeater {
+                    model: [["#1465e5",prefs.ui.t("蓝","藍","Blue")],["#007d7b",prefs.ui.t("青","青","Teal")],["#4e50ba",prefs.ui.t("靛","靛","Indigo")],["#b44532",prefs.ui.t("珊瑚","珊瑚","Coral")]]
+                    ZButton {
+                        id: swatch
+                        required property var modelData
+                        d: prefs.ui; small: true; hint: modelData[1]; quiet: true
+                        selected: !prefs.values.useSystemAccent && prefs.values.accent === modelData[0]
+                        onClicked: { prefs.update("useSystemAccent", false); prefs.update("accent", modelData[0]) }
+                        contentItem: Rectangle {
+                            radius: 14; color: swatch.modelData[0]
+                            Glyph { anchors.centerIn: parent; name: swatch.selected ? "tick" : ""; ink: "white"; size: 16 }
+                        }
                     }
-                    ZText { d: prefs.ui; text: mark.modelData[1]; Layout.alignment: Qt.AlignHCenter; muted: true; px: 12 }
+                }
+            }
+            SwitchLine { setting: "contrast"; text: d.t("增强对比度","增加對比","Increase contrast") }
+            SwitchLine { setting: "reduceMotion"; text: d.t("减少动态效果","減少動態效果","Reduce motion") }
+            SwitchLine { setting: "opaque"; text: d.t("减少透明度","降低透明度","Reduce transparency") }
+        }
+        Box {
+            d: prefs.ui; visible: prefs.tab === "advanced"
+            PanelTitle { d: prefs.ui; glyph: "shield"; text: d.t("保存配对与重连","儲存配對與重連","Pairing & reconnection") }
+            SwitchLine {
+                setting: "rememberDevices"; text: d.t("保存最近连接的设备","儲存最近連線的裝置","Remember recent devices")
+                caption: d.t("开启后，自己的电脑下次可以直接连接。临时协助不会保存。",
+                             "開啟後，自己的電腦下次可以直接連線。臨時協助不會儲存。",
+                             "Reconnect to your own PCs. Temporary assistance is never saved.")
+            }
+            SwitchLine {
+                setting: "lanKey"; objectName: "rememberPairings"
+                enabled: !!prefs.values.rememberDevices && !prefs.ui.session.busy
+                text: d.t("在这台 Mac 上记住配对","在這部 Mac 上記住配對","Remember pairings on this Mac")
+                caption: !prefs.values.rememberDevices
+                    ? d.t("先打开「保存最近连接的设备」。","請先開啟「儲存最近連線的裝置」。","Turn on “Remember recent devices” first.")
+                    : d.t("使用钥匙串中的身份连接局域网设备。关闭后不再使用该身份。要撤销已授予的权限，请在 Windows 的设备页操作。",
+                          "使用鑰匙圈中的身分連線到區域網路裝置。關閉後不再使用該身分。若要撤銷已授予的權限，請在 Windows 的裝置頁操作。",
+                          "Use your Keychain identity for nearby PCs. Turning this off stops using that identity. Revoke saved access in Devices on Windows.")
+            }
+            SwitchLine {
+                setting: "recoverLink"
+                text: d.t("断网后自动重连一次","斷網後自動重連一次","Retry once after a network outage")
+                caption: d.t("短暂卡顿会自动恢复。断线重连或目标变化后，请点一下要操作的窗口。","短暫停頓會自動恢復。斷線重連或目標變更後，請點一下要操作的視窗。","Brief stalls recover automatically. Click the window again after a reconnect or a change of target.")
+            }
+        }
+        Box {
+            d: prefs.ui; visible: prefs.tab === "advanced"
+            RowLayout {
+                Layout.fillWidth: true
+                Image {
+                    source: "marks/Ribbon.svg"
+                    sourceSize.width: 84; sourceSize.height: 84
+                    Layout.preferredWidth: 42; Layout.preferredHeight: 42
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 3
+                    ZText { d: prefs.ui; text: "Zephpane"; strong: true; px: 15 }
+                    ZText { d: prefs.ui; text: d.shell.build; muted: true; px: 12 }
+                }
+                ZButton {
+                    d: prefs.ui; glyph: "copy"; small: true
+                    text: d.t("复制版本号","複製版本號","Copy version")
+                    onClicked: { d.shell.copyText(d.shell.build); copied.restart() }
+                }
+                Timer { id: copied; interval: 1500 }
+                ZText {
+                    d: prefs.ui; visible: copied.running; color: d.success
+                    text: d.t("已复制","已複製","Copied")
                 }
             }
         }

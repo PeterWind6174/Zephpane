@@ -87,12 +87,16 @@ public:
   const std::string &remoteKey() const;
   void allowLinkRecovery();
   ~Peer();
-  // Install once on an authenticated host. The callback runs on WebRTC's
+  // Install once per authenticated peer. The callback runs on WebRTC's
   // thread and must only signal a wakeup. Notifications may be coalesced.
   // Continue polling normally to check authorization and process messages.
   bool onControlReady(std::function<void()> wake);
+  // Viewer only. The first decoded frame in an empty batch signals the
+  // normal event loop. Never access the peer from the decoder callback.
+  bool onVideoReady(std::function<void()> wake);
   std::vector<Event> poll();
   std::vector<Frame> frames();
+  void discardFrame(uint64_t track);
   bool send(const std::string &json);
   // Send the final ordered message. Destruction gives the remote endpoint a
   // bounded chance to close before tearing down the SCTP association.
@@ -100,6 +104,8 @@ public:
   DataPort &port(Stream);
   bool publish(uint64_t track, VideoCodec codec = VideoCodec::VP8,
                bool interactive = false);
+  // Authoritative only for scheduling a first capture, never for access.
+  bool videoReady(uint64_t track) const;
   bool configureVideo(uint64_t track, unsigned fps, unsigned kbps, bool sharp);
   // The foreground monitor can request a new report without copying the
   // previous full snapshot. Only takeSendDelay consumes a fresh sample.

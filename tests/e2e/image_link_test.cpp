@@ -129,6 +129,9 @@ constexpr bool flattenedFallback = false;
 struct Board final : ClipboardDevice, PrivateDevice {
   Clip item;
   unsigned writes = 0, reads = 0;
+  ImageReady prepareImage(std::shared_ptr<const Clip> clip) override {
+    return device->prepareImage(std::move(clip));
+  }
   uint64_t sequence() const override {
     check();
     return device->sequence();
@@ -206,7 +209,7 @@ struct Side {
         std::cout << "ice=" << e.text.substr(0, e.text.find(' ')) << std::endl;
       if (e.kind == Event::Open) {
         channel = std::make_unique<ClipboardSync>(peer.port(Stream::Clipboard),
-                                                  host, ClipImage);
+                                                  host, ClipImage, ClipboardProtocol::Images);
         if (host)
           signal("{\"open\":1}");
       }

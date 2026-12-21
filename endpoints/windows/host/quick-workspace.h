@@ -28,6 +28,7 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(bool standby READ standby NOTIFY activityChanged)
   Q_PROPERTY(bool canReview READ canReview NOTIFY activityChanged)
   Q_PROPERTY(bool adding READ adding NOTIFY activityChanged)
+  Q_PROPERTY(bool publicLan READ publicLan NOTIFY settingsChanged)
   Q_PROPERTY(QString listeningAddress READ listeningAddress NOTIFY activityChanged)
   Q_PROPERTY(bool idleStandby READ idleStandby NOTIFY activityChanged)
   Q_PROPERTY(bool idleAccess READ idleAccess NOTIFY activityChanged)
@@ -75,6 +76,7 @@ public:
     return state == "online" || state == "offline";
   }
   bool adding() const { return idleStandby() && pairingOpen; }
+  bool publicLan() const { return publicProfile; }
   // During an invitation show the address used by this listener, not the
   // draft or the address last observed when the workspace was opened.
   QString listeningAddress() const {
@@ -116,6 +118,7 @@ public:
   bool busy() const { return task.valid() || retrying(); }
   bool announcing() const { return announceTimer.isActive(); }
   Q_INVOKABLE bool setPreference(const QString &key, const QVariant &value);
+  Q_INVOKABLE QString pairEndpoint(const QString &address) const;
   Q_INVOKABLE bool saveMac(const QString &address);
   Q_INVOKABLE bool revokeTrust(const QString &ticket);
   Q_INVOKABLE bool grantAgent(const QString &ticket, bool enabled);
@@ -143,6 +146,8 @@ private:
   QuickAccount account;
   std::function<int()> run;
   std::function<std::wstring()> endpoint;
+  bool publicProfile{}, profiling{};
+  void checkNetwork();
   std::future<int> task;
   Workspace::Stage stage{Workspace::Stage::Idle};
   ShareAccess access{ShareAccess::Idle};

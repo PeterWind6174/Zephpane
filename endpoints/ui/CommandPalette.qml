@@ -24,8 +24,10 @@ Popup {
         if (d.allowed(16) && !s.agentsPaused)
             add("pause", "pause", d.t("暂停 Agent","暫停 Agent","Pause agents"), "zanting", "pause", 0)
         if (!d.hostSide && s.fusion && !s.inBackground) {
-            for (const item of d.appCatalog.rows)
-                add("a" + item.uid, "grid", item.title, item.keywords + " " + item.name, "app", item)
+            for (const item of d.appCatalog.matches(query.text, "all")) {
+                if (list.length >= 120) break
+                list.push({key: "a" + item.uid, glyph: "grid", text: item.title, kind: "app", payload: item, label: ""})
+            }
         }
         if (!d.hostSide && !s.busy) {
             for (const m of s.devices) {
@@ -88,9 +90,16 @@ Popup {
             implicitHeight: 42; font.pixelSize: 15
             placeholderText: d.hostSide ? d.t("搜索页面和设置","搜尋頁面和設定","Search pages and settings") : d.t("搜索应用、设备或操作","搜尋應用程式、裝置或操作","Search apps, devices and actions")
             onTextChanged: { picker.chosen = ""; list.positionViewAtBeginning() }
-            Keys.onDownPressed: picker.step(1)
-            Keys.onUpPressed: picker.step(-1)
-            onAccepted: if (picker.active >= 0) picker.perform(picker.results[picker.active].key)
+            // Leave candidate navigation to the input method while composing.
+            Keys.onDownPressed: event => {
+                if (inputMethodComposing) event.accepted = false
+                else picker.step(1)
+            }
+            Keys.onUpPressed: event => {
+                if (inputMethodComposing) event.accepted = false
+                else picker.step(-1)
+            }
+            onAccepted: if (!inputMethodComposing && picker.active >= 0) picker.perform(picker.results[picker.active].key)
         }
         ListView {
             id: list

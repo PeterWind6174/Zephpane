@@ -156,6 +156,18 @@ private Q_SLOTS:
       auto *scope = form.item("serviceScope");
       auto *quit = form.w->findChild<QObject *>("quitDialog");
       QVERIFY(edition && state && scope && quit && !state->isVisible());
+      const auto firstHint = form.w->property("readyHint").toString();
+      QVERIFY(!firstHint.isEmpty());
+      QVERIFY(firstHint.contains(managed ? QStringLiteral("后台服务") : QStringLiteral("便携版")));
+      QVERIFY(!firstHint.contains(QStringLiteral("直接连接")));
+      // Optional rendering of the fixture only. No screen access or personal profile.
+      const auto dir = qEnvironmentVariable("ZP_CAPTURE_WORKSPACE");
+      if (!dir.isEmpty() && QGuiApplication::platformName() == "offscreen") {
+        QTRY_VERIFY(form.w->isExposed());
+        form.settle();
+        const auto name = managed ? "/installed.png" : "/portable.png";
+        QVERIFY(form.w->grabWindow().save(dir + name));
+      }
       QVERIFY(form.w->setProperty("section", 3));
       QVERIFY(!session.build().isEmpty());
       QCOMPARE(edition->property("hint").toString(), session.build());
@@ -477,6 +489,9 @@ private Q_SLOTS:
     QVERIFY(!session.saveMac("203.0.113.1:48730"));
     QVERIFY(!session.saveMac("0.0.0.0"));
     QVERIFY(!session.saveMac("192.168.1.4:65536"));
+    QCOMPARE(session.pairEndpoint(QStringLiteral("１９２。１６８．２.３０：４８７３０")), "192.168.2.30:48730");
+    QVERIFY(session.pairEndpoint(QStringLiteral("２０３。０。１１３。１")).isEmpty());
+    QVERIFY(session.pairEndpoint("192.168.255.255:487300").isEmpty());
     QVERIFY(session.saveMac("  192.168.2.30  "));
     QVERIFY(session.setPreference("language", "zh-Hant"));
     QVERIFY(session.setPreference("delay", 30));

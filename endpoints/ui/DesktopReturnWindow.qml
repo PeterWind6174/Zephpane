@@ -11,6 +11,7 @@ Window {
     readonly property string phase: s.desktopState || ""
     readonly property bool ready: phase === "ready"
     readonly property bool locked: phase === "locked"
+    readonly property bool automatic: !!s.desktopAutoReturn
     readonly property bool notice: phase === "unavailableNotice"
     readonly property bool unavailable: phase === "unavailable" || notice
     readonly property bool disconnected: locked || unavailable
@@ -72,6 +73,7 @@ Window {
                         : sheet.unavailable ? d.t("Windows 普通桌面暂不可用","Windows 一般桌面暫時無法使用","Windows desktop unavailable")
                         : sheet.ready ? d.t("Windows 桌面已恢复","Windows 桌面已恢復","Windows is back")
                         : sheet.returning ? d.t("正在核对设备权限","正在核對裝置權限","Verifying device access")
+                        : sheet.automatic ? d.t("等待 Windows 桌面恢复","等候 Windows 桌面恢復","Waiting for Windows")
                         : d.t("共享已暂停","分享已暫停","Sharing paused")
                 }
             }
@@ -100,6 +102,10 @@ Window {
                       "Continue to load a fresh view, then select a window. Earlier input has been discarded.")
                 : sheet.returning
                 ? d.t("正在等待 Windows 重新确认当前桌面和连接。","正在等候 Windows 重新確認目前桌面和連線。","Waiting for Windows to confirm the desktop and connection.")
+                : sheet.automatic
+                ? d.t("请在 Windows 上处理系统提示。回到桌面后会自动恢复原来的视图，暂停期间的操作不会重发。",
+                      "請在 Windows 上處理系統提示。回到桌面後會自動恢復原來的檢視，暫停期間的操作不會重送。",
+                      "Respond to any system prompt on the PC. Your view will reopen automatically when Windows returns. Earlier input won’t be replayed.")
                 : d.t("Windows 已切换桌面，画面与操作已停止。请处理 Windows 上的提示。连接最多保留两分钟。",
                       "Windows 已切換桌面，畫面與操作已停止。請處理 Windows 上的提示。連線最多保留兩分鐘。",
                       "Windows switched desktops. Video and input have stopped. Respond to any prompt on Windows. This connection can wait for up to two minutes.")
@@ -117,7 +123,7 @@ Window {
             Item { Layout.fillWidth: true }
             ZButton {
                 objectName: "resumeDesktop"; d: sheet.d; primary: true; enabled: sheet.ready || sheet.disconnected
-                visible: !sheet.notice
+                visible: !sheet.notice && !sheet.automatic
                 glyph: sheet.ready ? "play" : ""
                 text: sheet.returning ? d.t("正在恢复…","正在恢復…","Resuming…")
                     : sheet.disconnected || (sheet.ready && sheet.s.desktopNeedsReconnect) ? d.t("重新连接","重新連線","Reconnect")

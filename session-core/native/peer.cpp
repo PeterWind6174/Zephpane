@@ -11,6 +11,9 @@
 #include "api/stats/rtcstats_objects.h"
 #include "api/transport/bitrate_settings.h"
 #include "api/video/i420_buffer.h"
+#ifdef _WIN32
+#include "api/video/nv12_buffer.h"
+#endif
 #include "api/video_codecs/video_decoder_factory_template.h"
 #include "api/video_codecs/video_decoder_factory_template_libvpx_vp8_adapter.h"
 #include "api/video_codecs/video_encoder_factory_template.h"
@@ -119,7 +122,7 @@ public:
   CaptureSource() : VideoTrackSource(false) { SetState(kLive); }
   bool is_screencast() const override { return true; }
   w::VideoBroadcaster broadcaster;
-  w::scoped_refptr<w::I420Buffer> last;
+  w::scoped_refptr<w::VideoFrameBuffer> last;
 
 protected:
   w::VideoSourceInterface<w::VideoFrame> *source() override {
@@ -132,7 +135,7 @@ struct Inbox {
   bool terminal{};
   std::deque<std::pair<char, std::string>> queue;
   std::map<uint64_t, Frame> latest;
-  std::function<void()> controlReady;
+  std::function<void()> controlReady, videoReady;
   ControlWake controlWake;
   void put(char type, std::string data = {}) {
     std::unique_lock lock(mutex);
@@ -163,18 +166,35 @@ struct Sink : w::VideoSinkInterface<w::VideoFrame> {
   }
   ~Sink() { track->RemoveSink(this); }
   void OnFrame(const w::VideoFrame &video) override {
-    auto yuv = video.video_frame_buffer()->ToI420();
-    if (!yuv || yuv->width() <= 0 || yuv->height() <= 0 ||
-        int64_t(yuv->width()) * yuv->height() > 16777216)
+    const auto buffer = video.video_frame_buffer();
+    if (!buffer || buffer->width() <= 0 || buffer->height() <= 0 ||
+        int64_t(buffer->width()) * buffer->height() > 16777216)
       return;
-    Frame f{id, yuv->width(), yuv->height(), {}};
+    Frame f{id, buffer->width(), buffer->height(), {}};
     f.bgra.resize(size_t(f.width) * f.height * 4);
-    libyuv::I420ToARGB(yuv->DataY(), yuv->StrideY(), yuv->DataU(),
-                       yuv->StrideU(), yuv->DataV(), yuv->StrideV(),
-                       f.bgra.data(), f.width * 4, f.width, f.height);
-    std::lock_guard lock(inbox->mutex);
+    if (buffer->type() == w::VideoFrameBuffer::Type::kNV12) {
+      const auto *nv = buffer->GetNV12();
+      if (libyuv::NV12ToARGB(nv->DataY(), nv->StrideY(), nv->DataUV(),
+                             nv->StrideUV(), f.bgra.data(), f.width * 4,
+                             f.width, f.height))
+        return;
+    } else {
+      auto yuv = buffer->ToI420();
+      if (!yuv || yuv->width() != f.width || yuv->height() != f.height ||
+          libyuv::I420ToARGB(yuv->DataY(), yuv->StrideY(), yuv->DataU(),
+                             yuv->StrideU(), yuv->DataV(), yuv->StrideV(),
+                             f.bgra.data(), f.width * 4, f.width, f.height))
+        return;
+    }
+    std::unique_lock lock(inbox->mutex);
+    const bool wake = inbox->latest.empty() && bool(inbox->videoReady);
     f.backlogMs = backlog.observe(video.rtp_timestamp(), w::TimeMillis());
-    inbox->latest[id] = std::move(f);
+    // Release superseded pixels and notify the viewer outside the control
+    // mutex. The callback is immutable after registration.
+    std::swap(inbox->latest[id], f);
+    lock.unlock();
+    if (wake)
+      inbox->videoReady();
   }
 };
 class LocalDone : public w::SetLocalDescriptionObserverInterface {
@@ -452,6 +472,8 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   struct Publication {
     w::scoped_refptr<CaptureSource> source;
     w::scoped_refptr<w::RtpTransceiverInterface> transceiver;
+    bool hardwareAvc{};
+    bool offered{}, answered{};
   };
   Handshake auth;
   bool failed = false;
@@ -821,9 +843,13 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       if (type == 'S' && !initial)
         remote(s);
       if (type == 'R') {
-        if (host)
+        if (host) {
           waiting = false;
-        else
+          // Another window can be added while this answer is in flight.
+          // Only release the sources present in the corresponding offer.
+          for (auto &[id, pub] : publications)
+            pub.answered = pub.offered;
+        } else
           setLocal();
       }
       const auto result = gathering.observe(type, Clock::now());
@@ -892,6 +918,8 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       return fail("device proof timed out");
     if (!initial && host && dirty && !waiting) {
       dirty = false;
+      for (auto &[id, pub] : publications)
+        pub.offered = true;
       setLocal();
     }
     return events;
@@ -920,7 +948,7 @@ bool Peer::acceptSignal(const std::string &sdp) {
 const std::string &Peer::remoteKey() const { return p->auth.peerKey(); }
 Peer::~Peer() = default;
 bool Peer::onControlReady(std::function<void()> wake) {
-  if (!wake || !p->host || p->failed || !p->auth.complete())
+  if (!wake || p->failed || !p->auth.complete())
     return false;
   std::lock_guard lock(p->q->mutex);
   if (p->q->controlReady)
@@ -939,6 +967,15 @@ bool Peer::finish(const std::string &s) {
   p->finishing = true;
   return true;
 }
+bool Peer::onVideoReady(std::function<void()> wake) {
+  if (!wake || p->host || p->failed || !p->auth.complete())
+    return false;
+  std::lock_guard lock(p->q->mutex);
+  if (p->q->videoReady)
+    return false;
+  p->q->videoReady = std::move(wake);
+  return true;
+}
 std::vector<Frame> Peer::frames() {
   if (p->failed || !p->auth.complete())
     return {};
@@ -948,9 +985,17 @@ std::vector<Frame> Peer::frames() {
     latest.swap(p->q->latest);
   }
   std::vector<Frame> result;
+  result.reserve(latest.size());
   for (auto &[id, f] : latest)
     result.push_back(std::move(f));
   return result;
+}
+void Peer::discardFrame(uint64_t track) {
+  decltype(p->q->latest)::node_type discarded;
+  {
+    std::lock_guard lock(p->q->mutex);
+    discarded = p->q->latest.extract(track);
+  }
 }
 void Peer::allowLinkRecovery() { p->linkRecovery = true; }
 bool Peer::localNetwork() const { return p->localPair; }
@@ -1047,9 +1092,15 @@ bool Peer::publish(uint64_t id, VideoCodec codec, bool interactive) {
       p->worker->BlockingCall([this] { p->avcRuntime.emplace(); });
 #endif
   }
-  p->publications.emplace(id, Impl::Publication{source, transceiver});
+  p->publications.emplace(id, Impl::Publication{
+      source, transceiver, codec == VideoCodec::HardwareAvc});
   p->dirty = true;
   return true;
+}
+bool Peer::videoReady(uint64_t id) const {
+  auto it = p->publications.find(id);
+  return it != p->publications.end() && it->second.answered &&
+         it->second.source->broadcaster.frame_wanted();
 }
 void Peer::remove(uint64_t id) {
   auto i = p->publications.find(id);
@@ -1065,6 +1116,18 @@ void Peer::push(uint64_t id, int width, int height, const uint8_t *bgra,
   if (i == p->publications.end() || !bgra || width < 1 || height < 1 ||
       stride < width * 4)
     return;
+#ifdef _WIN32
+  // MF consumes NV12. Keep the fallback and reduced previews on I420.
+  if (i->second.hardwareAvc && !preview && !((width | height) & 1)) {
+    auto b = w::NV12Buffer::Create(width, height);
+    if (!libyuv::ARGBToNV12(bgra, stride, b->MutableDataY(), b->StrideY(),
+                            b->MutableDataUV(), b->StrideUV(), width, height)) {
+      i->second.source->last = std::move(b);
+      repeat(id, false);
+      return;
+    }
+  }
+#endif
   auto b = w::I420Buffer::Create(width, height);
   if (libyuv::ARGBToI420(bgra, stride, b->MutableDataY(), b->StrideY(),
                          b->MutableDataU(), b->StrideU(), b->MutableDataV(),
@@ -1087,7 +1150,10 @@ void Peer::repeat(uint64_t id, bool preview) {
     const int divisor = scrollDivisor(frame->width(), frame->height());
     auto scaled = w::I420Buffer::Create((frame->width() / divisor) & ~1,
                                         (frame->height() / divisor) & ~1);
-    scaled->ScaleFrom(*frame);
+    const auto source = frame->ToI420();
+    if (!source)
+      return;
+    scaled->ScaleFrom(*source);
     frame = std::move(scaled);
   }
   i->second.source->broadcaster.OnFrame(

@@ -317,6 +317,12 @@ void ViewerTests::accountSessions() {
     QCOMPARE(v.service->ceiling(), ceiling);
     QCOMPARE(v.trustDays, 7);
     QCOMPARE(v.isFusion, QString(view) != "desktop");
+    if (!viewOnly && n == 2) {
+      const auto stored = v.settings.value(record).toMap();
+      QCOMPARE(stored.value("view").toString(), "desktop");
+      QCOMPARE(stored.value("trustScope").toUInt(), uint32_t(zeph::standard));
+      QVERIFY(!(v.rights & zeph::Input));
+    }
     if (!viewOnly && n == 3) {
       QJsonObject reset{{"device", v.pairAlias}, {"rights", qint64(grant)},
                         {"remembered", true}, {"quickEntry", true},

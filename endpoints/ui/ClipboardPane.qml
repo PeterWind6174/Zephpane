@@ -29,9 +29,21 @@ PageFlow {
     }
     ZText { d: pane.d; Layout.fillWidth: true; muted: true; wrap: true
         visible: !!pane.sessionInfo.staging || !!pane.sessionInfo.pastedFiles || !!pane.sessionInfo.copyFailed
-        text: pane.sessionInfo.staging ? d.t("正在准备文件…","正在準備檔案…","Preparing files…")
-            : pane.sessionInfo.copyFailed ? d.t("本次文件复制失败，请重新复制后再粘贴。","這次檔案複製失敗，請重新複製後再貼上。","Files weren’t copied. Copy them again before pasting.")
-            : d.t("可以在访达中粘贴了","可以在 Finder 中貼上了","Ready to paste in Finder") }
+        text: pane.sessionInfo.copyPaused ? d.t("复制已暂停，请在「文件」继续传输。","複製已暫停，請在「檔案」繼續傳輸。","Copy paused. Resume the transfer in Files.")
+            : pane.sessionInfo.staging && pane.sessionInfo.copyPercent >= 0
+              ? d.t("正在复制文件 %1%","正在複製檔案 %1%","Copying files %1%").arg(pane.sessionInfo.copyPercent)
+            : pane.sessionInfo.staging ? d.t("正在准备文件 %1 / %2","正在準備檔案 %1 / %2","Preparing files %1 / %2").arg(pane.sessionInfo.fileCount - pane.sessionInfo.pendingFiles).arg(pane.sessionInfo.fileCount)
+            : pane.sessionInfo.copyFailed ? d.finderCopyFailure(pane.sessionInfo)
+            : d.t("已准备 %1 项，去访达按 ⌘V 粘贴","已準備 %1 個項目，到 Finder 按 ⌘V 貼上","%1 ready. Press ⌘V in Finder to paste.").arg(pane.sessionInfo.fileCount) }
+    ZText {
+        d: pane.d; Layout.fillWidth: true; wrap: true; muted: true
+        visible: !!pane.sessionInfo.pasteRevision
+        text: pane.sessionInfo.pasteReady
+            ? d.t("剪贴板已同步，在 Windows 窗口按 ⌘V 粘贴。","剪貼簿已同步，在 Windows 視窗按 ⌘V 貼上。","Clipboard ready. Press ⌘V in a Windows window.")
+            : pane.sessionInfo.pasteWaiting
+            ? d.t("正在同步剪贴板…","正在同步剪貼簿…","Syncing clipboard…")
+            : d.t("剪贴板内容已改变或未写入，请重新复制。","剪貼簿內容已變更或未寫入，請重新複製。","Clipboard changed or write failed. Copy again.")
+    }
     Box {
         d: pane.d
         PanelTitle { d: pane.d; glyph: "copy"; text: d.t("同步方向","同步方向","Direction")
@@ -71,11 +83,33 @@ PageFlow {
         ZToggle { d: pane.d; Layout.fillWidth: true; enabled: !!(pane.granted & 2048); on: !!(pane.formats & 2048)
             text: d.t("文件与文件夹","檔案與資料夾","Files and folders")
             caption: pane.sessionInfo.personal && (pane.granted & 2048)
-                ? d.t("在 Finder 和 Windows 窗口间用 ⌘C、⌘V 复制文件，每次最多 32 项。从 Windows 复制后，请等文件准备好再粘贴。","在 Finder 和 Windows 視窗間用 ⌘C、⌘V 複製檔案，每次最多 32 項。從 Windows 複製後，請等檔案準備好再貼上。","Use ⌘C and ⌘V between Finder and Windows for up to 32 items. Wait for files from Windows to be ready before pasting.")
+                ? d.t("用 ⌘C、⌘V 复制，每次最多 32 项。粘贴到访达前请等菜单栏提示就绪，超过 512 MiB 请用文件传输。",
+                      "用 ⌘C、⌘V 複製，每次最多 32 項。貼到 Finder 前請等選單列提示就緒，超過 512 MiB 請用檔案傳輸。",
+                      "Copy up to 32 items with ⌘C and ⌘V. Wait for the menu bar before pasting in Finder. For more than 512 MiB, use Files.")
                 : d.t("仅限已授权的同一目录，在这里粘贴才传输。","僅限已授權的同一目錄，在此貼上才傳送。","Copy items from one authorized folder. Transfer starts when you paste here.")
             onUpdateValue: value => pane.allow(2048,value) }
+        ZButton {
+            d: pane.d; small: true; objectName: "prepareFinder"
+            property string chosenOffer: ""
+            property string chosenJob: ""
+            readonly property bool cancelling: !!pane.sessionInfo.finderJob
+            visible: cancelling || !!pane.sessionInfo.finderOffer
+            glyph: cancelling ? "close" : "copy"
+            text: cancelling ? d.t("取消复制到访达","取消複製到 Finder","Cancel Finder copy")
+                             : d.t("准备在访达粘贴","準備在 Finder 貼上","Prepare for Finder")
+            hint: cancelling ? "" : d.t("准备好后到访达按 ⌘V","準備好後到 Finder 按 ⌘V","Press ⌘V in Finder when ready")
+            onPressed: {
+                chosenOffer = pane.sessionInfo.finderOffer || ""
+                chosenJob = pane.sessionInfo.finderJob || ""
+            }
+            onClicked: {
+                if (chosenJob) pane.api.cancelFinder(chosenJob)
+                else if (!pane.api.prepareFinder(chosenOffer) && !pane.sessionInfo.copyFailed)
+                    pane.toast(d.t("剪贴板已变化，请重新复制。","剪貼簿已變更，請重新複製。","Clipboard changed. Copy again."))
+            }
+        }
         RowLayout {
-            visible: pane.sessionInfo.files > 0
+            visible: pane.sessionInfo.files > 0 && !pane.sessionInfo.staging
             ZText { d: pane.d; Layout.fillWidth: true
                 text: d.t("等待粘贴  ","等待貼上  ","Ready to paste  ") + pane.sessionInfo.files + (pane.sessionInfo.fromHost ? "    Windows → Mac" : "    Mac → Windows") }
             ZButton { d: pane.d; visible: !pane.fileApi.state.open

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Rebuild both local server packages twice and test the exact extracted payload."""
+import argparse
 import hashlib
 from pathlib import Path
 import subprocess
@@ -10,13 +11,11 @@ import tempfile
 from package import LINUX, MAC, QA, archive
 
 
-def verify(target):
-    archive(target)
-    base = "zephpane-server-0.1.0-" + target
-    path = QA / "packages" / (base + ".tar.gz")
+def verify(target, output):
+    path = archive(target, output)
+    base = path.name.removesuffix(".tar.gz")
     first = path.read_bytes()
-    archive(target)
-    if first != path.read_bytes():
+    if first != archive(target, output).read_bytes():
         raise RuntimeError("Not reproducible: " + target)
     with tempfile.TemporaryDirectory(dir=QA / "tmp") as directory:
         root = Path(directory) / base
@@ -48,7 +47,10 @@ def verify(target):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=QA / "packages")
+    options = parser.parse_args()
     (QA / "tmp").mkdir(parents=True, exist_ok=True)
     for platform in (MAC, LINUX):
-        verify(platform)
+        verify(platform, options.output)
     print("Successful byte-identical repeat and extraction")

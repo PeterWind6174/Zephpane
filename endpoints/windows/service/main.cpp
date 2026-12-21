@@ -1,5 +1,9 @@
-// Session 0 owns the service, never a desktop or a network session.
-// Only the installing user's ordinary host runs on their Default desktop.
+// Session 0 owns the service and coordinates two processes in the active
+// console session:
+// 1. A LocalSystem helper (`--system-helper`) for Winlogon/UAC/lock-screen
+//    capture, elevated SendInput, and pre-login remote unlock.
+// 2. The logged-in owner's ordinary ZephpaneHost (`--managed`) on Default.
+#include "bridge-names.h"
 #include "lifecycle.h"
 #include "build-id.h"
 #include <windows.h>
@@ -139,22 +143,176 @@ Handle eventFor(const std::wstring &name, const std::wstring &sid, bool signal) 
 bool signaled(HANDLE handle) {
   return WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
 }
+Handle systemOnlyEvent(const std::wstring &name, bool manualReset, bool initial) {
+  PSECURITY_DESCRIPTOR descriptor{};
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+          L"O:SYD:P(A;;GA;;;SY)", SDDL_REVISION_1, &descriptor, nullptr))
+    return {};
+  Local sd(descriptor, LocalFree);
+  SECURITY_ATTRIBUTES attrs{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
+  SetLastError(ERROR_SUCCESS);
+  Handle event(CreateEventW(&attrs, manualReset ? TRUE : FALSE,
+                            initial ? TRUE : FALSE, name.c_str()));
+  if (!event || GetLastError() == ERROR_ALREADY_EXISTS)
+    return {};
+  return event;
+}
+
+std::wstring randomHex32() {
+  std::array<UCHAR, 16> nonce{};
+  if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, nonce.data(), ULONG(nonce.size()),
+                                      BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+    return {};
+  constexpr wchar_t hex[] = L"0123456789abcdef";
+  std::wstring out;
+  out.reserve(32);
+  for (auto byte : nonce) {
+    out += hex[byte >> 4];
+    out += hex[byte & 15];
+  }
+  return out;
+}
+
+void triggerSendSas() {
+  using SendSasFn = VOID(WINAPI *)(BOOL);
+  static HMODULE mod = LoadLibraryW(L"sas.dll");
+  static auto fn = mod ? reinterpret_cast<SendSasFn>(GetProcAddress(mod, "SendSAS"))
+                       : nullptr;
+  if (fn)
+    fn(FALSE);
+}
+
+struct SystemHelper {
+  Handle process, stop, userActive, preloginIdle, sas;
+  std::wstring nonce;
+  DWORD session{};
+  uint64_t nextRetry{};
+
+  bool running() const {
+    return process && WaitForSingleObject(process.get(), 0) == WAIT_TIMEOUT;
+  }
+
+  void setUserHostActive(bool active) {
+    if (!userActive)
+      return;
+    if (active)
+      SetEvent(userActive.get());
+    else
+      ResetEvent(userActive.get());
+  }
+
+  void waitPreLoginIdle(DWORD timeoutMs = 2500) {
+    if (running() && preloginIdle)
+      WaitForSingleObject(preloginIdle.get(), timeoutMs);
+  }
+
+  void stopNow() {
+    if (stop)
+      SetEvent(stop.get());
+    if (process) {
+      if (WaitForSingleObject(process.get(), 4000) != WAIT_OBJECT_0)
+        TerminateProcess(process.get(), 1);
+    }
+    process.reset();
+    stop.reset();
+    userActive.reset();
+    preloginIdle.reset();
+    sas.reset();
+    nonce.clear();
+    session = 0;
+  }
+
+  bool ensure(DWORD targetSession, const std::wstring &ownerSid, uint64_t now) {
+    if (!targetSession || targetSession == 0xffffffff) {
+      if (process)
+        stopNow();
+      return false;
+    }
+    if (running() && session == targetSession)
+      return true;
+    if (process)
+      stopNow();
+    if (now < nextRetry)
+      return false;
+
+    const auto generated = randomHex32();
+    if (!zeph::bridge::validNonce(generated)) {
+      nextRetry = now + 3000;
+      return false;
+    }
+    auto stopEv = systemOnlyEvent(zeph::bridge::stopEventName(generated), true, false);
+    auto userEv = systemOnlyEvent(zeph::bridge::userActiveEventName(generated), true, false);
+    auto idleEv = systemOnlyEvent(zeph::bridge::preloginIdleEventName(generated), true, true);
+    auto sasEv = systemOnlyEvent(zeph::bridge::sasEventName(generated), false, false);
+    if (!stopEv || !userEv || !idleEv || !sasEv) {
+      nextRetry = now + 3000;
+      return false;
+    }
+
+    HANDLE selfToken{};
+    if (!OpenProcessToken(GetCurrentProcess(),
+                          TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY,
+                          &selfToken)) {
+      nextRetry = now + 3000;
+      return false;
+    }
+    Handle ownToken(selfToken);
+    HANDLE dupRaw{};
+    if (!DuplicateTokenEx(ownToken.get(), MAXIMUM_ALLOWED, nullptr,
+                          SecurityIdentification, TokenPrimary, &dupRaw)) {
+      nextRetry = now + 3000;
+      return false;
+    }
+    Handle sessionToken(dupRaw);
+    if (!SetTokenInformation(sessionToken.get(), TokenSessionId, &targetSession,
+                             sizeof(targetSession))) {
+      nextRetry = now + 3000;
+      return false;
+    }
+
+    const auto host = package.directory / "ZephpaneHost.exe";
+    if (!regular(host)) {
+      nextRetry = now + 5000;
+      return false;
+    }
+    auto command = L"\"" + host.wstring() + L"\" --system-helper " + generated +
+                   L" " + ownerSid + (package.test ? L" test" : L" prod");
+    wchar_t desktop[] = L"winsta0\\default";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.lpDesktop = desktop;
+    PROCESS_INFORMATION created{};
+    if (!CreateProcessAsUserW(sessionToken.get(), host.c_str(), command.data(),
+                              nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                              nullptr, package.directory.c_str(), &startup,
+                              &created)) {
+      nextRetry = now + 3000;
+      return false;
+    }
+    CloseHandle(created.hThread);
+    process.reset(created.hProcess);
+    stop = std::move(stopEv);
+    userActive = std::move(userEv);
+    preloginIdle = std::move(idleEv);
+    sas = std::move(sasEv);
+    nonce = generated;
+    session = targetSession;
+    nextRetry = 0;
+    return true;
+  }
+};
+
 struct Child {
   Handle process, stop, ready, recover;
   DWORD pid{};
-  bool begin(const User &user, const std::wstring &owner) {
+  bool begin(const User &user, const std::wstring &owner,
+             const std::wstring &bridgeNonce) {
     // Non-inheritable object handles. The user may only observe the stop
     // event and report readiness / crash-recovery preference for this run.
-    std::array<UCHAR, 16> nonce{};
-    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, nonce.data(), ULONG(nonce.size()),
-                                       BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+    const auto suffix = randomHex32();
+    if (suffix.empty())
       return false;
-    constexpr wchar_t hex[] = L"0123456789abcdef";
-    std::wstring lease(leasePrefix);
-    for (auto byte : nonce) {
-      lease += hex[byte >> 4];
-      lease += hex[byte & 15];
-    }
+    std::wstring lease = std::wstring(leasePrefix) + suffix;
     stop = eventFor(lease, owner, false);
     ready = eventFor(lease + L".ready", owner, true);
     recover = eventFor(lease + L".recover", owner, true);
@@ -168,6 +326,8 @@ struct Child {
     const auto host = package.directory / "ZephpaneHost.exe";
     auto command = L"\"" + host.wstring() +
                    (package.test ? L"\" --managed-test " : L"\" --managed ") + lease;
+    if (zeph::bridge::validNonce(bridgeNonce))
+      command += L" --bridge " + bridgeNonce;
     wchar_t desktop[] = L"winsta0\\default";
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
@@ -260,11 +420,17 @@ DWORD supervise() {
   status.set(L"Waiting");
   report(SERVICE_RUNNING);
   Lifecycle policy;
+  SystemHelper helper;
   Child child;
   bool draining = false;
   uint64_t started{};
   while (!signaled(stopEvent.get())) {
     auto now = GetTickCount64();
+    const DWORD activeSession = WTSGetActiveConsoleSessionId();
+    helper.ensure(activeSession, text, now);
+    if (helper.sas && signaled(helper.sas.get()))
+      triggerSendSas();
+
     // Never carry an Open request made while running across a later Quit.
     const bool reopen = signaled(reopenEvent.get()) && !child.process;
     if (child.process && signaled(child.process.get())) {
@@ -277,6 +443,7 @@ DWORD supervise() {
                       restart ? End::Recoverable : End::Quit, now);
       child = {};
       draining = false;
+      helper.setUserHostActive(false);
       status.set(L"Waiting");
     }
     // Close the token before waiting. A missed notification cannot leave a
@@ -287,20 +454,25 @@ DWORD supervise() {
         policy.reopen(user.console);
       switch (policy.poll(user.console, now)) {
       case Decision::Idle:
+        helper.setUserHostActive(user.console.eligible() && user.console.unlocked);
         status.set(policy.idleState(user.console));
         break;
       case Decision::Start:
-        if (child.begin(user, text)) {
+        helper.setUserHostActive(true);
+        helper.waitPreLoginIdle(2500);
+        if (child.begin(user, text, helper.nonce)) {
           started = now;
           policy.started(user.console.id);
           status.set(L"Starting", child.pid);
         } else {
           child = {};
+          helper.setUserHostActive(false);
           policy.failed(user.console.id, now);
           status.set(policy.idleState(user.console));
         }
         break;
       case Decision::Keep:
+        helper.setUserHostActive(true);
         if (signaled(child.ready.get()))
           status.set(user.console.unlocked ? L"Ready" : L"Suspended", child.pid);
         else if (now - started > 30000)
@@ -313,9 +485,18 @@ DWORD supervise() {
         break;
       }
     }
-    HANDLE waits[]{stopEvent.get(), wakeEvent.get(), child.process.get()};
-    if (WaitForMultipleObjects(child.process ? 3 : 2, waits, FALSE,
-                               child.process ? 1500 : 3000) == WAIT_FAILED)
+    HANDLE waits[5]{};
+    DWORD count = 0;
+    waits[count++] = stopEvent.get();
+    waits[count++] = wakeEvent.get();
+    if (helper.sas)
+      waits[count++] = helper.sas.get();
+    if (child.process)
+      waits[count++] = child.process.get();
+    if (helper.process)
+      waits[count++] = helper.process.get();
+    if (WaitForMultipleObjects(count, waits, FALSE,
+                               child.process ? 1500 : 1500) == WAIT_FAILED)
       break;
   }
   report(SERVICE_STOP_PENDING, NO_ERROR, 1);
@@ -328,10 +509,12 @@ DWORD supervise() {
       report(SERVICE_STOP_PENDING, NO_ERROR, step);
     }
     if (!signaled(child.process.get())) {
+      helper.stopNow();
       status.set(L"StopTimeout", child.pid);
       return ERROR_TIMEOUT; // No process-wide kills or file deletion here.
     }
   }
+  helper.stopNow();
   status.set(L"Stopped");
   return NO_ERROR;
 }

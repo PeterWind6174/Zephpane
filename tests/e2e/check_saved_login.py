@@ -37,7 +37,7 @@ def mac(binary, config):
                 child.wait(timeout=5)
 
 
-def saved(binary, host, qt_bin, viewer):
+def saved(binary, host, qt_bin, viewer, resume):
     role = "Mac" if viewer else "Windows"
     with tempfile.TemporaryDirectory(prefix="zp-login-") as root, contextlib.ExitStack() as stack:
         directory = Path(root) / "instance"
@@ -58,7 +58,7 @@ def saved(binary, host, qt_bin, viewer):
                     until, = db.execute("SELECT expires FROM remembered_devices").fetchone()
                     require(until == 253402300799, "personal receipt still expires after 30 days")
         expect(client, role, rb"fixture-offline", timeout=30)
-        with instance(binary, directory, port=port) as req:
+        with instance(resume or binary, directory, port=port) as req:
             current = req("/v1/info")
             require(info["boot"] != current["boot"] and info["instance"] == current["instance"],
                     "instance or boot mismatch")
@@ -81,6 +81,7 @@ def saved(binary, host, qt_bin, viewer):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
+    parser.add_argument("--resume-server", type=Path, help="test a compatible server upgrade during recovery")
     parser.add_argument("--viewer", type=Path)
     parser.add_argument("--host")
     parser.add_argument("--qt-bin")
@@ -88,10 +89,11 @@ def main():
     if not (args.viewer or args.host) or bool(args.host) != bool(args.qt_bin):
         parser.error("specify --viewer, or --host with --qt-bin, or both")
     server = args.server.resolve(strict=True)
+    resume = args.resume_server.resolve(strict=True) if args.resume_server else None
     if args.viewer:
-        saved(server, None, None, args.viewer.resolve(strict=True))
+        saved(server, None, None, args.viewer.resolve(strict=True), resume)
     if args.host:
-        saved(server, args.host, args.qt_bin, None)
+        saved(server, args.host, args.qt_bin, None, resume)
 
 
 if __name__ == "__main__":

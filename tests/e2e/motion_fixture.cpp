@@ -4,6 +4,7 @@
 #include "detail.h"
 #include "frame-pacing.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <iostream>
 #include <sstream>
@@ -112,12 +113,17 @@ struct Producer {
     if (!configured)
       configured = peer.configureVideo(track, 30, 12000, true);
     if (!current) {
-      if (now >= next) {
+      if (now >= next && peer.videoReady(track)) {
+        if (next == FrameClock::time_point{})
+          std::cout << "video_ready_ms="
+                    << std::chrono::duration_cast<std::chrono::milliseconds>(
+                           now - opened).count() << std::endl;
         auto bytes = picture(0);
         peer.push(track, width, height, bytes.data(), width * 4);
         next = now + 75ms;
       }
       if (!ready && configured && now - opened > 1700ms) {
+        check(peer.videoReady(track), "negotiated video sink missing");
         check(peer.send("{ready}"), "warmup");
         ready = true;
       }
@@ -244,6 +250,8 @@ int motionFixture(std::string address, const std::string &role, bool avc) try {
     viewer = std::make_unique<Peer>(false, address, right);
     in = std::make_unique<Consumer>(*viewer);
   }
+  auto wakes = std::make_shared<std::atomic_uint>(0);
+  auto controls = std::make_shared<std::atomic_uint>(0);
   bool encoded = !host, decoded = !viewer;
   auto nextStats = FrameClock::now();
   auto deadline = nextStats + 45s;
@@ -261,6 +269,12 @@ int motionFixture(std::string address, const std::string &role, bool avc) try {
         if (ev.kind == Event::Route)
           std::cout << "ice=" << ev.text.substr(0, ev.text.find(' '))
                     << std::endl;
+        if (ev.kind == Event::Open && !sending) {
+          check(p->onVideoReady([wakes] { ++*wakes; }), "decoder notification");
+          check(!p->onVideoReady([] {}), "single decoder observer");
+          check(p->onControlReady([controls] { ++*controls; }), "control notification");
+          check(!p->onControlReady([] {}), "single control observer");
+        }
         if (ev.kind == Event::Open)
           std::cout << "local=" << (sending ? left : right).publicId()
                     << " accepted=" << p->remoteKey() << std::endl;
@@ -292,6 +306,12 @@ int motionFixture(std::string address, const std::string &role, bool avc) try {
       nextStats = now + 250ms;
     if ((!out || out->done) && (!in || in->done)) {
       check(encoded && decoded, "missing codec stats");
+      if (viewer) {
+        check(wakes->load() > 0, "missing decoder notifications");
+        check(controls->load() > 0, "missing control notifications");
+        std::cout << "decoder_wakes=" << wakes->load()
+                  << " control_wakes=" << controls->load() << std::endl;
+      }
       return 0;
     }
     std::this_thread::sleep_for(2ms);

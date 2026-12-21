@@ -39,6 +39,7 @@ public:
   void reply(const QJsonObject &ack);
   bool supportsOpen{}, supportsPaste{};
   bool acceptsPaste() const;
+  bool pastingFiles() const { return paste.board != 0; }
   bool pasteFromFinder(const QJsonObject &source, uint64_t sequence);
   void cancelPaste();
 signals:

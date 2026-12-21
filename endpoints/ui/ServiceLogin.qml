@@ -13,7 +13,11 @@ ColumnLayout {
     property bool saveAddress: true
     property bool automatic: true
     property bool retry: true
-    property bool importing: false
+    readonly property bool setupLink: origin.text.trim().startsWith("zephpane://")
+    property bool editServer: false
+    property bool imported: false
+    readonly property bool savedServer: hasAddress && saved.origin === origin.text.trim() && saved.pin === pin.text.trim()
+    readonly property bool collapsed: !editServer && !changedPin && (savedServer || imported)
     property bool invalid: false
     readonly property var saved: target.serviceProfile || ({})
     readonly property bool changedPin: saved.origin === origin.text.trim() && !!pin.text && saved.pin !== pin.text.trim()
@@ -33,30 +37,41 @@ ColumnLayout {
         mode = saved.mode || "auto"
         node.text = saved.node || ""
         retry = saved.retry !== false
+        automatic = saved.automatic !== false
+        editServer = imported = false
         password.text = ""
     }
-    function applyLink() {
-        const cfg = target.importServer(linkInput.text)
+    function applyLink(value: string) {
+        const cfg = target.importServer(value)
         invalid = !cfg.origin
         if (invalid) return
-        clearFields()
+        // A link supplies routing and verification data only. Do not turn
+        // "Stay signed in" back on if someone already turned it off.
+        username.clear()
+        password.clear()
+        editServer = false
         origin.text = cfg.origin
         pin.text = cfg.pin
         mode = cfg.mode
         node.text = cfg.node
-        username.forceActiveFocus()
+        imported = true
+        if (changedPin) pin.forceActiveFocus()
+        else username.forceActiveFocus()
     }
 
-    function focusAddress() { origin.forceActiveFocus() }
+    function focusAddress() {
+        if (!collapsed) origin.forceActiveFocus()
+        else if (username.text.length) password.forceActiveFocus()
+        else username.forceActiveFocus()
+    }
     function clearFields() {
         origin.clear()
         pin.clear()
         username.clear()
         password.text = ""
         node.clear()
-        linkInput.clear()
         mode = "auto"
-        importing = invalid = extended = advanced = false
+        invalid = extended = advanced = editServer = imported = false
         automatic = keep = saveAddress = retry = true
     }
     function submit() {
@@ -65,53 +80,44 @@ ColumnLayout {
         const options = {remember: keep, saveProfile: saveAddress, retry: retry,
                          automatic: keep && automatic}
         if (d.hostSide)
-            target.signIn(origin.text, pin.text, username.text, password.text, mode, nodeId, options)
+            target.signIn(origin.text.trim(), pin.text.trim(), username.text.trim(), password.text, mode, nodeId.trim(), options)
         else
-            target.signIn(origin.text, pin.text, username.text, password.text, mode, nodeId, extended, options)
+            target.signIn(origin.text.trim(), pin.text.trim(), username.text.trim(), password.text, mode, nodeId.trim(), extended, options)
         password.text = ""
     }
     ZText {
         d: login.d; wrap: true; muted: true; Layout.fillWidth: true
-        text: d.hostSide
-            ? d.t("请核对服务地址与实例签名公钥。Windows 按服务和账号加密保存设备密钥，密码不保存。",
-                  "請核對服務位址與執行個體簽章公鑰。Windows 依服務與帳號加密儲存裝置金鑰，密碼不儲存。",
-                  "Verify the address and signing key. Windows encrypts a separate device identity for each account. Your password is not saved.")
-            : d.t("请向管理员核对服务地址和实例签名公钥。此账号的设备密钥将存入钥匙串，密码不保存。","請向管理員核對服務位址及執行個體簽章公鑰。帳號裝置金鑰會存入鑰匙圈，密碼不儲存。","Verify the address and signing key with your administrator. Keychain stores the device identity for this login. Your password is not saved.")
+        visible: !login.collapsed
+        text: d.t("在已登录的设备上点「分享配置」，把链接粘贴到下方。也可以手动填写地址。",
+                  "在已登入的裝置上按「分享設定」，將連結貼到下方。也可以手動填寫位址。",
+                  "Choose Share setup on a signed-in device and paste its link here, or enter the address manually.")
     }
     RowLayout {
+        visible: login.collapsed || login.hasAddress || login.target.hasLogin
         Layout.fillWidth: true
-        ZButton {
-            d: login.d; small: true; quiet: true; objectName: "importServer"
-            text: login.importing ? d.t("收起","收合","Hide") : d.t("导入配置","匯入設定","Import setup")
-            onClicked: {
-                login.importing = !login.importing
-                if (login.importing) linkInput.forceActiveFocus()
-                else { linkInput.clear(); login.invalid = false }
-            }
+        ZText {
+            objectName: "currentServer"; visible: login.collapsed
+            d: login.d; strong: true; wrap: true; Layout.fillWidth: true
+            text: origin.text
         }
         ZButton {
-            d: login.d; small: true; quiet: true; visible: login.hasAddress
+            d: login.d; small: true; quiet: true; visible: login.collapsed
+            objectName: "editServer"
+            text: d.t("更改","更改","Change")
+            onClicked: { login.editServer = true; origin.forceActiveFocus(); origin.selectAll() }
+        }
+        ZButton {
+            d: login.d; small: true; quiet: true; visible: login.hasAddress && !login.collapsed
             text: d.t("清除配置","清除設定","Forget setup")
             onClicked: { login.target.forgetServer(); login.clearFields() }
         }
-        Item { Layout.fillWidth: true }
+        Item { Layout.fillWidth: true; visible: !login.collapsed }
         ZButton {
             d: login.d; small: true; visible: login.target.hasLogin
             objectName: "resumeLogin"
             text: d.t("恢复登录","恢復登入","Resume sign-in")
             onClicked: { login.target.resumeLogin(); password.clear() }
         }
-    }
-    RowLayout {
-        visible: login.importing; Layout.fillWidth: true
-        ZInput {
-            id: linkInput; objectName: "serviceLink"; d: login.d
-            maximumLength: 1025; Layout.fillWidth: true
-            placeholderText: "zephpane://server?…"
-            onAccepted: login.applyLink()
-            onTextEdited: login.invalid = false
-        }
-        ZButton { d: login.d; text: d.t("填入","填入","Fill in"); onClicked: login.applyLink() }
     }
     ZText {
         visible: login.invalid || login.changedPin; Layout.fillWidth: true
@@ -120,10 +126,34 @@ ColumnLayout {
             ? d.t("请粘贴 Zephpane 导出的服务器配置。","請貼上 Zephpane 匯出的伺服器設定。","Paste a server link exported by Zephpane.")
             : d.t("该地址的签名公钥已变更。请与管理员核实，再清除旧配置。","此位址的簽章公鑰已變更。請向管理員核實，再清除舊設定。","The key for this server has changed. Verify it with your administrator before forgetting the old setup.")
     }
-    ZInput { id: origin; d: login.d; Layout.fillWidth: true; placeholderText: "https://server.example.org"; maximumLength: 240; objectName: "serverUrl" }
-    ZInput { id: pin; objectName: "serverPin"; d: login.d; code: true; Layout.fillWidth: true; placeholderText: d.t("实例签名公钥  ·  Base64URL","執行個體簽章公鑰  ·  Base64URL","Signing public key  ·  Base64URL"); maximumLength: 96 }
+    ZInput {
+        id: origin; d: login.d; Layout.fillWidth: true; objectName: "serverUrl"
+        visible: !login.collapsed
+        placeholderText: d.t("粘贴配置链接或输入服务器地址","貼上設定連結或輸入伺服器位址","Paste setup link or enter server address")
+        maximumLength: 1025
+        onTextEdited: {
+            login.imported = login.invalid = false
+            password.clear()
+            // Edits start a fresh configuration. Do not carry a server key
+            // or a typed password to a different destination.
+            pin.clear()
+            node.clear()
+            if (login.setupLink) login.applyLink(text)
+        }
+        onAccepted: {
+            if (text.trim().startsWith("zephpane://")) login.applyLink(text)
+            else if (pin.visible) pin.forceActiveFocus()
+        }
+    }
+    ZInput {
+        id: pin; objectName: "serverPin"; d: login.d; code: true; Layout.fillWidth: true
+        visible: !login.collapsed && !!origin.text.trim() && !login.setupLink
+        placeholderText: d.t("服务器公钥","伺服器公鑰","Server public key"); maximumLength: 96
+        onTextEdited: { login.imported = false; password.clear() }
+        onAccepted: username.forceActiveFocus()
+    }
     RowLayout {
-        ZInput { id: username; objectName: "serverLogin"; d: login.d; Layout.fillWidth: true; maximumLength: 48; placeholderText: d.t("账号","帳號","Account") }
+        ZInput { id: username; objectName: "serverLogin"; d: login.d; Layout.fillWidth: true; maximumLength: 48; onAccepted: password.forceActiveFocus(); placeholderText: d.t("账号","帳號","Account") }
         ZInput { id: password; objectName: "serverSecret"; d: login.d; Layout.fillWidth: true; maximumLength: 256; placeholderText: d.t("密码","密碼","Password"); echoMode: TextInput.Password
             inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
             onAccepted: login.submit() }
@@ -149,7 +179,7 @@ ColumnLayout {
         d: login.d; visible: login.advanced && login.keep && d.hostSide; Layout.fillWidth: true
         objectName: "automaticService"; on: login.automatic
         text: d.t("下次启动时自动待命","下次啟動時自動待命","Automatically go online at launch")
-        caption: d.t("我的设备可直接连接。可在设置中要求每次确认。","我的裝置可直接連線。可在設定中要求每次確認。","My devices can connect directly. Enable confirmation for each connection in Settings.")
+        caption: d.t("启动后自动登录并等待连接。可在设置中要求每次确认。","啟動後自動登入並等候連線。可在設定中要求每次確認。","Sign in and wait for connections at startup. You can require approval in Settings.")
         onUpdateValue: value => login.automatic = value
     }
     ZChoice {
@@ -159,7 +189,11 @@ ColumnLayout {
         onPicked: value => login.mode = value
     }
     ZInput { id: node; objectName: "serverNode"; d: login.d; visible: login.mode === "relay" || (login.advanced && login.mode === "auto"); Layout.fillWidth: true
-        maximumLength: 32; placeholderText: d.t("自建节点 ID","自建節點 ID","Self-hosted node ID") }
+        maximumLength: 32
+        placeholderText: login.mode === "relay"
+            ? d.t("中继节点 ID（必填）","中繼節點 ID（必填）","Relay node ID (required)")
+            : d.t("中继节点 ID（留空自动选择）","中繼節點 ID（留空自動選擇）","Relay node ID (blank for automatic)")
+    }
     ZToggle {
         d: login.d; visible: login.advanced && !login.keep; Layout.fillWidth: true
         on: login.saveAddress; text: d.t("记住已核验的服务器和账号","記住已核實的伺服器和帳號","Remember verified server and account")
@@ -180,7 +214,7 @@ ColumnLayout {
     }
     ZButton {
         id: signIn; objectName: "serverSubmit"; d: login.d; primary: true; text: d.t("登录自建服务","登入自建服務","Sign in")
-        enabled: !login.changedPin && !!origin.text.trim() && pin.text.trim().length === 43 && !!username.text.trim() && !!password.text && (login.mode !== "relay" || !!node.text.trim())
+        enabled: !login.setupLink && !login.invalid && !login.changedPin && !!origin.text.trim() && origin.text.trim().length <= 240 && pin.text.trim().length === 43 && !!username.text.trim() && !!password.text && (login.mode !== "relay" || !!node.text.trim())
         onClicked: login.submit()
     }
 }

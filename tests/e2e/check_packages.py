@@ -60,7 +60,7 @@ def check_start_menu(bundle, prefix, required):
     check_production_image(bundle.read(entry))
 
 
-def inspect(zip_path, build, mac, *, require_start=False):
+def inspect(zip_path, build, mac, *, require_start=False, clean=False):
     with zipfile.ZipFile(zip_path) as bundle:
         items = bundle.infolist()
         require(1 <= len(items) <= 3000, "entry count")
@@ -115,9 +115,11 @@ def inspect(zip_path, build, mac, *, require_start=False):
                 require(bundle.getinfo(prefix + "Resources/Notices/" + n).file_size, "notice")
             binary = prefix + "MacOS/Zephpane"
         else:
-            allow = {"ZephpaneHost.exe", "blacklist.txt", "Start-Host.cmd",
-                     "fixtures/A/Sample.txt", "fixtures/B/Sample.txt",
-                     "fixtures/layout.html", "fixtures/performance.html"}
+            allow = {"ZephpaneHost.exe", "blacklist.txt", "Start-Host.cmd"}
+            if not clean and any(i.filename.startswith("fixtures/") for i in items):
+                # Pre-installer rollback archives included the four sample documents.
+                allow.update({"fixtures/A/Sample.txt", "fixtures/B/Sample.txt",
+                              "fixtures/layout.html", "fixtures/performance.html"})
             binary = "ZephpaneHost.exe"
             host_image = bundle.read(binary)
             check_production_image(host_image)
@@ -146,6 +148,59 @@ def inspect(zip_path, build, mac, *, require_start=False):
                     "# One application ID or executable name per line.", "user rules")
         require(build.encode("ascii") in bundle.read(binary), "build ID does not match executable")
         print(zip_path.name, "files", len(items), "links", len(links), "CRC and version verified")
+
+
+def inspect_setup(path, portable, build):
+    with zipfile.ZipFile(path) as z, zipfile.ZipFile(portable) as app:
+        items = z.infolist()
+        names = {i.filename for i in items if not i.is_dir()}
+        require(len(items) < 1500 and sum(i.file_size for i in items) < 1024 ** 3,
+                "installer size")
+        require(len({i.filename.casefold() for i in items}) == len(items),
+                "duplicated installer entry")
+        require(not any((i.external_attr >> 16) & 0o170000 == 0o120000 for i in items),
+                "linked installer entry")
+        manifest = z.read("service.sha256")
+        lines = manifest.decode("ascii").splitlines()
+        require(lines[:2] == ["org.zephpane.service/1", build], "service build")
+        setup = z.read("Setup-ZephpaneService.ps1").decode("utf-8-sig")
+        helpers = {"Manage-ZephpaneService.ps1", "Uninstall-ZephpaneService.cmd"}
+        for item in helpers | {"service.sha256"}:
+            require(hashlib.sha256(z.read(item)).hexdigest() in setup.lower(),
+                    f"unbound setup component {item}")
+        require(build in setup, "setup build")
+        payload = {i.filename for i in app.infolist() if not i.is_dir()}
+        payload -= {"Start-Host.cmd", "blacklist.txt"}
+        payload.add("ZephpaneService.exe")
+        expected = helpers | {"service.sha256", "Install-ZephpaneService.cmd",
+                              "Setup-ZephpaneService.ps1", "Read me.txt"}
+        expected.update("payload/" + name for name in payload)
+        require(names == expected and len(lines) == len(payload) + 2, "installer inventory")
+        for i in items:
+            if i.is_dir():
+                require(not i.file_size and any(p.startswith(i.filename) for p in expected),
+                        "foreign installer directory")
+        for line in lines[2:]:
+            digest, name = line.split("  ", 1)
+            require(name in payload, "unknown or duplicate payload")
+            payload.remove(name)
+            data = z.read("payload/" + name)
+            require(hashlib.sha256(data).hexdigest() == digest, "payload mismatch")
+            if name == "ZephpaneService.exe":
+                require(build.encode() in data, "service version")
+            else:
+                require(data == app.read(name), f"unequal Windows builds for {name}")
+        require(not payload and z.testzip() is None, "incomplete installer")
+        print(path.name, "same host and runtime, service, installer and CRC verified")
+
+
+def inspect_release(root):
+    build = root.name
+    require(re.fullmatch(r"phase1-[a-f0-9]{12}", build), "release folder")
+    win = root / f"windows/Zephpane-{build}-win-x64.zip"
+    inspect(root / "mac/Zephpane-mac-arm64.zip", build, True, require_start=True)
+    inspect(win, build, False, clean=True)
+    inspect_setup(root / f"windows/Zephpane-{build}-setup-win-x64.zip", win, build)
 
 
 def run(*args, expect=True):
@@ -193,9 +248,15 @@ def check(directory, checker, seal, key):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("checker", type=Path)
+    parser.add_argument("checker", type=Path, nargs="?")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--trial-seal", action="store_true")
     action.add_argument("--public-key")
+    action.add_argument("--inspect-release", action="store_true")
     args = parser.parse_args()
-    check(args.directory, args.checker.resolve(), args.trial_seal, args.public_key)
+    if args.inspect_release:
+        inspect_release(args.directory.resolve())
+    elif args.checker:
+        check(args.directory, args.checker.resolve(), args.trial_seal, args.public_key)
+    else:
+        parser.error("A checker is required to verify or seal a trial.")

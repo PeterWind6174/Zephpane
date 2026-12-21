@@ -18,13 +18,15 @@ PageFlow {
     property bool advanced: false
     property string macDraft: s.local.mac
     property string pcDraft: s.local.address
+    readonly property string targetAddress: s.pairEndpoint(endpoint.text)
+    readonly property bool invalidAddress: !s.busy && !!endpoint.text.trim() && !targetAddress
     readonly property string permissionHint: {
         if (s.local.trustFailed)
             return ui.t("读取授权记录失败，请在设备页刷新。","讀取授權記錄失敗，請在裝置頁重新整理。","Could not read permissions. Refresh the list in Devices.")
         if (s.local.folderSelected)
             return ui.t("已为临时协助单独选择目录。恢复默认目录即可待命。",
-                        "本次使用了個人目錄。還原預設交換目錄後才能無人值守。",
-                        "Restore the default Exchange folder to enable unattended access.")
+                        "已為臨時協助選擇資料夾。還原預設資料夾即可待命。",
+                        "Restore the default folder after temporary assistance to be ready for connections.")
         if (s.local.confirmEach)
             return ui.t("每次连接都需要你在这里点允许。","每次連線都需要你在這裡點允許。","Each connection requires your confirmation here.")
         if (hosted && s.server.status.personalDevices)
@@ -38,17 +40,17 @@ PageFlow {
                         "本機允許 %1 部 Mac 直接控制，另有 %2 部僅可觀看。",
                         "Unattended access · Remote control %1 · View only %2").arg(control).arg(watch)
         if (control > 0)
-            return ui.t("本机允许 %1 台 Mac 无人值守控制。可在设备页查看或撤销授权。",
-                        "本機允許 %1 部 Mac 無人值守控制。可在裝置頁檢視或撤銷授權。",
-                        "Unattended control · %1 authorized. Manage access in Devices.").arg(control)
+            return ui.t("已配对 %1 台 Mac，可直接连接。",
+                        "已配對 %1 部 Mac，可以直接連線。",
+                        "%1 paired Mac(s) can connect directly.").arg(control)
         if (watch > 0)
             return ui.t("本机允许 %1 台 Mac 无人值守观看。远程控制仍需在这里确认。",
                         "本機允許 %1 部 Mac 無人值守觀看。遠端控制仍須在此確認。",
                         "View only · %1 authorized. Remote control still needs approval here.").arg(watch)
         return hosted
-            ? ui.t("此账号还没有无人值守授权。先在 Mac 发起连接，核对代码后在这里允许。",
-                   "此帳號還沒有無人值守授權。先在 Mac 發起連線，核對代碼後在此允許。",
-                   "No unattended access on this account. Connect from the Mac, compare codes and approve here.")
+            ? ui.t("请在 Mac 上选择这台电脑，按提示确认。",
+                   "請在 Mac 上選擇這部電腦，依提示確認。",
+                   "Select this PC on your Mac and follow the prompts.")
             : ui.t("没有有效的局域网授权。请添加 Mac 并配对。",
                    "沒有有效的區域網路授權。請新增 Mac 並配對。",
                    "No current LAN access. Pair a Mac to get started.")
@@ -97,7 +99,7 @@ PageFlow {
         case "verify": return !s.request.codes
             ? ui.t("正在核对连接请求。","正在核對連線要求。","Checking the connection request.")
             : ui.t("请核对两端显示的代码，在本机的连接请求中选择本次权限。","請核對兩端顯示的代碼，在本機連線要求中選擇本次權限。","Check both codes, then choose permissions in the connection request on this PC.")
-        case "desktopAway": return ui.t("画面与输入已暂停。回到原桌面并在 Mac 确认后才能继续。","畫面與輸入已暫停。回到原桌面並在 Mac 確認後才能繼續。","Video and input are paused. Return to the same desktop and confirm on the Mac to continue.")
+        case "desktopAway": return ui.t("画面与输入已暂停。请先回到 Windows 桌面。","畫面與輸入已暫停。請先回到 Windows 桌面。","Video and input are paused. Return to the Windows desktop to continue.")
         case "paused": return ui.t("远程输入已暂停，画面仍在共享。结束共享可断开连接。","遠端輸入已暫停，畫面仍在共享。結束共享可中斷連線。","Remote input is paused. The screen is still shared. End sharing to disconnect.")
         case "local": return ui.t("本机键鼠优先。停止操作后会自动交还远程控制。","本機鍵鼠優先。停止操作後將自動交回遠端控制。","Local input takes priority. Remote control resumes after you stop.")
         case "link": return ui.t("连接不稳定，已暂停远程输入。连接恢复后会丢弃之前的操作。","連線不穩定，已暫停遠端輸入。連線恢復後會捨棄之前的操作。","Remote input is on hold while the connection recovers. Older actions will be discarded.")
@@ -122,7 +124,7 @@ PageFlow {
         s.pairNearby()
     }
     function start() {
-        if (!occupied && endpoint.text.trim()) {
+        if (!occupied && targetAddress) {
             if (s.share(listen, endpoint.text)) contentY = 0
         }
     }
@@ -227,14 +229,14 @@ PageFlow {
                 objectName: "hostAddress"
                 d: access.ui; Layout.fillWidth: true; code: true; glyph: "pc"
                 readOnly: access.s.busy
-                maximumLength: 21
+                maximumLength: 128
                 text: access.listen ? (access.s.listeningAddress || access.pcDraft) : access.macDraft
                 placeholderText: access.listen ? d.t("本机局域网地址","本機區域網路位址","This PC’s LAN address") : d.t("输入 Mac 的局域网地址","輸入 Mac 的區域網路位址","Mac LAN address")
                 onTextEdited: { if (access.listen) access.pcDraft = text; else access.macDraft = text }
                 onAccepted: access.start()
             }
             ZButton {
-                d: access.ui; visible: access.listen; glyph: "copy"; enabled: !!endpoint.text
+                d: access.ui; visible: access.listen; glyph: "copy"; enabled: !!access.targetAddress
                 hint: d.t("复制本机地址","複製本機位址","Copy address")
                 onClicked: access.s.copyEndpoint(endpoint.text)
             }
@@ -245,20 +247,26 @@ PageFlow {
             }
             ZButton {
                 d: access.ui; visible: !access.listen && !access.s.busy; glyph: "pin"
+                enabled: !access.invalidAddress
                 hint: d.t("保存 Mac 地址","儲存 Mac 位址","Save Mac address")
                 onClicked: if (access.s.saveMac(endpoint.text)) access.macDraft = access.s.local.mac
             }
             ZButton {
                 d: access.ui; objectName: "startRemote"; visible: !access.s.busy
-                primary: true; glyph: "arrow"; enabled: !!endpoint.text.trim()
+                primary: true; glyph: "arrow"; enabled: !!access.targetAddress
                 text: access.listen ? d.t("等待连接","等候連線","Listen") : d.t("连接","連線","Connect")
                 onClicked: access.start()
             }
         }
         ZText {
             d: access.ui; wrap: true; muted: true; Layout.fillWidth: true; visible: !access.s.busy
-            text: access.listen ? d.t("点击「等待连接」后，在 Mac 端输入上方地址。首次连接需核对两组代码。","點選「等候連線」後，在 Mac 端輸入上方位址。首次連線需核對兩組代碼。","Click Listen and enter the address on your Mac. Check both codes on your first connection.")
-                                : d.t("在 Mac 点「等待连接」，再输入 Mac 显示的地址。默认端口为 48730。","在 Mac 點選「等候連線」，再輸入 Mac 顯示的位址。預設連接埠為 48730。","Click Listen on your Mac first, then enter its address. The default port is 48730.")
+            color: access.invalidAddress ? d.warning : d.quiet
+            text: access.invalidAddress
+                ? d.t("请输入局域网 IPv4 地址，可省略端口。跨网络请使用账号。","請輸入區域網路 IPv4 位址，可省略連接埠。跨網路請使用帳號。","Enter a local IPv4 address. The port is optional. Use your account across networks.")
+                : access.listen ? d.t("点「等待连接」，在 Mac 的「手动连接」输入上方地址。","按「等候連線」，在 Mac 的「手動連線」輸入上方位址。","Choose Listen, then enter this address under Manual connection on your Mac.")
+                                : d.t("在 Mac 的「手动连接」选「反向连接」，点「等待连接」。在这里输入 Mac 地址，可省略端口。",
+                                      "在 Mac 的「手動連線」選「反向連線」，按「等候連線」。在這裡輸入 Mac 位址，可省略連接埠。",
+                                      "Under Manual connection on your Mac, choose Reverse and click Listen. Enter the Mac address here. The port is optional.")
         }
         ZToggle {
             d: access.ui; Layout.fillWidth: true; visible: access.phase === "waiting"

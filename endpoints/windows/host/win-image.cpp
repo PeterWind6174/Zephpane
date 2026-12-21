@@ -1,11 +1,24 @@
 #include "win-clipboard.h"
+#include "libyuv.h"
+#include <libyuv/scale_rgb.h>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 using namespace zeph;
 
-Bytes dibClipboardImage(const Clip &item) {
+size_t clipboardDibSize(const Clip &item, UINT format) {
   if (item.right() != ClipImage || !item.valid())
-    return {};
+    return 0;
+  if (format == CF_DIBV5)
+    return sizeof(BITMAPV5HEADER) + item.bgra.size();
+  if (format != CF_DIB)
+    return 0;
+  const size_t stride = (size_t(item.width) * 3 + 3) & ~size_t(3);
+  return sizeof(BITMAPINFOHEADER) + stride * item.height;
+}
+
+namespace {
+void writeV5(const Clip &item, std::span<uint8_t> out) {
   BITMAPV5HEADER h{};
   h.bV5Size = sizeof(h);
   h.bV5Width = LONG(item.width);
@@ -20,16 +33,12 @@ Bytes dibClipboardImage(const Clip &item) {
   h.bV5AlphaMask = 0xff000000;
   h.bV5CSType = LCS_sRGB;
   h.bV5Intent = LCS_GM_IMAGES;
-  Bytes out(sizeof(h) + item.bgra.size());
   std::memcpy(out.data(), &h, sizeof(h));
   std::memcpy(out.data() + sizeof(h), item.bgra.data(), item.bgra.size());
-  return out;
 }
 // Offer an explicit bottom-up BI_RGB bitmap as well as the alpha-capable V5
 // item. Older editors may only understand positive heights and 24-bit DIBs.
-Bytes legacyClipboardImage(const Clip &item) {
-  if (item.right() != ClipImage || !item.valid())
-    return {};
+void writeLegacy(const Clip &item, std::span<uint8_t> out) {
   const size_t stride = (size_t(item.width) * 3 + 3) & ~size_t(3);
   BITMAPINFOHEADER h{};
   h.biSize = sizeof(h);
@@ -39,7 +48,6 @@ Bytes legacyClipboardImage(const Clip &item) {
   h.biBitCount = 24;
   h.biCompression = BI_RGB;
   h.biSizeImage = DWORD(stride * item.height);
-  Bytes out(sizeof(h) + h.biSizeImage);
   std::memcpy(out.data(), &h, sizeof(h));
   for (size_t y = 0; y < item.height; ++y) {
     const auto *src = item.bgra.data() + y * item.width * 4;
@@ -47,12 +55,88 @@ Bytes legacyClipboardImage(const Clip &item) {
     for (size_t x = 0; x < item.width; ++x) {
       // The fallback has no alpha. Composite straight BGRA on white.
       unsigned a = src[3];
-      for (int channel = 0; channel < 3; ++channel)
-        dst[channel] = uint8_t((src[channel] * a + 127) / 255 + 255 - a);
+      if (a == 255)
+        std::memcpy(dst, src, 3);
+      else
+        for (int channel = 0; channel < 3; ++channel)
+          dst[channel] = uint8_t((src[channel] * a + 127) / 255 + 255 - a);
       src += 4;
       dst += 3;
     }
+    if (auto pad = stride - size_t(item.width) * 3)
+      std::memset(dst, 0, pad);
   }
+}
+
+// A full 5K display or a pair of 1440p screens can exceed the on-wire
+// pixel budget. Scale while reading the DIB, never an encoded payload.
+std::optional<Clip> scaledDib(const uint8_t *pixels, int stride, int width,
+                              int height, int step, bool alpha) {
+  const double factor = std::sqrt(double(maxImagePixels) / (width * height));
+  const int w = int(width * factor), h = int(height * factor);
+  Clip dst;
+  dst.width = w;
+  dst.height = h;
+  dst.bgra.resize(size_t(w) * h * 4);
+  auto *out = dst.bgra.data();
+  if (step == 3) {
+    Bytes rgb(size_t(w) * h * 3);
+    if (libyuv::RGBScale(pixels, stride, width, height, rgb.data(), w * 3,
+                         w, h, libyuv::kFilterBilinear) ||
+        libyuv::RGB24ToARGB(rgb.data(), w * 3, out, w * 4, w, h))
+      return {};
+  } else {
+    // Filtering straight alpha produces dark fringes around transparent
+    // content. Keep the fully opaque screenshot path copy-free.
+    Bytes premultiplied;
+    if (alpha) {
+      for (int y = 0; y < height && premultiplied.empty(); ++y) {
+        auto *row = pixels + ptrdiff_t(y) * stride;
+        for (int x = 0; x < width; ++x) {
+          if (row[x * 4 + 3] == 255)
+            continue;
+          premultiplied.resize(size_t(width) * height * 4);
+          if (libyuv::ARGBAttenuate(pixels, stride, premultiplied.data(),
+                                    width * 4, width, height))
+            return {};
+          pixels = premultiplied.data();
+          stride = width * 4;
+          break;
+        }
+      }
+    }
+    if (libyuv::ARGBScale(pixels, stride, width, height, out, w * 4, w, h,
+                          libyuv::kFilterBilinear))
+      return {};
+    if (!premultiplied.empty() &&
+        libyuv::ARGBUnattenuate(out, w * 4, out, w * 4, w, h))
+      return {};
+    if (!alpha)
+      for (size_t i = 3; i < dst.bgra.size(); i += 4)
+        out[i] = 255;
+  }
+  return dst;
+}
+} // namespace
+
+bool writeClipboardDib(const Clip &item, UINT format, std::span<uint8_t> out) {
+  if (out.empty() || out.size() != clipboardDibSize(item, format))
+    return false;
+  if (format == CF_DIBV5)
+    writeV5(item, out);
+  else
+    writeLegacy(item, out);
+  return true;
+}
+
+Bytes dibClipboardImage(const Clip &item) {
+  Bytes out(clipboardDibSize(item, CF_DIBV5));
+  writeClipboardDib(item, CF_DIBV5, out);
+  return out;
+}
+Bytes legacyClipboardImage(const Clip &item) {
+  Bytes out(clipboardDibSize(item, CF_DIB));
+  writeClipboardDib(item, CF_DIB, out);
   return out;
 }
 std::optional<Clip> readClipboardImage(std::span<const uint8_t> packed) {
@@ -94,17 +178,27 @@ std::optional<Clip> readClipboardImage(std::span<const uint8_t> packed) {
   c.height = uint32_t(std::abs(h.biHeight));
   auto step = h.biBitCount / 8;
   auto stride = (size_t(c.width) * step + 3) & ~size_t(3);
-  if (size_t(c.width) * c.height > maxImagePixels ||
-      start + stride * c.height > packed.size())
+  const auto count = size_t(c.width) * c.height;
+  if (count > 32 * 1024 * 1024 || start + stride * c.height > packed.size())
     return {};
-  c.bgra.resize(size_t(c.width) * c.height * 4);
+  if (count > maxImagePixels) {
+    const bool flip = h.biHeight > 0;
+    auto *top = packed.data() + start + (flip ? (c.height - 1) * stride : 0);
+    return scaledDib(top, flip ? -int(stride) : int(stride), int(c.width),
+                     int(c.height), step, alpha);
+  }
+  c.bgra.resize(count * 4);
   for (size_t y = 0; y < c.height; ++y) {
     auto row = packed.data() + start +
                (h.biHeight < 0 ? y : c.height - 1 - y) * stride;
     auto dst = c.bgra.data() + y * c.width * 4;
+    if (alpha) {
+      std::memcpy(dst, row, size_t(c.width) * 4);
+      continue;
+    }
     for (size_t x = 0; x < c.width; ++x) {
       std::memcpy(dst + 4 * x, row + step * x, 3);
-      dst[4 * x + 3] = alpha ? row[x * step + 3] : 255;
+      dst[4 * x + 3] = 255;
     }
   }
   return c;

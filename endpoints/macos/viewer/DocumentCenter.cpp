@@ -665,7 +665,7 @@ void DocumentCenter::cancelPaste() {
   if (v.fileCenter.exchange)
     for (auto id : old.jobs)
       v.fileCenter.exchange->cancel(id);
-  emit directResult("error");
+  emit directResult("pasteInterrupted");
 }
 bool DocumentCenter::pasteFromFinder(const QJsonObject &source, uint64_t sequence) {
   if (!acceptsPaste() || !sequence || paste.board || v.fileCenter.syncId)
@@ -683,21 +683,22 @@ bool DocumentCenter::pasteFromFinder(const QJsonObject &source, uint64_t sequenc
   for (auto path : paths) {
     QFileInfo info(path);
     auto name = info.fileName();
-    auto key = name.normalized(QString::NormalizationForm_C).toCaseFolded();
-    if (unique.contains(key) || !safe(path) || !info.isReadable() ||
+    if (!safe(path) || !info.isReadable() ||
         info.isSymLink() || info.isBundle() || info.canonicalFilePath() != path ||
         (!info.isFile() && !info.isDir()) || name.startsWith('.') ||
         !zp_file_valid(name.toUtf8().constData()))
       return false;
+    const auto leaf = DataControls::distinctLeaf(name, unique);
+    if (!zp_file_valid(leaf.toUtf8().constData()))
+      return false;
     FileJob job{FileOp::Upload, name.toStdString(),
-                ("Clipboard/" + ticket + "/" + name).toStdString(), info.isDir()};
+                ("Clipboard/" + ticket + "/" + leaf).toStdString(), info.isDir()};
     job.selection.reset(zp_files_new(info.absolutePath().toUtf8().constData(), ZP_FILE_READ),
                         zp_files_free);
     if (!job.selection)
       return false;
     next.uploads << std::move(job);
-    names.append(name);
-    unique.insert(key);
+    names.append(leaf);
   }
   if (!v.fileCenter.start())
     return false;
@@ -714,6 +715,7 @@ bool DocumentCenter::pasteFromFinder(const QJsonObject &source, uint64_t sequenc
     return false;
   next.request["items"] = names;
   paste = std::move(next);
+  emit directResult("pasteSending");
   QTimer::singleShot(90000, this, [this, ticket] {
     if (paste.request["ticket"] == ticket)
       cancelPaste();
@@ -726,6 +728,7 @@ void DocumentCenter::pasteReply(const QJsonObject &ack) {
     return cancelPaste();
   if (paste.committing) {
     paste = {};
+    emit directResult("pasteDelivered");
     return;
   }
   paste.op = 0;

@@ -2,10 +2,12 @@
 #import <ImageIO/ImageIO.h>
 #include <QBuffer>
 #include <QImage>
+#include <algorithm>
+#include <cmath>
 
 namespace zeph::macImage {
 std::optional<Clip> pixels(NSData *bytes) {
-  if (!bytes.length || bytes.length > 48 * 1024 * 1024)
+  if (!bytes.length || bytes.length > 72 * 1024 * 1024)
     return {};
   auto source = CGImageSourceCreateWithData((__bridge CFDataRef)bytes, nullptr);
   if (!source)
@@ -16,14 +18,34 @@ std::optional<Clip> pixels(NSData *bytes) {
       unsignedLongLongValue];
   auto h = [props[(__bridge NSString *)kCGImagePropertyPixelHeight]
       unsignedLongLongValue];
-  if (!w || !h || w > 8192 || h > 8192 || w * h > maxImagePixels) {
+  if (!w || !h || w > 8192 || h > 8192 || w * h > 32 * 1024 * 1024) {
     CFRelease(source);
     return {};
   }
-  auto image = CGImageSourceCreateImageAtIndex(source, 0, nullptr);
+  CGImageRef image;
+  if (w * h > maxImagePixels) {
+    // Retina and 5K screenshots can exceed the negotiated pixel budget.
+    // Let ImageIO scale once at decode time, preserving the aspect ratio.
+    const double scale = std::sqrt(double(maxImagePixels) / double(w * h));
+    const auto edge = int(std::max(w, h) * scale) - 2;
+    NSDictionary *options = @{
+      (__bridge id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+      (__bridge id)kCGImageSourceThumbnailMaxPixelSize: @(edge),
+      (__bridge id)kCGImageSourceCreateThumbnailWithTransform: @YES
+    };
+    image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+  } else {
+    image = CGImageSourceCreateImageAtIndex(source, 0, nullptr);
+  }
   CFRelease(source);
   if (!image)
     return {};
+  w = CGImageGetWidth(image);
+  h = CGImageGetHeight(image);
+  if (!w || !h || w > 8192 || h > 8192 || w * h > maxImagePixels) {
+    CGImageRelease(image);
+    return {};
+  }
   QImage dst(int(w), int(h), QImage::Format_ARGB32_Premultiplied);
   if (dst.isNull()) {
     CGImageRelease(image);

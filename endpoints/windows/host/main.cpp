@@ -26,6 +26,7 @@
 #include "service.h"
 #include "session.h"
 #include "sharing.h"
+#include "system-bridge.h"
 #include "trust-store.h"
 #include "uia/uia.h"
 #include "video-policy.h"
@@ -255,6 +256,18 @@ static bool textInput(const std::wstring &text) {
   }
   return sendRemoteInput(UINT(batch.size()), batch.data()) == batch.size();
 }
+static std::atomic<bool> elevatedControlActive{};
+static UINT bridgeElevatedInput(UINT count, const INPUT *items, ULONG tag) {
+  if (!elevatedControlActive.load(std::memory_order_relaxed))
+    return 0;
+  auto *b = zeph::bridge::activeClient();
+  if (!b || !b->connected())
+    return 0;
+  if (!interactiveDesktop() || zeph::bridge::cursorTargetNeedsElevation())
+    return b->sendInput(count, items, tag);
+  return 0;
+}
+
 class Host {
   LoopTrace timing;
   int acceptedAt{-1}, firstReadback{-1}, firstSubmit{-1};
@@ -863,6 +876,7 @@ class Host {
     j.Insert(L"transferView", JsonValue::CreateBooleanValue(transferView));
     j.Insert(L"writeback", JsonValue::CreateBooleanValue(allowWriteback));
     num(j, L"fileVersion", 6);
+    num(j, L"clipboardVersion", 3);
     j.Insert(L"recycle", JsonValue::CreateBooleanValue(allowRecycle));
     j.Insert(L"filePaste", JsonValue::CreateBooleanValue(pasteAvailable()));
     j.Insert(L"selectedFolder", JsonValue::CreateBooleanValue(sharedFolder));
@@ -921,7 +935,7 @@ class Host {
       return false;
     const auto &l = it->second;
     return l.track && saved.track == l.track && saved.geometry == l.geometry &&
-           l.presented && l.interest && !l.restricted.value_or(false) &&
+           l.presented && l.interest && !isInputRestricted(l) &&
            (!l.source.window || (l.source.window == saved.window && current(l.source)));
   }
   void observeHandoff() {
@@ -968,7 +982,13 @@ class Host {
         if (focused()) {
           desktopSelection.accepted(L"activate");
           auto &l = live.at(focusHold.id);
-          l.repeat = {}; // static targets also need a post-recovery frame
+          // A confirmed still suppresses ordinary video, even the requested
+          // repeat. Re-open this one publication only after focus is verified.
+          if (detail)
+            detail->refresh(l.track);
+          l.localTail = false;
+          l.cadence = {};
+          l.repeat = {};
           num(state, L"resumeSource", l.id);
           num(state, L"resumeTrack", l.track);
           num(state, L"resumeGeometry", l.geometry);
@@ -993,6 +1013,18 @@ class Host {
       num(request, L"timeoutMs", pulse.timeoutMs());
       send(request);
     }
+  }
+  bool canElevateHuman() const {
+    auto *b = zeph::bridge::activeClient();
+    return b && b->connected() && approved && !watch && !agentSession &&
+           !background && !preview && linked && linkedGrant.personal() &&
+           (rights & zeph::Input) != 0;
+  }
+  bool isInputRestricted(const Live &l) const {
+    return l.restricted.value_or(false) && !canElevateHuman();
+  }
+  void updateElevationHook() const {
+    elevatedControlActive.store(canElevateHuman(), std::memory_order_relaxed);
   }
   std::set<std::wstring> readRules() { return fileset(ruleFile); }
   static std::set<std::wstring> fileset(const std::filesystem::path &file) {
@@ -1143,6 +1175,7 @@ class Host {
         ++it;
     }
     if (dirty) {
+      updateElevationHook();
       auto j = message(L"reset");
       num(j, L"epoch", epoch);
       str(j, L"device", device);
@@ -1336,7 +1369,7 @@ class Host {
           live.at(owner).source.app == s.app &&
           (activeOwnedDialog(s) || followRibbon(l, true)))
         j.Insert(L"activeDialog", JsonValue::CreateBooleanValue(true));
-      if (l.restricted.value_or(false))
+      if (l.restricted.value_or(false) && !canElevateHuman())
         j.Insert(L"restricted", JsonValue::CreateBooleanValue(true));
       if (s.window && (rights & zeph::Layout)) {
         j.Insert(L"migrated",
@@ -1409,6 +1442,13 @@ class Host {
     const HWND previous = GetForegroundWindow();
     if (previous == h)
       return true;
+    if (elevatedControlActive.load(std::memory_order_relaxed) &&
+        zeph::bridge::windowNeedsElevation(h)) {
+      if (auto *b = zeph::bridge::activeClient(); b && b->connected()) {
+        if (b->activateWindow(h))
+          return true;
+      }
+    }
     // Only an accepted cross-thread request can still be pending on the
     // target queue. Never retry a rejected request or send a synthetic key.
     const auto start = Clock::now();
@@ -1628,7 +1668,7 @@ class Host {
         release("blur");
       return true;
     }
-    if (l.restricted.value_or(false))
+    if (isInputRestricted(l))
       return refuse(L"restricted");
     if (action == L"activate")
       return h && activate(l);
@@ -1698,7 +1738,12 @@ class Host {
             !IsWindowEnabled(h))
           return false;
         l.closeIssued = Clock::now();
-        l.closePending = PostMessageW(h, WM_CLOSE, 0, 0);
+        if (l.restricted.value_or(false) && canElevateHuman()) {
+          auto *b = zeph::bridge::activeClient();
+          l.closePending = b && b->connected() && b->closeWindow(h);
+        } else {
+          l.closePending = PostMessageW(h, WM_CLOSE, 0, 0);
+        }
         return changing(l.closePending);
       }
       if (action == L"maximize") {
@@ -1724,11 +1769,17 @@ class Host {
         std::cout << "resize=" << l.id << " requested=" << w << "x" << height
                   << " prior=" << (s.rect.right - s.rect.left) << "x"
                   << (s.rect.bottom - s.rect.top) << "\n";
+        const int reqW = int(w) + (outer.right - outer.left) -
+                         (s.rect.right - s.rect.left);
+        const int reqH = int(height) + (outer.bottom - outer.top) -
+                         (s.rect.bottom - s.rect.top);
+        if (l.restricted.value_or(false) && canElevateHuman()) {
+          auto *b = zeph::bridge::activeClient();
+          return changing(b && b->connected() &&
+                          b->resizeWindow(h, outer.left, outer.top, reqW, reqH));
+        }
         return changing(SetWindowPos(
-            h, nullptr, 0, 0,
-            int(w) + (outer.right - outer.left) - (s.rect.right - s.rect.left),
-            int(height) + (outer.bottom - outer.top) -
-                (s.rect.bottom - s.rect.top),
+            h, nullptr, 0, 0, reqW, reqH,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS));
       }
     }
@@ -1806,8 +1857,11 @@ class Host {
         desktopHit = {hit, leaf};
         // Check before moving the cursor, sending a modifier, or assigning
         // keyboard focus. Keep the release path available for an older press.
-        const auto reason = desktopHit.failure([](DWORD pid) -> const wchar_t * {
+        const bool allowElevated = canElevateHuman();
+        const auto reason = desktopHit.failure([allowElevated](DWORD pid) -> const wchar_t * {
           if (zeph::uia::ordinaryProcess(pid))
+            return nullptr;
+          if (allowElevated && zeph::uia::higherIntegrity(pid))
             return nullptr;
           return zeph::uia::higherIntegrity(pid) ? L"restricted" : L"return-target";
         });
@@ -1817,7 +1871,8 @@ class Host {
         }
       }
       bool ribbonControl = false;
-      if (h && action == L"down" && !which && !s.menu && !passive) {
+      if (h && action == L"down" && !which && !s.menu && !passive &&
+          !(l.restricted.value_or(false) && canElevateHuman())) {
         const auto probe = zeph::captionAt(h, leaf, point);
         const auto hitCode = probe.effective();
         std::cout << "hit-test source=" << l.id << " root=" << probe.root
@@ -2701,7 +2756,11 @@ class Host {
         continue;
       if (it->first == inputSource ||
           (l.source.window && l.source.window == foreground) ||
-          (preferred == live.end() && l.interest == 3))
+          (l.interest == 3 &&
+           (preferred == live.end() ||
+            (!preferred->second.source.window && preferred->second.interest < 3))) ||
+          (preferred == live.end() && allScreens && !l.source.window &&
+           l.source.primary))
         preferred = it;
     }
     const bool streamRelay = peer.streamRelay();
@@ -2710,6 +2769,11 @@ class Host {
       auto &[id, l] = entry;
       auto now = Clock::now();
       if (!l.capture || !l.interest)
+        return;
+      // A static WGC surface may only yield one image. Keep it in the
+      // frame pool until this publication can send, instead of losing it
+      // to SDP negotiation and then waiting for the 125 ms retry timer.
+      if (!l.presented && now - l.started < 250ms && !peer.videoReady(l.track))
         return;
       if (!l.cadence.due(now)) {
         // A scrolling window can fill both WGC slots between 30 Hz
@@ -2736,7 +2800,13 @@ class Host {
       // Window discovery may start a dozen high-resolution keyframes at
       // once. Pace only new background sources, never a focused window.
       const bool paced = zeph::paceBackground(streamRelay, visible, front, l.interest);
-      if (paced && !l.presented && now < nextBackgroundStart) {
+      // All monitors keep their normal desktop frame rate. Only their
+      // first keyframe competes with the current display at connection.
+      const bool lead = front && (l.source.window || preferred == live.end() ||
+                                  preferred->first == id);
+      const bool waitForLead = zeph::staggerFirstFrame(
+          visible, lead, l.interest, l.source.owner || l.source.menu);
+      if (!l.presented && (paced || waitForLead) && now < nextBackgroundStart) {
         l.lastFrame = now;
         return;
       }
@@ -2744,7 +2814,7 @@ class Host {
       unsigned fps = now < l.responsiveUntil && front
                          ? policy.hz
                          : policy.foreground(l.interest, front);
-      if (starting && !paced)
+      if (starting && !paced && !(waitForLead && l.avc))
         fps = std::max(std::min(policy.hz, 24u), fps);
       fps = l.pacing.limit(fps, now);
       l.target = fps;
@@ -2814,13 +2884,18 @@ class Host {
         });
         timing.completed("frame");
         if (updated) {
-          if (!l.presented && (paced || (streamRelay && visible > 1))) {
+          if (!l.presented && visible > 1) {
             const auto pixels = uint64_t(width) * height;
-            nextBackgroundStart = Clock::now() +
-                (streamRelay ? zeph::relayStartDelay(pixels)
-                             : zeph::backgroundStartDelay(
-                                   peer.localNetwork(), visible, policy.hz,
-                                   policy.kbps, l.avc, pixels));
+            if (paced || streamRelay)
+              nextBackgroundStart = Clock::now() +
+                  (streamRelay ? zeph::relayStartDelay(pixels)
+                               : zeph::backgroundStartDelay(
+                                     peer.localNetwork(), visible, policy.hz,
+                                     policy.kbps, l.avc, pixels));
+            else if (const auto gap = zeph::firstKeyframeGap(
+                         peer.localNetwork(), visible, l.avc, pixels);
+                     gap.count())
+              nextBackgroundStart = Clock::now() + gap;
           }
           l.presented = true;
           l.lastFrame = Clock::now();
@@ -2851,7 +2926,10 @@ class Host {
           // Advance the next repeat, without increasing the stream's
           // steady-state repeat budget on a quiet WAN desktop.
           const auto base = nativeRetry && now < l.repeat ? l.repeat : Clock::now();
-          l.repeat = base + zeph::videoRepeatDelay(starting, paced, false);
+          // The first repeat can reach the viewer before the ordered
+          // resume notice. Give an otherwise static screen one more turn.
+          const bool waking = l.repeat == Clock::time_point{};
+          l.repeat = base + zeph::videoRepeatDelay(starting, paced, waking);
         } else if (!l.presented && now - l.lastFrame > 3s) {
           stopTrack(l);
           l.retry = Clock::now() + 1s;
@@ -2962,7 +3040,7 @@ class Host {
     const bool same = !cancel && focused() && it != live.end() &&
                       inputSource == number(head, L"id") &&
                       epoch == number(head, L"epoch") && it->second.presented &&
-                      !it->second.restricted.value_or(false) &&
+                      !isInputRestricted(it->second) &&
                       it->second.track == number(head, L"track") &&
                       it->second.geometry == number(head, L"geometry") &&
                       keys.empty() && !pointerKeys.any() && owned &&
@@ -3104,7 +3182,7 @@ class Host {
         !focusProtocol || !gate.canRetake() || !grantedForClick() ||
         !number(j, L"gesture") || number(j, L"button") != 0 ||
         target == live.end() || !target->second.presented ||
-        target->second.restricted.value_or(false) || !target->second.interest ||
+        isInputRestricted(target->second) || !target->second.interest ||
         !buttons.empty() || !keys.empty() || !panel.pollActivity() ||
         activity != gate.activitySerial() || !grantedForClick() ||
         !zp_accept(state.get(), epoch, id, number(j, L"geometry"),
@@ -3272,6 +3350,11 @@ class Host {
         scan = {};
       } else if (background) {
         ok = false;
+      } else if (action == L"sas") {
+        if (canElevateHuman()) {
+          if (auto *b = zeph::bridge::activeClient(); b && b->connected())
+            ok = b->sendSas();
+        }
       } else if (action == L"mode" || action == L"display" ||
                  action == L"preview") {
         bool nextFusion = fusion, nextPreview = preview;
@@ -3455,9 +3538,16 @@ public:
       if (!out)
         throw std::runtime_error("cannot save local device ID");
     }
+    if (auto *b = zeph::bridge::ensureActiveConnected(true); b && b->connected()) {
+      b->syncStateFile(L"device-id.txt", id, false);
+      std::cout << "bridge=connected\n";
+    } else {
+      std::cout << "bridge=not-connected\n";
+    }
     device = to_hstring(id);
   }
   ~Host() {
+    elevatedControlActive.store(false, std::memory_order_relaxed);
     if (workspace && agentSession)
       workspace->agentSharing = false;
     endData();
@@ -3488,7 +3578,7 @@ public:
     bool confirmed = false, rememberMac = false, supportsPulse = false;
     bool supportsConsentResult = false;
     uint32_t desktopWaitProtocol = 0;
-    bool offerLockReturn = false;
+    bool offerLockReturn = false, followDesktop = false;
     struct DesktopRefusal {
       zeph::LocalGrant original;
       Clock::time_point deadline;
@@ -3591,11 +3681,445 @@ public:
       }
       return desktopUnavailable();
     };
+    // Live secure-desktop takeover (UAC / Win+L lock screen) via Session 1
+    // LocalSystem bridge: keeps the exact same WebRTC session alive, streams
+    // real Winlogon frames, injects owner input, and seamlessly restores the
+    // normal desktop / fusion windows when Windows returns to Default.
+    auto serveSecureDesktop = [&]() -> bool {
+      auto *b = zeph::bridge::ensureActiveConnected(true);
+      if (!b || !b->connected() || !canElevateHuman() || gate.explicitPause()) {
+        std::cout << "desktop=secure-skipped bridge=" << (b && b->connected())
+                  << " elevate=" << canElevateHuman()
+                  << " explicitPause=" << gate.explicitPause() << "\n";
+        return false;
+      }
+      if (workspace && workspace->unified)
+        workspace->stage = Workspace::Stage::DesktopAway;
+      panel.waitForDesktop(true);
+      updateElevationHook();
+
+      auto pumpPulseOnly = [&] {
+        pollLink();
+        for (auto &e : account ? account->pump(peer) : peer.poll()) {
+          if (e.kind != zeph::Event::Control)
+            continue;
+          J pkt{nullptr};
+          if (!J::TryParse(to_hstring(e.text), pkt))
+            continue;
+          const auto op = number(pkt, L"op");
+          if (op > lastControl)
+            lastControl = op;
+          if (pkt.GetNamedString(L"action", L"") == L"pulse") {
+            if (pulse.echo(gate, number(pkt, L"token"), GetTickCount64()))
+              updateAccess();
+          }
+        }
+      };
+
+      // Probe initial Winlogon frame. When in Fusion mode on an unlocked session
+      // (UAC / Windows Security / Firewall dialog), wait briefly for the dialog
+      // HWND to appear so we can float ONLY the dialog box in Fusion mode
+      // instead of switching the user to a full-screen desktop.
+      zeph::bridge::FrameInfo initFi{};
+      int width = GetSystemMetrics(SM_CXSCREEN);
+      int height = GetSystemMetrics(SM_CYSCREEN);
+      if (width <= 0 || height <= 0) {
+        width = 1920;
+        height = 1080;
+      }
+      const bool tryDialogCrop = fusion && desktopSession.unlocked();
+      const int maxProbes = tryDialogCrop ? 10 : 1;
+      for (int attempt = 0; attempt < maxProbes; ++attempt) {
+        pumpPulseOnly();
+        b->grabFrame(initFi, nullptr);
+        if (initFi.ok && initFi.width > 0 && initFi.height > 0) {
+          width = int(initFi.width);
+          height = int(initFi.height);
+          if (!tryDialogCrop || (initFi.dialogW > 0 && initFi.dialogH > 0))
+            break;
+        }
+        if (interactiveDesktop() && desktopSession.unlocked())
+          break;
+        std::this_thread::sleep_for(45ms);
+      }
+
+      if (interactiveDesktop() && desktopSession.unlocked()) {
+        panel.waitForDesktop(false);
+        return true;
+      }
+
+      const bool fusionDialog =
+          tryDialogCrop && initFi.ok && initFi.dialogW > 0 && initFi.dialogH > 0;
+
+      uint64_t secureSourceId = 1;
+      uint64_t secureTrack = 0;
+      int cropX = 0, cropY = 0, cropW = width, cropH = height;
+      int cropDpi = 96;
+      std::wstring secureApp;
+      std::wstring secureDisplay = display.empty() ? L"\\\\.\\DISPLAY1" : display;
+
+      if (fusionDialog) {
+        secureSourceId = ++serial;
+        secureTrack = zp_bind(state.get(), secureSourceId, 1);
+        cropX = initFi.dialogX;
+        cropY = initFi.dialogY;
+        cropW = initFi.dialogW;
+        cropH = initFi.dialogH;
+        cropDpi = initFi.dialogDpi ? int(initFi.dialogDpi) : 96;
+        secureApp = L"zephpane.uac";
+      } else {
+        discardDesktop();
+        reset();
+        live.clear();
+        secureSourceId = 1;
+        secureTrack = zp_bind(state.get(), secureSourceId, 1);
+      }
+
+      auto sendSecureDisplay = [&] {
+        auto disp = message(L"display");
+        str(disp, L"display", L"\\\\.\\DISPLAY1");
+        disp.Insert(L"primary", JsonValue::CreateBooleanValue(true));
+        num(disp, L"x", 0);
+        num(disp, L"y", 0);
+        num(disp, L"width", width);
+        num(disp, L"height", height);
+        num(disp, L"dpi", 96);
+        send(disp);
+      };
+
+      auto sendSecureSource = [&](uint64_t geom) {
+        auto src = message(L"source");
+        num(src, L"id", secureSourceId);
+        num(src, L"track", secureTrack);
+        src.Insert(L"avc", JsonValue::CreateBooleanValue(false));
+        num(src, L"geometry", geom);
+        str(src, L"app", secureApp);
+        str(src, L"display", fusionDialog ? secureDisplay : L"\\\\.\\DISPLAY1");
+        str(src, L"title", fusionDialog ? L"Windows 安全提示" : L"Windows 安全桌面");
+        num(src, L"x", cropX);
+        num(src, L"y", cropY);
+        num(src, L"width", cropW);
+        num(src, L"height", cropH);
+        num(src, L"dpi", cropDpi);
+        num(src, L"owner", 0);
+        if (fusionDialog)
+          src.Insert(L"secureDialog", JsonValue::CreateBooleanValue(true));
+        send(src);
+      };
+
+      if (fusionDialog) {
+        auto appMsg = message(L"app");
+        str(appMsg, L"app", secureApp);
+        str(appMsg, L"title", L"Windows 安全提示");
+        str(appMsg, L"icon", L"");
+        send(appMsg);
+      } else {
+        auto j = message(L"reset");
+        str(j, L"device", device);
+        j.Insert(L"remembered", JsonValue::CreateBooleanValue(linked));
+        j.Insert(L"retained", JsonValue::CreateBooleanValue(retained));
+        j.Insert(L"quickEntry", JsonValue::CreateBooleanValue(fastEntry));
+        j.Insert(L"viewOnly", JsonValue::CreateBooleanValue(false));
+        j.Insert(L"personal", JsonValue::CreateBooleanValue(true));
+        j.Insert(L"secureDesktop", JsonValue::CreateBooleanValue(true));
+        j.Insert(L"sas", JsonValue::CreateBooleanValue(true));
+        num(j, L"trustDays", linkedGrant.days);
+        num(j, L"trustScope", linkedGrant.rights);
+        str(j, L"mode", L"desktop");
+        num(j, L"rights", zeph::Desktop | zeph::Input);
+        num(j, L"pointerVersion", 1);
+        num(j, L"mediaVersion", 2);
+        gate.invalidate();
+        lastVersion = gate.version();
+        num(j, L"inputVersion", lastVersion);
+        j.Insert(L"paused", JsonValue::CreateBooleanValue(gate.paused()));
+        j.Insert(L"linkPaused", JsonValue::CreateBooleanValue(gate.waitingForLink()));
+        send(j);
+        sendSecureDisplay();
+      }
+
+      uint64_t geom = 1;
+      sendSecureSource(geom);
+      const bool published = peer.publish(secureTrack, zeph::VideoCodec::VP8, true);
+      if (published)
+        peer.configureVideo(secureTrack, 30, 6000, false);
+
+      std::vector<uint8_t> cropBuf;
+      auto nextFrame = Clock::now();
+      auto nextTrust = Clock::now() + 1s;
+      Clock::time_point defaultSince{};
+      bool escalateToFull = false;
+
+      auto cleanupSecure = [&] {
+        b->releaseKeys();
+        if (published)
+          peer.remove(secureTrack);
+        if (fusionDialog) {
+          auto rmS = message(L"remove");
+          str(rmS, L"key", L"s" + std::to_wstring(secureSourceId));
+          send(rmS);
+          auto rmA = message(L"remove");
+          str(rmA, L"key", L"a" + secureApp);
+          send(rmA);
+        }
+      };
+
+      std::cout << "desktop=secure-active mode="
+                << (fusionDialog ? "fusion-dialog" : "fullscreen")
+                << " rect=" << cropX << "," << cropY << "," << cropW << "x"
+                << cropH << " dpi=" << cropDpi << "\n";
+      while (true) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+          if (msg.message == WM_QUIT) {
+            cleanupSecure();
+            return false;
+          }
+          if (!workspace || !workspace->dispatch(msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+          }
+        }
+        if (panel.requested() && workspace)
+          workspace->cancel = true;
+        if ((workspace && (workspace->cancel || workspace->grantRevoked ||
+                           workspace->pauseRequest == 1)) ||
+            !panel.sameSession(canElevateHuman()) || !b->connected()) {
+          cleanupSecure();
+          return false;
+        }
+        const auto now = Clock::now();
+        if (now >= nextTrust) {
+          nextTrust = now + 1s;
+          if (permission() != linkedGrant) {
+            desktopEnd = DesktopEnd::Trust;
+            cleanupSecure();
+            return false;
+          }
+        }
+
+        // Keep real bidirectional heartbeat alive so Mac never hits linkHold.
+        pollLink();
+
+        // If user locked Windows while a floating UAC dialog was open, switch
+        // cleanly to full-screen secure desktop mode.
+        if (fusionDialog && !desktopSession.unlocked()) {
+          escalateToFull = true;
+          break;
+        }
+
+        // Check if Windows has returned to the ordinary interactive desktop.
+        if (interactiveDesktop() && desktopSession.unlocked()) {
+          if (defaultSince == Clock::time_point{})
+            defaultSince = now;
+          else if (now - defaultSince >= 180ms)
+            break;
+        } else {
+          defaultSince = {};
+        }
+
+        for (auto &e : account ? account->pump(peer) : peer.poll()) {
+          if (e.kind == zeph::Event::Fault) {
+            desktopEnd = DesktopEnd::Peer;
+            cleanupSecure();
+            return false;
+          }
+          if (e.kind == zeph::Event::Interrupted || e.kind == zeph::Event::Rejoined) {
+            pulse.transport(gate, e.kind == zeph::Event::Interrupted,
+                            GetTickCount64());
+            updateAccess();
+            pollLink();
+            continue;
+          }
+          if (e.kind != zeph::Event::Control)
+            continue;
+          J pkt{nullptr};
+          if (!J::TryParse(to_hstring(e.text), pkt))
+            continue;
+          const auto op = number(pkt, L"op");
+          if (op > lastControl)
+            lastControl = op;
+          const auto action = std::wstring(pkt.GetNamedString(L"action", L""));
+          if (action == L"goodbye") {
+            desktopEnd = DesktopEnd::Peer;
+            cleanupSecure();
+            return false;
+          }
+          if (action == L"pulse") {
+            if (pulse.echo(gate, number(pkt, L"token"), GetTickCount64()))
+              updateAccess();
+            continue;
+          }
+          if (action == L"interest" || action == L"video" ||
+              action == L"visibility" || action == L"videoSeen" ||
+              action == L"videoDelay" || action == L"report")
+            continue;
+          const uint64_t pktId = uint64_t(pkt.GetNamedNumber(L"id", 0));
+          bool ok = false;
+          if (fusionDialog && pktId && pktId != secureSourceId &&
+              action != L"sas" && action != L"blur") {
+            ok = false;
+          } else if (action == L"activate" || action == L"followFocus") {
+            ok = true;
+          } else if (action == L"blur") {
+            b->releaseKeys();
+            ok = true;
+          } else if (action == L"close" && fusionDialog) {
+            INPUT esc[2]{zeph::keyInput(VK_ESCAPE, true),
+                         zeph::keyInput(VK_ESCAPE, false)};
+            ok = b->sendInput(2, esc, remoteInputTag()) == 2;
+          } else if (action == L"sas") {
+            ok = b->sendSas();
+          } else if (action == L"move" || action == L"down" || action == L"up" ||
+                     action == L"wheel" || action == L"zoom") {
+            const double rx = pkt.GetNamedNumber(L"x", -1);
+            const double ry = pkt.GetNamedNumber(L"y", -1);
+            if (rx >= 0 && ry >= 0 && cropW > 0 && cropH > 0) {
+              const LONG px = cropX + LONG(std::clamp(rx, 0.0, 1.0) * double(cropW - 1));
+              const LONG py = cropY + LONG(std::clamp(ry, 0.0, 1.0) * double(cropH - 1));
+              INPUT mv{};
+              if (zeph::pointerMove(POINT{px, py}, mv))
+                ok = b->sendInput(1, &mv, remoteInputTag()) == 1;
+            }
+            if (action == L"down" || action == L"up") {
+              const int which = int(pkt.GetNamedNumber(L"button", 0));
+              INPUT btn{};
+              if (zeph::buttonInput(action == L"down", which, btn))
+                ok = b->sendInput(1, &btn, remoteInputTag()) == 1;
+            } else if (action == L"wheel") {
+              INPUT wh{};
+              wh.type = INPUT_MOUSE;
+              wh.mi.dwFlags = pkt.GetNamedBoolean(L"horizontal", false)
+                                  ? MOUSEEVENTF_HWHEEL
+                                  : MOUSEEVENTF_WHEEL;
+              const double delta = std::clamp(pkt.GetNamedNumber(L"delta", 0),
+                                              -1200.0, 1200.0);
+              wh.mi.mouseData = DWORD(LONG(delta));
+              ok = b->sendInput(1, &wh, remoteInputTag()) == 1;
+            }
+          } else if (action == L"key") {
+            const auto vk = WORD(pkt.GetNamedNumber(L"vk", 0));
+            const bool down = pkt.GetNamedBoolean(L"down", false);
+            if (vk > 0 && vk < 256) {
+              INPUT ki = zeph::keyInput(vk, down);
+              ok = b->sendInput(1, &ki, remoteInputTag()) == 1;
+            }
+          } else if (action == L"text") {
+            const auto text = std::wstring(pkt.GetNamedString(L"text", L""));
+            if (!text.empty() && text.size() <= 256) {
+              std::vector<INPUT> batch;
+              batch.reserve(text.size() * 2);
+              for (wchar_t ch : text) {
+                INPUT d{};
+                d.type = INPUT_KEYBOARD;
+                d.ki.wScan = ch;
+                d.ki.dwFlags = KEYEVENTF_UNICODE;
+                INPUT u = d;
+                u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+                batch.push_back(d);
+                batch.push_back(u);
+                if (batch.size() >= 60) {
+                  b->sendInput(UINT(batch.size()), batch.data(), remoteInputTag());
+                  batch.clear();
+                }
+              }
+              if (!batch.empty())
+                b->sendInput(UINT(batch.size()), batch.data(), remoteInputTag());
+              ok = true;
+            }
+          }
+          if (pkt.HasKey(L"op")) {
+            auto ack = message(L"ack");
+            num(ack, L"op", op);
+            num(ack, L"id", pktId ? pktId : secureSourceId);
+            str(ack, L"action", action);
+            ack.Insert(L"ok", JsonValue::CreateBooleanValue(ok));
+            if (ok && (action == L"activate" || action == L"followFocus")) {
+              num(ack, L"target", secureSourceId);
+              num(ack, L"targetTrack", secureTrack);
+              num(ack, L"targetGeometry", geom);
+            }
+            send(ack);
+          }
+        }
+
+        if (published && now >= nextFrame) {
+          zeph::bridge::FrameInfo fi{};
+          b->grabFrame(fi, [&](const uint8_t *bgra, int fw, int fh, int stride) {
+            if (fusionDialog) {
+              if (fi.dialogW > 0 && fi.dialogH > 0) {
+                const int nx = std::clamp(int(fi.dialogX), 0, std::max(0, fw - 2));
+                const int ny = std::clamp(int(fi.dialogY), 0, std::max(0, fh - 2));
+                const int nw = std::min(int(fi.dialogW), fw - nx) & ~1;
+                const int nh = std::min(int(fi.dialogH), fh - ny) & ~1;
+                const int ndpi = fi.dialogDpi ? int(fi.dialogDpi) : cropDpi;
+                if (nw >= 180 && nh >= 120 &&
+                    (nx != cropX || ny != cropY || nw != cropW || nh != cropH ||
+                     ndpi != cropDpi)) {
+                  cropX = nx;
+                  cropY = ny;
+                  cropW = nw;
+                  cropH = nh;
+                  cropDpi = ndpi;
+                  sendSecureSource(++geom);
+                }
+              }
+              if (cropX + cropW <= fw && cropY + cropH <= fh && cropW > 0 && cropH > 0) {
+                const int cStride = cropW * 4;
+                cropBuf.resize(size_t(cStride) * size_t(cropH));
+                for (int row = 0; row < cropH; ++row) {
+                  std::memcpy(cropBuf.data() + size_t(row) * cStride,
+                              bgra + size_t(cropY + row) * stride + size_t(cropX) * 4,
+                              size_t(cStride));
+                }
+                peer.push(secureTrack, cropW, cropH, cropBuf.data(), cStride);
+              }
+            } else {
+              if (fw != width || fh != height) {
+                width = fw;
+                height = fh;
+                cropW = fw;
+                cropH = fh;
+                sendSecureSource(++geom);
+              }
+              peer.push(secureTrack, fw, fh, bgra, stride);
+            }
+          });
+          nextFrame = now + 33ms;
+        }
+        std::this_thread::sleep_for(12ms);
+      }
+
+      // Seamlessly return to the normal desktop / fusion windows.
+      cleanupSecure();
+      panel.waitForDesktop(false);
+      panel.clearLockBoundary();
+      if (fusionDialog) {
+        if (!escalateToFull) {
+          // Existing Mac Fusion windows stayed open; simply trigger a fresh scan
+          // so any WGC captures that paused on Winlogon resume cleanly.
+          scan = {};
+        }
+      } else {
+        gate.invalidate();
+        lastVersion = gate.version();
+        reset();
+        refresh();
+        if (supportsPulse && (rights & zeph::Input)) {
+          pulse.begin(peer.localNetwork(), GetTickCount64());
+          pollLink();
+        }
+      }
+      std::cout << "desktop=secure-returned mode="
+                << (fusionDialog ? "fusion-dialog" : "fullscreen") << "\n";
+      return true;
+    };
+
     // This loop has no capture, catalog, input, automation or data path.
     // Hold the authenticated control channel only. A disconnection, lock,
     // local stop, lost grant or timeout always ends this attempt.
     auto waitForDesktop = [&]() -> bool {
-      if (!desktopWaitProtocol || !approved || !fastEntry || !linked ||
+      if (!desktopWaitProtocol || !approved || (!fastEntry && !followDesktop) || !linked ||
           !supportsPulse || !supportsConsentResult || !workspace ||
           !workspace->unified || watch || agentSession || background ||
           transferView || layout.active() || preview || gate.explicitPause() ||
@@ -3628,6 +4152,8 @@ public:
       auto pause = message(L"desktopWait");
       if (fresh)
         pause.Insert(L"reconnect", JsonValue::CreateBooleanValue(true));
+      if (followDesktop)
+        pause.Insert(L"follow", JsonValue::CreateBooleanValue(true));
       send(pause);
       std::cout << "desktop=waiting\n";
       if (fresh)
@@ -3709,7 +4235,7 @@ public:
           if (wait.update(GetTickCount64(), valid(), interactiveDesktop()) != State::Ready)
             return false;
           if (fresh) {
-            // Acknowledge exactly one click and wait only for goodbye.
+            // Acknowledge exactly one request and wait only for goodbye.
             // Never republish media or reopen data channels on this Peer.
             auto response = message(L"desktopReconnect");
             str(response, L"ticket", ticket);
@@ -3780,9 +4306,12 @@ public:
         std::cout << "stop=console-q\n";
         return 0;
       }
-      if (approved && !panel.sameSession())
+      if (approved && !panel.sameSession(canElevateHuman()))
         return desktopUnavailable();
-      if ((approved || approval.pending()) && !interactiveDesktop()) {
+      if ((approved || approval.pending()) &&
+          (!interactiveDesktop() || (approved && canElevateHuman() && !desktopSession.unlocked()))) {
+        if (approved && serveSecureDesktop())
+          continue;
         if (waitForDesktop())
           continue;
         return finishDesktopWait();
@@ -3878,7 +4407,10 @@ public:
           if (account && account->peerIdentity() != peer.remoteKey())
             return 1;
           const auto known = permission();
-          if (!interactiveDesktop()) {
+          auto *b = zeph::bridge::ensureActiveConnected(false);
+          const bool bridgeReady = b && b->connected();
+          std::cout << "bridge=" << (bridgeReady ? "connected" : "unavailable") << "\n";
+          if (!interactiveDesktop() && !(bridgeReady && known.personal() && (known.rights & zeph::Input))) {
             // Pair authenticates both devices, but does not identify the
             // request. Give every peer the same short window to confirm.
             // Never enter consent, enrollment or sharing on this connection.
@@ -3950,6 +4482,7 @@ public:
           separatePointer = number(confirm, L"pointerVersion") == 1;
           supportsPulse = number(confirm, L"inputHeartbeat") == 1;
           supportsConsentResult = number(confirm, L"consentResult") == 1;
+          followDesktop = number(confirm, L"desktopFollow") == 1;
           const auto waitVersion = number(confirm, L"desktopWait");
           if (waitVersion == zeph::resumeControl || waitVersion == zeph::reconnectControl)
             desktopWaitProtocol = static_cast<uint32_t>(waitVersion);
@@ -4119,7 +4652,12 @@ public:
           return 0;
         }
         if (confirmed && (approval.decision() == IDYES || (quickRequested && !localOnly))) {
-          if (!interactiveDesktop())
+          const bool bridgeReady =
+              zeph::bridge::activeClient() && zeph::bridge::activeClient()->connected();
+          const bool allowSecureEntry =
+              bridgeReady && quickRequested && linkedGrant.personal() && !watch &&
+              !agentSession && !localOnly && (linkedGrant.rights & zeph::Input);
+          if (!interactiveDesktop() && !allowSecureEntry)
             return desktopUnavailable();
           fastEntry = quickRequested;
           const auto ceiling = account ? account->ceiling() : zeph::knownRights;
@@ -4221,7 +4759,17 @@ public:
           if (rights & (zeph::Input | zeph::Automate))
             gate.beginHandoff(GetTickCount64());
           observeHandoff();
-          if (desktopWaitProtocol && fastEntry)
+          // A first pairing is eligible only after its exact personal
+          // grant has actually been saved. Local confirmation still wins.
+          followDesktop = followDesktop && linked && linkedGrant.personal() &&
+              !retained && !localOnly && !watch && !agentSession && canRemember &&
+              (!account || (account->personal() && !account->temporary())) &&
+              zeph::canWaitForDesktop(rights, linkedGrant.rights, fusion,
+                                      zeph::reconnectControl, true);
+          if (followDesktop)
+            desktopWaitProtocol = zeph::reconnectControl;
+          if ((desktopWaitProtocol && (fastEntry || followDesktop)) ||
+              (linked && linkedGrant.personal() && !watch && !agentSession))
             desktopSession.observe(panel.clipboardOwner());
           beginData(std::move(targets));
           approved = true;
@@ -4237,8 +4785,11 @@ public:
           std::cout << "grants=" << rights << "\n";
           std::cout << "consent=approved\n";
           timing.completed("approval");
-          reset();
-          refresh();
+          updateElevationHook();
+          if (interactiveDesktop() && desktopSession.unlocked()) {
+            reset();
+            refresh();
+          }
           if (supportsPulse && (rights & zeph::Input)) {
             pulse.begin(peer.localNetwork(), GetTickCount64());
             pollLink();
@@ -4248,7 +4799,9 @@ public:
         }
       }
       if (approved) {
-        if (!interactiveDesktop()) {
+        if (!interactiveDesktop() || (canElevateHuman() && !desktopSession.unlocked())) {
+          if (serveSecureDesktop())
+            continue;
           if (waitForDesktop())
             continue;
           return finishDesktopWait();
@@ -4294,10 +4847,24 @@ public:
   }
 };
 int wmain(int argc, wchar_t **argv) {
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  if ((argc == 4 || argc == 5) && !wcscmp(argv[1], L"--system-helper")) {
+    init_apartment(apartment_type::multi_threaded);
+    const bool isTest = argc == 5 && !wcscmp(argv[4], L"test");
+    return zeph::bridge::runSystemHelper(argv[2], argv[3], isTest);
+  }
   const bool login = argc == 2 && !wcscmp(argv[1], L"--login");
 #ifdef ZP_WINDOWS_QUICK
-  const bool managedTest = argc == 3 && !wcscmp(argv[1], L"--managed-test");
-  const bool managed = managedTest || (argc == 3 && !wcscmp(argv[1], L"--managed"));
+  std::wstring bridgeNonce;
+  const bool hasBridge =
+      argc == 5 && !wcscmp(argv[3], L"--bridge") &&
+      zeph::bridge::validNonce(argv[4]);
+  if (hasBridge)
+    bridgeNonce = argv[4];
+  const bool managedTest =
+      (argc == 3 || hasBridge) && !wcscmp(argv[1], L"--managed-test");
+  const bool managed =
+      managedTest || ((argc == 3 || hasBridge) && !wcscmp(argv[1], L"--managed"));
   if (managed && !zeph::managed::active(argv[2]))
     return ERROR_ACCESS_DENIED;
   const bool recovered = argc >= 2 && !wcscmp(argv[1], L"--recovered");
@@ -4310,7 +4877,6 @@ int wmain(int argc, wchar_t **argv) {
 #endif
   const bool gui = login || recovered || managed || argc == 1 ||
                    (argc == 3 && !wcscmp(argv[1], L"--workspace"));
-  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 #ifdef ZP_WINDOWS_QUICK
   const bool smoke = argc == 2 && !wcscmp(argv[1], L"--workspace-smoke");
   init_apartment(gui || smoke ? apartment_type::single_threaded
@@ -4419,6 +4985,20 @@ int wmain(int argc, wchar_t **argv) {
       Workspace home(folder);
       if (managed)
         home.managedLease = argv[2];
+#ifdef ZP_WINDOWS_QUICK
+      struct BridgeGuard {
+        ~BridgeGuard() {
+          elevatedInputHook() = nullptr;
+          zeph::bridge::closeActive();
+        }
+      } bridgeGuard;
+      if (managed && !bridgeNonce.empty()) {
+        zeph::bridge::configureActive(bridgeNonce, remoteInputTag(), home.state);
+        elevatedInputHook() = &bridgeElevatedInput;
+        if (auto *b = zeph::bridge::ensureActiveConnected(true); b && b->connected())
+          b->syncAllFrom(home.state);
+      }
+#endif
       if (recovered && !home.prefs.recoverCrash)
         return 0;
       home.recovered = recovered;

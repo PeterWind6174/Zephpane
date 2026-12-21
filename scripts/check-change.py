@@ -13,6 +13,8 @@ HOST = {"darwin": "mac", "win32": "win"}.get(sys.platform)
 # Keep this an allowlist. An unfiltered QtTest run also starts desktop helpers.
 CHECKS = {
     "startup": ("", "isolatedStartup", "installedNearby"),
+    "navigation": ("", "navigation", "navigation"),
+    "display": ("viewport_test", "displayControls", ""),
     "pacing": ("frame_pacing_test", "", ""),
     "video": ("frame_pacing_test", "delaySampling frameTurns recentFramePeaks senderTailReports interruptedReceipt", ""),
     "focus": ("activation_intent_test foreground_change_test", "", ""),
@@ -70,6 +72,9 @@ def main():
     qt = "win_workspace_test" if win else "viewer_test"
     checks = {key: (native.split(), (pc if win else mac).split())
               for key, (native, mac, pc) in CHECKS.items() if native or (pc if win else mac)}
+    # Bitmap import uses a Windows-only DIB target. The Mac side exercises
+    # Finder preparation against a memory board, without opening Finder.
+    checks["clipboard"] = (["dib_test"], []) if win else ([], ["clipboardImageCodec", "personalTransfer"])
     if args.list:
         for key, (native, cases) in checks.items():
             print(f"{key:12}", *native, *([qt, *cases] if cases else []))

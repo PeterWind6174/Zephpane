@@ -25,14 +25,12 @@ Item {
     property string editingKey: ""
     readonly property bool ready: s.fusion && !s.inBackground
     readonly property bool viewOnly: ready && !d.allowed(4)
-    readonly property var items: {
-        const matches = d.appCatalog.rows.filter(x => (filter === "all" || (filter === "pin" && x.pinned)
-            || (filter === "recent" && x.recent >= 0) || (filter === "open" && x.open)
-            || (filter === "launch" && !x.open)) && d.match(query.text, x.title + " " + x.name + " " + x.keywords))
-        if (filter === "recent") matches.sort((a,b) => a.recent - b.recent)
-        return matches
-    }
-    readonly property var current: items.find(x => x.uid === selectionKey)
+    readonly property var items: d.appCatalog.matches(query.text, filter)
+    // The automatic first result is already highlighted. One Down goes to
+    // the next result. A vanished explicit choice never opens its neighbor.
+    readonly property int active: selectionKey ? items.findIndex(x => x.uid === selectionKey)
+                                              : items.length ? 0 : -1
+    readonly property var current: active < 0 ? undefined : items[active]
     readonly property var editing: d.appCatalog.rows.find(x => x.uid === editingKey)
     readonly property var hd: s.monitors.filter(x => x.virtualScreen)
     component LiveIcon: EntryIcon {
@@ -50,8 +48,7 @@ Item {
     function focusQuery() { query.forceActiveFocus(); query.selectAll() }
     function step(by: int) {
         if (!items.length) return
-        const i = items.indexOf(current)
-        const n = i < 0 ? 0 : Math.min(items.length - 1, Math.max(0, i + by))
+        const n = Math.min(items.length - 1, Math.max(0, active + by))
         selectionKey = items[n].uid
         results.positionViewAtIndex(n, ListView.Contain)
     }
@@ -110,10 +107,20 @@ Item {
                     apps.selectionKey = ""
                     results.positionViewAtBeginning()
                 }
-                Keys.onDownPressed: apps.step(1)
-                Keys.onUpPressed: apps.step(-1)
-                Keys.onEscapePressed: clear()
-                onAccepted: apps.showItem(apps.selectionKey ? apps.current : apps.items[0])
+                // Leave candidate navigation to the input method while composing.
+                Keys.onDownPressed: event => {
+                    if (inputMethodComposing) event.accepted = false
+                    else apps.step(1)
+                }
+                Keys.onUpPressed: event => {
+                    if (inputMethodComposing) event.accepted = false
+                    else apps.step(-1)
+                }
+                Keys.onEscapePressed: event => {
+                    if (inputMethodComposing) event.accepted = false
+                    else clear()
+                }
+                onAccepted: if (!inputMethodComposing) apps.showItem(apps.current)
             }
             ZButton {
                 d: apps.d; glyph: "pc"; visible: d.allowed(1); selected: apps.s.preview; text: d.previewTitle
@@ -170,13 +177,13 @@ Item {
             currentIndex: -1
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
-            onCountChanged: if (apps.current) positionViewAtIndex(apps.items.indexOf(apps.current), ListView.Contain)
+            onCountChanged: if (apps.selectionKey && apps.active >= 0) positionViewAtIndex(apps.active, ListView.Contain)
             delegate: Rectangle {
                 id: row
                 required property var modelData
                 required property int index
                 readonly property string scope: modelData.restricted ? apps.d.t("仅查看","僅檢視","View only") : ""
-                readonly property bool highlighted: apps.selectionKey ? apps.selectionKey === modelData.uid : !index && query.activeFocus
+                readonly property bool highlighted: index === apps.active && (!!apps.selectionKey || query.activeFocus)
                 width: results.width - 12; height: 66; radius: 11
                 color: highlighted ? apps.d.active : apps.d.panel
                 border.color: highlighted ? apps.d.accent : apps.d.line
@@ -234,6 +241,7 @@ Item {
     Popup {
         id: preferences
         property var values: ({})
+        property bool savedLayout: false
         property var row: apps.editing
         anchors.centerIn: Overlay.overlay
         width: Math.min(apps.width, 500)
@@ -242,6 +250,7 @@ Item {
         modal: true; focus: true
         onAboutToShow: {
             appKeys.clearDraft()
+            savedLayout = !!row && apps.s.hasSavedWindowLayout(row.app)
             if (row) values = apps.s.appPreferences(row.app)
         }
         function update(key: string, value) {
@@ -275,9 +284,28 @@ Item {
             }
             ZToggle { d: apps.d; Layout.fillWidth: true; text: d.t("原样发送按键","原樣傳送按鍵","Raw keys"); on: !!preferences.values.rawKeys; onUpdateValue: v => preferences.update("rawKeys", v) }
             ZToggle { d: apps.d; Layout.fillWidth: true; text: d.t("显示 Dock 角标","顯示 Dock 角標","Dock badge"); on: !!preferences.values.badge; onUpdateValue: v => preferences.update("badge", v) }
-            ZButton {
-                d: apps.d; small: true; text: d.t("恢复应用默认值","還原應用程式預設值","Use global defaults")
-                onClicked: { appKeys.clearDraft(); for (let key of ["scaleMode","rawKeys","keyProfile","keyBindings","badge","zoom","momentum","invertWheel","smooth","badgeStyle","skipHD"]) preferences.update(key, null) }
+            RowLayout {
+                ZButton {
+                    d: apps.d; small: true; text: d.t("恢复应用默认值","還原應用程式預設值","Use global defaults")
+                    onClicked: {
+                        if (!preferences.row) return
+                        appKeys.clearDraft()
+                        const app = preferences.row.app
+                        apps.s.restoreAppDefaults(app)
+                        preferences.values = apps.s.appPreferences(app)
+                    }
+                }
+                ZButton {
+                    d: apps.d; small: true; visible: preferences.savedLayout
+                    text: d.t("忘记窗口布局","忘記視窗佈局","Forget layout")
+                    hint: d.t("下次连接时自动摆放这个应用的窗口。","下次連線時自動排列這個應用程式的視窗。","Use automatic placement for this app next time.")
+                    onClicked: {
+                        if (preferences.row && apps.s.forgetWindowLayout(preferences.row.app)) {
+                            preferences.savedLayout = false
+                            apps.toast(d.t("已忘记布局，当前窗口保持原位。","已忘記佈局，目前視窗保留原位。","Layout forgotten. Current windows stay in place."))
+                        }
+                    }
+                }
             }
             ZButton {
                 d: apps.d; glyph: "pin"; small: true

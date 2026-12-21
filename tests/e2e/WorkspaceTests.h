@@ -334,6 +334,9 @@ void ViewerTests::workspace() {
   v.isFusion = false;
   emit v.changed();
   v.switchMode();
+  QCOMPARE(v.choiceEpoch, 0u);
+  QCOMPARE(v.fusionTarget(), "standard");
+  v.planFusion(true);
   QCOMPARE(v.choiceEpoch, 21u);
   capture("choose-fusion");
   QVERIFY(!v.chooseFusion("HP"));
@@ -452,6 +455,8 @@ void ViewerTests::workspace() {
   v.appPreference("A", "zoom", QVariant());
   QCOMPARE(v.appPreferences("A")["zoom"].toDouble(), 1.);
   shell.show(3);
+  auto *preferences = w->findChild<QQuickItem *>("preferencesPage");
+  QVERIFY(preferences && preferences->setProperty("tab", "keyboard"));
   auto *editor = w->findChild<QQuickItem *>("globalKeys");
   auto *source = w->findChild<QQuickItem *>("macKey");
   auto *targetKey = w->findChild<QQuickItem *>("winKey");
@@ -507,6 +512,10 @@ void ViewerTests::workspace() {
   v.existingAtLaunch.insert(1);
   v.launching = "A";
   v.launchOp = 20;
+  QSignalSpy launchProgress(&v, &Viewer::launchActivity);
+  v.selectEntry({{"app", "A"}, {"id", 0}});
+  QCOMPARE(v.launchOp, 20u);
+  QVERIFY(v.existingAtLaunch.contains(1) && launchProgress.isEmpty());
   auto result = [&](int rev, int op, int id) {
     v.receive({{"type", "launchResult"},
                {"revision", rev},
@@ -520,6 +529,9 @@ void ViewerTests::workspace() {
   QCOMPARE(v.launchOp, 20u);
   result(2, 20, 1);
   QCOMPARE(v.launchOp, 0u);
+  QCOMPARE(launchProgress.size(), 1);
+  QVERIFY(launchProgress.first().last().toBool());
+  v.launching = "A";
   v.launchOp = 21;
   result(3, 21, 2);
   QCOMPARE(v.launchOp, 0u);
@@ -603,13 +615,39 @@ void ViewerTests::workspace() {
   v.setPreference("firstLaunch", firstLaunch);
   QTRY_COMPARE(list->property("count").toInt(), 10);
   query->forceActiveFocus();
+  // A pinned partial hit can't obscure an exact pinyin alias. Select the
+  // second result with a single Down, then remove an explicit choice.
+  const auto paint = v.apps.value("C");
+  v.catalogItem({{"app", "C"}, {"title", "JSQ Tools"}, {"launchable", true}});
+  v.pinApp("C");
+  query->setProperty("text", QStringLiteral("ＪＳＱ"));
+  QTRY_COMPARE(list->property("count").toInt(), 3);
+  QCOMPARE(library->property("active").toInt(), 0);
+  QInputMethodEvent preedit("jisuan", {}), cancelPreedit;
+  QCoreApplication::sendEvent(query, &preedit);
+  QVERIFY(query->property("inputMethodComposing").toBool());
+  QTest::keyClick(w, Qt::Key_Down);
+  QCOMPARE(library->property("active").toInt(), 0);
+  QCoreApplication::sendEvent(query, &cancelPreedit);
+  QVERIFY(!query->property("inputMethodComposing").toBool());
+  QTest::keyClick(w, Qt::Key_Down);
+  QCOMPARE(library->property("active").toInt(), 1);
+  QVERIFY(library->property("selectionKey").toString().startsWith("A/"));
+  QTest::keyClick(w, Qt::Key_Down);
+  QVERIFY(library->property("selectionKey").toString().startsWith("C/"));
+  v.catalogItem(paint);
+  v.pinApp("C");
+  QTRY_COMPARE(library->property("active").toInt(), -1);
+  QTest::keyClick(w, Qt::Key_Return);
+  QVERIFY(v.agents.empty() && v.pendingActivation.isEmpty() && !v.launchOp);
   query->setProperty("text", "jsq");
   QTRY_COMPARE(list->property("count").toInt(), 2);
   // A pause can arrive while either search surface already has a selection.
   // Enter must neither activate a remote window nor dismiss the palette.
   shell.show(10);
   QTRY_VERIFY(search->hasActiveFocus());
-  search->setProperty("text", "jsq");
+  search->setProperty("text", QStringLiteral("ＪＳＱ"));
+  QTRY_COMPARE(paletteActions(), "app/app");
   v.suspended = v.manualPause = true;
   emit v.changed();
   QTest::keyClick(w, Qt::Key_Return);

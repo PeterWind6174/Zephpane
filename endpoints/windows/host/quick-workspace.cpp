@@ -1,4 +1,5 @@
 #include "quick-workspace.h"
+#include "../../ui/ServiceFields.h"
 #include "build-id.h"
 #include <utility>
 #include "quick-tray.h"
@@ -14,6 +15,7 @@
 #include <QScreen>
 #include <QTemporaryDir>
 #include <QTime>
+#include <QThread>
 #include <QUuid>
 #include <chrono>
 #include <iostream>
@@ -455,6 +457,9 @@ bool HostWorkspaceModel::load(QQmlApplicationEngine &engine) {
   // virtual fusion target. Keep local controls on the primary work area on
   // first show. A user's later window moves remain untouched.
   if (QGuiApplication::platformName() == "windows") {
+    connect(window, &QWindow::activeChanged, this, [this] {
+      if (window && window->isActive()) checkNetwork();
+    });
     if (auto *screen = QGuiApplication::primaryScreen()) {
       window->setScreen(screen);
       const auto work = screen->availableGeometry();
@@ -465,9 +470,34 @@ bool HostWorkspaceModel::load(QQmlApplicationEngine &engine) {
   window->show();
   return true;
 }
+void HostWorkspaceModel::checkNetwork() {
+  if (home.isolated || profiling || !window || !window->isActive() ||
+      QGuiApplication::platformName() != "windows")
+    return;
+  const auto address = endpoint();
+  profiling = true;
+  auto result = std::make_shared<bool>();
+  auto *worker = QThread::create([address, result] {
+    *result = Workspace::publicNetwork(address);
+  });
+  connect(worker, &QThread::finished, this, [this, address, result] {
+    profiling = false;
+    if (address != endpoint()) {
+      checkNetwork();
+      return;
+    }
+    if (publicProfile != *result) {
+      publicProfile = *result;
+      Q_EMIT settingsChanged();
+    }
+  });
+  connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+  worker->start();
+}
 void HostWorkspaceModel::refresh() {
   if (!editable() && !idleAccess())
     return;
+  checkNetwork();
   auto &p = home.prefs;
   appearance = {{"language", p.tr.value == 2   ? "en"
                              : p.tr.value == 1 ? "zh-Hant"
@@ -612,12 +642,18 @@ bool HostWorkspaceModel::setPreference(const QString &key,
     return false;
   return persist(std::move(options));
 }
+QString HostWorkspaceModel::pairEndpoint(const QString &address) const {
+  if (address.size() > 80)
+    return {};
+  auto target = zeph::fields::lanInput(address).toStdWString();
+  return Workspace::validateEndpoint(target) ? QString::fromStdWString(target) : QString{};
+}
 bool HostWorkspaceModel::saveMac(const QString &address) {
   if (!editable())
     return false;
   auto options = home.prefs;
-  options.mac = address.trimmed().toStdWString();
-  if (!options.mac.empty() && !Workspace::validateEndpoint(options.mac)) {
+  options.mac = pairEndpoint(address).toStdWString();
+  if (options.mac.empty() && !address.trimmed().isEmpty()) {
     Q_EMIT notice("address");
     return false;
   }
@@ -776,8 +812,8 @@ bool HostWorkspaceModel::respond(const QString &ticket,
 bool HostWorkspaceModel::share(bool listen, const QString &address) {
   if (!editable() || !run)
     return false;
-  auto target = address.trimmed().toStdWString();
-  if (!Workspace::validateEndpoint(target)) {
+  const auto target = pairEndpoint(address).toStdWString();
+  if (target.empty()) {
     Q_EMIT notice("address");
     return false;
   }
@@ -841,14 +877,14 @@ void HostWorkspaceModel::openLocal(const QString &which) {
     Q_EMIT notice(result);
 }
 void HostWorkspaceModel::copyEndpoint(const QString &address) {
-  auto text = address.trimmed().toStdWString();
   if (QGuiApplication::platformName() != "windows")
     return;
-  if (!Workspace::validateEndpoint(text)) {
+  const auto text = pairEndpoint(address);
+  if (text.isEmpty()) {
     Q_EMIT notice("address");
     return;
   }
-  QGuiApplication::clipboard()->setText(QString::fromStdWString(text));
+  QGuiApplication::clipboard()->setText(text);
   Q_EMIT notice("copied");
 }
 bool HostWorkspaceModel::start() {

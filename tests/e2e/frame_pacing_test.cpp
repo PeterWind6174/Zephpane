@@ -583,6 +583,15 @@ int main() {
     return 12;
   if (!captureOrder())
     return 13;
+  static_assert(firstKeyframeGap(true, 2, true, 2560u * 1440u) == 36ms);
+  static_assert(firstKeyframeGap(false, 4, true, 1280u * 720u) == 60ms);
+  static_assert(firstKeyframeGap(false, 2, false, 2560u * 1440u) == 0ms);
+  static_assert(firstKeyframeGap(false, 2, true, 640u * 480u) == 0ms);
+  static_assert(firstKeyframeGap(true, 1, true, 1920u * 1080u) == 0ms);
+  static_assert(staggerFirstFrame(3, false, 2, false));
+  static_assert(!staggerFirstFrame(3, false, 3, false));
+  static_assert(!staggerFirstFrame(3, false, 2, true));
+  static_assert(!staggerFirstFrame(3, true, 2, false));
   static_assert(!paceBackground(false, 4, false, 2));
   static_assert(paceBackground(false, 5, false, 2));
   static_assert(paceBackground(true, 2, false, 2));

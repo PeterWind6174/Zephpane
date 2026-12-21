@@ -36,6 +36,10 @@ Item {
                 dataPage.toast(dataPage.d.t("已写回 Windows，可在传输队列恢复备份。","已寫回 Windows，可在傳輸佇列回復備份。","Saved to Windows. You can restore the backup in Transfers."))
             else if (phase === "writebackError")
                 dataPage.toast(dataPage.d.t("写回未完成，请在传输队列中查看。","寫回未完成，請在傳輸佇列中查看。","Could not save to Windows. Check Transfers."))
+            else if (phase === "pasteRejected")
+                dataPage.toast(dataPage.d.t("请从访达复制最多 32 个本地文件或文件夹，再到 Windows 粘贴。","請從 Finder 複製最多 32 個本機檔案或資料夾，再到 Windows 貼上。","Copy up to 32 local files or folders from Finder and paste in Windows."))
+            else if (phase === "pasteInterrupted")
+                dataPage.toast(dataPage.d.t("未收到粘贴确认，请查看 Windows 目标位置再重试。","未收到貼上確認，請先查看 Windows 目標位置再重試。","Paste wasn’t confirmed. Check the Windows destination before retrying."))
             else if (phase === "error")
                 dataPage.toast(dataPage.d.t("传输未完成，请在文档中查看","傳送未完成，請在文件中查看","Transfer failed. Check Documents."))
             else if (phase === "saved")
@@ -45,7 +49,7 @@ Item {
     Connections {
         target: dataPage.d.session.sharing
         function onFinderCopyFailed() {
-            dataPage.toast(dataPage.d.t("本次文件复制失败，请重新复制后再粘贴。","這次檔案複製失敗，請重新複製後再貼上。","Files weren’t copied. Copy them again before pasting."))
+            dataPage.toast(dataPage.d.finderCopyFailure(dataPage.d.session.sharing.clip))
         }
     }
     Connections {

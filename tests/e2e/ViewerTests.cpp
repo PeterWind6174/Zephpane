@@ -1,5 +1,6 @@
 #include "../../endpoints/macos/viewer/DesktopShell.h"
 #include "../../endpoints/macos/viewer/Viewer.h"
+#include "../../endpoints/ui/CatalogArtwork.h"
 #include "McpTestClient.h"
 #include "OfficeSamples.h"
 #include "PanelSample.h"
@@ -13,6 +14,7 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
+#include <QInputMethodEvent>
 #include <QJsonDocument>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
@@ -100,6 +102,7 @@ private slots:
     QVERIFY(folder.isValid());
     Viewer check(folder);
     QCOMPARE(check.settings.fileName(), folder.filePath("smoke.ini"));
+    QVERIFY2(check.startupIssue().isEmpty(), qPrintable(check.startupIssue()));
     QVERIFY(!check.timer.isActive() && !check.busy() && !check.hasLogin());
     check.observeDevices(true);
     check.findHosts(true);
@@ -110,6 +113,16 @@ private slots:
                  .value("language").toString(), QString("en"));
     Viewer ordinary(&folder);
     QVERIFY(ordinary.timer.isActive());
+    ordinary.tick();
+    QCOMPARE(ordinary.timer.interval(), 500);
+    QCOMPARE(ordinary.timer.timerType(), Qt::CoarseTimer);
+    ordinary.loadingKey = true;
+    Q_EMIT ordinary.changed();
+    QCOMPARE(ordinary.timer.interval(), 15);
+    QCOMPARE(ordinary.timer.timerType(), Qt::PreciseTimer);
+    ordinary.loadingKey = false;
+    ordinary.tick();
+    QCOMPARE(ordinary.timer.interval(), 500);
     QVERIFY(ordinary.settings.fileName() != check.settings.fileName());
     QCOMPARE(ordinary.preferences()["language"].toString(), QString("zh-Hans"));
   }
@@ -287,8 +300,11 @@ private slots:
   void navigation() {
     if (!nativeHoverRun())
       QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
-    Viewer v;
-    v.timer.stop();
+    // The navigation fixture supplies its own roster. Leave discovery to
+    // the pairing tests, including when the nearby page opens on startup.
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    Viewer v(profile);
     DesktopShell shell(v);
     QStringList warnings;
     QQmlApplicationEngine engine;
@@ -376,7 +392,46 @@ private slots:
     auto *savePair = item("usePairKey");
     auto *remember = item("rememberPairings");
     QVERIFY(savePair && remember && !savePair->isVisible());
-    QTRY_VERIFY_WITH_TIMEOUT(v.finding(), 2000);
+    QTRY_VERIFY(!v.finding());
+    auto *field = item("pairAddress");
+    field->setProperty("text", QStringLiteral("１９２。１６８．１.６：４８７３０"));
+    QCOMPARE(dashboard->property("enteredAddress").toString(), "192.168.1.6:48730");
+    QVERIFY(v.pairEndpoint(QStringLiteral("２０３。０。１１３。１")).isEmpty());
+    field->setProperty("text", "192.168.1.6:98765");
+    QVERIFY(!item("connect")->isEnabled() && dashboard->property("invalidAddress").toBool());
+    field->setProperty("text", "192.168.1.6");
+    QVERIFY(item("connect")->isEnabled());
+    QCOMPARE(dashboard->property("enteredAddress").toString(), "192.168.1.6:48730");
+    QVERIFY(QMetaObject::invokeMethod(dashboard, "changeDirection", Q_ARG(bool, true)));
+    if (!v.localAddress().isEmpty()) {
+      field->setProperty("text", "");
+      QTRY_VERIFY(item("restoreMacAddress")->isVisible());
+      QVERIFY(QMetaObject::invokeMethod(item("restoreMacAddress"), "click"));
+      QCOMPARE(field->property("text").toString(), v.localAddress());
+    }
+    auto refreshAddresses = [dashboard](QStringList choices) {
+      return QMetaObject::invokeMethod(dashboard, "updateMacAddresses",
+                                       Q_ARG(QVariant, QVariant(choices)));
+    };
+    QVERIFY(refreshAddresses({"10.0.1.4:48730", "10.0.2.8:48730"}));
+    QCOMPARE(field->property("text").toString(), "10.0.1.4:48730");
+    QVERIFY(refreshAddresses({"10.0.2.8:48730"}));
+    QCOMPARE(field->property("text").toString(), "10.0.2.8:48730");
+    field->setProperty("text", "192.168.1.2:48730");
+    QVERIFY(refreshAddresses({"10.0.3.1:48730"}));
+    QCOMPARE(field->property("text").toString(), "192.168.1.2:48730");
+    QVERIFY(QMetaObject::invokeMethod(dashboard, "changeDirection", Q_ARG(bool, false)));
+    QCOMPARE(field->property("text").toString(), QString("192.168.1.6"));
+    QVERIFY(QMetaObject::invokeMethod(item("pairJustOnce"), "click"));
+    QVERIFY(dashboard->property("justOnce").toBool() && v.prefs["lanKey"].toBool());
+    dashboard->setProperty("watchNew", true);
+    click("manualPairing");
+    QTRY_VERIFY(!field->isVisible() && item("pairJustOnce")->isVisible());
+    QVERIFY(dashboard->property("justOnce").toBool() && dashboard->property("watchNew").toBool());
+    click("manualPairing");
+    QTRY_VERIFY(field->isVisible());
+    QCOMPARE(field->property("text").toString(), QString("192.168.1.6"));
+    dashboard->setProperty("watchNew", false);
     v.setPreference("lanKey", false);
     v.setPreference("rememberDevices", false);
     QVERIFY(!remember->isEnabled() && savePair->isVisible() && !savePair->property("on").toBool());
@@ -407,9 +462,11 @@ private slots:
                     {"name", "PC"},    {"state", "pending"},
                     {"online", false}, {"paused", false}};
     bool personalAccount = false;
+    QString relayState;
     auto update = [&] {
       QJsonObject online{{"device", viewer},
                          {"personalDevices", personalAccount},
+                         {"relayState", relayState},
                          {"key", QString(43, 'A')},
                          {"state", "online"},
                          {"devices", QJsonArray{row}}};
@@ -430,6 +487,9 @@ private slots:
     auto *code = item("assistCode"), *start = item("sendAssist");
     auto *watch = item("watchAssist"), *extras = item("assistExtended");
     QVERIFY(code && start && watch && extras && item("assistHost"));
+    QVERIFY(!code->isVisible() && item("toggleAssistance"));
+    QVERIFY(QMetaObject::invokeMethod(item("toggleAssistance"), "click"));
+    QTRY_VERIFY(code->isVisible());
     item("assistHost")->setProperty("text", alternate);
     code->setProperty("text", QString(16, '+'));
     QVERIFY(!start->isEnabled() && !watch->isEnabled());
@@ -475,8 +535,18 @@ private slots:
             v.currentAccountTarget(connectTo));
     QVERIFY(!item("lanDevices")->isVisible());
     QVERIFY(dashboard->property("serverOnline").toBool());
+    QTRY_VERIFY(item("accountPairingHint") && item("accountPairingHint")->isVisible());
+    auto currentDevice = [&] { return visual(visual, w->contentItem(), "accountDevice0"); };
+    QTRY_VERIFY(currentDevice() && currentDevice()->property("online").toBool());
     click("accountDevice0Heading");
     QTRY_COMPARE(pane->property("details").toString(), host + "/" + key);
+    relayState = "missing";
+    update();
+    QTRY_VERIFY(item("relayReadiness")->isVisible());
+    relayState = "listed";
+    update();
+    QTRY_VERIFY(!item("relayReadiness")->isVisible());
+    QCOMPARE(pane->property("details").toString(), host + "/" + key);
     auto duringRefresh = [&](bool invalidate, bool bounce = false) {
       QSignalSpy frame(w, &QQuickWindow::frameSwapped);
       w->update();
@@ -492,6 +562,7 @@ private slots:
         row["online"] = false;
         update();
         QTRY_VERIFY(control && !control->isEnabled());
+        QVERIFY(currentDevice() && !currentDevice()->property("online").toBool());
         row["online"] = true;
       } else if (invalidate) {
         row["public_key"] = other;
@@ -527,6 +598,7 @@ private slots:
     QVERIFY(!visual(visual, w->contentItem(), "accountAlternate0"));
     personalAccount = true;
     update();
+    QTRY_VERIFY(!item("accountPairingHint")->isVisible());
     auto shortcut = [&] {
       return visual(visual, w->contentItem(), "accountAlternate0");
     };
@@ -580,6 +652,37 @@ private slots:
     dashboard->setProperty("accountMode", false);
     QTRY_VERIFY(item("serverSecret")->property("text").toString().isEmpty());
     QTRY_VERIFY(item("pairAddress")->isVisible() && !v.busy());
+    // Only a persistent LAN connection can enter the Keychain stage.
+    v.setPreference("lanKey", true);
+    dashboard->setProperty("justOnce", false);
+    v.loadingKey = true;
+    v.startConnection();
+    const auto ticket = ++v.keyRequest;
+    v.recordStage("identity");
+    Q_EMIT v.changed();
+    QTRY_VERIFY(item("openingStage")->property("text").toString().contains("配对身份"));
+    v.identityTimeout(ticket - 1);
+    QVERIFY(v.busy());
+    v.identityTimeout(ticket);
+    QVERIFY(!v.busy() && !v.opening() && v.keyRequest != ticket);
+    QVERIFY(v.status().contains("超时") && !v.peer);
+    QVERIFY(v.failedStartup() && v.startup().contains("identityUnavailable"));
+    QVERIFY(dashboard->property("keyUnavailable").toBool());
+    QVERIFY(item("prepareOnce")->isVisible());
+    click("prepareOnce");
+    QTRY_VERIFY(!v.failedStartup() && dashboard->property("justOnce").toBool() &&
+                item("pairAddress")->hasActiveFocus());
+    QVERIFY(!v.busy() && !v.peer && v.prefs.value("lanKey").toBool());
+    auto *digits = item("nearbyPin");
+    for (auto input : {"000123", "000 123", "０００-１２３"}) {
+      digits->setProperty("text", QString::fromUtf8(input));
+      QVERIFY(digits->property("acceptableInput").toBool());
+    }
+    for (auto input : {"000 12", "0001234", "00 0123", "000x123"}) {
+      digits->setProperty("text", input);
+      QVERIFY(!digits->property("acceptableInput").toBool());
+    }
+    digits->setProperty("text", "");
     v.loadingKey = true;
     v.startConnection();
     v.endpoint = "PrivateTestAddress";
@@ -593,6 +696,12 @@ private slots:
     click("cancelOpening");
     QTRY_VERIFY(!v.busy() && !v.opening() && !item("openingStatus")->isVisible());
     QVERIFY(v.startup().contains("cancelled") && !v.startup().contains("display"));
+    v.loadingKey = true;
+    v.startConnection();
+    Q_EMIT v.changed();
+    QTRY_VERIFY(item("openingStatus")->isVisible());
+    QTest::keyClick(w, Qt::Key_Escape);
+    QTRY_VERIFY(!v.busy() && !v.opening());
     v.startConnection();
     v.recordStage("request");
     v.disconnectHost();
@@ -600,6 +709,11 @@ private slots:
     QVERIFY(v.exportStats() && !v.diagnostics().contains("PrivateTestAddress"));
     QTRY_VERIFY(item("failedStartup")->isVisible());
     QVERIFY(item("failedStage")->property("text").toString().contains("等待设备响应"));
+    const auto archived = v.diagnostics();
+    QTest::keyClick(w, Qt::Key_L, Qt::ControlModifier);
+    QTRY_VERIFY(!item("failedStartup")->isVisible() && item("pairAddress")->hasActiveFocus());
+    QVERIFY(!v.failedStartup() && v.hasLastDiagnostics());
+    QCOMPARE(v.diagnostics(), archived);
     w->setProperty("section", 3);
     QTRY_VERIFY(item("diagnosticActions")->isVisible());
     QVERIFY(!item("exportDiagnostics")->isEnabled());
@@ -631,13 +745,65 @@ private slots:
     w->setProperty("section", 0);
     QTRY_VERIFY(!item("failedStartup")->isVisible());
     v.startConnection();
+    {
+      const auto rights = v.rights;
+      const auto fusion = v.isFusion;
+      v.loadingKey = v.isFusion = true;
+      v.epoch = 7;
+      v.rights = zeph::Fusion | zeph::Launch;
+      v.recordStage("granted");
+      Q_EMIT v.changed();
+      auto *opening = item("openingStatus");
+      auto *launch = item("openFusionStart");
+      QVERIFY(opening && opening->isVisible() && launch);
+      QVERIFY(!launch->isVisible());
+      opening->setProperty("elapsed", v.openingTime() + 2100);
+      QVERIFY(launch->isVisible());
+      v.sources[777] = {{"app", "Editor"}, {"id", 777}, {"track", 779}};
+      Q_EMIT v.catalogChanged();
+      QVERIFY(!launch->isVisible());
+      v.sources.remove(777);
+      v.rights = zeph::Fusion;
+      Q_EMIT v.changed();
+      Q_EMIT v.catalogChanged();
+      QVERIFY(opening->property("waiting").toBool() && !launch->isVisible());
+      v.loadingKey = false;
+      v.epoch = 0;
+      v.isFusion = fusion;
+      v.rights = rights;
+      Q_EMIT v.changed();
+    }
     v.recordStage("display");
     QVERIFY(!v.opening() && !v.startup().contains("stopped"));
     v.epoch = 7;
     v.device = "fixture";
     v.endpoint = "listen@127.0.0.1:48730";
+    v.oneTimePair = true;
+    Q_EMIT v.changed();
+    QVERIFY(!item("editDeviceName")->isVisible());
+    v.saveDevice("One time", "Temporary");
+    QVERIFY(v.devices().isEmpty());
+    v.oneTimePair = false;
+    v.setPreference("rememberDevices", false);
+    QVERIFY(!v.canSaveDevice() && !item("editDeviceName")->isVisible());
+    v.setPreference("rememberDevices", true);
     v.saveDevice("Lab PC", "Design");
     QCOMPARE(v.devices().size(), 1);
+    QTRY_VERIFY(item("editDeviceName")->isVisible());
+    click("editDeviceName");
+    auto *name = item("sessionDeviceName");
+    QTRY_VERIFY(name->hasActiveFocus());
+    name->setProperty("text", "Renamed PC");
+    QTest::keyClick(w, Qt::Key_Return);
+    QTRY_VERIFY(!name->isVisible());
+    QCOMPARE(v.deviceName(), "Renamed PC");
+    QCOMPARE(v.deviceGroup(), "Design");
+    click("editDeviceName");
+    name->setProperty("text", "Discard");
+    QTest::keyClick(w, Qt::Key_Escape);
+    QTRY_VERIFY(!name->isVisible());
+    QCOMPARE(v.deviceName(), "Renamed PC");
+    v.saveDevice("Lab PC", "Design");
     auto *route = item("connectionRoute");
     QVERIFY(route);
     for (const auto &candidate :
@@ -650,7 +816,7 @@ private slots:
         QCOMPARE(v.routeKind(), code);
         const auto title = route->property("text").toString();
         QVERIFY(title.contains(code.contains("relay") ? "中继" : "直连"));
-        QVERIFY(title.contains(QString(transport).toUpper()));
+        QVERIFY(!title.contains(QString(transport).toUpper()));
         QVERIFY(!title.contains("10.0.") && !title.contains("redacted"));
       }
     }
@@ -679,11 +845,44 @@ private slots:
     QVERIFY(!w->property("autoTucked").toBool());
     QTRY_VERIFY(!item("pairAddress")->isVisible());
     QVERIFY(item("lanDevices")->isVisible());
+    v.note = Viewer::missingLanAddress;
+    Q_EMIT v.changed();
+    QTRY_VERIFY(item("findOnCurrentNetwork")->isVisible());
+    QVERIFY(item("tryAccount")->isVisible() && !item("retryUnanswered")->isVisible());
+    QVERIFY(!item("openAccount")->isVisible());
+    v.findHosts(false);
+    QTRY_VERIFY(!item("findOnCurrentNetwork")->isVisible());
     click("lanDevice0Heading");
     QTRY_VERIFY(!dashboard->property("detailsKey").toString().isEmpty());
     click("deviceDetails");
     QTRY_VERIFY(dashboard->property("detailsKey").toString().isEmpty());
     QVERIFY(!v.busy());
+    // Removing old machines must not leave an invisible search hiding the
+    // remaining device. Return opens details only, even with a single match.
+    for (const QString &tag : {QString("other1"), QString("other2")})
+      v.settings.setValue("devices/" + tag, QVariantMap{{"name", "Old Windows"}, {"key", tag}});
+    Q_EMIT v.devicesChanged();
+    auto *deviceSearch = item("deviceSearch");
+    QTRY_VERIFY(deviceSearch->isVisible());
+    deviceSearch->setProperty("text", "no-such-computer");
+    QTRY_VERIFY(item("resetDeviceFilter")->isVisible());
+    v.settings.remove("devices/other1");
+    Q_EMIT v.devicesChanged();
+    QVERIFY(deviceSearch->isVisible());
+    click("resetDeviceFilter");
+    QTRY_VERIFY(!deviceSearch->isVisible());
+    v.settings.remove("devices/other2");
+    Q_EMIT v.devicesChanged();
+    deviceSearch->setProperty("text", "design");
+    deviceSearch->forceActiveFocus();
+    QTest::keyClick(w, Qt::Key_Return);
+    QTRY_COMPARE(dashboard->property("detailsKey").toString(), v.deviceKey());
+    QVERIFY(!v.busy());
+    deviceSearch->forceActiveFocus();
+    QTest::keyClick(w, Qt::Key_Escape);
+    QTRY_VERIFY(deviceSearch->property("text").toString().isEmpty());
+    click("deviceDetails");
+    QTRY_VERIFY(dashboard->property("detailsKey").toString().isEmpty());
     // A search by name opens details, never the old reverse listener.
     // An unverified history row must not offer a direct control action.
     auto *palette = w->findChild<QObject *>("viewerCommands");
@@ -739,7 +938,8 @@ private slots:
     v.clearVideo(false);
     QVERIFY(v.video().isEmpty());
     QVERIFY(!tcp->isVisible() && !history->isVisible());
-    v.videoView = {{"fps", 30},
+    v.epoch = 8;
+    v.videoView = {{"fps", 30}, {"peakShownRate", 23.8},
                    {"route", "host+prflx/tcp"},
                    {"controlMs", 11},
                    {"mbps", 2.25}};
@@ -807,11 +1007,11 @@ private slots:
     QTRY_VERIFY(timeouts->isVisible());
     QTRY_VERIFY(timeouts->property("text").toString().contains("正在等待恢复"));
     QVERIFY(!timeouts->property("text").toString().contains("最长心跳间隔"));
-    for (auto *line : {summary, route}) {
-      QTRY_VERIFY(
-          line->property("text").toString().contains("正在等待控制回复"));
+    QTRY_VERIFY(summary->property("text").toString().contains("正在等待控制回复"));
+    QTRY_VERIFY(route->property("text").toString().contains("正在恢复连接"));
+    QVERIFY(!route->property("text").toString().contains("fps"));
+    for (auto *line : {summary, route})
       QVERIFY(!line->property("text").toString().contains("11 ms"));
-    }
     v.checkPulse(3001, 2, 1, 1500);
     v.checkPulse(3301, 3, 2, 1500);
     QCOMPARE(v.video()["controlMs"].toInt(), -1);
@@ -828,12 +1028,19 @@ private slots:
     setPause(false, false);
     setPause(true, false);
     setPause(false, false);
+    QVERIFY(!v.connectionSummary().contains("fps"));
+    v.videoView["peakShownRate"] = 23.8;
     v.videoView["controlMs"] = 24;
     Q_EMIT v.videoChanged();
-    for (auto *line : {summary, route}) {
+    for (auto *line : {summary, route})
       QTRY_VERIFY(line->property("text").toString().contains("24 ms"));
-      QVERIFY(line->property("text").toString().contains("2.25 Mbps"));
-    }
+    QVERIFY(summary->property("text").toString().contains("2.25 Mbps"));
+    QVERIFY(!v.connectionSummary().contains("Mbps"));
+    QVERIFY(v.connectionSummary().contains("24 fps") && !v.connectionSummary().contains("30 fps"));
+    v.videoView["peakShownRate"] = -1;
+    v.videoView["stillVisible"] = true;
+    Q_EMIT v.videoChanged();
+    QVERIFY(v.connectionSummary().contains("静止画面"));
     for (auto language : {"en", "zh-Hant", "zh-Hans"}) {
       v.setPreference("language", language);
       auto *hint = item("videoRoute");
@@ -872,6 +1079,7 @@ private slots:
     Q_EMIT v.changed();
     QTRY_VERIFY(tcp->isVisible());
     v.selectedRoute("relay+host/tcp");
+    QVERIFY(v.connectionSummary().contains("中继") && !v.connectionSummary().contains("24 ms"));
     QTRY_VERIFY(!tcp->isVisible());
     QTRY_VERIFY(history->property("text").toString().contains("中继"));
     for (int i = 0; i < 12; ++i)
@@ -984,6 +1192,58 @@ private slots:
     QVERIFY(p.snapshot({{21, row}}, true).isEmpty());
     p.reset();
     QVERIFY(!p.forAgent(row).contains("macOrigin"));
+
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Viewer v(folder);
+    v.peerKey = QString(43, 'Q');
+    v.epoch = 1;
+    v.isFusion = v.remembered = v.personalPair = true;
+    v.prefs["rememberDevices"] = v.prefs["rememberMacFrames"] = true;
+    const QJsonArray frame{42, .5, .25, 1010., 645.};
+    row["macFrame"] = frame; // never trust hints from the network
+    QVERIFY(!v.sourceForAgent(row).contains("macFrame"));
+    QJsonObject gesture{{"id", 21}, {"track", 45}, {"geometry", 2},
+                        {"epoch", 1}, {"left", -400.}, {"top", 650.}, {"macFrame", frame}};
+    v.rememberMacFrame(row, gesture, "notepad");
+    v.placement.reset();
+    row["title"] = "different document";
+    row.remove("macFrame");
+    QCOMPARE(v.sourceForAgent(row)["macFrame"].toArray(), frame);
+    auto second = row;
+    second["id"] = 22;
+    QVERIFY(!v.sourceForAgent(second).contains("macFrame"));
+    gesture["macFrame"] = QJsonArray{42, 50, .25, 100, 100};
+    v.rememberMacFrame(row, gesture, "notepad");
+    QCOMPARE(v.sourceForAgent(row)["macFrame"].toArray(), frame);
+    v.oneTimePair = true;
+    QVERIFY(!v.sourceForAgent(row).contains("macFrame"));
+    v.oneTimePair = false;
+    v.watchOnly = true;
+    QVERIFY(!v.sourceForAgent(row).contains("macFrame"));
+    v.watchOnly = false;
+    v.prefs["rememberMacFrames"] = false;
+    QVERIFY(!v.sourceForAgent(row).contains("macFrame"));
+    v.prefs["rememberMacFrames"] = true;
+    v.apps.insert("notepad", QJsonObject{{"app", "notepad"}});
+    const auto pin = v.appKey("notepad") + "/pin";
+    v.settings.setValue(pin, true);
+    v.appPreference("notepad", "zoom", 1.25);
+    v.appPreference("notepad", "keyProfile", "terminal");
+    QVERIFY(v.hasSavedWindowLayout("notepad"));
+    QSignalSpy updates(&v, &Viewer::catalogChanged);
+    v.restoreAppDefaults("notepad");
+    QCOMPARE(updates.size(), 1);
+    QCOMPARE(v.appPreferences("notepad")["zoom"], v.prefs["zoom"]);
+    QCOMPARE(v.appPreferences("notepad")["keyProfile"], v.prefs["keyProfile"]);
+    QCOMPARE(v.sourceForAgent(row)["macFrame"].toArray(), frame);
+    QVERIFY(!v.forgetWindowLayout("missing") && v.forgetWindowLayout("notepad"));
+    QVERIFY(!v.sourceForAgent(row).contains("macFrame") && v.settings.value(pin).toBool());
+    gesture["macFrame"] = frame;
+    v.rememberMacFrame(row, gesture, "notepad");
+    QVERIFY(v.hasSavedWindowLayout("notepad"));
+    v.forget(v.deviceKey());
+    QVERIFY(!v.sourceForAgent(row).contains("macFrame"));
   }
   void desktopReturnGuards();
   void desktopReconnectGuards();
@@ -1331,20 +1591,51 @@ private slots:
     QVERIFY(menu.snapshot().isEmpty());
   }
   void localStartMenu() {
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    {
+      QSettings legacy(profile.filePath("test.ini"), QSettings::IniFormat);
+      legacy.setValue("hotkey", "ctrlOptK");
+    }
+    {
+      Viewer previous(&profile);
+      QCOMPARE(previous.preferences().value("hotkeyTarget").toString(), "palette");
+      QCOMPARE(previous.preferences().value("hotkey").toString(), "ctrlOptK");
+      previous.setPreference("hotkeyTarget", "start");
+      previous.setPreference("hotkey", "off");
+    }
+    {
+      Viewer reopened(&profile);
+      QCOMPARE(reopened.preferences().value("hotkeyTarget").toString(), "start");
+      QCOMPARE(reopened.preferences().value("hotkey").toString(), "off");
+    }
     Viewer v;
     v.timer.stop();
     auto &start = v.startMenu;
     QVERIFY(!start.eligible());
     v.setPreference("hotkey", "cmdSpace");
     v.setPreference("hotkeyTarget", "invalid");
-    QCOMPARE(v.preferences().value("hotkey").toString(), "off");
-    QCOMPARE(v.preferences().value("hotkeyTarget").toString(), "palette");
+    QCOMPARE(v.preferences().value("hotkey").toString(), "optSpace");
+    QCOMPARE(v.preferences().value("hotkeyTarget").toString(), "start");
+    QVERIFY(!start.shortcutSession());
     v.setPreference("hotkey", "ctrlOptK");
-    v.setPreference("hotkeyTarget", "start");
+    QCOMPARE(v.settings.value("hotkeyTarget").toString(), "start");
+    v.setPreference("hotkey", "optSpace");
     QVERIFY(!start.showByShortcut(11));
     QVERIFY(!v.busy() && !start.process);
     v.epoch = 11;
     v.rights = zeph::Launch | zeph::Desktop | zeph::Fusion;
+    QVERIFY(!v.canAdjustPicture());
+    v.supportsMedia = true;
+    QVERIFY(v.agentConfiguration({})["pictureMenu"].toBool());
+    QVERIFY(!v.agentConfiguration("test")["pictureMenu"].toBool());
+    v.selectPicturePreset("smooth");
+    v.selectPicturePreset("not-a-profile");
+    QCOMPARE(v.preferences()["quality"].toString(), "smooth");
+    QCOMPARE(Viewer::pictureProfile("smooth"), 2);
+    v.supportsMedia = false;
+    v.selectPicturePreset("balanced");
+    QCOMPARE(v.preferences()["quality"].toString(), "smooth");
     QVERIFY(!start.eligible());
     v.isFusion = true;
     QVERIFY(start.eligible());
@@ -1367,9 +1658,13 @@ private slots:
       QCOMPARE(start.shortcutSession(), quint64(11));
       QVERIFY(start.showByShortcut(11));
       QVERIFY(echo.waitForReadyRead(1000));
-      QCOMPARE(echo.readAll(), QByteArray("{\"show\":true}\n"));
+      QCOMPARE(echo.readAll(), QByteArray("{\"toggle\":true}\n"));
       QVERIFY(!start.showByShortcut(12));
+      QVERIFY(v.showWindowsStart());
+      QVERIFY(echo.waitForReadyRead(1000));
+      QCOMPARE(echo.readAll(), QByteArray("{\"show\":true}\n"));
       v.suspended = true;
+      QVERIFY(!v.showWindowsStart());
       QVERIFY(!start.showByShortcut(11));
       v.suspended = false;
       v.rights &= ~zeph::Launch;
@@ -1402,12 +1697,23 @@ private slots:
     QVERIFY(first["words"].toString().contains("jishiben"));
     QVERIFY(first["words"].toString().contains("jsb"));
     QVERIFY(!QJsonDocument(catalog).toJson().contains("test.exe"));
+    QJsonObject pin{{"action", "pin"}, {"key", token}};
+    QVERIFY(!catalog["canPin"].toBool() && !start.accept(pin));
     v.personalPair = v.remembered = true;
     auto personal = start.snapshot()["apps"].toArray().first().toObject();
     QCOMPARE(personal["pin"].toInt(), 3);
     QCOMPARE(personal["recent"].toInt(), 14);
     QCOMPARE(personal["frequent"].toInt(), 1);
-    v.pinApp(key);
+    QVERIFY(start.snapshot()["canPin"].toBool());
+    v.watchOnly = true;
+    QVERIFY(!start.accept(pin));
+    v.watchOnly = false;
+    QVERIFY(!start.accept({{"action", "pin"}, {"key", key}}));
+    QVERIFY(start.accept(pin) && start.accept(pin));
+    QCOMPARE(start.snapshot()["apps"].toArray().first().toObject()["pin"].toInt(), 0);
+    QVERIFY(start.accept({{"action", "unpin"}, {"key", token}}));
+    QCOMPARE(start.snapshot()["apps"].toArray().first().toObject()["pin"].toInt(), 3);
+    QVERIFY(start.accept(pin));
     v.remember(key);
     personal = start.snapshot()["apps"].toArray().first().toObject();
     QCOMPARE(personal["pin"].toInt(), 0);
@@ -1444,6 +1750,82 @@ private slots:
     QVERIFY(!start.accept({{"action", "home"}}));
     v.clear();
     QVERIFY(!start.generation && start.targets.isEmpty() && start.art.isEmpty());
+    v.epoch = 0;
+  }
+  void catalogAliasesAndArtwork() {
+    Viewer v;
+    v.timer.stop();
+    v.epoch = 35;
+    v.rights = zeph::Launch | zeph::Fusion;
+    v.isFusion = true;
+    auto &start = v.startMenu;
+    start.generation = v.epoch;
+    auto add = [&](QString key, QString title, QString query) {
+      v.catalogItem({{"app", key}, {"title", title}, {"launchable", true}});
+      QVERIFY(v.keywords.value(key).split(' ').contains(query));
+    };
+    add("C:\\Tools\\cmd.exe", "命令提示符", "cmd");
+    add("packaged.wechat", "微信", "wechat");
+    add("browser", "Microsoft Edge", "edge");
+    add("editor", "Notepad", "jsb");
+    add("dev", "Visual Studio 2022", "vs2022");
+    add("Code", "Visual Studio Code", "vscode");
+    add("Word", "Microsoft Word", "文档");
+    add("Excel", "Excel", "表格");
+    add("Slides", "PowerPoint", "ppt");
+    add("Console", "终端", "wt");
+    add("Shell", "PowerShell 7 (x64)", "pwsh");
+    add("Calc", "Calculator", "jsq");
+    add("Developer", "微信开发者工具", "微信开发者工具");
+    QVERIFY(!v.keywords["Developer"].split(' ').contains("wechat"));
+    const auto initial = start.snapshot();
+    QCOMPARE(initial["apps"].toArray().size(), 13);
+    QVERIFY(!QJsonDocument(initial).toJson().contains("Tools"));
+    const auto key = start.targetKeys.value("editor");
+    QImage source(64, 64, QImage::Format_ARGB32_Premultiplied);
+    source.fill(QColor(55, 99, 241));
+    const auto encoded = zeph::artwork::highResolution(source);
+    QVERIFY(encoded.startsWith("png:") && encoded.size() <= zeph::artwork::maxWire);
+    QVERIFY(zeph::artwork::dataUrl("png:broken").isEmpty());
+    QVERIFY(zeph::artwork::dataUrl(encoded + QString(5600, 'x')).isEmpty());
+    auto app = v.apps["editor"];
+    app["icon"] = encoded;
+    v.catalogDirty = false;
+    v.catalogItem(app);
+    QVERIFY(!v.catalogDirty && !start.needCatalog);
+    const auto patch = start.iconUpdates();
+    QCOMPARE(patch.size(), 1);
+    const auto data = patch.value(key).toString();
+    QVERIFY(data.startsWith("data:image/png;base64,"));
+    const auto image = QImage::fromData(QByteArray::fromBase64(data.section(',', 1).toLatin1()));
+    QCOMPARE(image.size(), source.size());
+    QCOMPARE(image.pixelColor(0, 0), source.pixelColor(0, 0));
+    app.remove("icon");
+    app["startRecent"] = 1;
+    v.catalogItem(app);
+    QVERIFY(v.catalogDirty && start.iconUpdates().isEmpty());
+    QCOMPARE(v.nativeIcon("editor"), data);
+    // A warmed catalog can arrive with all Shell images in one update.
+    // The first packet prioritizes favorites and later packets only paint.
+    for (int i = 0; i < 38; ++i)
+      v.catalogItem({{"app", QString("app-%1").arg(i)}, {"title", QString("App %1").arg(i)},
+                     {"launchable", true}, {"icon", encoded}});
+    v.pinApp("app-37");
+    auto batch = start.snapshot()["icons"].toObject();
+    QVERIFY(batch.contains(start.targetKeys.value("app-37")));
+    QVERIFY(!start.pendingArt.isEmpty());
+    QSet<QString> seen;
+    for (int turn = 0; !batch.isEmpty() && turn < 5; ++turn) {
+      QVERIFY(batch.size() <= 16);
+      for (auto id : batch.keys()) {
+        QVERIFY(!seen.contains(id) && start.targets.contains(id));
+        seen.insert(id);
+      }
+      batch = start.iconUpdates();
+    }
+    QCOMPARE(seen.size(), 38);
+    QVERIFY(start.pendingArt.isEmpty() && start.snapshot()["icons"].toObject().isEmpty());
+    v.clear();
     v.epoch = 0;
   }
   void lateIcon() {
@@ -1524,7 +1906,10 @@ private slots:
       a.busy = false;
       v.pump(a);
     };
+    v.receiveFrames({});
+    QVERIFY(v.activeMedia.hasExpired());
     batch();
+    QVERIFY(!v.activeMedia.hasExpired());
     QList<int> initial;
     while (a.busy && initial.size() < 10) {
       initial.append(int(a.outstanding) - 100);
@@ -1869,6 +2254,32 @@ private slots:
     QCOMPARE(peak, 1099.367);
     QCOMPARE(encoderMin, 1200.);
     QCOMPARE(encoderMax, 3400.);
+    // A fresh video subscription after clearVideo, with two live sources.
+    v.epoch = 9;
+    v.isFusion = v.supportsMedia = true;
+    v.interest[101] = 3;
+    live.remove("shortSendPeakMs");
+    feed(4000, {live, other});
+    v.shown[101] = 9;
+    v.shown[102] = 30;
+    v.lastReport = v.reportTime.elapsed() - 1000;
+    feed(5000, {live, other});
+    QCOMPARE(qRound(v.videoView.value("peakShownRate").toDouble()), 30);
+    QVERIFY(v.connectionSummary().contains("9 fps"));
+    v.held[101] = 1;
+    v.updateConnectionSummary();
+    QVERIFY(!v.connectionSummary().contains("fps"));
+    v.held.remove(101);
+    v.lastReport = v.reportTime.elapsed() - 1000;
+    feed(6000, {other});
+    QVERIFY(!v.previousStats.contains(101));
+    v.shown[101] = 100;
+    v.lastReport = v.reportTime.elapsed() - 1000;
+    feed(7000, {live, live, other});
+    QCOMPARE(v.video().value("rows").toList().size(), 2);
+    QCOMPARE(v.previousStats.value(101).value("shownRate").toDouble(), -1.);
+    QVERIFY(!v.connectionSummary().contains("fps"));
+    v.epoch = 0;
     v.disconnectHost();
     const auto frozen = v.diagnostics();
     QVERIFY(frozen.contains("1099.367"));
@@ -2034,6 +2445,66 @@ private slots:
     v.disconnectHost();
     QVERIFY(!v.validPointer(cursor));
   }
+  void directConnectionFeedback() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Viewer v(folder);
+    QCOMPARE(v.pairEndpoint(" 192.168.1.6 "), "192.168.1.6:48730");
+    QCOMPARE(v.pairEndpoint("10.4.0.2:48600"), "10.4.0.2:48600");
+    QCOMPARE(v.pairEndpoint("[::1]:49000"), "[::1]:49000");
+    for (const auto *invalid : {"", "example.org", "0.0.0.0", "8.8.8.8",
+                                "192.168.0.1:", "192.168.0.1:0", "192.168.0.1:65536"})
+      QVERIFY(v.pairEndpoint(invalid).isEmpty());
+    v.pairDevice("example.org", false);
+    QVERIFY(!v.peer && !v.opening() && !v.loadingKey && !v.memoryKey);
+    QTcpServer silent;
+    QVERIFY(silent.listen(QHostAddress::LocalHost));
+    const auto address = "127.0.0.1:" + QString::number(silent.serverPort());
+    v.pairDevice(address, true, true);
+    QVERIFY(v.peer && v.opening() && v.oneTimePair && v.watchOnly);
+    const auto ticket = v.keyRequest;
+    QVERIFY(!v.stopUnansweredLan(ticket + 1));
+    QVERIFY(v.stopUnansweredLan(ticket));
+    QVERIFY(v.startup().contains("unanswered") && v.hasLastDiagnostics() && !v.busy());
+    QVERIFY(!v.diagnostics().contains(address));
+    QVERIFY(v.failedStartup());
+    v.dismissStartup();
+    QVERIFY(!v.failedStartup() && v.status().isEmpty() && v.hasLastDiagnostics());
+    v.startConnection();
+    v.endpoint = "listen@" + address;
+    QCOMPARE(v.reverseEndpoint(), address);
+    v.disconnectHost();
+    QVERIFY(v.reverseEndpoint().isEmpty());
+    QVERIFY(v.failedStartup());
+    v.accountDomain = "example";
+    v.loginAttempt = std::make_shared<zeph::ServiceLogin>();
+    v.loadingKey = true;
+    const auto loginTicket = ++v.keyRequest;
+    v.identityTimeout(loginTicket - 1);
+    QVERIFY(v.busy());
+    v.identityTimeout(loginTicket);
+    QVERIFY(!v.busy() && !v.loginAttempt && v.status().contains("登录等待超时"));
+  }
+  void displayControls() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Viewer v(folder);
+    v.displays = QStringList{"virtual", "physical"};
+    v.displayInfo["virtual"] = {{"virtualScreen", true}};
+    v.displayInfo["physical"] = {{"primary", true}};
+    v.displayedScreen = "virtual";
+    auto config = v.agentConfiguration({});
+    const QJsonArray order{"physical", "virtual"};
+    QCOMPARE(config["screens"].toArray(), order);
+    QCOMPARE(config["primaryDisplay"].toString(), "physical");
+    QCOMPARE(config["virtualDisplays"].toArray(), QJsonArray{"virtual"});
+    QCOMPARE(config["display"].toString(), "virtual");
+    QCOMPARE(v.displays.first(), "virtual"); // no mutation of the host order
+    v.displays.removeOne("physical");
+    config = v.agentConfiguration({});
+    QVERIFY(!config.contains("primaryDisplay"));
+    QCOMPARE(config["screens"].toArray().size(), 1);
+  }
   void smartHandoff() {
     Viewer v;
     v.timer.stop();
@@ -2071,7 +2542,11 @@ private slots:
                      {"focusVersion", 1}, {"resumeSource", 8}, {"resumeTrack", track},
                      {"resumeGeometry", 3}, {"selectionRequired", mustChoose}});
     };
+    agent->frames[8] = zeph::Frame{52, 1, 1, {1, 2, 3, 4}};
+    agent->frames[52] = zeph::Frame{64, 1, 1, {5, 6, 7, 8}};
     linkBack(16);
+    QVERIFY(!agent->frames.contains(8) && agent->frames.contains(52));
+    QVERIFY(config()["refreshing"].toBool());
     QVERIFY(config()["clickToResume"].toBool());
     v.resumeDisplayed(52, 10); // old buffer, same track
     v.resumeDisplayed(53, 11);

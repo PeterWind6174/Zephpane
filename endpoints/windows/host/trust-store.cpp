@@ -18,11 +18,12 @@ std::unique_ptr<zeph::DeviceKey> loadHostKey(const fs::path &state,
                                        : L"service-" + profile + L".dat");
   auto secret = readPrivate(file);
   if (secret.empty()) {
-    if (!allowAdd || fs::exists(file) ||
-        !writePrivate(file, std::string_view(reinterpret_cast<const char *>(
-                                                 device->seed.data()),
-                                             device->seed.size())))
+    const std::string_view rawSeed(
+        reinterpret_cast<const char *>(device->seed.data()),
+        device->seed.size());
+    if (!allowAdd || fs::exists(file) || !writePrivate(file, rawSeed))
       throw std::runtime_error("cannot save LAN device identity");
+    mirrorMachineState(file.filename().wstring(), rawSeed);
   } else {
     bool valid = secret.size() == device->seed.size();
     if (valid)
@@ -97,5 +98,10 @@ bool saveTrust(const fs::path &state, const zeph::LocalTrust &trust,
       data << ' ' << g.options;
     data << '\n';
   }
-  return writePrivate(trustPath(state, domain), data.str());
+  const auto target = trustPath(state, domain);
+  const auto text = data.str();
+  if (!writePrivate(target, text))
+    return false;
+  mirrorMachineState(target.filename().wstring(), text);
+  return true;
 }

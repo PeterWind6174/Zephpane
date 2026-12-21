@@ -72,6 +72,7 @@ class HardwareEncoder final : public w::VideoEncoder {
   ComPtr<ICodecAPI> options;
   ComPtr<IMFMediaEventGenerator> events;
   MFT_OUTPUT_STREAM_INFO stream{};
+  ComPtr<IMFMediaBuffer> outputBytes;
   std::deque<Sample> pending;
   UINT32 width{}, height{}, fps{}, rate{}, inputs{}, outputs{};
   bool com{}, mf{}, paused{}, first{};
@@ -171,6 +172,7 @@ class HardwareEncoder final : public w::VideoEncoder {
       codec->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
       codec->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
     }
+    outputBytes.Reset();
     events.Reset();
     options.Reset();
     codec.Reset();
@@ -204,8 +206,17 @@ class HardwareEncoder final : public w::VideoEncoder {
     --outputs;
     operation = "output";
     ComPtr<IMFSample> sample;
-    if (!(stream.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES))
-      sample = storage(std::max<DWORD>(stream.cbSize, width * height * 2));
+    if (!(stream.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES)) {
+      // ProcessOutput is synchronous here and EncodedImage takes a copy.
+      // Keep a fresh sample (time/flags) but reuse its large payload. Input
+      // frames stay independently allocated for asynchronous transforms.
+      if (!outputBytes)
+        check(MFCreateMemoryBuffer(
+            std::max<DWORD>(stream.cbSize, width * height * 2), &outputBytes));
+      check(outputBytes->SetCurrentLength(0));
+      check(MFCreateSample(&sample));
+      check(sample->AddBuffer(outputBytes.Get()));
+    }
     MFT_OUTPUT_DATA_BUFFER out{};
     out.pSample = sample.Get();
     DWORD status = 0;
@@ -370,8 +381,8 @@ public:
           w::EncodedImageCallback::DropReason::kDroppedByMediaOptimizations);
       return WEBRTC_VIDEO_CODEC_OK;
     }
-    auto yuv = frame.video_frame_buffer()->ToI420();
-    if (!yuv || yuv->width() != width || yuv->height() != height)
+    const auto pixels = frame.video_frame_buffer();
+    if (!pixels || pixels->width() != width || pixels->height() != height)
       return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
     wait(true);
     if (!first && types &&
@@ -385,12 +396,23 @@ public:
     check(sample->GetBufferByIndex(0, &buffer));
     {
       Map dest(buffer.Get());
-      if (dest.capacity < bytes ||
-          libyuv::I420ToNV12(yuv->DataY(), yuv->StrideY(), yuv->DataU(),
-                             yuv->StrideU(), yuv->DataV(), yuv->StrideV(),
-                             dest.data, width, dest.data + width * height,
-                             width, width, height))
+      if (dest.capacity < bytes)
         throw HRESULT(E_INVALIDARG);
+      if (pixels->type() == w::VideoFrameBuffer::Type::kNV12) {
+        const auto *nv = pixels->GetNV12();
+        if (libyuv::NV12Copy(nv->DataY(), nv->StrideY(), nv->DataUV(), nv->StrideUV(),
+                             dest.data, width, dest.data + width * height, width,
+                             width, height))
+          throw HRESULT(E_INVALIDARG);
+      } else {
+        const auto yuv = pixels->ToI420();
+        if (!yuv || yuv->width() != width || yuv->height() != height ||
+            libyuv::I420ToNV12(yuv->DataY(), yuv->StrideY(), yuv->DataU(),
+                               yuv->StrideU(), yuv->DataV(), yuv->StrideV(),
+                               dest.data, width, dest.data + width * height,
+                               width, width, height))
+          throw HRESULT(E_INVALIDARG);
+      }
     }
     check(buffer->SetCurrentLength(bytes));
     LONGLONG timestamp = frame.timestamp_us() * 10;
@@ -430,6 +452,8 @@ public:
     info.requested_resolution_alignment = 2;
     info.supports_simulcast = false;
     info.supports_native_handle = false;
+    info.preferred_pixel_formats = {w::VideoFrameBuffer::Type::kNV12,
+                                    w::VideoFrameBuffer::Type::kI420};
     return info;
   }
 };

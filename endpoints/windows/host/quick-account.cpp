@@ -90,10 +90,10 @@ bool QuickAccount::store(const zeph::ServiceLogin &login) {
     return false;
   auto record = login.pack();
   auto wipe = qScopeGuard([&] { record.fill(0); });
-  if (record.isEmpty() ||
-      !writePrivate(home.state / L"account-login.dat",
-                    std::string_view(record.constData(), size_t(record.size()))))
+  const std::string_view raw(record.constData(), size_t(record.size()));
+  if (record.isEmpty() || !writePrivate(home.state / L"account-login.dat", raw))
     return false;
+  mirrorMachineState(L"account-login.dat", raw);
   saved = login.profile;
   loginUntil = login.until;
   return true;
@@ -108,8 +108,11 @@ bool QuickAccount::removeLogin(bool eraseProfile) {
   bool ok = true;
   if (!eraseProfile && saved.valid())
     ok = store(clean);
-  else if (!home.state.empty())
+  else if (!home.state.empty()) {
     ok = writePrivate(home.state / L"account-login.dat", "signed-out");
+    if (ok)
+      mirrorMachineState(L"account-login.dat", "signed-out");
+  }
   if (eraseProfile)
     saved = {};
   loginUntil = 0;
@@ -380,6 +383,7 @@ void QuickAccount::update(const QJsonObject &event) {
     view["key"] = key;
     view["device"] = device;
     if (state == "online") {
+      view["relayState"] = event["relayState"].toString();
       const auto code = event["assist"].toObject()["code"].toString();
       if (token(code, 12))
         view["code"] = code;

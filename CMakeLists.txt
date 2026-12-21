@@ -271,7 +271,7 @@ if(WIN32)
     endpoints/windows/host/main.cpp endpoints/windows/host/quick-workspace.cpp
     endpoints/windows/host/session-recovery.cpp tests/e2e/win_workspace_test.cpp
     APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/endpoints/windows/service/lifecycle.h")
-  add_executable(ZephpaneHost endpoints/windows/host/main.cpp endpoints/windows/host/catalog.cpp endpoints/windows/host/capture.cpp endpoints/windows/host/approval.rc)
+  add_executable(ZephpaneHost endpoints/windows/host/main.cpp endpoints/windows/host/catalog.cpp endpoints/windows/host/capture.cpp endpoints/windows/host/system-bridge.cpp endpoints/windows/host/approval.rc)
   set(uia_sources endpoints/windows/host/uia/uia.cpp endpoints/windows/host/uia/provider.cpp)
   target_sources(ZephpaneHost PRIVATE endpoints/windows/host/win-clipboard.cpp endpoints/windows/host/win-image.cpp endpoints/windows/host/win-sound.cpp)
   target_link_libraries(ZephpaneHost PRIVATE build_identity mmdevapi)
@@ -279,6 +279,8 @@ if(WIN32)
   target_include_directories(win_audio_test PRIVATE endpoints/windows/host)
   target_compile_definitions(win_audio_test PRIVATE ZP_SOUND_FIXTURE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
   target_link_libraries(win_audio_test PRIVATE transport mmdevapi windowsapp)
+  set_property(SOURCE endpoints/windows/host/win-image.cpp APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${ZP_WEBRTC}/include/third_party/libyuv/include")
   foreach(image_target IN ITEMS image_link_test native_image_link_test)
     target_sources(${image_target} PRIVATE endpoints/windows/host/win-image.cpp)
     target_include_directories(${image_target} PRIVATE endpoints/windows/host)

@@ -24,6 +24,7 @@ public:
   QVariantMap offer() const { return preview; }
   bool hovering() const { return hover; }
   unsigned formats() const;
+  QJsonObject pasteStatus() const;
   bool fromSurface(const QJsonObject &payload, const QString &app);
   Q_INVOKABLE void dismiss();
   Q_INVOKABLE bool submit(QString ticket);
@@ -42,6 +43,7 @@ private:
   zeph::Clip item;
   uint64_t session{};
   uint32_t input{}, permission{}, announced{};
+  QJsonObject lastPaste;
   QDeadlineTimer expiry;
   bool hover = false;
   zeph::finder::Session fileSession;

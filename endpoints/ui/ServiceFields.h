@@ -5,9 +5,25 @@
 #include <QUrlQuery>
 #include <QVariantMap>
 
+namespace zeph::fields {
+// Manual LAN entry often comes from a Chinese IME. Only fold digits and
+// separators. Each platform still validates the complete address and port.
+inline QString lanInput(QString text) {
+  text = text.trimmed();
+  for (auto &ch : text) {
+    const auto c = ch.unicode();
+    if (c >= 0xff10 && c <= 0xff19)
+      ch = QChar(ushort(c - 0xff10 + '0'));
+    else if (c == 0xff0e || c == 0x3002)
+      ch = u'.';
+    else if (c == 0xff1a)
+      ch = u':';
+  }
+  return text;
+}
+
 // Match the self-hosted service's canonical encodings before consulting
 // Keychain or opening a DPAPI profile. The service validates them again.
-namespace zeph::fields {
 inline bool token(const QString &value, int bytes) {
   const auto raw = QByteArray::fromBase64(
       value.toLatin1(),

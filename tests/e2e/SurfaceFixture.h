@@ -1,5 +1,7 @@
 // Compiled only into ZephpaneFixtureAgent. No capture, global events, external
 // UI access or network connection. Exercise the same AppKit surface as a proxy.
+#include <thread>
+
 @interface SurfaceProbe : Surface
 @property(nonatomic) BOOL inScope;
 @property(nonatomic) NSUInteger captionFits;
@@ -144,6 +146,47 @@ static int handoffGestureProbe(SurfaceProbe *s) {
       [s.sent[0][@"args"][@"delta"] intValue] != 120)
     return 186;
   [s.sent removeAllObjects];
+  // Releasing Option during a desktop pinch must not interrupt the zoom
+  // or reinterpret the remaining motion as remote application input.
+  auto meta = s.meta;
+  const CGFloat zoom = s.zoom;
+  const auto pan = s.pan;
+  s.meta = @{@"width": @640, @"height": @400};
+  s.zoom = 1;
+  gesture.phase = NSEventPhaseBegan;
+  gesture.modifierFlags = NSEventModifierFlagOption;
+  gesture.magnification = .1;
+  [s magnifyWithEvent:event];
+  gesture.modifierFlags = 0;
+  gesture.phase = NSEventPhaseChanged;
+  [s magnifyWithEvent:event];
+  gesture.phase = NSEventPhaseEnded;
+  gesture.magnification = 0;
+  [s magnifyWithEvent:event];
+  if (s.sent.count || fabs(s.zoom - 1.21) > .001 || s.localPinch)
+    return 234;
+  auto step = [NSMenuItem new];
+  step.tag = 1;
+  [s localZoomStep:step];
+  if (fabs(s.zoom - 1.452) > .001 || s.sent.count)
+    return 236;
+  step.tag = -1;
+  [s localZoomStep:step];
+  if (fabs(s.zoom - 1.21) > .001 || s.sent.count)
+    return 237;
+  s.meta = meta;
+  s.zoom = zoom;
+  s.pan = pan;
+  for (int i = 0; i < 2; ++i) {
+    gesture.phase = NSEventPhaseBegan;
+    gesture.magnification = .04;
+    [s magnifyWithEvent:event];
+    gesture.phase = NSEventPhaseEnded;
+    gesture.magnification = 0;
+    [s magnifyWithEvent:event];
+  }
+  if (s.sent.count || s.pinch)
+    return 235;
   s.config = ordinary;
   return 0;
 }
@@ -176,6 +219,15 @@ static int compositionProbe() {
   [s setMarkedText:@"pin"
          selectedRange:NSMakeRange(3, 0)
       replacementRange:NSMakeRange(NSNotFound, 0)];
+  NSRange actual;
+  auto partial = [s attributedSubstringForProposedRange:NSMakeRange(1, 9)
+                                             actualRange:&actual];
+  if (!NSEqualRanges(s.selectedRange, NSMakeRange(3, 0)) ||
+      !NSEqualRanges(actual, NSMakeRange(1, 2)) || ![partial.string isEqual:@"in"])
+    return 117;
+  [s doCommandBySelector:@selector(deleteBackward:)];
+  if (s.sent.count)
+    return 118;
   [s clearInteraction];
   [s clearInteraction];
   if (s.hasMarkedText || s.contextReads != 1)
@@ -726,12 +778,24 @@ static int layerFrameProbe() {
       zeph::makeLayerFrame(nullptr, length, w, h) ||
       zeph::layerImage(nil))
     return 161;
-  auto surface = zeph::makeLayerFrame(source.data(), length, w, h);
-  if (!surface || IOSurfaceGetPixelFormat(surface) != uint32_t('BGRA'))
+  id content = nil;
+  std::thread reader([&] {
+    @autoreleasepool {
+      content = prepareLayerFrame(reinterpret_cast<const uint8_t *>(source.data()),
+                                  length, w, h);
+    }
+  });
+  reader.join();
+  if (!content)
+    return 162;
+  const auto type = CFGetTypeID((__bridge CFTypeRef)content);
+  if (getenv("ZP_TEST_BITMAP_FALLBACK") ? type != CGImageGetTypeID()
+      : type != IOSurfaceGetTypeID() ||
+        IOSurfaceGetPixelFormat((__bridge IOSurfaceRef)content) != uint32_t('BGRA'))
     return 162;
   std::fill(source.begin(), source.end(), 0u);
-  auto image = zeph::layerImage((__bridge id)surface);
-  CFRelease(surface);
+  auto image = zeph::layerImage(content);
+  content = nil;
   if (!image || CGImageGetWidth(image) != w || CGImageGetHeight(image) != h)
     return 163;
   auto stride = CGImageGetBytesPerRow(image);

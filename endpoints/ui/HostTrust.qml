@@ -67,9 +67,9 @@ Popup {
         ZText {
             d: trust.d; wrap: true; muted: true; Layout.fillWidth: true
             text: trust.confirming || !trust.rights
-                ? d.t("这台 Mac 使用该授权的连接会立即断开。再次连接前，需在两端重新核对代码。",
-                      "這部 Mac 使用該授權的連線會立即中斷。再次連線前，需在兩端重新核對代碼。",
-                      "Any session using this grant ends immediately. Verify both codes again to reconnect.")
+                ? d.t("这台 Mac 会立即断开。下次连接需要重新配对。",
+                      "這部 Mac 會立即中斷連線。下次連線需要重新配對。",
+                      "This Mac will disconnect immediately and must pair again to reconnect.")
                 : trust.choice.personal
                 ? (trust.rights & 4
                     ? d.t("信任长期有效。可在高级限制中调整文件、高清融合和端口转发等权限。","信任長期有效。可在進階限制中調整檔案、高畫質融合和連接埠轉送等權限。","This Mac stays paired. Manage files, HD fusion and port forwarding in Advanced limits.")

@@ -12,6 +12,7 @@ class DesktopShell final : public QObject {
   Q_PROPERTY(bool reduceTransparency READ reduceTransparency NOTIFY changed)
   Q_PROPERTY(bool contrast READ contrast NOTIFY changed)
   Q_PROPERTY(bool hotkeyReady READ hotkeyReady NOTIFY changed)
+  Q_PROPERTY(bool anotherViewer READ anotherViewer NOTIFY changed)
   Q_PROPERTY(QString build READ build CONSTANT)
 public:
   explicit DesktopShell(Viewer &model);
@@ -22,6 +23,7 @@ public:
   bool reduceTransparency() const;
   bool contrast() const;
   bool hotkeyReady() const;
+  bool anotherViewer() const;
   QString build() const;
   void show(int section);
   void invoke(int command);
@@ -39,4 +41,5 @@ private:
   Viewer &model;
   QPointer<QWindow> main;
   void configure();
+  void checkOtherViewer();
 };

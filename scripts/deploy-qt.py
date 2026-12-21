@@ -41,7 +41,15 @@ for name in ["platforms/libqcocoa.dylib", "platforms/libqoffscreen.dylib", "styl
 subprocess.run([kit/"bin/macdeployqt", app, "-no-plugins", "-no-strip", "-no-codesign",
                 *[f"-executable={p}" for p in sorted(plugins)]], check=True)
 
-# Install names are final before sealing nested code. Sign full framework
-# bundles so their resource directories are included in the signature.
-for component in sorted(plugins) + sorted((contents/"Frameworks").glob("*.framework")) + [contents/"MacOS/ZephpaneAgent", contents/"MacOS/ZephpaneShortcut", contents/"Helpers/ZephpaneStart.app", app]:
-    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", component], check=True)
+# Sign from the inside out, after macdeployqt has finalized install names.
+# A selected identity is mandatory once supplied. Never downgrade a failed
+# development signature to ad hoc in the middle of a release.
+identity = os.environ.get("ZP_CODESIGN_IDENTITY") or "-"
+helpers = [contents / "MacOS/ZephpaneAgent", contents / "MacOS/ZephpaneShortcut",
+           contents / "Helpers/ZephpaneStart.app"]
+for component in (sorted(plugins) + sorted((contents / "Frameworks").glob("*.framework"))
+                  + helpers + [app]):
+    if not component.exists():
+        raise FileNotFoundError(component)
+    subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity,
+                    "--timestamp=none", component], check=True)

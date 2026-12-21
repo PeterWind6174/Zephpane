@@ -28,6 +28,20 @@ enum class FileOp {
   Recycle,
   UndoRecycle
 };
+// One local Finder gesture can enqueue a mix of files and folders. Only
+// their single Exchange worker consults this allowance, including for every
+// nested file. It is never serialized or supplied by the other endpoint.
+class ClipboardBudget {
+  uint64_t available{512ull * 1024 * 1024};
+public:
+  bool fits(uint64_t size) const { return size <= available; }
+  bool charge(uint64_t size) {
+    if (!fits(size))
+      return false;
+    available -= size;
+    return true;
+  }
+};
 struct FileJob {
   FileOp op{};
   std::string source, target;
@@ -45,7 +59,7 @@ struct FileJob {
   bool newFolder{};
   // An intentional copy to Finder may discover item type on the worker.
   // Bound the entire staged item, including nested directories.
-  uint64_t clipboardBudget{};
+  std::shared_ptr<ClipboardBudget> clipboardBudget;
 };
 struct FileProgress {
   uint64_t id{}, bytes{}, total{}, resumed{}, files{};

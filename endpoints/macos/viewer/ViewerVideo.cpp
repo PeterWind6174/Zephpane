@@ -12,6 +12,7 @@
 #include <QUrl>
 #include <ctime>
 #include <mach/mach.h>
+#include <utility>
 
 namespace {
 bool onBattery() {
@@ -45,6 +46,7 @@ void Viewer::startConnection() {
     endAgentLink();
   if (recovery && !recovery->issuing)
     recovery.reset();
+  startupDismissed = false;
   const bool hadDiagnostics = hasLastDiagnostics();
   lastDiagnostics.clear();
   archivedRoute.clear();
@@ -83,6 +85,16 @@ void Viewer::stopConnection() {
   lastRecentReport = 0;
   emit startupChanged();
   emit videoChanged();
+}
+void Viewer::dismissStartup() {
+  // Starting a new search clears only the previous attempt's feedback.
+  // Its redacted report remains available in Settings until the next call.
+  if (busy() || !failedStartup())
+    return;
+  startupDismissed = true;
+  note.clear();
+  emit startupChanged();
+  emit changed();
 }
 void Viewer::forgetDiagnostics() {
   if (connectionClock.isValid() || lastDiagnostics.isEmpty())
@@ -145,8 +157,82 @@ QString Viewer::routeKind() const {
   const auto kind = path.section(' ', 0, 0);
   return valid.match(kind).hasMatch() ? kind : QStringLiteral("unknown");
 }
+void Viewer::updateConnectionSummary() {
+  QStringList parts;
+  if (connected()) {
+    const QString lang = prefs.value("language").toString();
+    auto tr = [&](const char *zh, const char *tw, const char *en) {
+      return QString::fromUtf8(lang == "en" ? en : lang == "zh-Hant" ? tw : zh);
+    };
+    const auto kind = routeKind();
+    const auto candidates = kind.section('/', 0, 0).split('+');
+    if (kind == "unknown")
+      parts << tr("连接路径待确认", "連線路徑待確認", "Checking connection");
+    else if (candidates.contains("relay"))
+      parts << tr("中继连接", "中繼連線", "Relayed");
+    else if (kind.startsWith("host/") && localNetwork())
+      parts << tr("局域网直连", "區域網路直連", "Local network");
+    else
+      parts << tr("直连", "直連", "Direct");
+    if (viewerPulse.waiting() || linkPaused()) {
+      parts << tr("正在恢复连接", "正在恢復連線", "Reconnecting");
+    } else {
+      // Keep the summary identical in the workspace and native menu. Use
+      // measured control round trips and display receipts, never the cap,
+      // sum of window rates, or a previous route's sample.
+      auto ms = videoView.value("controlMs", -1).toLongLong();
+      if (ms >= 0)
+        parts << tr("延迟 %1 ms", "延遲 %1 ms", "Latency %1 ms").arg(ms);
+      double rate = videoView.value("peakShownRate", -1.).toDouble();
+      bool still = videoView.value("stillVisible").toBool();
+      // During focus handoff the two apps may briefly both report a key
+      // window. Never substitute a busy background stream for a focused one.
+      bool focused = false;
+      if (isFusion && !isPreview) {
+        for (auto it = interest.cbegin(); it != interest.cend(); ++it) {
+          if (it.value() != 3 || retiredForWake.contains(it.key()))
+            continue;
+          if (!focused) {
+            focused = true;
+            rate = -1;
+            still = false;
+          }
+          const auto sample = previousStats.constFind(it.key());
+          if (sample == previousStats.cend())
+            continue;
+          if (held.contains(it.key()))
+            still = true;
+          else if (!sample->value("fixed").toBool())
+            rate = std::max(rate, sample->value("shownRate", -1.).toDouble());
+        }
+      }
+      if (!inBackground() && rate >= 0 && rate < 1000)
+        parts << QStringLiteral("%1 fps").arg(qRound(rate));
+      else if (!inBackground() && still)
+        parts << tr("静止画面", "靜止畫面", "Still image");
+    }
+  }
+  const auto line = parts.join(QStringLiteral("  ·  "));
+  if (line != connectionLine) {
+    connectionLine = line;
+    emit connectionSummaryChanged();
+  }
+}
 void Viewer::selectedRoute(const QString &value) {
+  const bool changedPair = !path.isEmpty() && path != value;
   path = value;
+  if (changedPair) {
+    controlProbe = 0;
+    controlTime.invalidate();
+    controlAge.invalidate();
+    lastControlMs = -1;
+    previousStats.clear();
+    if (!videoView.isEmpty()) {
+      videoView["controlMs"] = -1;
+      videoView["peakShownRate"] = -1;
+      videoView.remove("stillVisible");
+    }
+  }
   const auto kind = routeKind();
   // ICE may change while the two codes are still on screen. The periodic
   // video counters begin later, and are also reset between desktop and fusion.
@@ -161,9 +247,11 @@ void Viewer::selectedRoute(const QString &value) {
     if (routeHistory.size() > 8)
       routeHistory.removeFirst();
   }
-  if (!videoView.isEmpty() && videoView.value("route").toString() != kind) {
+  if (!videoView.isEmpty() && (changedPair || videoView.value("route").toString() != kind)) {
     videoView["route"] = kind;
     emit videoChanged();
+  } else {
+    updateConnectionSummary();
   }
 }
 void Viewer::clearVideo(bool all) {
@@ -177,6 +265,8 @@ void Viewer::clearVideo(bool all) {
   shown.clear();
   previousStats.clear();
   reportTime.invalidate();
+  controlTime.invalidate();
+  controlAge.invalidate();
   lastHostTime = 0;
   lastHostCpu = -1;
   videoView.clear();
@@ -266,6 +356,15 @@ void Viewer::receivedVideo(qint64 track, unsigned backlogMs) {
     break;
   }
 }
+int Viewer::pictureProfile(const QString &name) {
+  static const QStringList profiles{"balanced", "office", "smooth", "economy",
+                                    "original", "custom", "auto"};
+  return int(profiles.indexOf(name));
+}
+void Viewer::selectPicturePreset(const QString &name) {
+  if (canAdjustPicture() && name != prefs.value("quality"))
+    setPreference("quality", name);
+}
 void Viewer::configureVideo() {
   if (!supportsMedia || !peer || !(rights & (zeph::Desktop | zeph::Fusion)))
     return;
@@ -276,11 +375,7 @@ void Viewer::configureVideo() {
     } catch (...) {
     }
   }
-  auto profiles = QStringList{"balanced", "office", "smooth", "economy",
-                              "original", "custom", "auto"};
-  auto index = profiles.indexOf(prefs["quality"].toString());
-  if (index < 0)
-    index = 0;
+  const auto index = std::max(0, pictureProfile(prefs["quality"].toString()));
   send({{"action", "media"},
         {"profile", int(index)},
         {"codec", codecChoice()},
@@ -373,6 +468,22 @@ void Viewer::mediaTick() {
     detail.reset();
     held.clear();
   }
+  if (controlAge.isValid() && controlAge.elapsed() > 3500) {
+    controlAge.invalidate();
+    lastControlMs = -1;
+    if (!videoView.isEmpty()) {
+      videoView["controlMs"] = -1;
+      emit videoChanged();
+    }
+  }
+  if (reportTime.isValid() && reportTime.elapsed() - lastReport > 3500 &&
+      (!previousStats.isEmpty() || videoView.value("peakShownRate", -1).toDouble() >= 0 ||
+       videoView.value("stillVisible").toBool())) {
+    previousStats.clear();
+    videoView["peakShownRate"] = -1;
+    videoView.remove("stillVisible");
+    emit videoChanged();
+  }
   if (!controlTime.isValid() ||
       controlTime.elapsed() > (controlProbe ? 4000 : 1000)) {
     controlTime.start();
@@ -390,6 +501,7 @@ void Viewer::mediaEvent(const QJsonObject &j) {
   if (type == "report") {
     if (controlProbe && j["op"].toInteger() == qint64(controlProbe)) {
       lastControlMs = controlTime.elapsed();
+      controlAge.start();
       if (auto *b = recentSample())
         b->controlPeakMs = std::max(b->controlPeakMs, lastControlMs);
       controlProbe = 0;
@@ -483,9 +595,13 @@ void Viewer::mediaEvent(const QJsonObject &j) {
     double total = 0;
     bool hasRate = false;
     double shownRate = -1;
+    bool stillVisible = false, liveVisible = false;
     double peakPacketSendMs = -1;
     qint64 peak = -1;
     int busyStreams = 0;
+    // Rates use one report interval. An omitted track needs a fresh baseline
+    // when it returns, otherwise a multi-second jump looks like a burst.
+    const auto prior = std::exchange(previousStats, {});
     for (auto value : rawRows) {
       if (rows.size() >= 96)
         break;
@@ -494,10 +610,10 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       if (!id)
         continue;
       const int source = sourceByTrack.value(id);
-      if (!source)
+      if (!source || previousStats.contains(id))
         continue;
       auto m = inbound.find(id);
-      auto old = previousStats.value(id);
+      const auto old = prior.value(id);
       QVariantMap row;
       for (auto k :
            {"inputToFrame", "captured",  "pushed",      "repeat",   "encoded",
@@ -579,7 +695,12 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       row["sourceH"] = sources.value(source)["height"].toInt();
       // Retain the busiest visible stream's presentation rate, not a sum
       // across unrelated windows. -1 means no comparable pair of samples.
-      if (!row.value("fixed").toBool() && row.value("interest").toInt() >= 2) {
+      const bool visible = row.value("interest").toInt() >= 2 &&
+                           interest.value(id, 2) >= 2 && !retiredForWake.contains(id);
+      if (row.value("fixed").toBool() && visible)
+        stillVisible = true;
+      if (!row.value("fixed").toBool() && visible) {
+        liveVisible = true;
         shownRate = std::max(shownRate, row.value("shownRate").toDouble());
         if (row.contains("packetSendMs"))
           peakPacketSendMs = std::max(peakPacketSendMs, sendMs);
@@ -619,6 +740,7 @@ void Viewer::mediaEvent(const QJsonObject &j) {
     while (series.size() > 90)
       series.removeFirst();
     videoView = sample;
+    videoView["stillVisible"] = stillVisible && !liveVisible;
     videoView["series"] = series;
     videoView["rows"] = rows;
     videoView["fps"] = j["fps"].toInt();

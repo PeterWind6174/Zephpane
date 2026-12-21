@@ -1,3 +1,4 @@
+#include "api/make_ref_counted.h"
 #include "api/video/i420_buffer.h"
 #include "avc.h"
 #include "common_video/h264/h264_common.h"
@@ -23,8 +24,46 @@ template <typename T> struct Owned {
     value = next;
   }
 };
+// VideoToolbox already owns a video-range NV12 image. Keep that image
+// alive until WebRTC releases the last reference. Display can consume its
+// two planes directly without materializing an intermediate I420 image.
+class DecoderPixels : public w::NV12BufferInterface {
+  CVPixelBufferRef surface;
+
+public:
+  explicit DecoderPixels(CVPixelBufferRef locked)
+      : surface(CVPixelBufferRetain(locked)) {}
+  ~DecoderPixels() override {
+    CVPixelBufferUnlockBaseAddress(surface, kCVPixelBufferLock_ReadOnly);
+    CVPixelBufferRelease(surface);
+  }
+  int width() const override { return int(CVPixelBufferGetWidth(surface)); }
+  int height() const override { return int(CVPixelBufferGetHeight(surface)); }
+  int StrideY() const override {
+    return int(CVPixelBufferGetBytesPerRowOfPlane(surface, 0));
+  }
+  int StrideUV() const override {
+    return int(CVPixelBufferGetBytesPerRowOfPlane(surface, 1));
+  }
+  const uint8_t *DataY() const override {
+    return static_cast<const uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(surface, 0));
+  }
+  const uint8_t *DataUV() const override {
+    return static_cast<const uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(surface, 1));
+  }
+  w::scoped_refptr<w::I420BufferInterface> ToI420() override {
+    auto image = w::I420Buffer::Create(width(), height());
+    if (libyuv::NV12ToI420(DataY(), StrideY(), DataUV(), StrideUV(),
+                           image->MutableDataY(), image->StrideY(),
+                           image->MutableDataU(), image->StrideU(),
+                           image->MutableDataV(), image->StrideV(), width(), height()))
+      return nullptr;
+    return image;
+  }
+};
+
 struct Picture {
-  w::scoped_refptr<w::I420Buffer> pixels;
+  w::scoped_refptr<w::VideoFrameBuffer> pixels;
 };
 
 class HardwareDecoder final : public w::VideoDecoder {
@@ -54,19 +93,9 @@ class HardwareDecoder final : public w::VideoDecoder {
     if (CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) !=
         kCVReturnSuccess)
       return;
-    auto image = w::I420Buffer::Create(int(w1), int(h));
-    auto converted = libyuv::NV12ToI420(
-        static_cast<const uint8_t *>(
-            CVPixelBufferGetBaseAddressOfPlane(buffer, 0)),
-        int(CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)),
-        static_cast<const uint8_t *>(
-            CVPixelBufferGetBaseAddressOfPlane(buffer, 1)),
-        int(CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)),
-        image->MutableDataY(), image->StrideY(), image->MutableDataU(),
-        image->StrideU(), image->MutableDataV(), image->StrideV(), int(w1),
-        int(h));
-    CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
-    if (!converted)
+    auto image = w::make_ref_counted<DecoderPixels>(buffer);
+    if (image->DataY() && image->DataUV() &&
+        image->StrideY() >= int(w1) && image->StrideUV() >= int((w1 + 1) & ~size_t(1)))
       static_cast<Picture *>(context)->pixels = std::move(image);
   }
   void shutdown() {

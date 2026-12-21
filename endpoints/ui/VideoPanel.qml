@@ -7,6 +7,7 @@ Box {
     id: panel
     objectName: "videoPanel"
     property bool expanded: false
+    property bool showCodec: false
     property string previewText: ""
     readonly property bool preview: previewText.length > 0
     property bool exported: false
@@ -53,6 +54,12 @@ Box {
         d: panel.d; glyph: "pc"; text: d.t("画质与性能","畫質與效能","Picture & performance")
         objectName: "videoRoute"
         hint: panel.live ? d.routeSummary(panel.stats.route ?? "") : ""
+        ZButton {
+            d: panel.d; quiet: true; small: true
+            glyph: panel.showCodec ? "down" : "chevron"
+            text: d.t("编码设置","編碼設定","Codec")
+            onClicked: panel.showCodec = !panel.showCodec
+        }
     }
     Flow {
         id: modes
@@ -79,6 +86,7 @@ Box {
             : d.t("动态画面优先响应，静止后补传源像素。显示缩放仍会影响文字。","動態畫面優先回應，靜止時補傳來源像素。顯示縮放仍會影響文字。","Motion favors responsiveness. Still images recover source pixels. Display scaling can still soften text.")
     }
     Flow {
+        visible: panel.showCodec
         Layout.fillWidth: true; spacing: 6
         ZText {
             d: panel.d; muted: true; px: 12
@@ -97,7 +105,7 @@ Box {
     }
     ZText {
         d: panel.d; Layout.fillWidth: true; wrap: true; muted: true; px: 12
-        visible: panel.settings.codec !== "vp8"
+        visible: panel.showCodec && panel.settings.codec !== "vp8"
         text: panel.settings.codec === "avc"
             ? d.t("最多两路。尺寸不兼容或解码失败时使用 VP8。","最多兩路。尺寸不相容或解碼失敗時使用 VP8。","Up to two streams. Incompatible sizes or decode failures use VP8.")
             : d.t("在局域网、UDP 直连或 UDP 中继时，大画面优先使用硬件编码。切换编码会短暂刷新画面。","在區域網路、UDP 直連或 UDP 中繼時，大畫面優先使用硬體編碼。切換編碼會短暫重新整理畫面。","Large streams on LAN, direct UDP or relayed UDP prefer hardware encoding. Changing codecs briefly refreshes video.")
@@ -126,7 +134,7 @@ Box {
         visible: panel.live; Layout.fillWidth: true
         ZText { d: panel.d; strong: true; Layout.fillWidth: true; wrap: true
             objectName: "controlSummary"
-            text: d.controlSummary(panel.stats, false) + "    " + d.t("目标 ","目標 ","Target  ") + panel.num(panel.stats.fps,0) + " fps" }
+            text: d.controlSummary(panel.stats) + "    " + d.t("目标 ","目標 ","Target  ") + panel.num(panel.stats.fps,0) + " fps" }
         ZButton { d: panel.d; text: panel.expanded ? d.t("收起","收合","Collapse") : d.t("详细诊断","詳細診斷","Diagnostics")
             onClicked: panel.expanded = !panel.expanded }
     }

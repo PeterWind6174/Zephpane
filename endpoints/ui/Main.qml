@@ -13,6 +13,9 @@ ApplicationWindow {
     color: design.canvas
     property int section: 0
     property bool autoTucked: false
+    readonly property bool overlayActive: commands.visible || shelf.visible || chooser.visible ||
+                                          review.visible || clipboard.visible ||
+                                          incomingFiles.containsDrag || root.session.drops.hovering
     onVisibilityChanged: {
         if (root.visibility !== Window.Hidden && root.visibility !== Window.Minimized)
             autoTucked = false
@@ -22,9 +25,7 @@ ApplicationWindow {
         function onFirstPicture() {
             if (!root.session.connected || !design.pref.hideOnShare || !root.visible
                 || root.visibility !== Window.Windowed || root.section !== 0
-                || commands.visible || shelf.visible || chooser.visible
-                || review.visible || clipboard.visible || incomingFiles.containsDrag
-                || root.session.drops.hovering) return
+                || root.overlayActive) return
             root.autoTucked = true
             if (design.pref.keepMenu && root.shell.available) root.hide()
             else root.showMinimized()
@@ -52,6 +53,13 @@ ApplicationWindow {
     Connections {
         target: root.shell
         function onNavigate(section: int) { root.navigate(section) }
+    }
+    Shortcut {
+        sequences: ["Escape", "Ctrl+."]
+        enabled: dashboard.visible && !root.overlayActive && root.session.opening &&
+                 root.session.busy && !root.session.connected
+        autoRepeat: false
+        onActivated: root.session.cancelOpening()
     }
     Shortcut { sequence: "Ctrl+K"; onActivated: commands.open() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: root.shell.exitApp() }

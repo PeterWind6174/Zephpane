@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <future>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <winrt/base.h>
@@ -64,7 +65,18 @@ struct Payload {
   HGLOBAL data{};
   UINT kind{};
   Payload(UINT fmt, const void *p, size_t len) : kind(fmt) {
-    if (!fmt || !len)
+    allocate(len, [p, len](std::span<uint8_t> bytes) {
+      std::memcpy(bytes.data(), p, len);
+      return true;
+    });
+  }
+  Payload(UINT fmt, const Clip &clip) : kind(fmt) {
+    allocate(clipboardDibSize(clip, fmt), [&](std::span<uint8_t> bytes) {
+      return writeClipboardDib(clip, fmt, bytes);
+    });
+  }
+  template <typename Fill> void allocate(size_t len, Fill fill) {
+    if (!kind || !len)
       return;
     auto handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len);
     if (!handle)
@@ -74,9 +86,12 @@ struct Payload {
       GlobalFree(handle);
       return;
     }
-    std::memcpy(mem, p, len);
+    const bool ok = fill({static_cast<uint8_t *>(mem), len});
     GlobalUnlock(handle);
-    data = handle;
+    if (ok)
+      data = handle;
+    else
+      GlobalFree(handle);
   }
   Payload(const Payload &) = delete;
   ~Payload() {
@@ -90,8 +105,20 @@ struct Payload {
     return true;
   }
 };
+struct ImageJob {
+  std::shared_ptr<const Clip> clip;
+  std::shared_ptr<Payload> modern, legacy;
+  bool started{};
+  void build(const Clip &source) {
+    modern = std::make_shared<Payload>(CF_DIBV5, source);
+    if (modern->data)
+      legacy = std::make_shared<Payload>(CF_DIB, source);
+  }
+};
 class Board final : public ClipboardDevice {
   HWND owner;
+  std::weak_ptr<ImageJob> prepared;
+  std::future<void> encoding;
   bool occupied{};
   std::filesystem::path root;
   std::map<std::string, std::string> locations;
@@ -245,6 +272,41 @@ public:
   } catch (...) {
     return false;
   }
+  ImageReady prepareImage(std::shared_ptr<const Clip> clip) override {
+    if (!clip || clip->bgra.size() < 128 * 1024)
+      return {};
+    auto job = std::make_shared<ImageJob>();
+    job->clip = std::move(clip);
+    prepared = job;
+    // One worker at a time. Only the pending write owns the result. Abandoning
+    // it never touches the clipboard or waits for the previous conversion.
+    return [this, job] {
+      if (encoding.valid()) {
+        if (encoding.wait_for(std::chrono::seconds(0)) !=
+            std::future_status::ready)
+          return false;
+        try {
+          encoding.get();
+        } catch (...) {
+          // A failed allocation leaves no primary payload to commit.
+          if (job->started)
+            job->modern.reset();
+        }
+      }
+      if (job->started)
+        return true;
+      try {
+        encoding = std::async(std::launch::async, [weak = std::weak_ptr{job}] {
+          if (auto work = weak.lock())
+            work->build(*work->clip);
+        });
+        job->started = true;
+        return false;
+      } catch (const std::exception &) {
+        return true; // Normal synchronous path if no worker is available.
+      }
+    };
+  }
   bool write(const Clip &c, uint64_t expected) override try {
     occupied = false;
     if (!expected || !marker || !local || !c.valid())
@@ -259,7 +321,8 @@ public:
     Payload m(marker, &one, 4), protect(local, &one, 4);
     if (!m.data || !protect.data)
       return false;
-    std::unique_ptr<Payload> primary, fragment, rt, legacy;
+    std::shared_ptr<Payload> primary, legacy;
+    std::unique_ptr<Payload> fragment, rt;
     if (c.right() == ClipText) {
       std::wstring text;
       for (auto ch : winrt::to_hstring(c.text)) {
@@ -267,7 +330,7 @@ public:
           text += L'\r';
         text += ch;
       }
-      primary = std::make_unique<Payload>(CF_UNICODETEXT, text.c_str(),
+      primary = std::make_shared<Payload>(CF_UNICODETEXT, text.c_str(),
                                           (text.size() + 1) * 2);
       if (!c.html.empty()) {
         auto s = windowsHtml(c.html);
@@ -276,16 +339,21 @@ public:
       if (!c.rtf.empty())
         rt = std::make_unique<Payload>(rtf, c.rtf.c_str(), c.rtf.size() + 1);
     } else if (c.right() == ClipImage) {
-      {
-        auto dib = dibClipboardImage(c);
-        primary = std::make_unique<Payload>(CF_DIBV5, dib.data(), dib.size());
+      auto job = prepared.lock();
+      if (job && job->clip.get() == &c && job->started) {
+        if (encoding.valid())
+          return false;
+        primary = job->modern;
+        legacy = job->legacy;
+      } else {
+        ImageJob localImage;
+        localImage.build(c);
+        primary = localImage.modern;
+        legacy = localImage.legacy;
       }
-      auto fallback = legacyClipboardImage(c);
-      legacy =
-          std::make_unique<Payload>(CF_DIB, fallback.data(), fallback.size());
     } else
       return false;
-    if (!primary->data)
+    if (!primary || !primary->data)
       return false;
     // Do not hold the global clipboard lock during a potentially large DIB
     // conversion. Recheck the revision after obtaining the exclusive lock.

@@ -39,6 +39,19 @@ QtObject {
         if (view === "hd") return t("高清融合","高畫質融合","HD Fusion")
         return t("融合","融合","Fusion")
     }
+    function connectionViews(source: var): var {
+        const saved = source && source.savedViews
+        return saved && saved.length ? saved : ["standard", "desktop", "hd"]
+    }
+    function viewChoices(available: var): var {
+        return Array.from(available).map(mode => [mode, mode === "standard"
+            ? t("标准融合","標準融合","Fusion") : viewAction(mode)])
+    }
+    function initialView(available: var, choice: string, device: var, personal: bool): string {
+        const mode = choice || (device.view === "desktop" || (personal && device.view === "hd")
+                                 ? device.view : "standard")
+        return available.indexOf(mode) >= 0 ? mode : available[0]
+    }
     function trustLabel(until: real): string {
         if (until === -1) return t("长期信任","長期信任","Trusted until revoked")
         if (!(until > 0)) return t("信任已过期","信任已到期","Trust expired")
@@ -56,6 +69,25 @@ QtObject {
         return list.join("  ·  ")
     }
     function allowed(bits: int): bool { return !hostSide && session.connected && (session.grants & bits) === bits }
+    // The account used to find the PC doesn't tell us which network won ICE.
+    function finderCopyFailure(info): string {
+        if (info.copyLimit)
+            return t("这批文件超过快速复制限制。请到「文件」分批传输。",
+                     "這批檔案超過快速複製限制。請到「檔案」分批傳輸。",
+                     "This selection exceeds the copy limit. Transfer it in smaller groups in Files.")
+        if (info.copyBusy)
+            return t("正在传其他文件，请等传输结束再复制。","正在傳輸其他檔案，請等傳輸結束再複製。",
+                     "Wait for the current transfer to finish, then copy again.")
+        return t("本次文件复制失败，请重新复制后再粘贴。","這次檔案複製失敗，請重新複製後再貼上。","Files weren’t copied. Copy them again before pasting.")
+    }
+    function connectionPath(kind: string): string {
+        if (!kind || kind === "unknown" || !kind.includes("/")) return ""
+        const candidates = kind.split("/")[0].split("+")
+        if (candidates.includes("relay")) return t("中继连接","中繼連線","Relayed")
+        if (candidates.every(c => c === "host") && session.localNetwork)
+            return t("局域网直连","區域網路直連","Local network")
+        return t("直接连接","直接連線","Direct")
+    }
     function routeSummary(kind: string): string {
         if (!kind || kind === "unknown") return t("连接路径待确认","連線路徑待確認","Checking connection path")
         const [candidates, transport] = kind.split("/")
@@ -63,14 +95,12 @@ QtObject {
         const via = candidates.split("+").includes("relay") ? t("中继","中繼","Relay") : t("直连","直連","Direct")
         return via + "  ·  " + transport.toUpperCase()
     }
-    function controlSummary(stats, compact: bool): string {
+    function controlSummary(stats): string {
         if (stats.waitingForReply) return t("正在等待控制回复","正在等候控制回覆","Waiting for a control reply")
         const measured = stats.controlMs >= 0
-        if (compact && !measured) return ""
         const rtt = measured ? stats.controlMs + " ms" : "—"
         const rate = stats.mbps >= 0 ? stats.mbps.toFixed(2) + " Mbps" : "—"
-        return (compact ? "RTT " : t("控制往返 ","控制往返 ","Control RTT  ")) + rtt +
-            (compact ? "   ·    " : "     ") + rate
+        return t("控制往返 ","控制往返 ","Control RTT  ") + rtt + "     " + rate
     }
     readonly property string windowsFolder: (hostSide ? session.local.folderSelected : session.transfers.state.selectedFolder) ? t("本次共享目录","本次共享目錄","Shared folder") : "Exchange"
     readonly property string comingSoon: t("正在开发中","開發中","In development")
@@ -128,11 +158,15 @@ QtObject {
         case "正在等待主机接受": return t(s,"正在等候主機接受","Waiting for the host to accept.")
         case "account-closed": return t("账号会话已结束或授权失效","帳號工作階段已結束或授權失效","Session ended or access expired.")
         case "TURN unavailable": case "relay route not selected": return t("中继不可用，已停止连接","中繼無法使用，連線已停止","Relay unavailable. Connection stopped.")
+        case "没有收到 Windows 的响应。请确认「允许本机被控」已开启，并检查两端网络。":
+            return t(s,"未收到 Windows 的回應。請確認已開啟「允許控制本機」，並檢查兩端網路。","No reply from Windows. Check Allow remote access and the network on both computers.")
         case "connection timed out": return t("连接超时","連線逾時","Connection timed out.")
         case "正在验证已配对设备": return t(s,"正在驗證已配對裝置","Verifying your paired device")
         case "Windows 授权已撤销或过期，请重新配对": return t(s,"Windows 授權已撤銷或到期，請重新配對","Windows access was revoked or expired. Pair again to reconnect.")
-        case "请在 Windows 选择添加 Mac，重新核对配对码": return t(s,"請在 Windows 選擇新增 Mac，重新核對配對碼","Select Add Mac on Windows and verify both codes again.")
-        case "未找到此设备。请在 Windows 开启待命或选择添加 Mac": return t(s,"找不到此裝置。請在 Windows 開啟待命或選擇新增 Mac","Device not found. Enable standby or select Add Mac on Windows.")
+        case "请在 Windows 选择添加 Mac，重新核对配对码": return t("请在 Windows 选择「添加 Mac」，再从附近设备配对。","請在 Windows 選擇「新增 Mac」，再從附近裝置配對。","Select Add a Mac on Windows and pair from Nearby.")
+        case "没有可用的局域网地址。同一网络可重新查找，异地请用账号连接。":
+            return t(s,"沒有可用的區域網路位址。在同一網路可重新搜尋，在外請用帳號連線。",
+                     "No local address is available. Try searching again on the same network, or use your account when away.")
         case "正在连接 Windows": return t(s,"正在連線至 Windows","Connecting to Windows")
         case "正在请求 Windows 配对": return t(s,"正在要求 Windows 配對","Requesting pairing from Windows")
         case "输入 Windows 上的六位码，或在 Windows 点允许": return t(s,"輸入 Windows 上的六位碼，或在 Windows 點允許","Enter the six-digit code or choose Allow on Windows")
@@ -142,11 +176,21 @@ QtObject {
         case "请在 Windows 核对两组代码并允许连接": return t(s,"請在 Windows 核對兩組代碼並允許連線","Check both codes on Windows before you approve.")
         case "两组代码均与 Windows 一致后，在两端确认": return t(s,"兩組代碼皆與 Windows 一致後，在兩端確認","Verify both codes on Windows, then confirm on both devices.")
         case "设备密钥已更改，已停止连接。请当面重新配对。": return t(s,"裝置金鑰已變更，連線已停止。請當面重新配對。","Device key changed. Connection stopped. Pair again in person.")
+        case "请先处理上一次钥匙串提示，再登录账号。": return t(s,"請先處理上次的鑰匙圈提示，再登入帳號。","Resolve the previous Keychain prompt before signing in.")
+        case "登录等待超时。请处理 Mac 钥匙串提示后重试。": return t(s,"登入等候逾時。請處理 Mac 鑰匙圈提示後重試。","Sign-in timed out. Check your Mac’s Keychain prompt and try again.")
         case "正在打开本机钥匙串": return t(s,"正在開啟本機鑰匙圈","Opening Keychain")
-        case "无法读取配对密钥。请检查钥匙串，或关闭「在这台 Mac 上记住配对」后仅连接一次。": return t(s,"無法讀取配對金鑰。請檢查鑰匙圈，或關閉「在這部 Mac 上記住配對」後僅連線一次。","Check Keychain access or turn off “Remember pairings on this Mac” for a one-time connection.")
+        case "无法读取配对身份。请检查钥匙串，或在手动连接中选择「仅连接这一次」。": return t(s,"無法讀取配對身分。請檢查鑰匙圈，或在手動連線時選取「僅連線這一次」。","Check Keychain access or select “Connect just once” under Manual connection.")
+        case "请先处理上一次钥匙串提示，再连接或选择「仅连接这一次」。": return t(s,"請先處理上次的鑰匙圈提示，再連線或選取「僅連線這一次」。","Respond to the previous Keychain prompt, then reconnect or choose “Connect just once”.")
+        case "读取配对身份超时。请检查钥匙串提示后重试。": return t(s,"讀取配對身分逾時。請檢查鑰匙圈提示後再試一次。","Keychain timed out. Check for a permission prompt, then retry.")
         case "自建账号需要钥匙串中的设备密钥。请允许 Zephpane 读取后再登录。": return t(s,"自建帳號需要鑰匙圈中的裝置金鑰。請允許 Zephpane 讀取後再登入。","Signing in requires your device key. Allow Zephpane to read it from Keychain and try again.")
+        case "附近设备搜索正被占用": return t("搜索端口已被占用。如果旧版 Zephpane 仍在运行，请在旧版按 ⌘Q 退出，再重新查找。也可手动连接。",
+                                                    "搜尋連接埠使用中。若舊版 Zephpane 還在執行，請在舊版按 ⌘Q 結束後再搜尋。也可手動連線。",
+                                                    "Discovery is in use. Quit any other copy of Zephpane with ⌘Q and scan again, or connect manually.")
+        case "无法访问本地网络": return t("请检查 Mac「系统设置 → 隐私与安全性 → 本地网络」是否允许 Zephpane。",
+                                                "請檢查 Mac「系統設定 → 隱私權與安全性 → 區域網路」是否允許 Zephpane。",
+                                                "Check Zephpane in System Settings → Privacy & Security → Local Network.")
         case "无法发现附近设备，请手动输入地址": return t(s,"無法探索附近裝置，請手動輸入位址","Discovery unavailable. Enter the address manually.")
-        case "未发现设备，请手动输入地址": return t(s,"找不到裝置，請手動輸入位址","No device found. Enter the address manually.")
+        case "未发现设备，请手动输入地址": return t("没有找到电脑。检查两端是否在同一网络，也可以手动输入地址。","找不到電腦。檢查兩端是否在同一網路，也可以手動輸入位址。","No PC found. Check that both devices are on the same network or enter an address.")
         case "配对已超时": case "device proof timed out": return t("配对已超时","配對逾時","Pairing timed out.")
         case "设备验证失败": case "无法初始化本机身份": case "device proof failed": case "device greeting failed": case "certificate changed": case "premature data":
             return t("设备验证失败。请核对版本和目标。","裝置驗證失敗。請核對版本與目標。","Device verification failed. Check the app version and target.")
@@ -164,6 +208,7 @@ QtObject {
         case "未能恢复原授权，请在设备页重新连接": return t(s,"無法恢復原授權，請在裝置頁重新連線","Couldn’t verify the previous permissions. Reconnect from Devices.")
         case "等待期间连接中断。请重新连接": return t(s,"等候期間連線中斷。請重新連線。","The connection dropped while waiting. Please reconnect.")
         case "网络延迟，已暂停远程操作": return t(s,"網路延遲，已暫停遠端操作","Remote input is paused while the connection recovers.")
+        case "网络已恢复，正在更新画面": return t(s,"網路已恢復，正在更新畫面","Connection restored. Updating the picture.")
         case "已交还操作，请重新点击目标": return t(s,"已交回操作權，請重新按一下目標","You have control again. Click your target to continue.")
         case "操作发送失败": return t(s,"操作傳送失敗","Could not send this action.")
         case "Windows 未将所选窗口切到前台": return t(s,"Windows 未將所選視窗切到前景","Windows couldn’t bring the selected window to the foreground.")
@@ -204,12 +249,18 @@ QtObject {
         return item.open ? t("唤回","喚回","Show") : item.running ? t("新建","新增","New") : t("启动","啟動","Launch")
     }
     function state(): string {
+        if (!hostSide && !session.connected && session.opening) {
+            if (session.awaitingPairCode) return t("等待配对","等候配對","Pairing")
+            if (session.checkCodes || session.needsHostApproval) return t("等待确认","等候確認","Pending")
+            return t("连接中","連線中","Connecting")
+        }
         if (!hostSide && !session.connected && session.selfHosted && session.account.state === "online")
             return t("账号在线","帳號上線","Signed in")
         if (!session.connected)
             return session.busy ? t("等待确认", "等候確認", "Pending") : t("未连接","未連線","Disconnected")
         if (session.transfersOnly) return t("仅传输","僅傳輸","Transfers only")
         if (session.desktopState === "locked") return t("Windows 已锁屏","Windows 已鎖定","Windows is locked")
+        if (!hostSide && session.secureDesktop) return t("Windows 系统界面","Windows 系統介面","Windows system screen")
         if (session.desktopState) return t("共享已暂停","分享已暫停","Sharing paused")
         if (session.inBackground) return t("后台 Agent","背景 Agent","Background")
         if (session.linkPaused) return t("网络延迟","網路延遲","Slow connection")

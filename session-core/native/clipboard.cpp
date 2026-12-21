@@ -1,19 +1,22 @@
 #include "clipboard.h"
 #include "packet.h"
 #include "transfer.h"
+#include "third_party/zlib/zlib.h"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdio>
 #include <deque>
 #include <functional>
+#include <future>
 #include <stdexcept>
+#include <utility>
 
 namespace zeph {
 namespace {
 using namespace wire;
 constexpr size_t maximum = 4 * maxImagePixels + 64;
-enum Msg : uint8_t { Config = 1, Accept, First, Next, Receipt };
+enum Msg : uint8_t { Config = 1, Accept, First, Next, Receipt, Applied };
 bool utf8(const std::string &s) {
   size_t i = 0;
   while (i < s.size()) {
@@ -48,7 +51,7 @@ void append(Bytes &b, std::string_view value) {
     b.push_back(uint8_t(value.size() >> (8 * i)));
   b.insert(b.end(), value.begin(), value.end());
 }
-Bytes encode(const Clip &c) {
+Bytes encode(const Clip &c, bool enhanced) {
   Bytes out;
   if (c.right() == ClipText) {
     append(out, c.text);
@@ -59,13 +62,30 @@ Bytes encode(const Clip &c) {
       out.push_back(uint8_t(n));
       out.push_back(uint8_t(n >> 8));
     }
+    if (enhanced) {
+      out.push_back(0);
+      if (c.bgra.size() >= 16384) {
+        // A screenshot usually compresses very well. Prefer plain BGRA for
+        // noisy content or whenever compression would save less than 3%.
+        uLongf size = static_cast<uLongf>(c.bgra.size() - c.bgra.size() / 32);
+        out.resize(5 + size);
+        if (compress2(out.data() + 5, &size, c.bgra.data(),
+                      static_cast<uLong>(c.bgra.size()), Z_BEST_SPEED) == Z_OK) {
+          out[4] = 1;
+          out.resize(5 + size);
+          return out;
+        }
+        out.resize(5);
+      }
+    }
+    out.reserve(out.size() + c.bgra.size());
     out.insert(out.end(), c.bgra.begin(), c.bgra.end());
   } else
     for (auto &path : c.files)
       append(out, path);
   return out;
 }
-Clip decode(uint32_t right, Bytes b) {
+Clip decode(uint32_t right, Bytes b, bool enhanced) {
   std::span<const uint8_t> data = b;
   auto number = [&](unsigned n) {
     expect(data.size() >= n);
@@ -97,7 +117,20 @@ Clip decode(uint32_t right, Bytes b) {
     expect(right == ClipImage);
     c.width = number(2);
     c.height = number(2);
-    c.bgra.assign(data.begin(), data.end());
+    const auto pixels = uint64_t(c.width) * c.height;
+    expect(pixels && pixels <= maxImagePixels && c.width <= 8192 && c.height <= 8192);
+    const auto codec = enhanced ? number(1) : 0;
+    if (codec == 1) {
+      expect(!data.empty() && data.size() < pixels * 4);
+      uLongf size = static_cast<uLongf>(pixels * 4);
+      uLong used = static_cast<uLong>(data.size());
+      c.bgra.resize(size);
+      expect(uncompress2(c.bgra.data(), &size, data.data(), &used) == Z_OK &&
+             size == pixels * 4 && used == data.size());
+    } else {
+      expect(!codec && data.size() == pixels * 4);
+      c.bgra.assign(data.begin(), data.end());
+    }
   }
   expect(c.right() == right && c.valid());
   return c;
@@ -322,16 +355,29 @@ struct ClipboardLink::Impl {
     uint32_t kind{}, number{}, length{}, pos{}, credit{};
   } in, out;
   uint32_t seq = 0;
-  Impl(DataPort &port, bool isHost, uint32_t rights)
+  const ClipboardProtocol requested;
+  // One bounded encoder per link. A newer copy supersedes the queued item.
+  std::future<Bytes> packing;
+  uint32_t packingId{};
+  std::optional<Clip> queued;
+  // At most one decode in flight. A newer complete image can wait in in.bytes.
+  std::future<Clip> unpacking;
+  uint32_t unpackingId{};
+  Impl(DataPort &port, bool isHost, uint32_t rights, ClipboardProtocol protocol)
       : port(port), host(isHost),
-        maximumRights(sanitize(rights) & clipboardRights) {
+        maximumRights(sanitize(rights) & clipboardRights), requested(protocol) {
     if (!maximumRights || !port.begin())
       throw std::invalid_argument("clipboard unavailable");
     active = true;
   }
   void reset() {
+    queued.reset();
+    unpackingId = 0;
     delivered.reset();
     headers.clear();
+    info.protocol = ClipboardProtocol::Basic;
+    info.pasteKind = 0;
+    info.pasteResult = ClipboardDelivery::None;
     in = out = {};
     info.ready = false;
     info.rights = info.mode = 0;
@@ -355,11 +401,11 @@ struct ClipboardLink::Impl {
     headers.emplace_back(std::move(p.data));
   }
   void config(Msg kind) {
-    add(Packet(kind)
-            .number(info.epoch, 4)
-            .number(info.mode, 1)
-            .number(info.rights, 4)
-            .number(info.rich, 1));
+    Packet pkt(kind);
+    pkt.number(info.epoch, 4).number(info.mode, 1).number(info.rights, 4).number(info.rich, 1);
+    if (info.protocol != ClipboardProtocol::Basic)
+      pkt.number(uint8_t(info.protocol), 1);
+    add(std::move(pkt));
   }
   void consume(Cursor c) {
     auto type = c.tag();
@@ -369,6 +415,11 @@ struct ClipboardLink::Impl {
       auto mode = c.tag();
       auto mask = uint32_t(c.number(4));
       auto rich = c.flag();
+      auto protocol = ClipboardProtocol::Basic;
+      if (!c.tail().empty()) {
+        protocol = ClipboardProtocol(c.tag());
+        expect(protocol == ClipboardProtocol::Images || protocol == ClipboardProtocol::Content);
+      }
       c.done();
       expect(mode <= 3u && ((mask & ~maximumRights) == 0) &&
              bool(mode) == bool(mask) && (!rich || (mask & ClipText)));
@@ -379,12 +430,14 @@ struct ClipboardLink::Impl {
         info.mode = mode;
         info.rights = mask;
         info.rich = rich;
+        info.protocol = protocol;
         config(Accept);
       } else {
         if (version < info.epoch)
           return;
         expect(version == info.epoch && mode == info.mode &&
-               mask == info.rights && rich == info.rich && !info.ready);
+               mask == info.rights && rich == info.rich &&
+               protocol == info.protocol && !info.ready);
       }
       info.ready = true;
       return;
@@ -394,6 +447,20 @@ struct ClipboardLink::Impl {
     expect(version == info.epoch && info.ready);
     auto id = uint32_t(c.number(4));
     expect(id > 0);
+    if (type == Applied) {
+      expect(info.protocol != ClipboardProtocol::Basic && sending());
+      const bool applied = c.flag();
+      c.done();
+      if (id < out.number)
+        return;
+      expect(id == out.number && info.confirms(out.kind) && out.length &&
+             out.credit == out.length);
+      if (info.pasteResult == ClipboardDelivery::Waiting)
+        info.pasteResult = applied ? ClipboardDelivery::Written : ClipboardDelivery::Failed;
+      else if (!applied && info.pasteResult == ClipboardDelivery::Written)
+        info.pasteResult = ClipboardDelivery::Replaced;
+      return;
+    }
     if (type == Receipt) {
       expect(sending());
       auto n = uint32_t(c.number(4));
@@ -415,10 +482,10 @@ struct ClipboardLink::Impl {
              ((format == ClipText && len <= 3 * maxTextBytes + 12) ||
               (format == ClipImage && len <= maximum) ||
               (format == ClipFile && len <= 256 * (4096 + 4))));
-      if (delivered) {
+      if (delivered || (in.number && in.pos == in.length &&
+                        (unpackingId == in.number || !in.bytes.empty())))
         ++info.skipped;
-        delivered.reset();
-      }
+      delivered.reset();
       in = {};
       in.number = id;
       in.length = len;
@@ -429,26 +496,68 @@ struct ClipboardLink::Impl {
     auto part = c.tail();
     expect(offset == in.pos && !part.empty() &&
            part.size() <= in.length - offset);
+    if (!in.pos && in.kind == ClipImage)
+      in.bytes.reserve(in.length);
     in.bytes.insert(in.bytes.end(), part.begin(), part.end());
     in.pos += uint32_t(part.size());
     if (in.pos == in.length) {
-      auto clip = decode(in.kind, std::move(in.bytes));
-      expect(info.rich || (clip.html.empty() && clip.rtf.empty()));
-      delivered = std::move(clip);
-      ++info.received;
+      const bool images = info.confirms(ClipImage);
+      // A compressed 4K screen can be only a few KiB on the wire.
+      const bool defer = images && in.kind == ClipImage &&
+                         (in.length >= 128 * 1024 || (in.length > 4 && in.bytes[4] == 1));
+      if (!defer) {
+        auto clip = decode(in.kind, std::exchange(in.bytes, {}), images);
+        expect(info.rich || (clip.html.empty() && clip.rtf.empty()));
+        delivered = std::move(clip);
+        ++info.received;
+      }
     }
     add(Packet(Receipt).number(version, 4).number(id, 4).number(in.pos, 4));
+  }
+  void unpackImage() {
+    if (unpacking.valid()) {
+      if (unpacking.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+        return;
+      auto clip = unpacking.get();
+      if (unpackingId && unpackingId == in.number) {
+        delivered = std::move(clip);
+        ++info.received;
+      }
+      unpackingId = 0;
+    }
+    if (in.kind == ClipImage && in.pos == in.length && !in.bytes.empty()) {
+      unpackingId = in.number;
+      unpacking = std::async(std::launch::async, [bytes = std::exchange(in.bytes, {})]() mutable {
+        return decode(ClipImage, std::move(bytes), true);
+      });
+    }
   }
   bool pump() {
     if (!active)
       return false;
     try {
+      if (packing.valid() &&
+          packing.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+        auto result = packing.get();
+        if (out.number && packingId == out.number) {
+          out.bytes = std::move(result);
+          out.length = uint32_t(out.bytes.size());
+        }
+      }
+      if (!packing.valid() && queued) {
+        packingId = out.number;
+        packing = std::async(std::launch::async, [clip = std::move(*queued)] {
+          return encode(clip, true);
+        });
+        queued.reset();
+      }
       for (int i = 0; i < 40; ++i) {
         auto b = port.take();
         if (b.empty())
           break;
         consume(Cursor(std::move(b)));
       }
+      unpackImage();
       for (int i = 0; i < 64; ++i) {
         bool control = !headers.empty();
         if (!control && (out.bytes.empty() || out.pos >= out.length ||
@@ -482,8 +591,14 @@ struct ClipboardLink::Impl {
     }
   }
 };
-ClipboardLink::ClipboardLink(DataPort &port, bool host, uint32_t rights)
-    : p(std::make_unique<Impl>(port, host, rights)) {}
+ClipboardLink::ClipboardLink(DataPort &port, bool host, uint32_t rights, ClipboardProtocol protocol)
+    : p(std::make_unique<Impl>(port, host, rights, protocol)) {}
+void ClipboardLink::applied(uint32_t id, bool success) {
+  if (!id || !p->receiving() || p->info.protocol == ClipboardProtocol::Basic ||
+      p->headers.size() >= 128)
+    return;
+  p->add(Packet(Applied).number(p->info.epoch, 4).number(id, 4).number(success, 1));
+}
 ClipboardLink::~ClipboardLink() = default;
 void ClipboardLink::revoke() { p->shutdown(); }
 bool ClipboardLink::configure(unsigned direction, uint32_t formats, bool rich) {
@@ -498,6 +613,10 @@ bool ClipboardLink::configure(unsigned direction, uint32_t formats, bool rich) {
   p->info.rights = formats;
   p->info.rich = rich && (formats & ClipText);
   ++p->info.epoch;
+  if (p->requested >= ClipboardProtocol::Content && (formats & ClipText))
+    p->info.protocol = ClipboardProtocol::Content;
+  else if (p->requested >= ClipboardProtocol::Images && (formats & ClipImage))
+    p->info.protocol = ClipboardProtocol::Images;
   p->config(Config);
   return true;
 }
@@ -514,8 +633,16 @@ bool ClipboardLink::publish(Clip clip) {
   p->out = {};
   p->out.number = ++p->seq;
   p->out.kind = clip.right();
-  p->out.bytes = encode(clip);
-  p->out.length = uint32_t(p->out.bytes.size());
+  p->queued.reset();
+  const bool confirm = p->info.confirms(p->out.kind);
+  p->info.pasteKind = confirm ? p->out.kind : 0;
+  p->info.pasteResult = confirm ? ClipboardDelivery::Waiting : ClipboardDelivery::None;
+  if (confirm && p->out.kind == ClipImage && clip.bgra.size() >= 128 * 1024) {
+    p->queued = std::move(clip);
+  } else {
+    p->out.bytes = encode(clip, p->info.confirms(ClipImage));
+    p->out.length = uint32_t(p->out.bytes.size());
+  }
   return true;
 }
 bool ClipboardLink::poll() { return p->pump(); }
@@ -573,7 +700,8 @@ bool ClipboardSync::configure(unsigned mode, uint32_t formats, bool rich) {
   clearPending();
   recent = {};
   offered.clear();
-  delivered = 0;
+  appliedCopy = 0;
+  unsent = publishedCopy = delivered = 0;
   return true;
 }
 bool ClipboardSync::submitDrop(ClipboardDevice &device, Clip clip,
@@ -589,7 +717,11 @@ bool ClipboardSync::submitDrop(ClipboardDevice &device, Clip clip,
   auto stamp = Stamp::of(clip, s.rich);
   if (!channel.publish(std::move(clip)))
     return false;
-  recent = stamp;
+  // A drag does not replace the Mac pasteboard. A subsequent explicit
+  // copy of the same content must get a receipt of its own.
+  recent = s.confirms(stamp.kind) ? Stamp{} : stamp;
+  unsent = seen;
+  publishedCopy = 0;
   offered.clear();
   return true;
 }
@@ -616,7 +748,8 @@ bool ClipboardSync::poll(ClipboardDevice &device, Clock::time_point now) {
   }
   auto info = channel.status();
   if (!info.ready || !info.mode || epoch != info.epoch) {
-    currentTransfer = 0;
+    currentTransfer = appliedCopy = 0;
+    unsent = publishedCopy = 0;
     clearPending();
     recent = {};
     delivered = 0;
@@ -627,6 +760,10 @@ bool ClipboardSync::poll(ClipboardDevice &device, Clock::time_point now) {
   if (now >= recent.until)
     recent = {};
   auto current = device.sequence();
+  if (appliedCopy && (!current || current != seen)) {
+    channel.applied(appliedCopy, false);
+    appliedCopy = 0;
+  }
   if (channel.incomingId() != currentTransfer) {
     currentTransfer = channel.incomingId();
     originalRevision = current;
@@ -638,14 +775,18 @@ bool ClipboardSync::poll(ClipboardDevice &device, Clock::time_point now) {
     }
   }
   if (!current) {
-    if (channel.take() || incoming)
+    auto discarded = channel.take();
+    if ((discarded && info.confirms(discarded->right())) ||
+        (incoming && info.confirms(incoming->clip->right())))
+      channel.applied(currentTransfer, false);
+    if (discarded || incoming)
       channel.skip();
     clearPending();
     delivered = 0;
     return true;
   }
   if (info.epoch != epoch) {
-    seen = current; // never import content copied before enabling
+    unsent = seen = current; // never import content copied before enabling
     epoch = info.epoch;
     delivered = 0;
     offered.clear();
@@ -654,8 +795,11 @@ bool ClipboardSync::poll(ClipboardDevice &device, Clock::time_point now) {
   if (changed) {
     // Another local program (or the user) took ownership. Do not write an
     // older, locked delivery on top of its new content, even in one-way mode.
-    if (incoming)
+    if (incoming) {
+      if (info.confirms(incoming->clip->right()))
+        channel.applied(currentTransfer, false);
       channel.skip();
+    }
     const bool replaced = incoming || (delivered && now < recent.until);
     clearPending();
     if (replaced)
@@ -666,6 +810,7 @@ bool ClipboardSync::poll(ClipboardDevice &device, Clock::time_point now) {
   }
   if (channel.sends() && (changed || reading.waiting())) {
     if (reading.expired(now)) {
+      unsent = current;
       channel.skip();
       reading = {};
     } else if (now >= reading.next) {
@@ -675,18 +820,30 @@ bool ClipboardSync::poll(ClipboardDevice &device, Clock::time_point now) {
       } else {
         reading = {};
         if (!local || device.sequence() != current || !local->valid() ||
-            !(local->right() & info.rights))
+            !(local->right() & info.rights)) {
+          unsent = current;
           channel.skip();
-        else if (!host && local->right() == ClipFile) {
+        } else if (!host && local->right() == ClipFile) {
           offered = std::move(local->files);
           remote = false;
           recent = {};
         } else {
           auto stamp = Stamp::of(*local, info.rich);
-          if (recent.matches(stamp))
+          const bool confirm = info.confirms(stamp.kind);
+          if (recent.matches(stamp) && !(confirm &&
+              (info.pasteResult == ClipboardDelivery::Failed ||
+               info.pasteResult == ClipboardDelivery::Replaced))) {
+            if (confirm && publishedCopy)
+              publishedCopy = current;
+            else if (confirm)
+              unsent = current;
             channel.skip();
-          else if (channel.publish(std::move(*local)))
+          } else if (channel.publish(std::move(*local))) {
+            publishedCopy = confirm ? current : 0;
             recent = stamp;
+          } else if (confirm) {
+            unsent = current;
+          }
         }
       }
     }
@@ -697,6 +854,8 @@ bool ClipboardSync::poll(ClipboardDevice &device, Clock::time_point now) {
     delivered = 0;
     if (!channel.receives() || ((changed || reading.waiting()) && host) ||
         device.sequence() != seen || seen != originalRevision) {
+      if (info.confirms(received->right()))
+        channel.applied(currentTransfer, false);
       channel.skip();
       delivery = ClipboardDelivery::Replaced;
     } else if (received->right() == ClipFile) {
@@ -709,19 +868,27 @@ bool ClipboardSync::poll(ClipboardDevice &device, Clock::time_point now) {
       }
     } else {
       offered.clear();
-      incoming = std::move(received);
+      auto clip = std::make_shared<Clip>(std::move(*received));
+      auto ready = clip->right() == ClipImage ? device.prepareImage(clip)
+                                              : ClipboardDevice::ImageReady{};
+      incoming = Pending{std::move(clip), std::move(ready), now + std::chrono::seconds(5)};
     }
   }
   if (!incoming || now < writing.next)
     return true;
-  if (writing.expired(now) || device.sequence() != seen) {
+  const bool expired = writing.expired(now) || (incoming->ready && now >= incoming->deadline);
+  if (expired || device.sequence() != seen) {
     channel.skip();
-    delivery = writing.expired(now) ? ClipboardDelivery::Failed
-                                    : ClipboardDelivery::Replaced;
-  } else if (device.write(*incoming, seen)) {
+    delivery = expired ? ClipboardDelivery::Failed : ClipboardDelivery::Replaced;
+  } else if (incoming->ready && !incoming->ready()) {
+    delivery = ClipboardDelivery::Waiting;
+    return true;
+  } else if (device.write(*incoming->clip, seen)) {
     reading = {};
     delivered = seen = device.sequence();
-    recent = Stamp::of(*incoming, info.rich);
+    // A remote write must not inherit a receipt for our last local copy.
+    publishedCopy = 0;
+    recent = Stamp::of(*incoming->clip, info.rich);
     ++written;
     delivery = ClipboardDelivery::Written;
   } else if (device.busy() && device.sequence() == seen) {
@@ -732,6 +899,12 @@ bool ClipboardSync::poll(ClipboardDevice &device, Clock::time_point now) {
     channel.skip();
     delivery = device.sequence() == seen ? ClipboardDelivery::Failed
                                          : ClipboardDelivery::Replaced;
+  }
+  if (info.confirms(incoming->clip->right())) {
+    const bool applied = delivery == ClipboardDelivery::Written && delivered;
+    channel.applied(currentTransfer, applied);
+    if (applied)
+      appliedCopy = currentTransfer;
   }
   incoming.reset();
   writing = {};

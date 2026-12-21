@@ -6,7 +6,17 @@
 
 - 第六轮开发版中，两端和服务端均支持**个人设备**时，用同一账号登录，在 Windows 打开「允许本机被控」，从 Mac「我的设备」连接。Windows 仍核验设备身份和授权。旧授权保留原范围，仅观看不能控制，Agent 独立授权，默认关闭。
 - 用开发版做**附近配对**时，从 Mac 选择附近的 Windows，在 Mac 输入 Windows 显示的六位码，或在 Windows 点「允许」。默认记住这台 Mac，临时使用可取消勾选。启用每次本机确认后须在 Windows 同意。帮他人时使用「临时协助」，按次授权。实现与验证范围见[第六轮记录](docs/20-round6-execution.md)。
-- **试用入口**仍为 `phase1-7fb30e09244c`，启动和回退按[第五轮交付](tests/e2e/2026-12-16-round5-handoff.md)操作。下文的长码核对和限期无人值守适用于旧版及兼容入口。保留[早期试用交付](tests/e2e/2026-12-15-handoff.md)和[最小人工清单](tests/e2e/2026-12-15-acceptance.md)供复查。
+- **当前试用入口**见[仓库首页](README.md#试用版与回退)，保留 `phase1-7fb30e09244c` 回退包。下文长码核对和限期授权适用于早期版本及兼容入口。
+
+### 双端出包
+
+确认双端增量构建目录里的 `build-id.txt` 一致。下列命令在全新的发布目录中生成应用和安装包，不会替换既有目录。
+
+- Mac 在当前终端将 `ZP_CODESIGN_IDENTITY` 设为钥匙串中所选代码签名证书的指纹，再运行 `ZP_PACKAGE_DMG=1 scripts/package-mac.sh build/round5-mac`。脚本从内部组件向外签名，验证嵌套助手并只读挂载镜像。未指定签名身份时仅做本机临时签名。Apple Development 试用包未公证。
+- Windows 在项目根目录运行 `.\scripts\package-win.ps1 -BuildDir build/round5-win -ReleaseRoot <独立输出目录> -WithService`。将两个 ZIP 放到 Mac 同一构建号目录的 `windows/` 下。安装版和便携版使用相同的 Host 与 Qt 运行时。安装版增加开机服务、开始菜单入口、仅专用网络本地子网的入站规则。安装和卸载不调整系统 PATH、网络类别或 UAC 策略。
+- 在 Mac 运行 `python3 -B tests/e2e/check_packages.py dist/<构建号> --inspect-release` 核对三份 ZIP 的组件、运行库和版本。Windows 安装前可在已解压目录运行 `.\Setup-ZephpaneService.ps1` 只读核验，无需启动服务。
+
+本轮成品目录附 `SHA256SUMS`。拷贝后，在该目录运行 `shasum -a 256 -c SHA256SUMS`，四份归档应全部显示 `OK`。确认来源时还应核对签名。Windows 试用机的安装目录为 `C:\Program Files\Zephpane`，可在 PowerShell 用 `& "$env:ProgramFiles\Zephpane\Manage-ZephpaneService.ps1" -Action Status` 查看版本和运行状态。工作台 `Ready` 时仍需在 Windows 上确认「允许本机被控」已开启。
 
 ## 按改动快测（L0）
 
@@ -16,6 +26,8 @@
 python3 -B scripts/check-change.py --list
 python3 -B scripts/check-change.py --dry-run lock writeback menu shortcuts
 python3 -B scripts/check-change.py pacing
+python3 -B scripts/check-change.py navigation --case deviceHome
+python3 -B scripts/check-change.py clipboard
 python3 -B scripts/check-change.py lock writeback menu shortcuts
 python3 -B scripts/check-change.py --case localStartMenu --case shortcutStaleJobs
 ```
@@ -24,14 +36,17 @@ Windows 用已加载 MSVC x64、CMake 和 Ninja 的开发者终端，沿用 `ZP_
 
 ```powershell
 python -B scripts/check-change.py --platform win --dry-run menu pairing
-python -B scripts/check-change.py --build-dir build/win menu
+python -B scripts/check-change.py --build-dir build/round5-win menu
+python -B scripts/check-change.py navigation clipboard
 ```
 
 `--list` 列出本平台的功能组、目标和可单选的 QtTest 函数。`startup` 检查 Mac 的独立自检配置，或 Windows 的安装版首次待命。Mac 开发包可执行 `Zephpane.app/Contents/MacOS/Zephpane --smoke`，会在临时目录读写偏好，跳过自动登录、附近发现和 Finder 事件，使用离屏渲染后自行退出。只选本次改动涉及的组。例如 Mac 的 `placement` 检查切回融合后的窗口位置，`lock` 检查桌面中断后的原设备重连，`pacing` 只构建并运行 `frame_pacing_test`，`menu` 在 Mac 选 `localStartMenu`，在 Windows 选 `startMenuRanks`。不指定组或用例时脚本会提示用法并退出。
 
 脚本一次增量构建所选目标及其 CMake 依赖，每个独立测试运行一次，QtTest 函数去重后合并到一个 `viewer_test` 或 `win_workspace_test` 进程。测试进程限时 60 秒，失败即停。请通过脚本执行，子进程会清除真机测试变量，使用离屏 Qt、软件渲染和内存剪贴板。用例只用本机数据或回环连接，不发起局域网发现。
 
-同一组改动需要双机验证时再做一次相关的 **L1** 短测，只增量构建受影响的目标，不打包。阶段冻结时单独做 **L2**，包括完整双端构建与打包、两轮各 12 段局域网、12 段强制中继、60 分钟连续前台和离线验包。快测不会启动这些流程，也不能替代发布验收。
+选 `navigation` 验证设备页、配对选项、导航和主题。选 `display` 验证屏幕与融合坐标。选 `clipboard` 时，Mac 在内存中验证图片和访达准备流程，Windows 检查 DIB 格式。要看实际命令，加 `--dry-run` 即可。
+
+按[第 22 号计划](docs/22-codex-resume-plan.md)执行时，同一批改动只做相关的 **L1** 双机短测，增量构建受影响的目标。**L2** 留到阶段冻结，核对签名、版本和实际安装状态，整轮仅安排一次真人走查。历史耐久性用例仍保留在文末，未纳入本轮交付验证。
 
 ## Windows 安装服务的独立验证
 
@@ -50,7 +65,9 @@ python -B scripts/check-change.py --build-dir build/win menu
 
 在已核对的包目录运行 `.\Setup-ZephpaneService.ps1` 仅校验管理脚本、卸载入口、清单和所有载荷，核对输出的构建号和清单摘要。也可用可信管理脚本的 `-Action Verify -Bundle $bundle -ManifestHash $digest` 独立检查清单及载荷。两个入口都不会启动主程序或注册服务。
 
-正式安装前从托盘退出便携版，用已登录的本人管理员账号双击包内 `Install-ZephpaneService.cmd`，按 Windows 提示确认。该入口安装自动启动的 Zephpane 服务，仅托管安装账号下的普通工作台。受执行策略限制时请停止并检查来源，不要降低安全策略。新版全新安装会登记到 Windows「设置 → 应用 → 已安装的应用」，可选择 Zephpane 并点击「卸载」，也可双击安装目录 `%ProgramFiles%\Zephpane\Uninstall-ZephpaneService.cmd`。这两种入口都要求原安装账号确认。更新已有安装请用管理脚本的 `Upgrade`。下面的隔离试验不能双击正式安装入口。
+正式安装前从托盘退出便携版，用已登录的本人管理员账号双击包内 `Install-ZephpaneService.cmd`，按 Windows 提示确认。该入口安装自动启动的 Zephpane 服务。请在任务栏托盘打开应用，核对「允许本机被控」和受信任的设备。受执行策略限制时请停止并检查来源，不要降低安全策略。新版全新安装会登记到 Windows「设置 → 应用 → 已安装的应用」，可选择 Zephpane 并点击「卸载」，也可双击安装目录 `%ProgramFiles%\Zephpane\Uninstall-ZephpaneService.cmd`。这两种入口都要求原安装账号确认。更新已有安装请用管理脚本的 `Upgrade`。下面的隔离试验不能双击正式安装入口。
+
+本次 Windows 开发机另备了 [返回 09244c 便携版](scripts/Return-to-09244c.cmd) 入口，实际位置为 `%USERPROFILE%\ZephpanePhase1\round5\releases\Return-to-09244c.cmd`。附加 `--check` 只检查旧主程序摘要与 Qt 文件。普通用户双击后必须手动确认卸载，完成后启动同目录下 `phase1-7fb30e09244c` 中的便携版。请先保存工作并退出两端，Mac 配合使用旧包。安装器的 `Rollback` 仅切回上一个已安装版本。
 
 ### 独立测试实例
 
@@ -300,6 +317,18 @@ python3 -B tests/e2e/check_workspace_account.py \
 默认分测普通授权、普通拒绝、单次协助和拒绝后重新生成协助码。加 `--scenario assist-watch` 使用两个临时账号验证仅观看邀请、Windows 显示的授权范围以及禁止键鼠和文件传输的双端票据上限。另加 `--scenario expire` 单独等待 5 分钟，检查协助码过期后消失，在线状态保留，且能再次生成。均不改变系统时钟。
 
 要复测同账号设备，改用 Mac `viewer_test` 作为第二个位置参数，在上面的命令前设置 `ZP_TEST_MEMORY_BOARD=1 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1`，末尾加 `--scenario personal` 或 `--scenario pair-again`。这两项需要支持本人设备的测试服务，使用真实的会话协商与合成被控端。后者只在 Mac 临时设置中准备一条失效历史，验证 Windows 首次拒绝未授予权限，重新确认仅观看后连续五次连接中仅第三次经单独确认可控制，后续直连和自动重连均回到仅观看。不会读取日常账号或采集真实桌面。
+
+切换分支后，先用 `server/deploy/qa.sh` 的项目内 Cargo 环境在 `server/` 执行 `cargo build --locked --offline --release`，避免两端连接旧测试服务。要快速核对两端保持登录、掉线恢复和退出，可用同一套构建运行下列命令。Windows 路径以本次测试机目录为例，程序只使用临时账号和隔离配置。
+
+```sh
+python3 -B tests/e2e/check_saved_login.py \
+  build/server-qa/dist-target/release/zephpane-server \
+  --viewer build/round5-mac/viewer_test \
+  --host ZephpanePhase1/round5/src/build/round5-win/win_workspace_test.exe \
+  --qt-bin ZephpanePhase1/tools/Qt/6.11.1/msvc2022_64/bin
+```
+
+演练版本切换时，把上面 `check_saved_login.py` 的第一个参数改成兼容的旧服务程序，再加 `--resume-server build/server-qa/dist-target/release/zephpane-server`。它只在各端独立创建的临时回环实例中切换。本次旧版基于 `23bbae1`，与新版的数据库结构相同。请勿将真实数据目录传给测试。自建服务的版本包可通过 [服务打包与验证](server/TESTING.md) 中的命令单独生成。
 
 可选 `--scenario interrupt` 会暂时挂起本次创建的回环服务进程。Windows 工作区离线期间隐藏协助码和操作按钮，恢复后只接受新的确认。Mac 本机用 `python3 -B tests/e2e/check_service_idle.py build/server-qa/dist-target/release/zephpane-server build/mac/service_test` 验证待机时一至两次请求超时、断网期间撤销设备、旧指令失效、持续断网和写操作不重试。测试不改变系统网络，要求驱动脚本运行在支持进程暂停和恢复信号的系统上。
 

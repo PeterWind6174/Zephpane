@@ -49,9 +49,13 @@ PageFlow {
         ZText {
             objectName: options.page === 3 ? "serviceScope" : ""
             d: options.ui; Layout.fillWidth: true; wrap: true; muted: true; px: 12
-            text: d.t("远程控制仅限登录后的普通桌面。即使程序常驻托盘，解锁 Windows、处理 UAC 提示和操作管理员窗口也需在本机完成。",
-                      "遠端控制僅限登入後的一般桌面。即使程式常駐系統匣，解鎖 Windows、回應 UAC 提示和操作系統管理員視窗也須在本機完成。",
-                      "Remote control is limited to the desktop after sign-in. Even with the app in the tray, use this PC to unlock Windows, respond to UAC prompts or control administrator windows.")
+            text: options.local.managed
+                ? d.t("解锁和 UAC 确认仅供本人操作。需要暂停接入时，可在「设备」关闭「允许本机被控」。",
+                      "解鎖和 UAC 確認僅供本人操作。需要暫停連線時，可在「裝置」關閉「允許控制本機」。",
+                      "Only the owner can unlock Windows or answer UAC prompts. Turn off Allow remote access in Devices to pause connections.")
+                : d.t("便携版需要先登录 Windows。解锁、UAC 确认和管理员窗口操作请在这台电脑上完成。",
+                      "可攜版需要先登入 Windows。解鎖、UAC 確認及系統管理員視窗操作請在這部電腦上完成。",
+                      "Sign in to Windows before using the portable app. Use this PC to unlock Windows, respond to UAC or control administrator windows.")
         }
     }
     Box {
@@ -74,11 +78,11 @@ PageFlow {
         }
     }
     ZText {
-        d: options.ui; Layout.fillWidth: true; wrap: true; visible: options.locked; color: d.warning
+        d: options.ui; Layout.fillWidth: true; wrap: true; visible: options.locked; muted: true; px: 12
         text: options.s.server.active
-            ? d.t("更改应用范围、目录或本机优先时长前，请先退出自建账号。","變更應用程式範圍、目錄或本機優先時間前，請先登出自建帳號。","Sign out of your server to edit app scope, folders or local input priority.")
+            ? d.t("退出账号后可修改灰色选项。","登出帳號後可修改灰色選項。","Sign out to edit unavailable settings.")
             : options.s.idleStandby
-            ? d.t("更改应用范围、文件目录或本机优先时长前，请先暂停接入。","變更應用程式範圍、檔案目錄或本機優先時間前，請先暫停接入。","Suspend access to edit app scope, folders or local input priority.")
+            ? d.t("暂停接入后可修改灰色选项。","暫停連線後可修改灰色選項。","Pause access to edit unavailable settings.")
             : d.t("共享期间设置已锁定。结束连接后可以修改。","共享期間設定已鎖定。結束連線後可以修改。","Settings are locked until the session ends.")
     }
     Box {

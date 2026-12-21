@@ -237,7 +237,7 @@ void ViewerTests::testTransfer(FileTest test) {
       v.newApproval = false;
     }
     QJsonObject access{{"rights", int(allowed)}, {"inputVersion", 1},
-                       {"fileVersion", 6}, {"writeback", true},
+                       {"fileVersion", 6}, {"writeback", true}, {"clipboardVersion", 3},
                        {"fileRoots", QJsonArray{"@home", "@malformed"}}, {"filePaste", true}};
     v.applyAccess(access);
     QCOMPARE(data.clipboardStatus().mode, 0u);
@@ -248,6 +248,7 @@ void ViewerTests::testTransfer(FileTest test) {
     QTRY_VERIFY_WITH_TIMEOUT(data.clipboardStatus().ready, 1500);
     QCOMPARE(data.clipboardStatus().mode, uint32_t(BothWays));
     QCOMPARE(data.clipboardStatus().rights, uint32_t(clipboardRights));
+    QVERIFY(data.clipboardStatus().confirms(ClipText) && data.clipboardStatus().confirms(ClipImage));
     QCOMPARE(board.writes, 0);
     QVERIFY(v.dropCenter.fromSurface({{"kind", "text"}, {"value", "explicit drop"}}, {}));
     QVERIFY(v.dropCenter.offer().isEmpty());
@@ -262,6 +263,13 @@ void ViewerTests::testTransfer(FileTest test) {
     QCOMPARE(model.remote().size(), 1);
     QCOMPARE(model.remote().first().toMap()["name"].toString(), "Example.txt");
     QVERIFY(!model.compareFolders());
+    // Simulate a mixed-size batch without writing a large fixture file.
+    constexpr uint64_t mib = 1024 * 1024;
+    ClipboardBudget allowance;
+    QVERIFY(allowance.charge(480 * mib));
+    QVERIFY(!allowance.charge(32 * mib + 1));
+    QVERIFY(allowance.charge(32 * mib));
+    QVERIFY(!allowance.fits(1) && allowance.charge(0));
     auto copied = [&] { return isolatedFiles(data.isolatedBoard()); };
     auto offer = [&](std::vector<std::string> paths) {
       board.item = {};
@@ -273,9 +281,17 @@ void ViewerTests::testTransfer(FileTest test) {
     QVERIFY(copied().isEmpty());
     QVERIFY(QDir(home).mkpath("Project/空目录"));
     QVERIFY(save(home + "/Project/text.txt", "copy"));
-    data.expectCopy();
+    const auto firstOffer = data.clip()["finderOffer"].toString();
+    QVERIFY(!firstOffer.isEmpty());
     offer({"@home/Example.txt", "@home/Project"});
+    QTRY_COMPARE(data.clip()["files"].toInt(), 2);
+    QVERIFY(copied().isEmpty());
+    QVERIFY(!data.prepareFinder(firstOffer));
+    const auto currentOffer = data.clip()["finderOffer"].toString();
+    QVERIFY(data.prepareFinder(currentOffer));
+    QVERIFY(!data.prepareFinder(currentOffer));
     QTRY_COMPARE(copied().size(), 2);
+    QVERIFY(data.clip()["finderOffer"].toString().isEmpty());
     const auto staged = copied();
     QVERIFY(data.clip()["pastedFiles"].toBool());
     QVERIFY(!data.clip()["copyFailed"].toBool());
@@ -289,14 +305,31 @@ void ViewerTests::testTransfer(FileTest test) {
     QVERIFY(model.state()["remote"].toString() == "@home");
     QVERIFY(idle());
     QCOMPARE(board.writes, 1);
+    QCOMPARE(data.clip()["fileCount"].toInt(), 2);
+    QVERIFY(save(home + "/Project/Example.txt", "second"));
+    offer({"@home/Project/Example.txt"});
+    QTRY_VERIFY(!data.clip()["finderOffer"].toString().isEmpty());
+    QVERIFY(!data.clip()["pastedFiles"].toBool());
+    QCOMPARE(copied(), staged);
+    data.expectCopy();
+    QCOMPARE(data.clip()["files"].toInt(), 0);
+    offer({"@home/Example.txt", "@home/Project/Example.txt"});
+    QTRY_VERIFY(data.clip()["pastedFiles"].toBool());
+    const auto duplicate = copied();
+    QCOMPARE(duplicate.size(), 2);
+    QCOMPARE(QFileInfo(duplicate[1]).fileName(), "Example (2).txt");
+    QFile second(duplicate[1]);
+    QVERIFY(second.open(QIODevice::ReadOnly));
+    QCOMPARE(second.readAll(), "second");
+    second.close();
     QSignalSpy refusedCopy(&data, &DataControls::finderCopyFailed);
     data.expectCopy();
     QVERIFY(!data.clip()["pastedFiles"].toBool());
     offer({"@home/AppData/secrets.txt"});
     QTRY_COMPARE(data.clip()["files"].toInt(), 1);
     QTRY_VERIFY(!data.clip()["staging"].toBool());
-    QCOMPARE(copied(), staged);
-    QVERIFY(QFileInfo::exists(staged.first()));
+    QCOMPARE(copied(), duplicate);
+    QVERIFY(QFileInfo::exists(duplicate.first()));
     QVERIFY(!data.clip()["pastedFiles"].toBool());
     QVERIFY(data.clip()["copyFailed"].toBool());
     QCOMPARE(refusedCopy.count(), 1);
@@ -305,13 +338,21 @@ void ViewerTests::testTransfer(FileTest test) {
     QVERIFY(!data.clip()["copyFailed"].toBool());
     offer({"@home/Project"});
     QTRY_VERIFY(data.clip()["staging"].toBool());
+    QVERIFY(data.clip()["copyPaused"].toBool());
+    const auto job = data.clip()["finderJob"].toString();
+    QVERIFY(data.cancelFinder(job));
+    QTRY_VERIFY(idle());
+    QCOMPARE(copied(), duplicate);
+    QVERIFY(data.prepareFinder(data.clip()["finderOffer"].toString()));
+    QVERIFY(!data.cancelFinder(job));
+    QVERIFY(data.clip()["copyPaused"].toBool());
     auto *localBoard = data.isolatedBoard();
     QVERIFY(localBoard->write(Clip{"newer copy"}, localBoard->sequence()));
     QTRY_VERIFY(!data.clip()["staging"].toBool());
     model.pause(false);
     QTRY_VERIFY(idle());
     QVERIFY(copied().isEmpty());
-    QVERIFY(!QFileInfo::exists(staged[0]));
+    QVERIFY(!QFileInfo::exists(staged[0]) && !QFileInfo::exists(duplicate[0]));
     QCOMPARE(refusedCopy.count(), 1);
     QVERIFY(!data.clip()["copyFailed"].toBool());
     QVERIFY(!data.clip()["pastedFiles"].toBool());
@@ -321,7 +362,10 @@ void ViewerTests::testTransfer(FileTest test) {
     // the same file service as a real host. No system clipboard or keystrokes.
     const auto project = QDir(source.path()).canonicalPath() + "/MacFolder";
     QVERIFY(QDir().mkpath(project + "/空") && save(project + "/sample.txt", "from Mac"));
-    QVERIFY(copyFixtureFiles(localBoard, {path, project}));
+    const auto otherNote = QDir(source.path()).canonicalPath() + "/Other/Note.txt";
+    QVERIFY(QDir().mkpath(QFileInfo(otherNote).absolutePath()) && save(otherNote, "second"));
+    QVERIFY(copyFixtureFiles(localBoard, {path, otherNote, project}));
+    QSignalSpy pasteHints(&docs, &DocumentCenter::directResult);
     QJsonObject target{{"id", 3}, {"geometry", 1}, {"track", 7}};
     QVERIFY(!docs.pasteFromFinder(target, localBoard->sequence() - 1));
     QVERIFY(docs.pasteFromFinder(target, localBoard->sequence()));
@@ -340,6 +384,9 @@ void ViewerTests::testTransfer(FileTest test) {
       }, 2800);
       return arrived ? found : QJsonObject{};
     };
+    QVERIFY(docs.pastingFiles());
+    QCOMPARE(pasteHints.size(), 1);
+    QCOMPARE(pasteHints.takeFirst().first().toString(), "pasteSending");
     auto begin = receive("beginPaste");
     QVERIFY(!begin.isEmpty());
     const auto ticket = begin.value("ticket").toString();
@@ -351,10 +398,15 @@ void ViewerTests::testTransfer(FileTest test) {
     ack(begin);
     auto commit = receive("pasteFiles");
     QCOMPARE(commit["ticket"].toString(), ticket);
-    QCOMPARE(commit["items"].toArray().size(), 2);
+    QCOMPARE(commit["items"].toArray(), QJsonArray({"Note.txt", "Note (2).txt", "MacFolder"}));
     QVERIFY(!QJsonDocument(commit).toJson().contains(path.toUtf8()));
-    const auto picked = exchange->takePaste(ticket.toStdString(), {"Note.txt", "MacFolder"});
-    QCOMPARE(picked.size(), 2u);
+    const auto picked = exchange->takePaste(ticket.toStdString(),
+                                              {"Note.txt", "Note (2).txt", "MacFolder"});
+    QCOMPARE(picked.size(), 3u);
+    QFile duplicateUpload(dir + "/" + QString::fromStdString(picked.at(1)));
+    QVERIFY(duplicateUpload.open(QIODevice::ReadOnly));
+    QCOMPARE(duplicateUpload.readAll(), "second");
+    duplicateUpload.close();
     const auto folder = dir + "/" + QString::fromStdString(picked.back());
     QVERIFY(QFileInfo(folder + "/空").isDir());
     QFile uploaded(folder + "/sample.txt");
@@ -362,12 +414,18 @@ void ViewerTests::testTransfer(FileTest test) {
     QCOMPARE(uploaded.readAll(), "from Mac");
     uploaded.close();
     ack(commit);
+    QVERIFY(!docs.pastingFiles());
+    QCOMPARE(pasteHints.size(), 1);
+    QCOMPARE(pasteHints.takeFirst().first().toString(), "pasteDelivered");
     QTRY_VERIFY(idle());
     QVERIFY(docs.pasteFromFinder(target, localBoard->sequence()));
     auto stale = receive("beginPaste");
     QVERIFY(!stale.isEmpty());
     QVERIFY(copyFixtureFiles(localBoard, {path}));
     ack(stale);
+    QVERIFY(!docs.pastingFiles());
+    QCOMPARE(pasteHints.size(), 2);
+    QCOMPARE(pasteHints.last().first().toString(), "pasteInterrupted");
     QVERIFY(!model.hasWork());
     QTRY_VERIFY(idle());
     const QList<QUrl> urls{QUrl::fromLocalFile(path)};
@@ -403,6 +461,15 @@ void ViewerTests::testTransfer(FileTest test) {
     QTRY_COMPARE(first()["phase"].toString(), "saved");
     QCOMPARE(read(path), "update");
 
+    // A completed Finder copy belongs to the local pasteboard. It survives
+    // tearing down the clipboard channel, but not the next local copy.
+    data.expectCopy();
+    offer({"@home/Example.txt"});
+    QTRY_VERIFY(data.clip()["pastedFiles"].toBool());
+    auto detached = data.isolatedOwner();
+    const auto stagedPath = copied().value(0);
+    QCOMPARE(read(stagedPath), "example");
+
     // Hiding the desktop retains the file grant, not a previous click.
     // A copy already on its way must not update the original in the new view.
     QVERIFY(data.synchronize(0, 0, false));
@@ -418,6 +485,13 @@ void ViewerTests::testTransfer(FileTest test) {
     ++v.epoch;
     v.applyAccess(filesOnly);
     QVERIFY(v.transfersOnly() && v.inBackground() && !docs.acceptsPaste());
+    QCOMPARE(read(stagedPath), "example");
+    {
+      auto original = detached.lock();
+      QVERIFY(original && !data.isolatedBoard());
+      QVERIFY(original->write(Clip{"copied locally"}, original->sequence()));
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(stagedPath) && detached.expired(), 1800);
     QVERIFY(model.state()["writeback"].toBool());
     QTRY_COMPARE(first()["phase"].toString(), "review");
     QCOMPARE(read(path), "update");

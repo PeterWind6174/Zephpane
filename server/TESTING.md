@@ -9,7 +9,7 @@
 ```sh
 deploy/qa.sh
 deploy/build-linux-macos.sh
-python3 -B deploy/verify_packages.py
+python3 -B deploy/verify_packages.py  # 可加 --output 指定本轮独立输出目录
 ZP_TEST_BINARY="$PWD/../build/server-qa/dist-target/release/zephpane-server" node --test tests/renewal.mjs
 ```
 

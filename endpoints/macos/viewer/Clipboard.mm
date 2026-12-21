@@ -2,8 +2,11 @@
 #include "DataControls.h"
 #ifdef ZP_FIXTURE_BINARY
 #include "../../../tests/e2e/MemoryBoard.h"
+#include <QBuffer>
+#include <QImage>
 #endif
 #import <AppKit/AppKit.h>
+#include <atomic>
 #include <cstring>
 using zeph::macImage::pixels;
 using zeph::macImage::png;
@@ -28,6 +31,12 @@ class Board final : public ClipboardDevice {
   NSPasteboard *__strong pasteboard;
   QString folder;
   bool scratch = false;
+  struct PNG {
+    std::shared_ptr<const Clip> source;
+    NSData *__strong data = nil;
+    std::atomic_bool finished{};
+  };
+  std::weak_ptr<PNG> prepared;
 
 public:
   Board(QString dir, bool isolated)
@@ -180,9 +189,30 @@ public:
       return [pasteboard writeObjects:rows];
     }
   }
+  ImageReady prepareImage(std::shared_ptr<const Clip> clip) override {
+    if (!clip || clip->bgra.size() < 128 * 1024)
+      return {};
+    // Encode one picture at a time, without keeping superseded jobs alive
+    // in the queue. Only write() below touches AppKit's pasteboard.
+    static dispatch_queue_t queue = dispatch_queue_create("org.zephpane.clipboard.png",
+                                                           DISPATCH_QUEUE_SERIAL);
+    auto job = std::make_shared<PNG>();
+    job->source = std::move(clip);
+    prepared = job;
+    const auto weak = prepared;
+    dispatch_async(queue, ^{
+      @autoreleasepool {
+        if (auto current = weak.lock()) {
+          current->data = png(*current->source);
+          current->finished.store(true, std::memory_order_release);
+        }
+      }
+    });
+    return [job] { return job->finished.load(std::memory_order_acquire); };
+  }
   bool write(const Clip &clip, uint64_t expected) override {
     @autoreleasepool {
-      if (!clip.valid())
+      if (!clip.valid() || !expected || sequence() != expected)
         return false;
       NSPasteboardItem *row = [[NSPasteboardItem alloc] init];
       if (![row setString:@"1" forType:marker] || ![row setString:@"1"
@@ -200,7 +230,11 @@ public:
                                       length:clip.rtf.size()]
                forType:NSPasteboardTypeRTF];
       } else if (clip.right() == ClipImage) {
-        auto data = png(clip);
+        auto job = prepared.lock();
+        const bool staged = job && job->source.get() == &clip;
+        if (staged && !job->finished.load(std::memory_order_acquire))
+          return false;
+        auto data = staged ? job->data : png(clip);
         if (!data || ![row setData:data forType:NSPasteboardTypePNG])
           return false;
       } else
@@ -321,7 +355,16 @@ bool clipboardImageCodecCheck() {
           decoded->bgra != c.bgra)
         return false;
     }
-    return !png(zeph::Clip{"not an image"}) && !pixels(nil);
+    QImage retina(5120, 2880, QImage::Format_RGB32);
+    retina.fill(Qt::white);
+    QBuffer bytes;
+    if (!bytes.open(QIODevice::WriteOnly) || !retina.save(&bytes, "PNG"))
+      return false;
+    auto scaled = pixels([NSData dataWithBytes:bytes.buffer().constData()
+                                         length:bytes.buffer().size()]);
+    return scaled && scaled->valid() && scaled->width >= 3800 &&
+           std::abs(double(scaled->width) / scaled->height - 16. / 9.) < .002 &&
+           !png(zeph::Clip{"not an image"}) && !pixels(nil);
   }
 }
 bool isolatedClipboardCheck() {

@@ -14,6 +14,7 @@
 #include <iostream>
 #include <iphlpapi.h>
 #include <netioapi.h>
+#include <netlistmgr.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <stdexcept>
@@ -46,7 +47,7 @@ void icon(HWND h) {
 void add(HWND h, int id, const wchar_t *text) {
   SendDlgItemMessageW(h, id, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
 }
-std::wstring localAddress() {
+std::wstring localAddress(GUID *selected = nullptr) {
   ULONG bytes = 16384;
   std::vector<unsigned char> data(bytes);
   for (unsigned i = 0; i < 3; ++i) {
@@ -93,6 +94,8 @@ std::wstring localAddress() {
             1 + (physical ? 4 : 0) + (item->FirstGatewayAddress ? 2 : 0);
         if (score > best) {
           fallback = result + L":48730";
+          if (selected && ConvertInterfaceLuidToGuid(&item->Luid, selected) != NO_ERROR)
+            *selected = {};
           best = score;
         }
       }
@@ -845,6 +848,38 @@ bool Workspace::reloadIfChanged() {
   return true;
 }
 std::wstring Workspace::localEndpoint() { return localAddress(); }
+bool Workspace::publicNetwork(const std::wstring &endpoint) {
+  // Inspect only the adapter that supplied the displayed LAN address. A public
+  // VPN or virtual network should not warn users on a private home Wi-Fi.
+  GUID selected{};
+  if (endpoint.empty() || localAddress(&selected) != endpoint ||
+      IsEqualGUID(selected, GUID_NULL) || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)))
+    return false;
+  struct Apartment {
+    ~Apartment() { CoUninitialize(); }
+  } apartment;
+  winrt::com_ptr<INetworkListManager> manager;
+  winrt::com_ptr<IEnumNetworkConnections> entries;
+  if (FAILED(CoCreateInstance(CLSID_NetworkListManager, nullptr, CLSCTX_ALL,
+                              IID_PPV_ARGS(manager.put()))) ||
+      FAILED(manager->GetNetworkConnections(entries.put())))
+    return false;
+  winrt::com_ptr<INetworkConnection> item;
+  ULONG fetched{};
+  while (entries->Next(1, item.put(), &fetched) == S_OK && fetched == 1) {
+    GUID id{};
+    winrt::com_ptr<INetwork> network;
+    NLM_NETWORK_CATEGORY type{};
+    VARIANT_BOOL active{};
+    if (SUCCEEDED(item->GetAdapterId(&id)) && IsEqualGUID(id, selected) &&
+        SUCCEEDED(item->get_IsConnected(&active)) && active == VARIANT_TRUE &&
+        SUCCEEDED(item->GetNetwork(network.put())) &&
+        SUCCEEDED(network->GetCategory(&type)))
+      return type == NLM_NETWORK_CATEGORY_PUBLIC;
+    item = nullptr;
+  }
+  return false;
+}
 bool Workspace::validateEndpoint(std::wstring &address) {
   return normalize(address);
 }

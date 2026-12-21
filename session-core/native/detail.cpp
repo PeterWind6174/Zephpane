@@ -212,14 +212,14 @@ bool StillPublisher::observe(uint64_t id, int w, int h, const uint8_t *bgra,
     p->retained += n;
   }
   auto &r = it->second;
-  auto rowBytes = size_t(w) * 4;
+  const auto rowBytes = size_t(w) * 4;
+  size_t first = 0;
   if (r.pixels) {
-    int y = 0;
-    for (; y < h && !std::memcmp(r.pixels->data() + y * rowBytes,
-                                 bgra + size_t(y) * stride, rowBytes);
-         y++) {
-    }
-    if (y == h) {
+    while (first < size_t(h) &&
+           !std::memcmp(r.pixels->data() + first * rowBytes,
+                        bgra + first * stride, rowBytes))
+      ++first;
+    if (first == size_t(h)) {
       ++r.stats.repeats;
       return false;
     }
@@ -227,13 +227,26 @@ bool StillPublisher::observe(uint64_t id, int w, int h, const uint8_t *bgra,
   if (resumed)
     *resumed = r.stats.held;
   p->invalidate(id, r);
-  if (!r.pixels || r.pixels.use_count() != 1)
+  // An encoder can still hold the old picture. Only reuse the verified
+  // prefix when updating our own buffer in place.
+  if (r.pixels.use_count() != 1) {
     r.pixels = std::make_shared<Bytes>(n);
-  for (int y = 0; y < h; y++)
-    std::memcpy(r.pixels->data() + y * rowBytes, bgra + size_t(y) * stride,
-                rowBytes);
+    first = 0;
+  }
+  if (rowBytes == size_t(stride)) {
+    const size_t from = first * rowBytes;
+    std::memcpy(r.pixels->data() + from, bgra + from, n - from);
+  } else {
+    for (size_t y = first; y < size_t(h); ++y)
+      std::memcpy(r.pixels->data() + y * rowBytes, bgra + y * stride, rowBytes);
+  }
   ++r.stats.changes;
   return true;
+}
+void StillPublisher::refresh(uint64_t id) {
+  auto it = p->entries.find(id);
+  if (it != p->entries.end())
+    p->invalidate(id, it->second);
 }
 void StillPublisher::forget(uint64_t id) {
   auto it = p->entries.find(id);

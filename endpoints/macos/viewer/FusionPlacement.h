@@ -11,13 +11,15 @@
 #include <cmath>
 #include <utility>
 
-// Mac window origins are local presentation state. They are never a target
-// for input, a persisted history, a network message or a Windows move.
+// Mac frame hints are local presentation state. Exact in-session matching
+// remains transient. Only a numeric frame can cross sessions, never a title,
+// input target or remote desktop position.
 class FusionPlacement {
 public:
   using Snapshot = QHash<QByteArray, QPointF>;
+  static constexpr int slotsPerApp = 8;
 
-  void moved(const QJsonObject &row, const QJsonObject &packet, const QString &app) {
+  bool moved(const QJsonObject &row, const QJsonObject &packet, const QString &app) {
     const auto id = row["id"].toInt();
     const auto x = packet["left"].toDouble(1e7);
     const auto y = packet["top"].toDouble(1e7);
@@ -26,13 +28,50 @@ public:
         packet["epoch"] != row["epoch"] || packet["geometry"] != row["geometry"] ||
         !std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 1000000 ||
         std::abs(y) > 1000000 || (!current.contains(id) && current.size() >= limit))
-      return;
+      return false;
     current.insert(id, QPointF(x, y));
+    return true;
   }
 
-  void forget(int id) { current.remove(id); }
+  // Assign stable slots in opening order. A document rename never affects a
+  // slot, and a second window from the same app never covers the first one.
+  int windowSlot(const QJsonObject &row) {
+    if (!eligible(row))
+      return -1;
+    const int id = row["id"].toInt();
+    const auto app = row["app"].toString();
+    auto previous = windows.constFind(id);
+    if (previous != windows.constEnd() && previous->first == app)
+      return previous->second;
+    if (windows.size() >= limit)
+      return -1;
+    unsigned used{};
+    for (const auto &window : std::as_const(windows))
+      if (window.first == app)
+        used |= 1u << window.second;
+    for (int index = 0; index < slotsPerApp; ++index)
+      if (!(used & (1u << index))) {
+        windows.insert(id, {app, index});
+        return index;
+      }
+    return -1;
+  }
+  static bool validFrame(const QJsonArray &frame) {
+    if (frame.size() != 5)
+      return false;
+    for (auto field : frame)
+      if (!field.isDouble() || !std::isfinite(field.toDouble()))
+        return false;
+    return frame[0].toInteger(-1) >= 0 && frame[0].toInteger() <= UINT32_MAX &&
+           frame[1].toDouble() >= 0 && frame[1].toDouble() <= 1 &&
+           frame[2].toDouble() >= 0 && frame[2].toDouble() <= 1 &&
+           frame[3].toDouble() >= 80 && frame[3].toDouble() <= 32768 &&
+           frame[4].toDouble() >= 40 && frame[4].toDouble() <= 32768;
+  }
+  void forget(int id) { current.remove(id); windows.remove(id); }
   void reset(Snapshot next = {}) {
     current.clear();
+    windows.clear();
     pending = std::move(next);
     consuming = false;
   }
@@ -63,6 +102,7 @@ public:
   // trust a placement supplied by a remote source description.
   QJsonObject forAgent(QJsonObject row) {
     row.remove("macOrigin");
+    row.remove("macFrame");
     if (pending.isEmpty() || !eligible(row))
       return row;
     if (!consuming) {
@@ -99,6 +139,7 @@ private:
   }
   static constexpr int limit = 128;
   QHash<int, QPointF> current;
+  QHash<int, QPair<QString, int>> windows;
   Snapshot pending;
   bool consuming{};
   QDeadlineTimer until{0};

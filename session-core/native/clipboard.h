@@ -1,6 +1,7 @@
 #pragma once
 #include "policy.h"
 #include "port.h"
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -27,12 +28,30 @@ enum ClipboardMode : unsigned {
   BothWays = 3
 };
 enum class ClipboardDelivery { None, Waiting, Written, Replaced, Failed };
+// The viewer requests at most the revision advertised by the host.
+// V2 added compressed images and write confirmations, V3 confirms text too.
+enum class ClipboardProtocol : uint8_t { Basic = 1, Images = 2, Content = 3 };
+constexpr ClipboardProtocol clipboardProtocol(int advertised) {
+  return advertised >= 3 ? ClipboardProtocol::Content :
+         advertised == 2 ? ClipboardProtocol::Images : ClipboardProtocol::Basic;
+}
 struct ClipboardStatus {
   uint32_t epoch{}, rights{}, mode{};
   bool rich{}, ready{};
   uint64_t sent{}, received{}, skipped{};
   uint64_t written{};
   ClipboardDelivery delivery{};
+  // A byte receipt is not proof of a system pasteboard write. Both
+  // sequence numbers are local and never sent to the other computer.
+  ClipboardProtocol protocol{ClipboardProtocol::Basic};
+  bool confirms(uint32_t kind) const {
+    return (rights & kind) && ((kind == ClipImage && protocol >= ClipboardProtocol::Images) ||
+                               (kind == ClipText && protocol >= ClipboardProtocol::Content));
+  }
+  uint32_t pasteKind{};
+  uint64_t pasteRevision{};
+  uint64_t unsentRevision{};
+  ClipboardDelivery pasteResult{};
   bool operator==(const ClipboardStatus &) const = default;
 };
 class ClipboardLink {
@@ -40,7 +59,9 @@ class ClipboardLink {
   std::unique_ptr<Impl> p;
 
 public:
-  ClipboardLink(DataPort &, bool host, uint32_t rights);
+  ClipboardLink(DataPort &, bool host, uint32_t rights,
+                ClipboardProtocol protocol = ClipboardProtocol::Basic);
+  void applied(uint32_t id, bool success);
   ~ClipboardLink();
   void revoke();
   bool configure(unsigned direction, uint32_t formats, bool rich = false);
@@ -62,6 +83,10 @@ public:
   // Check the expected revision immediately before committing. Only a
   // failed open before any mutation may be retried.
   virtual bool write(const Clip &clip, uint64_t expected) = 0;
+  // Optional staging for expensive native image formats. The job owns its
+  // pixels but cannot access the clipboard. Dropping it abandons the result.
+  using ImageReady = std::function<bool()>;
+  virtual ImageReady prepareImage(std::shared_ptr<const Clip>) { return {}; }
   virtual bool busy() const { return false; }
   // Already staged local paths only. Never interpret a peer-supplied name as
   // an absolute path or write native file URLs via write(Clip).
@@ -86,13 +111,19 @@ class ClipboardSync {
       next = now + std::chrono::milliseconds(16);
     }
   } reading, writing;
-  std::optional<Clip> incoming;
+  struct Pending {
+    std::shared_ptr<const Clip> clip;
+    ClipboardDevice::ImageReady ready;
+    Clock::time_point deadline;
+  };
+  std::optional<Pending> incoming;
   uint32_t currentTransfer{};
   uint64_t originalRevision{};
   ClipboardDelivery delivery{};
   uint64_t written{};
   void clearPending();
-  uint64_t seen{}, delivered{};
+  uint64_t seen{}, delivered{}, publishedCopy{}, unsent{};
+  uint32_t appliedCopy{};
   uint32_t epoch{};
   bool host;
   ClipboardLink channel;
@@ -109,8 +140,9 @@ class ClipboardSync {
   } recent;
 
 public:
-  ClipboardSync(DataPort &port, bool isHost, uint32_t rights)
-      : host(isHost), channel(port, isHost, rights) {}
+  ClipboardSync(DataPort &port, bool isHost, uint32_t rights,
+                ClipboardProtocol protocol = ClipboardProtocol::Basic)
+      : host(isHost), channel(port, isHost, rights, protocol) {}
   bool poll(ClipboardDevice &device, Clock::time_point now = Clock::now());
   bool submitDrop(ClipboardDevice &device, Clip clip, uint32_t expectedEpoch);
   bool hasDelivery(const ClipboardDevice &device) const;
@@ -120,6 +152,13 @@ public:
     auto result = channel.status();
     result.written = written;
     result.delivery = delivery;
+    if (!host && result.ready && result.protocol != ClipboardProtocol::Basic && unsent == seen)
+      result.unsentRevision = seen;
+    if (result.ready && result.confirms(result.pasteKind) && publishedCopy && publishedCopy == seen &&
+        result.pasteResult != ClipboardDelivery::None)
+      result.pasteRevision = publishedCopy;
+    else
+      result.pasteResult = ClipboardDelivery::None;
     return result;
   }
   void revoke() {
@@ -131,6 +170,8 @@ public:
   }
   const std::vector<std::string> &files() const { return offered; }
   bool fromHost() const { return remote; }
+  // Compare this revision once more before starting an explicit Finder copy.
+  uint64_t fileOfferRevision() const { return remote && !offered.empty() ? seen : 0; }
   void clearFiles() { offered.clear(); }
 };
 // Normalize rich clipboard fragments. Do not import active objects,

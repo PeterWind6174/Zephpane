@@ -21,6 +21,8 @@
 #include <QJsonObject>
 #include <QNetworkInterface>
 #include <QObject>
+#include <QPointer>
+#include <atomic>
 #include <QProcess>
 #include <QSet>
 #include <QSettings>
@@ -42,17 +44,23 @@ class Viewer : public QObject {
   Q_PROPERTY(QString lastRouteKind READ lastRouteKind NOTIFY videoChanged)
   Q_PROPERTY(QVariantMap startup READ startup NOTIFY startupChanged)
   Q_PROPERTY(bool opening READ opening NOTIFY startupChanged)
+  Q_PROPERTY(bool failedStartup READ failedStartup NOTIFY startupChanged)
   Q_PROPERTY(QObject *sharing READ sharing CONSTANT)
   Q_PROPERTY(QObject *transfers READ transfers CONSTANT)
   Q_PROPERTY(QObject *documents READ documents CONSTANT)
   Q_PROPERTY(QObject *drops READ drops CONSTANT)
-  Q_PROPERTY(QString localAddress READ localAddress CONSTANT)
+  Q_PROPERTY(QString startupIssue READ startupIssue CONSTANT)
+  Q_PROPERTY(QString localAddress READ localAddress NOTIFY localAddressChanged)
   Q_PROPERTY(QStringList nearby READ nearby NOTIFY changed)
   Q_PROPERTY(bool finding READ finding NOTIFY changed)
+  Q_PROPERTY(QString reverseEndpoint READ reverseEndpoint NOTIFY changed)
   Q_PROPERTY(QString status READ status NOTIFY changed)
+  Q_PROPERTY(bool needsLanAddress READ needsLanAddress NOTIFY changed)
   Q_PROPERTY(QString desktopState READ desktopState NOTIFY changed)
   Q_PROPERTY(QString desktopDevice READ desktopDevice NOTIFY changed)
   Q_PROPERTY(bool desktopNeedsReconnect READ desktopNeedsReconnect NOTIFY changed)
+  Q_PROPERTY(bool desktopAutoReturn READ desktopAutoReturn NOTIFY changed)
+  Q_PROPERTY(bool secureDesktop READ secureDesktop NOTIFY changed)
   Q_PROPERTY(int desktopSeconds READ desktopSeconds NOTIFY desktopSecondsChanged)
   Q_PROPERTY(bool selfHosted READ selfHosted NOTIFY changed)
   Q_PROPERTY(QVariantMap account READ account NOTIFY accountChanged)
@@ -60,13 +68,17 @@ class Viewer : public QObject {
   Q_PROPERTY(bool hasLogin READ hasLogin NOTIFY profileChanged)
   Q_PROPERTY(QString route READ route NOTIFY changed)
   Q_PROPERTY(QString routeKind READ routeKind NOTIFY changed)
+  Q_PROPERTY(bool localNetwork READ localNetwork NOTIFY changed)
+  Q_PROPERTY(QString connectionSummary READ connectionSummary NOTIFY connectionSummaryChanged)
   Q_PROPERTY(bool connected READ connected NOTIFY changed)
   Q_PROPERTY(bool busy READ busy NOTIFY changed)
   Q_PROPERTY(bool checkCodes READ checkCodes NOTIFY changed)
   Q_PROPERTY(bool awaitingPairCode READ awaitingPairCode NOTIFY changed)
   Q_PROPERTY(bool verifyingSaved READ verifyingSaved NOTIFY changed)
+  Q_PROPERTY(bool needsHostApproval READ needsHostApproval NOTIFY changed)
   Q_PROPERTY(QString localKey READ localKey NOTIFY changed)
   Q_PROPERTY(bool trusted READ trusted NOTIFY changed)
+  Q_PROPERTY(bool canSaveDevice READ canSaveDevice NOTIFY changed)
   Q_PROPERTY(QString deviceName READ deviceName NOTIFY changed)
   Q_PROPERTY(QString deviceGroup READ deviceGroup NOTIFY changed)
   Q_PROPERTY(QVariantList devices READ devices NOTIFY devicesChanged)
@@ -86,6 +98,7 @@ class Viewer : public QObject {
   Q_PROPERTY(QVariantList monitors READ monitors NOTIFY changed)
   Q_PROPERTY(QVariantList screens READ screens NOTIFY changed)
   Q_PROPERTY(QVariantList entries READ entries NOTIFY catalogChanged)
+  Q_PROPERTY(bool hasFusionWindow READ hasFusionWindow NOTIFY catalogChanged)
   Q_PROPERTY(QVariantList clients READ clients NOTIFY clientsChanged)
   Q_PROPERTY(QString currentAction READ currentAction NOTIFY changed)
   Q_PROPERTY(bool agentsPaused READ agentsPaused NOTIFY changed)
@@ -123,6 +136,10 @@ public:
   Q_INVOKABLE bool exportStats();
   bool hasLastDiagnostics() const { return !lastDiagnostics.isEmpty(); }
   QString lastRouteKind() const { return archivedRoute; }
+  bool failedStartup() const {
+    return !startupDismissed && hasLastDiagnostics() && milestones.contains("stopped");
+  }
+  Q_INVOKABLE void dismissStartup();
   Q_INVOKABLE void forgetDiagnostics();
   QObject *sharing() { return &dataControls; }
   QObject *transfers() { return &fileCenter; }
@@ -130,18 +147,29 @@ public:
   QObject *drops() { return &dropCenter; }
   void attachDrops(QWindow *window) { dropCenter.attach(window); }
   StartMenuBridge &localStartMenu() { return startMenu; }
+  bool hasFusionWindow() const;
+  Q_INVOKABLE bool showWindowsStart() { return startMenu.showFromMenu(); }
   void receiveFiles(QList<QUrl> urls) {
     documentCenter.receiveFiles(std::move(urls));
   }
+  QString startupIssue() const;
   QString localAddress() const;
+  Q_INVOKABLE QStringList localAddresses() const;
   QStringList nearby() const { return addresses; }
   bool finding() const { return discovery && scanning; }
+  bool reversePairing() const { return !selfHosted() && endpoint.startsWith("listen@"); }
+  Q_INVOKABLE QString pairEndpoint(QString text) const;
+  QString reverseEndpoint() const {
+    return opening() && !connected() && reversePairing() && peerKey.isEmpty()
+               ? pairEndpoint(endpoint.mid(7)) : QString{};
+  }
   Q_INVOKABLE void observeDevices(bool enabled);
   Q_INVOKABLE void findHosts(bool start);
   static QString advertised(const QByteArray &message,
                             const QHostAddress &sender,
                             const QList<QNetworkAddressEntry> &local);
   static bool activeTrust(const QVariantMap &item, qint64 now);
+  bool needsLanAddress() const { return note == missingLanAddress; }
   QString status() const {
     if (desktopPause)
       return QStringLiteral("Windows 已切换桌面，共享已暂停");
@@ -150,10 +178,14 @@ public:
     if (suspended)
       return manualPause ? QStringLiteral("Windows 已暂停远程操作")
                          : QStringLiteral("Windows 本机正在操作");
+    if (resume.id && reselectAfterLink && !reselectAfterLocal)
+      return QStringLiteral("网络已恢复，正在更新画面");
     return note;
   }
   QString route() const { return path; }
   QString routeKind() const;
+  bool localNetwork() const { return peer && peer->localNetwork(); }
+  QString connectionSummary() const { return connectionLine; }
   bool connected() const { return epoch != 0; }
   bool busy() const {
     return bool(peer) || loadingKey || service || (recovery && !recovery->issuing);
@@ -186,6 +218,7 @@ public:
     return trusted() && personalPair && !watchOnly && !agentLink && !newApproval;
   }
   bool verifyingSaved() const { return !connected() && quickPair; }
+  bool needsHostApproval() const { return !connected() && localConfirmation; }
   QString localKey() const { return keyHint; }
   Q_INVOKABLE void confirmPeer();
   bool awaitingPairCode() const {
@@ -198,15 +231,23 @@ public:
   QString deviceGroup() const;
   QVariantList devices() const;
   QVariantMap deviceHome() const;
+  struct MenuDevice {
+    QString id, name;
+    bool control{}, desktop{}, bothViews{}, pinned{};
+    qint64 last{};
+  };
+  QList<MenuDevice> menuDevices() const;
+  void openMenuDevice(const QString &id, bool watch, bool desktop);
   Q_INVOKABLE void editDevice(QString key, QString label, bool pinned);
   Q_INVOKABLE void connectHome(QString binding, QString lanKey, QString route,
                                bool watch, QString view, bool fresh);
+  bool canSaveDevice() const;
   Q_INVOKABLE void saveDevice(QString label, QString group);
   Q_INVOKABLE void forget(QString key);
   Q_INVOKABLE void reconnect(QString key);
   Q_INVOKABLE void connectDevice(QString key, bool watch, QString view,
                                  bool requestApproval = false);
-  Q_INVOKABLE void pairDevice(QString address, bool watch);
+  Q_INVOKABLE void pairDevice(QString address, bool watch, bool once = false);
   Q_INVOKABLE void pinDevice(QString key);
   Q_INVOKABLE void pinApp(QString app);
   QVariantList shortcuts() const;
@@ -219,6 +260,9 @@ public:
   bool requestShortcut(QString file, QList<QUrl> documents = {});
   Q_INVOKABLE void setBackground(bool enabled);
   Q_INVOKABLE void appPreference(QString app, QString key, QVariant value);
+  Q_INVOKABLE void restoreAppDefaults(QString app);
+  Q_INVOKABLE bool hasSavedWindowLayout(QString app) const;
+  Q_INVOKABLE bool forgetWindowLayout(QString app);
   Q_INVOKABLE QVariantMap appPreferences(QString app) const;
   bool fusion() const { return isFusion; }
   bool preview() const { return isPreview; }
@@ -228,6 +272,11 @@ public:
     return suspended && (linkPause || viewerPulse.waiting()) && !manualPause;
   }
   int grants() const { return int(rights); }
+  bool canAdjustPicture() const {
+    return connected() && supportsMedia && !inBackground() && !secureDesktop() &&
+           !agentLink && (rights & (zeph::Desktop | zeph::Fusion));
+  }
+  void selectPicturePreset(const QString &name);
   bool allScreens() const { return multi; }
   QString selectedScreen() const { return displayedScreen; }
   QVariantMap preferences() const { return prefs; }
@@ -238,6 +287,7 @@ public:
   Q_INVOKABLE QString appIcon(const QString &key) const {
     return icons.value(key);
   }
+  QString nativeIcon(const QString &key) const;
   QVariantList clients() const { return broker.clients(); }
   QString currentAction() const { return pending.action; }
   QStringList activity() const { return audit; }
@@ -258,9 +308,12 @@ public:
   Q_INVOKABLE void endSession();
   Q_INVOKABLE void resumeDesktop();
   Q_INVOKABLE void dismissDesktop();
+  Q_INVOKABLE void sendSas();
+  bool secureDesktop() const { return onSecureDesktop; }
   QString desktopDevice() const;
   QString desktopState() const;
   bool desktopNeedsReconnect() const;
+  bool desktopAutoReturn() const;
   int desktopSeconds() const { return remainingDesktopSeconds; }
   Q_INVOKABLE void switchMode();
   Q_INVOKABLE void planFusion(bool enter);
@@ -282,10 +335,13 @@ signals:
   void accountChanged();
   void profileChanged();
   void videoChanged();
+  void connectionSummaryChanged();
   void startupChanged();
   void catalogChanged();
   void appIconChanged(const QString &key);
   void devicesChanged();
+  void connectingToCard(QString key, bool watch, QString view, bool requestApproval);
+  void localAddressChanged();
   void homeChanged();
   void clientsChanged();
   void shortcutsChanged();
@@ -295,6 +351,7 @@ signals:
   void codesReady();
   void fusionChoiceNeeded(bool enter);
   void showWorkspace(int section);
+  void launchActivity(bool opening, bool missingWindow);
   void firstPicture();
   void operationFinished(const QJsonObject &ack);
 
@@ -331,6 +388,9 @@ private:
 #endif
   QTimer timer;
   std::shared_ptr<void> presentation;
+  std::shared_ptr<std::atomic_bool> mediaNotice;
+  QDeadlineTimer activeMedia{0};
+  bool controlWakes{}, ticking{};
   AgentBridge broker;
   QStringList audit;
   bool automationPaused{};
@@ -371,7 +431,9 @@ private:
   };
   QMap<qint64, DelaySample> delays;
   bool supportsMedia{}, supportsDelay{};
-  QElapsedTimer reportTime, controlTime, powerTime;
+  QElapsedTimer reportTime, controlTime, powerTime, controlAge;
+  QString connectionLine;
+  void updateConnectionSummary();
   qint64 lastControlMs{-1}, lastCpu{}, lastHostTime{}, lastReport{};
   double lastHostCpu{-1};
   quint64 controlProbe{};
@@ -385,6 +447,7 @@ private:
   RecentPerformance::Bucket *recentSample();
   QVariantMap milestones, remoteMilestones;
   QString liveStatsPreview; // Rendered once, only while reviewing a live report.
+  bool startupDismissed = false;
   QString lastDiagnostics; // Final redacted report after disconnect.
   QString archivedRoute; // Candidate types and protocol only.
   quint64 firstInput{};
@@ -394,6 +457,7 @@ private:
   QMap<qint64, QVariantMap> previousStats;
   int codecChoice() const;
   void receivedVideo(qint64 track, unsigned backlogMs);
+  static int pictureProfile(const QString &name);
   void configureVideo();
   bool permitsStill(uint64_t, int, int) const;
   void clearVideo(bool all);
@@ -401,6 +465,8 @@ private:
   void retireVideo(qint64 track);
   void mediaTick();
   void mediaEvent(const QJsonObject &event);
+  inline static const QString missingLanAddress =
+      QStringLiteral("没有可用的局域网地址。同一网络可重新查找，异地请用账号连接。");
   QString note = QStringLiteral("等待连接"), path, device, endpoint;
   bool isFusion = false, hiddenView = false;
   bool fileView = false, supportsFileView = false;
@@ -418,6 +484,7 @@ private:
     qint64 track{}, geometry{};
     quint32 serial{}, version{};
     bool displayed{};
+    QDeadlineTimer deadline;
   } resume;
   void resumeDisplayed(qint64 track, quint32 serial);
   void finishResume();
@@ -457,6 +524,7 @@ private:
   QVariantMap shortcutAccount(QString device) const;
   QString connectShortcut(QString key, bool documents);
   QString appKey(QString app) const;
+  void applyAppPreferences(const QString &app, bool updateLayout);
   void remember(QString app);
   void catalogItem(QJsonObject app);
   struct CatalogEntry {
@@ -472,15 +540,23 @@ private:
   bool catalogDirty = false;
   StartMenuBridge startMenu{*this};
   void loadConnection(QString address, QString expected, bool watch = false,
-                      QString view = {}, bool requestApproval = false, bool nearby = false);
+                      QString view = {}, bool requestApproval = false,
+                      bool nearby = false, bool once = false);
+  void identityTimeout(quint64 ticket);
+  bool stopUnansweredLan(quint64 ticket);
+  QPointer<QThread> identityWorker;
   void saveView();
+  QString macFrameKey(const QJsonObject &row);
+  QJsonObject sourceForAgent(const QJsonObject &row);
+  void rememberMacFrame(const QJsonObject &row, const QJsonObject &message,
+                        const QString &app);
   void expiredPair();
   static QString lanAddress(const QString &address);
   static QList<QNetworkAddressEntry> lanInterfaces();
   void beginPeer(QString address, const zeph::DeviceKey &identity);
   bool acceptKey(QString code);
   bool bindDevice(const QJsonObject &reset);
-  bool loadingKey{}, persistentKey{}, confirmedPair{}, quickPair{},
+  bool loadingKey{}, persistentKey{}, oneTimePair{}, confirmedPair{}, quickPair{},
       remembered{};
   quint64 keyRequest{};
   QString keyHint, peerKey, expectedKey, comparison, pairAlias;
@@ -587,12 +663,15 @@ private:
   QJsonObject pendingActivation;
   quint64 activationOp = 0;
   qint64 localActivationOp = 0;
+  void finishLaunch(bool missingWindow = false);
   quint64 launchOp = 0;
   QString launching;
   QSet<int> existingAtLaunch;
   void requestActivation();
   void confirmActivation(const QJsonObject &ack);
   void presentSelection(Agent &agent, int id, qint64 op);
+  bool needsSessionPoll() const;
+  void observeMedia();
   void tick();
   void receive(QJsonObject j);
   quint64 send(QJsonObject j);
@@ -617,6 +696,7 @@ private:
     bool submitted{};
     uint32_t priorVersion{};
     QDeadlineTimer review{500};
+    bool follow{};
   };
   std::optional<DesktopPause> desktopPause;
   // A terminal desktop notice leaves an expiring local shortcut, with
@@ -634,6 +714,9 @@ private:
   void desktopStartUnavailable();
   bool canRetryAfterLock() const;
   quint32 desktopWaitOffered{};
+  bool offeredDesktopFollow{};
+  bool onSecureDesktop{};
+  bool sasSupported{};
   int remainingDesktopSeconds{};
   void updateDesktopSeconds();
   bool canResumeDesktop() const;
@@ -662,6 +745,8 @@ private:
   bool queueReconnect(Reconnect attempt);
   void reconnectTick();
   void clear();
+  void requestAgentStop(Agent &a);
+  static void finishAgentStop(Agent &a, const QDeadlineTimer &deadline);
   void stopAgent(const QString &key);
   Agent *ensureAgent(const QString &key);
   void source(const QJsonObject &j);

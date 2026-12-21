@@ -83,7 +83,19 @@ inline void checkServiceLogin(QQuickItem *form, bool host) {
   QVERIFY(!submit->isEnabled() && !node->isVisible());
   for (const auto *id : {"serverUrl", "serverPin", "serverLogin"})
     QVERIFY(field(id));
-  field("serverUrl")->setProperty("text", "https://example.invalid");
+  auto *server = field("serverUrl");
+  QVERIFY(server->isVisible() && !field("serverPin")->isVisible());
+  server->setProperty("text", link);
+  QVERIFY(QMetaObject::invokeMethod(server, "textEdited"));
+  QTRY_VERIFY(form->property("collapsed").toBool());
+  QCOMPARE(server->property("text").toString(), address);
+  QCOMPARE(field("serverPin")->property("text").toString(), pin);
+  QVERIFY(!form->property("keep").toBool() && !submit->isEnabled());
+  QVERIFY(QMetaObject::invokeMethod(field("editServer"), "click"));
+  server->setProperty("text", "https://example.invalid");
+  QVERIFY(QMetaObject::invokeMethod(server, "textEdited"));
+  QTRY_VERIFY(field("serverPin")->isVisible());
+  QVERIFY(field("serverPin")->property("text").toString().isEmpty());
   field("serverLogin")->setProperty("text", "test");
   field("serverPin")->setProperty("text", QString(43, 'A'));
   QVERIFY(!submit->isEnabled());

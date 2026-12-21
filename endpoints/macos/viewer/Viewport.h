@@ -5,6 +5,43 @@
 #include <utility>
 
 namespace zeph {
+// Forward the first position immediately and keep one last sample per
+// interval. A late callback from an older gesture cannot consume a new one.
+struct HoverPacing {
+  static constexpr double interval = .016;
+  double next{};
+  uint64_t ticket{};
+  bool pending{};
+
+  void cancel() {
+    if (pending)
+      ++ticket;
+    pending = false;
+  }
+  // Zero: send now. Positive: schedule once. Negative: replace the sample.
+  double offer(double now) {
+    if (now >= next) {
+      cancel();
+      next = now + interval;
+      return 0;
+    }
+    if (pending)
+      return -1;
+    pending = true;
+    ++ticket;
+    return next - now;
+  }
+  bool flush(uint64_t token, double now) {
+    if (!pending || token != ticket)
+      return false;
+    pending = false;
+    if (now > next + .05)
+      return false;
+    next = now + interval;
+    return true;
+  }
+};
+
 // A mapping revision invalidates input even if the frame is reusable.
 // A visual hold while waiting for the resized frame never enables input.
 struct SurfaceVersion {
@@ -92,6 +129,95 @@ inline Viewport contain(double w, double h, double boxW, double boxH,
   return {dx + std::clamp(panX, std::min(0., dx), std::max(0., -dx)),
           dy + std::clamp(panY, std::min(0., dy), std::max(0., -dy)), width,
           height};
+}
+// Relative to "fit", a low-resolution desktop can be smaller than the
+// window at 1:1, while an all-displays desktop can be wider than the Mac.
+inline double pixelZoom(double w, double h, double boxW, double boxH, double backing) {
+  if (w <= 0 || h <= 0 || boxW <= 0 || boxH <= 0 || backing <= 0)
+    return 1.;
+  return std::max(w / boxW, h / boxH) / backing;
+}
+inline std::pair<double, double> anchoredPan(Viewport before, Viewport centered,
+                                             double x, double y) {
+  if (!before.inside(x, y))
+    return {};
+  // Keep the same document point under the pointer. Stop at the edge of
+  // the desktop instead of leaving a blank strip after zooming out.
+  auto offset = [](double p, double origin, double length, double edge, double next) {
+    const auto room = std::max(0., -edge);
+    return std::clamp(p - (p - origin) / length * next - edge, -room, room);
+  };
+  return {offset(x, before.x, before.width, centered.x, centered.width),
+          offset(y, before.y, before.height, centered.y, centered.height)};
+}
+// Keep one anchor for the entire local pinch. Repeatedly deriving it from
+// rounded window frames would walk the document away from the pointer.
+struct WindowZoomAnchor {
+  double u{-1}, v{-1};
+  static WindowZoomAnchor at(Viewport view, double x, double y) {
+    if (!view.inside(x, y))
+      return {};
+    return {(x - view.x) / view.width, (y - view.y) / view.height};
+  }
+  bool active() const { return u >= 0 && v >= 0; }
+  std::pair<double, double> point(Viewport view) const {
+    return {view.x + u * view.width, view.y + v * view.height};
+  }
+};
+// Keep the layer edges on backing pixels. Use this same rectangle for
+// pointer mapping and accessibility, including odd-sized 1:1 sources.
+inline Viewport alignedViewport(Viewport r, double backing, double sourceW,
+                                double sourceH) {
+  if (backing <= 0 || !r.width || !r.height)
+    return r;
+  const auto x = std::round(r.x * backing), y = std::round(r.y * backing);
+  const auto w = std::round(r.width * backing), h = std::round(r.height * backing);
+  if (w <= 0 || h <= 0)
+    return r;
+  // Rounding an odd-sized native source to whole points can leave one
+  // spare backing pixel. Keep a true integer ratio if it fits.
+  if (sourceW > 0 && sourceH > 0) {
+    const auto k = std::round(w / sourceW);
+    const auto dx = w - k * sourceW, dy = h - k * sourceH;
+    if (k >= 1 && dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1)
+      return {x / backing, y / backing, (w - dx) / backing, (h - dy) / backing};
+  }
+  return {x / backing, y / backing, w / backing, h / backing};
+}
+inline bool crispPixels(Viewport r, double backing, int frameW, int frameH) {
+  if (frameW <= 0 || frameH <= 0 || backing <= 0)
+    return false;
+  const auto k = std::round(r.width * backing / frameW);
+  return k >= 1 && std::abs(r.width * backing - frameW * k) < .001 &&
+         std::abs(r.height * backing - frameH * k) < .001;
+}
+// AppKit screen coordinates grow upward. Preserve deliberate placements
+// spanning two screens if there is still enough of the title to drag.
+inline bool reachableCaption(Viewport frame, Viewport screen) {
+  const auto width = std::min(frame.x + frame.width, screen.x + screen.width) -
+                     std::max(frame.x, screen.x);
+  const auto top = frame.y + frame.height;
+  return frame.width > 0 && frame.height > 0 &&
+         width >= std::min(96., frame.width) &&
+         top <= screen.y + screen.height + .5 &&
+         top - screen.y >= std::min(28., frame.height);
+}
+// Store the fraction of free space above and to the left. A disconnected
+// display or changed Dock size must not strand a saved window offscreen.
+inline double anchor(double offset, double free) {
+  return free > 0 ? std::clamp(offset / free, 0., 1.) : .5;
+}
+inline double restoredScale(double w, double h, double savedW, double savedH,
+                            double availableW, double availableH) {
+  if (w <= 0 || h <= 0 || savedW < 80 || savedH < 40 ||
+      availableW <= 0 || availableH <= 0)
+    return 0;
+  // Replay the same rounded point size without losing a pixel on every
+  // reconnect. For a different aspect ratio, fit instead of stretching.
+  const auto s = std::min({std::max(savedW / w, savedH / h),
+                           (savedW + .499) / w, (savedH + .499) / h,
+                           availableW / w, availableH / h});
+  return (w * s >= 1 && h * s >= 1) ? s : 0;
 }
 inline double viewScale(double w, double h, double dpi, double backing,
                         double availableW, double availableH, bool original,

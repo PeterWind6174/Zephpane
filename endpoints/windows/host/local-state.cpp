@@ -1,6 +1,9 @@
 #include "workspace.h"
+#include <aclapi.h>
 #include <appmodel.h>
 #include <objbase.h>
+#include <sddl.h>
+#include <shlobj.h>
 #include <stdexcept>
 #include <wincrypt.h>
 #include <winrt/Windows.Data.Json.h>
@@ -108,14 +111,15 @@ std::string readPrivate(const fs::path &file) {
         clear.blob.cbData);
   return {reinterpret_cast<char *>(clear.blob.pbData), clear.blob.cbData};
 }
-bool writePrivate(const fs::path &file, std::string_view data) {
+static bool writePrivateScoped(const fs::path &file, std::string_view data,
+                               DWORD flags) {
   if (data.empty() || data.size() > maxPrivate - 4096)
     return false;
   DATA_BLOB source{DWORD(data.size()),
                    reinterpret_cast<BYTE *>(const_cast<char *>(data.data()))};
   ClearBlock cipher;
   if (!CryptProtectData(&source, L"Zephpane local settings", nullptr, nullptr,
-                        nullptr, CRYPTPROTECT_UI_FORBIDDEN, &cipher.blob))
+                        nullptr, flags, &cipher.blob))
     return false;
   GUID guid{};
   wchar_t text[40]{};
@@ -138,6 +142,61 @@ bool writePrivate(const fs::path &file, std::string_view data) {
     return true;
   DeleteFileW(temp.c_str());
   return false;
+}
+bool writePrivate(const fs::path &file, std::string_view data) {
+  return writePrivateScoped(file, data, CRYPTPROTECT_UI_FORBIDDEN);
+}
+std::filesystem::path machineStateDirectory(bool testInstance) {
+  PWSTR raw{};
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramData, KF_FLAG_DEFAULT,
+                                  nullptr, &raw)))
+    return {};
+  std::filesystem::path base(raw);
+  CoTaskMemFree(raw);
+  return base / (testInstance ? L"ZephpaneTest" : L"Zephpane") / L"Host";
+}
+bool writeMachinePrivate(const fs::path &file, std::string_view data) {
+  std::error_code ec;
+  const auto parent = file.parent_path();
+  if (!parent.empty()) {
+    fs::create_directories(parent, ec);
+    if (ec)
+      return false;
+    // Lock machine-scoped secrets to SYSTEM and Administrators only.
+    PSECURITY_DESCRIPTOR sd{};
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)", SDDL_REVISION_1, &sd,
+            nullptr)) {
+      BOOL present = FALSE, defaulted = FALSE;
+      PACL dacl{};
+      if (GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present)
+        SetNamedSecurityInfoW(
+            const_cast<LPWSTR>(parent.c_str()), SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            nullptr, nullptr, dacl, nullptr);
+      LocalFree(sd);
+    }
+  }
+  return writePrivateScoped(
+      file, data, CRYPTPROTECT_UI_FORBIDDEN | CRYPTPROTECT_LOCAL_MACHINE);
+}
+namespace {
+std::mutex mirrorMutex;
+std::function<void(std::wstring_view, std::string_view)> mirrorCallback;
+} // namespace
+void setMachineStateMirror(
+    std::function<void(std::wstring_view, std::string_view)> fn) {
+  std::lock_guard lock(mirrorMutex);
+  mirrorCallback = std::move(fn);
+}
+void mirrorMachineState(std::wstring_view fileName, std::string_view data) {
+  std::function<void(std::wstring_view, std::string_view)> cb;
+  {
+    std::lock_guard lock(mirrorMutex);
+    cb = mirrorCallback;
+  }
+  if (cb)
+    cb(fileName, data);
 }
 HostOptions HostOptions::load(const fs::path &state) {
   HostOptions prefs;

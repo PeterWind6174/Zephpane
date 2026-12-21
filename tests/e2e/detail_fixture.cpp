@@ -101,8 +101,24 @@ void checkInterleaved() {
       std::this_thread::sleep_for(1ms);
     }
   };
+  // Exercise a sparse edit on padded rows and on contiguous pixels.
+  // The normal commits below must still reproduce both original images.
+  auto padded = first.make();
+  const auto tail = size_t(first.h - 1) * first.stride();
+  padded[tail] ^= 1;
+  require(host.observe(1, first.w, first.h, padded.data(), first.stride()), "padded rows");
+  padded.back() ^= 1;
+  require(!host.observe(1, first.w, first.h, padded.data(), first.stride()), "ignore padding");
   publish(1, first);
-  publish(2, second);
+  auto source = second.make();
+  constexpr auto pitch = second.w * 4;
+  Bytes packed(pitch * second.h);
+  for (int y = 0; y < second.h; ++y)
+    std::memcpy(packed.data() + pitch * y, source.data() + second.stride() * y, pitch);
+  packed[packed.size() / 2] ^= 1;
+  require(host.observe(2, second.w, second.h, packed.data(), pitch), "packed rows");
+  packed[packed.size() / 2] ^= 1;
+  require(host.observe(2, second.w, second.h, packed.data(), pitch), "packed update");
   deliver(2);
   require(confirms[0].track == 1 && confirms[1].track == 2 &&
               first.matches(viewer.commit(confirms[0], permit)),
@@ -193,6 +209,12 @@ void checkPriority() {
     require(host.confirm(key) && !host.confirm(key), "out of order verify");
     require(page.matches(viewer.commit(key, permit)), "page changed");
   }
+  host.refresh(3);
+  require(!host.stats(3).held && host.stats(1).held, "refresh only focused page");
+  StillId retired{};
+  require(host.tick([&](StillId id) { retired = id; }, 3) && retired == pending[0],
+          "held page did not release video on reconnect");
+  require(!host.confirm(retired), "stale receipt after refresh");
   std::cout << "priority=3 pending=4 obsolete=2 commit=2\n";
 }
 

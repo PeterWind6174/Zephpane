@@ -7,6 +7,7 @@
 #include "uia/frame.h"
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -36,6 +37,12 @@ applicationImage(const Source &s, const App &app,
 // Only locally introduced state. No viewer-provided path or policy file.
 std::string readPrivate(const std::filesystem::path &file);
 bool writePrivate(const std::filesystem::path &file, std::string_view data);
+bool writeMachinePrivate(const std::filesystem::path &file,
+                         std::string_view data);
+std::filesystem::path machineStateDirectory(bool testInstance = false);
+void setMachineStateMirror(
+    std::function<void(std::wstring_view, std::string_view)> fn);
+void mirrorMachineState(std::wstring_view fileName, std::string_view data);
 
 struct HostOptions {
   Language tr;
@@ -153,6 +160,7 @@ struct Workspace {
   void paired();
   bool dispatch(MSG &msg);
   static std::wstring localEndpoint();
+  static bool publicNetwork(const std::wstring &endpoint);
   static bool validateEndpoint(std::wstring &address);
   bool discover() const;
 };

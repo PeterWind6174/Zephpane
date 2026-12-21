@@ -15,7 +15,12 @@ StartMenuBridge::StartMenuBridge(Viewer &owner) : viewer(owner) {
   refresh.setSingleShot(true);
   connect(&refresh, &QTimer::timeout, this, &StartMenuBridge::sync);
   connect(&viewer, &Viewer::catalogChanged, this, &StartMenuBridge::schedule);
-  connect(&viewer, &Viewer::appIconChanged, this, &StartMenuBridge::schedule);
+  connect(&viewer, &Viewer::appIconChanged, this, [this](const QString &app) {
+    if (!needCatalog && targetKeys.contains(app)) {
+      pendingArt.insert(app);
+      queueUpdate();
+    }
+  });
   connect(&viewer, &Viewer::changed, this, [this] {
     if (!eligible()) {
       if (process || refresh.isActive())
@@ -24,7 +29,7 @@ StartMenuBridge::StartMenuBridge(Viewer &owner) : viewer(owner) {
                language != viewer.prefs.value("language").toString() ||
                theme != viewer.prefs.value("theme").toString() ||
                preview != viewer.isPreview || paused != viewer.suspended ||
-               launch != bool(viewer.rights & zeph::Launch) ||
+               launch != bool(viewer.rights & zeph::Launch) || allowPin != canPin() ||
                desktop != bool(viewer.rights & zeph::Desktop)) {
       schedule();
     }
@@ -36,30 +41,55 @@ bool StartMenuBridge::eligible() const {
          !viewer.agentLink && !viewer.hiddenView && !viewer.desktopPause;
 }
 
-quint64 StartMenuBridge::shortcutSession() const {
+bool StartMenuBridge::canPin() const {
+  return viewer.personalControl() && !viewer.oneTimePair && (viewer.rights & zeph::Launch) &&
+         viewer.prefs.value("rememberDevices").toBool();
+}
+
+quint64 StartMenuBridge::activeSession() const {
   using namespace std::chrono;
   if (!eligible() || generation != viewer.epoch || !launch || paused ||
       !process || process->state() != QProcess::Running ||
-      viewer.suspended || viewer.watchOnly || !(viewer.rights & zeph::Launch) ||
-      viewer.prefs.value("hotkeyTarget") != "start" ||
-      viewer.prefs.value("hotkey") == "off")
+      viewer.suspended || viewer.watchOnly || !(viewer.rights & zeph::Launch))
     return 0;
   const auto now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch());
   return viewer.viewerPulse.overdue(now.count()) ? 0 : generation;
 }
 
+quint64 StartMenuBridge::shortcutSession() const {
+  return viewer.prefs.value("hotkeyTarget") == "start" &&
+         viewer.prefs.value("hotkey") != "off" ? activeSession() : 0;
+}
+
+bool StartMenuBridge::showFromMenu() {
+  return activeSession() && sendShow();
+}
+
 bool StartMenuBridge::showByShortcut(quint64 session) {
   // Never reconnect, start a helper or refresh the catalog on a key press.
-  if (!session || session != shortcutSession() || process->bytesToWrite() > 256 * 1024)
+  return session && session == shortcutSession() && sendShow(true);
+}
+
+bool StartMenuBridge::sendShow(bool toggle) {
+  // A large initial catalog may still be in the pipe. Queue a single
+  // reveal behind it instead of dropping the user's shortcut.
+  if (showQueued && process->bytesToWrite())
+    return true;
+  const auto packet = toggle ? QByteArrayLiteral("{\"toggle\":true}\n")
+                             : QByteArrayLiteral("{\"show\":true}\n");
+  if (process->write(packet) != packet.size())
     return false;
-  constexpr char show[] = "{\"show\":true}\n";
-  if (process->write(show, sizeof(show) - 1) != sizeof(show) - 1)
-    return false;
+  showQueued = true;
   yieldToAgent(int(process->processId()));
   return true;
 }
 
 void StartMenuBridge::schedule() {
+  needCatalog = true;
+  queueUpdate();
+}
+
+void StartMenuBridge::queueUpdate() {
   if (!eligible()) {
     close();
     return;
@@ -78,10 +108,14 @@ void StartMenuBridge::close() {
   refresh.stop();
   generation = 0;
   launch = false;
+  showQueued = false;
   retry = {};
   previous.clear();
   targets.clear();
   art.clear();
+  targetKeys.clear();
+  pendingArt.clear();
+  needCatalog = true;
   if (auto *old = process.data()) {
     process.clear();
     old->disconnect(this);
@@ -95,15 +129,19 @@ void StartMenuBridge::close() {
   }
 }
 
-void StartMenuBridge::start() {
-  if (!retry.hasExpired())
-    return;
-  retry = QDeadlineTimer(5000);
+QString StartMenuBridge::executable() {
   auto path = QCoreApplication::applicationDirPath();
 #ifdef ZP_VIEWER_BINARY
   path = QFileInfo(QString::fromUtf8(ZP_VIEWER_BINARY)).absolutePath();
 #endif
-  path = QDir::cleanPath(path + "/../Helpers/ZephpaneStart.app/Contents/MacOS/ZephpaneStart");
+  return QDir::cleanPath(path + "/../Helpers/ZephpaneStart.app/Contents/MacOS/ZephpaneStart");
+}
+
+void StartMenuBridge::start() {
+  if (!retry.hasExpired())
+    return;
+  retry = QDeadlineTimer(5000);
+  const auto path = executable();
   if (!QFileInfo(path).isExecutable()) {
     qWarning("Start menu bundle unavailable");
     return;
@@ -124,6 +162,10 @@ void StartMenuBridge::start() {
   });
   connect(p, &QProcess::finished, this, reset);
   connect(p, &QProcess::started, this, &StartMenuBridge::sync);
+  connect(p, &QProcess::bytesWritten, this, [this, p] {
+    if (process == p && !p->bytesToWrite())
+      showQueued = false;
+  });
   connect(p, &QProcess::readyReadStandardError, this,
           [p] { p->readAllStandardError(); });
   connect(p, &QProcess::readyReadStandardOutput, this, [this, p] {
@@ -148,13 +190,16 @@ QJsonObject StartMenuBridge::snapshot() {
   theme = viewer.prefs.value("theme").toString();
   desktop = viewer.rights & zeph::Desktop;
   launch = viewer.rights & zeph::Launch;
+  allowPin = canPin();
   preview = viewer.isPreview;
   paused = viewer.suspended;
   QJsonArray rows;
-  QJsonObject icons;
+  QStringList priority;
   QSet<QString> included;
+  pendingArt.clear();
   QHash<QString, QVariantMap> current;
   QHash<QString, QString> newArt;
+  targetKeys.clear();
   // Bind to the highest-ranked eligible instance, including its track.
   for (const auto &item : viewer.rankedEntries()) {
     const auto &app = item.app;
@@ -168,6 +213,7 @@ QJsonObject StartMenuBridge::snapshot() {
     included.insert(app);
     const auto key = QString::fromLatin1(QCryptographicHash::hash(
         item.uid.toUtf8(), QCryptographicHash::Sha256).toHex().left(32));
+    targetKeys.insert(app, key);
     current.insert(key, {{"app", app}, {"id", item.id}, {"uid", item.uid}});
     int pin = item.pinned ? 0 : -1;
     int recent = int(item.recent);
@@ -188,19 +234,25 @@ QJsonObject StartMenuBridge::snapshot() {
     row.insert("pin", pin);
     row.insert("recent", recent);
     rows.append(row);
-    const auto icon = viewer.icons.value(app).isEmpty()
-                          ? QString() : metadata.value("icon").toString();
-    newArt.insert(key, icon);
-    if (art.value(key) != icon)
-      icons.insert(key, icon);
+    // art reflects what the menu has received. Rebuild the pending list
+    // against current keys so a removed window never regains its old icon.
+    const auto sent = art.value(key);
+    if (!sent.isEmpty())
+      newArt.insert(key, sent);
+    if (sent != viewer.nativeIcon(app)) {
+      pendingArt.insert(app);
+      if (pin >= 0 || item.open || recent >= 0 || row.contains("frequent"))
+        priority.append(app);
+    }
     if (rows.size() == 4096)
       break;
   }
   art.swap(newArt);
   targets.swap(current);
+  needCatalog = false;
   return {{"language", language}, {"theme", theme}, {"apps", rows},
-          {"icons", icons}, {"desktop", desktop}, {"preview", preview},
-          {"paused", paused}, {"launch", launch}};
+          {"icons", iconUpdates(priority)}, {"desktop", desktop}, {"preview", preview},
+          {"paused", paused}, {"launch", launch}, {"canPin", allowPin}};
 }
 
 // A menu snapshot can be out of date while its next refresh is pending.
@@ -242,6 +294,17 @@ bool StartMenuBridge::accept(const QJsonObject &request) {
       viewer.hidePreview();
     else
       viewer.showDesktop({}, true, false);
+  } else if (action == "pin" || action == "unpin") {
+    // This is a Mac library preference, never a Windows Shell operation.
+    // Resolve the same opaque target again after the native menu closes.
+    if (!canPin())
+      return false;
+    const auto app = currentTarget(request.value("key").toString()).value("app").toString();
+    if (app.isEmpty())
+      return false;
+    const auto saved = viewer.settings.value(viewer.appKey(app) + "/pin").toBool();
+    if (saved != (action == "pin"))
+      viewer.pinApp(app);
   } else if (action == "open") {
     const auto entry = currentTarget(request.value("key").toString());
     if (entry.isEmpty())
@@ -251,6 +314,28 @@ bool StartMenuBridge::accept(const QJsonObject &request) {
     return false;
   }
   return true;
+}
+
+QJsonObject StartMenuBridge::iconUpdates(const QStringList &priority) {
+  // Limit both AppKit image decodes per turn and data waiting on the pipe.
+  // Read the latest image only when it reaches the front of this batch.
+  QJsonObject icons;
+  qsizetype bytes = 0, i = 0;
+  while (!pendingArt.isEmpty() && icons.size() < 16 && bytes < 64 * 1024) {
+    const auto app = i < priority.size() ? priority[i++] : *pendingArt.cbegin();
+    if (!pendingArt.remove(app))
+      continue;
+    const auto key = targetKeys.value(app);
+    if (key.isEmpty())
+      continue;
+    const auto icon = viewer.nativeIcon(app);
+    if (art.value(key) != icon) {
+      bytes += icon.size();
+      art.insert(key, icon);
+      icons.insert(key, icon);
+    }
+  }
+  return icons;
 }
 
 void StartMenuBridge::sync() {
@@ -266,24 +351,40 @@ void StartMenuBridge::sync() {
     return;
   // Slow local rendering must never add pressure to the media/control loop.
   if (process->bytesToWrite() > 256 * 1024) {
-    schedule();
+    queueUpdate();
     return;
   }
   const bool wasActive = launch && !paused;
-  const auto packet = snapshot();
-  auto line = QJsonDocument(packet).toJson(QJsonDocument::Compact);
-  if (packet.value("icons").toObject().isEmpty()) {
-    if (line == previous)
-      return;
-    previous = line;
+  // Rank and serialize the list only when its contents actually change. The
+  // Shell worker often returns artwork in many batches after the first list.
+  QJsonObject icons;
+  if (needCatalog) {
+    auto packet = snapshot();
+    icons = packet.take("icons").toObject();
+    // Make search available before the first image decode. Reuse this
+    // serialization for the next equality check.
+    auto metadata = QJsonDocument(packet).toJson(QJsonDocument::Compact);
+    metadata.append('\n');
+    if (metadata != previous) {
+      if (process->write(metadata) != metadata.size()) {
+        close();
+        return;
+      }
+      previous = std::move(metadata);
+    }
   } else {
-    previous.clear();
+    icons = iconUpdates();
   }
-  line.append('\n');
-  if (process->write(line) != line.size()) {
-    close();
-    return;
+  if (!icons.isEmpty()) {
+    auto line = QJsonDocument(QJsonObject{{"icons", icons}}).toJson(QJsonDocument::Compact);
+    line.append('\n');
+    if (process->write(line) != line.size()) {
+      close();
+      return;
+    }
   }
+  if (!pendingArt.isEmpty() && !refresh.isActive())
+    refresh.start(12);
   if (wasActive != (launch && !paused))
     emit shortcutChanged();
 }

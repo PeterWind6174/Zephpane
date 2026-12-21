@@ -21,13 +21,55 @@ bool deleteLoginReceipt(const std::string &);
 #endif
 
 void Viewer::connectHost(QString address) { loadConnection(address, {}); }
-void Viewer::pairDevice(QString address, bool watch) {
-  loadConnection(address, {}, watch,
+// Validate before asking for a saved identity. The signalling layer checks
+// the address again when it opens the socket. Never perform DNS here.
+QString Viewer::pairEndpoint(QString text) const {
+  if (text.size() > 80)
+    return {};
+  text = zeph::fields::lanInput(std::move(text));
+  if (text.isEmpty())
+    return {};
+  QString host = text, suffix;
+  if (text.startsWith('[')) {
+    const auto end = text.indexOf(']');
+    if (end <= 1)
+      return {};
+    host = text.mid(1, end - 1);
+    suffix = text.mid(end + 1);
+  } else if (text.count(':') == 1) {
+    const auto separator = text.indexOf(':');
+    host = text.left(separator);
+    suffix = text.mid(separator);
+  }
+  const QHostAddress ip(host);
+  const bool v4 = ip.protocol() == QAbstractSocket::IPv4Protocol;
+  if (ip.isNull() || !(ip.isPrivateUse() || ip.isLinkLocal() || ip.isLoopback()) ||
+      (v4 && (ip.toString() != host || text.startsWith('['))))
+    return {};
+  const auto port = suffix.isEmpty() ? 48730 : suffix.mid(1).toUShort();
+  if (!port || (!suffix.isEmpty() && suffix != ":" + QString::number(port)))
+    return {};
+  const auto target = v4 ? ip.toString() : "[" + ip.toString() + "]";
+  return target + ":" + QString::number(port);
+}
+void Viewer::pairDevice(QString address, bool watch, bool once) {
+  address = address.trimmed();
+  const bool listen = address.startsWith("listen@");
+  auto value = pairEndpoint(listen ? address.mid(7) : address);
+  if (value.isEmpty()) {
+    if (!busy()) {
+      note = "Enter a local IPv4 address and port";
+      emit changed();
+    }
+    return;
+  }
+  loadConnection(listen ? "listen@" + value : value, {}, watch,
                  prefs["startFusion"].toBool() ? "standard" : "desktop", false,
-                 !address.startsWith("listen@"));
+                 !listen, once);
 }
 void Viewer::loadConnection(QString a, QString expected, bool watch,
-                            QString view, bool requestApproval, bool nearby) {
+                            QString view, bool requestApproval, bool nearby,
+                            bool once) {
   if (selfHosted())
     return;
   a = a.trimmed();
@@ -50,7 +92,8 @@ void Viewer::loadConnection(QString a, QString expected, bool watch,
   trustSince = 0;
   device = endpoint = a;
   sequence = revision = 0;
-  persistentKey = prefs.value("lanKey").toBool() &&
+  oneTimePair = once;
+  persistentKey = !oneTimePair && prefs.value("lanKey").toBool() &&
                   prefs.value("rememberDevices").toBool();
   try {
     if (!persistentKey) {
@@ -63,6 +106,16 @@ void Viewer::loadConnection(QString a, QString expected, bool watch,
       memoryKey = std::make_unique<zeph::DeviceKey>();
     beginPeer(a, *memoryKey);
 #else
+    // Keychain may still be waiting for a system dialog from a cancelled
+    // request. Never pile on prompts or reuse a late result for a new peer.
+    if (identityWorker && identityWorker->isRunning()) {
+      recordStage("identityUnavailable");
+      stopConnection();
+      endpoint.clear();
+      note = "请先处理上一次钥匙串提示，再连接或选择「仅连接这一次」。";
+      emit changed();
+      return;
+    }
     struct Result {
       zeph::DeviceKey key;
       bool success{};
@@ -73,16 +126,20 @@ void Viewer::loadConnection(QString a, QString expected, bool watch,
     auto worker = QThread::create([result, allowAdd] {
       result->success = localDeviceKey(result->key, allowAdd);
     });
+    identityWorker = worker;
     loadingKey = true;
     note = "正在打开本机钥匙串";
+    recordStage("identity");
+    QTimer::singleShot(25000, this, [this, ticket] { identityTimeout(ticket); });
     connect(worker, &QThread::finished, this, [this, ticket, result, a] {
       if (ticket != keyRequest)
         return;
       loadingKey = false;
       if (!result->success) {
+        recordStage("identityUnavailable");
         stopConnection();
         endpoint.clear();
-        note = "无法读取配对密钥。请检查钥匙串，或关闭「在这台 Mac 上记住配对」后仅连接一次。";
+        note = "无法读取配对身份。请检查钥匙串，或在手动连接中选择「仅连接这一次」。";
         emit changed();
         return;
       }
@@ -102,11 +159,46 @@ void Viewer::loadConnection(QString a, QString expected, bool watch,
   }
 }
 
+void Viewer::identityTimeout(quint64 ticket) {
+  if (ticket != keyRequest || !loadingKey || service || peer)
+    return;
+  const bool login = selfHosted() && loginAttempt;
+  if (!login && (!opening() || selfHosted() || !milestones.contains("identity") ||
+                 milestones.contains("peer")))
+    return;
+  if (!login)
+    recordStage("identityUnavailable");
+  // closeSession invalidates the ticket even if the OS prompt is still open.
+  closeSession(false);
+  note = login ? "登录等待超时。请处理 Mac 钥匙串提示后重试。"
+               : "读取配对身份超时。请检查钥匙串提示后重试。";
+  emit changed();
+}
+
+bool Viewer::stopUnansweredLan(quint64 ticket) {
+  // This deadline only covers a new outbound LAN request before an
+  // offer arrives. Never count time spent in Keychain, waiting for
+  // approval, gathering ICE, restoring a link or listening in reverse.
+  if (ticket != keyRequest || !peer || !opening() || connected() || selfHosted() ||
+      reversePairing() || agentLink || recovery || !peerKey.isEmpty() ||
+      peer->startup().remote >= 0 || !milestones.contains("peer"))
+    return false;
+  recordStage("unanswered");
+  closeSession(false);
+  note = "没有收到 Windows 的响应。请确认「允许本机被控」已开启，并检查两端网络。";
+  emit changed();
+  return true;
+}
+
 void Viewer::beginPeer(QString a, const zeph::DeviceKey &identity) {
   try {
     keyHint = QString::fromStdString(identity.publicId().substr(0, 16));
     peer = std::make_unique<zeph::Peer>(false, a.toStdString(), identity);
     recordStage("peer");
+    if (!reversePairing() && !agentLink && !recovery)
+      QTimer::singleShot(15000, this, [this, ticket = keyRequest] {
+        stopUnansweredLan(ticket);
+      });
     note =
         a.startsWith("listen@") ? "等待 Windows 主机连接" : "正在连接 Windows";
   } catch (const std::exception &e) {
@@ -214,6 +306,12 @@ void Viewer::confirmPeer() {
   if (quickPair && !watchOnly && !newApproval && !agentLink && !legacyScope &&
       persistentKey && requestedView != "hd")
     desktopWaitOffered = zeph::desktopWaitVersion(trustScope, personalPair);
+  // A newly saved nearby device and a first account login learn their
+  // actual grant only in bindDevice. Offer the capability, never a grant.
+  offeredDesktopFollow = persistentKey && !watchOnly && !agentLink && !newApproval &&
+      !legacyScope && requestedView != "hd" && (nearbyPair || (personalPair && quickPair));
+  if (offeredDesktopFollow)
+    confirm["desktopFollow"] = 1;
   if (nearbyPair) {
     confirm["version"] = 5;
     confirm["pairCode"] = 1;
@@ -370,6 +468,11 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
     return remembered == saved;
   pairAlias = alias;
   remembered = saved;
+  if (offeredDesktopFollow && personal && saved && !retained &&
+      zeph::desktopWaitVersion(trustScope, true) == zeph::reconnectControl)
+    desktopWaitOffered = zeph::reconnectControl;
+  else
+    offeredDesktopFollow = false;
   if (!quick && !retained)
     trustSince = remembered ? zeph::utcSeconds() : 0;
   if (!remembered)
@@ -381,6 +484,11 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
                                 {"trustSince", trustSince}, {"trustDays", trustDays},
                                 {"profile", accountDomain}, {"publicKey", peerKey},
                                 {"keyHint", keyHint}, {"view", requestedView}};
+      if (watchOnly) {
+        const auto prior = settings.value(trustRecord()).toMap();
+        if (prior.value("publicKey") == peerKey && prior.contains("view"))
+          receipt["view"] = prior.value("view");
+      }
       const auto proof = reset.value("routeProof").toString();
       zeph::Bytes64 bytes{};
       if (zeph::unhex(proof.toStdString(), bytes.data(), bytes.size()))
@@ -400,7 +508,7 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
   auto old = settings.value(reserved).toString();
   const auto reverse = "identities/" + deviceKey();
   auto assigned = settings.value(reverse).toString();
-  if (assigned.isEmpty() && old.isEmpty() &&
+  if (!oneTimePair && assigned.isEmpty() && old.isEmpty() &&
       prefs.value("rememberDevices").toBool()) {
     settings.setValue(reserved, peerKey);
     old = peerKey;
@@ -408,7 +516,7 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
   device = old == peerKey && (assigned.isEmpty() || assigned == alias)
                ? alias
                : peerKey;
-  if (assigned.isEmpty() && prefs.value("rememberDevices").toBool())
+  if (!oneTimePair && assigned.isEmpty() && prefs.value("rememberDevices").toBool())
     settings.setValue(reverse, device);
   return true;
 }
@@ -584,6 +692,12 @@ void Viewer::observeDevices(bool enabled) {
 }
 
 void Viewer::findHosts(bool start) {
+  if (start)
+    emit localAddressChanged();
+  if (needsLanAddress() || note == "未发现设备，请手动输入地址" ||
+      note == "附近设备搜索正被占用" || note == "无法访问本地网络" ||
+      note == "无法发现附近设备，请手动输入地址")
+    note.clear();
   closeDiscovery();
   addresses.clear();
   if (start && !busy())
@@ -598,8 +712,14 @@ void Viewer::openDiscovery(bool manual) {
   if (!socket->bind(QHostAddress::AnyIPv4, 48733,
                     QAbstractSocket::DontShareAddress)) {
     socket->deleteLater();
-    if (manual)
-      note = "无法发现附近设备，请手动输入地址";
+    if (manual) {
+      if (socket->error() == QAbstractSocket::AddressInUseError)
+        note = "附近设备搜索正被占用";
+      else if (socket->error() == QAbstractSocket::SocketAccessError)
+        note = "无法访问本地网络";
+      else
+        note = "无法发现附近设备，请手动输入地址";
+    }
     return;
   }
   if (manual)
@@ -734,6 +854,15 @@ void Viewer::signIn(QString origin, QString pin, QString login,
 }
 
 void Viewer::openLogin(QString password, bool restoring) {
+#ifndef ZP_VIEWER_BINARY
+  if (identityWorker && identityWorker->isRunning()) {
+    password.fill(QChar(0));
+    disconnectHost();
+    note = "请先处理上一次钥匙串提示，再登录账号。";
+    emit changed();
+    return;
+  }
+#endif
   findHosts(false);
   sequence = revision = 0;
   usingRecord = restoring;
@@ -796,6 +925,8 @@ void Viewer::openLogin(QString password, bool restoring) {
     } catch (...) {
     }
   });
+  identityWorker = job;
+  QTimer::singleShot(25000, this, [this, ticket] { identityTimeout(ticket); });
   connect(job, &QThread::finished, this, [this, address, ticket, result, restoring] {
     if (ticket != keyRequest || !loginAttempt)
       return;

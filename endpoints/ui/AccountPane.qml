@@ -16,11 +16,12 @@ ColumnLayout {
     // in-flight press when its route changes or becomes unavailable.
     readonly property string actions: JSON.stringify(devices.map(m => [
         dataView.device, dataView.extended, m.device, m.public_key, m.binding,
-        m.state, m.trusted, m.canInput, m.canPersonal, m.canPairAgain, m.view, m.validUntil, m.extraAccess,
-        m.lan ? [m.lan.key, m.lan.canInput, m.lan.personal, m.lan.validUntil, m.lan.extraAccess] : []
+        m.state, m.trusted, m.canInput, m.canPersonal, m.canPairAgain, m.view, m.validUntil, m.extraAccess, m.savedViews,
+        m.lan ? [m.lan.key, m.lan.canInput, m.lan.personal, m.lan.validUntil, m.lan.extraAccess, m.lan.savedViews] : []
     ]))
     property string candidate: ""
     property string details: ""
+    property bool assisting: false
     property bool assistExtended: false
     property int assistRevision: 0
     function resetAssistScope() {
@@ -29,7 +30,8 @@ ColumnLayout {
     }
     spacing: 11
     Layout.fillWidth: true
-    onVisibleChanged: if (!visible) { code.text = ""; candidate = ""; details = "" }
+    onVisibleChanged: if (!visible) { assisting = false; code.text = ""; candidate = ""; details = "" }
+    onOnlineChanged: if (!online) assisting = false
     onDataViewChanged: candidate = ""
 
     component DeviceButton: ZButton {
@@ -60,8 +62,14 @@ ColumnLayout {
     ServiceLogin { d: account.d; target: account.s; visible: !account.s.busy }
     ServiceSummary { d: account.d; target: account.s; info: account.dataView; visible: account.online }
     ZText {
-        d: account.d; visible: !!account.dataView.key && (!account.online || !!account.details || !!account.candidate); wrap: true; Layout.fillWidth: true; px: 12
+        d: account.d; visible: !!account.dataView.key && (!account.online || !!account.candidate); wrap: true; Layout.fillWidth: true; px: 12
         text: "Mac   ·   " + (account.dataView.key || ""); font.family: "Menlo"
+    }
+    ZText {
+        objectName: "noAccountDevices"
+        d: account.d; muted: true; wrap: true; Layout.fillWidth: true
+        visible: account.online && !account.devices.some(pc => pc.device !== account.dataView.device && pc.state !== "revoked")
+        text: d.t("还没有 Windows 电脑。请在电脑上登录同一个账号。","還沒有 Windows 電腦。請在電腦上登入同一個帳號。","No PCs yet. Sign in with this account on your Windows PC.")
     }
     Repeater {
         model: JSON.parse(account.actions)
@@ -83,8 +91,9 @@ ColumnLayout {
             readonly property string destination: identity + "/" + (useLocal ? lan.key : "service") + "/" + preferred
             readonly property string identity: modelData.device + "/" + modelData.public_key
             readonly property bool expanded: account.details === identity
-            property string preferred: modelData.view === "desktop" ? "desktop"
-                                       : personal && modelData.view === "hd" ? "hd" : "standard"
+            property string chosenView: ""
+            readonly property var availableViews: account.d.connectionViews(useLocal ? lan : modelData)
+            readonly property string preferred: account.d.initialView(availableViews, chosenView, modelData, personal)
             readonly property string alternate: preferred === "desktop" ? "standard" : "desktop"
             readonly property bool quickViews: personal && canControl && actionable
             readonly property bool pairAgain: !useLocal && !!modelData.canPairAgain
@@ -106,8 +115,10 @@ ColumnLayout {
             DeviceRow {
                 d: account.d; objectName: "accountDevice" + row.index
                 interactive: !row.pending
+                online: row.actionable && (!row.useLocal || !!row.lan.online)
                 onActivated: row.toggleDetails()
                 title: row.modelData.label || row.modelData.name
+                nameTag: row.modelData.nameTag || ""
                 subtitle: row.pending ? d.t("等待批准","等候核准","Pending approval")
                         : row.modelData.paused ? d.t("已暂停接入","已暫停接入","Paused")
                         : !row.actionable ? d.t("离线","離線","Offline")
@@ -138,8 +149,9 @@ ColumnLayout {
                 DeviceButton {
                     objectName: "accountAlternate" + row.index
                     target: "connect/" + row.identity + "/" + (row.useLocal ? row.lan.key : "service") + "/" + row.alternate
-                    visible: row.quickViews; small: true
-                    enabled: account.available && row.quickViews
+                    visible: row.quickViews && row.availableViews.indexOf(row.alternate) >= 0
+                    small: true
+                    enabled: account.available && visible
                     text: d.viewAction(row.alternate)
                     onChosen: account.s.connectHome(row.modelData.binding || "", row.lan.key || "",
                                                      row.useLocal ? "lan" : "service", false, row.alternate, false)
@@ -167,7 +179,7 @@ ColumnLayout {
                           "這部裝置已限制為僅觀看。本次控制需要在 Windows 確認，不會變更已儲存的權限。",
                           "This device is view-only. Control requires approval on Windows for this session. Saved access won’t change.")
             }
-            ZText { d: account.d; visible: row.expanded || row.pending; wrap: true; px: 11; font.family: "Menlo"; muted: true; Layout.fillWidth: true; text: row.modelData.public_key }
+            ZText { d: account.d; visible: row.pending || (row.expanded && !row.personal); wrap: true; px: 11; font.family: "Menlo"; muted: true; Layout.fillWidth: true; text: row.modelData.public_key }
             ZText {
                 d: account.d; muted: true; wrap: true; px: 12; Layout.fillWidth: true
                 visible: row.expanded && !!row.modelData.trusted
@@ -204,14 +216,19 @@ ColumnLayout {
                 ZInput {
                     id: aliasField; d: account.d; maximumLength: 48; Layout.fillWidth: true
                     placeholderText: row.modelData.label || row.modelData.name
+                    function rename() {
+                        const name = text.trim()
+                        if (!name) return
+                        clear()
+                        account.s.editDevice(row.modelData.binding, name, !!row.modelData.pinned)
+                    }
+                    onAccepted: rename()
+                    Keys.onEscapePressed: clear()
                 }
                 ZButton {
                     d: account.d; small: true; enabled: !!aliasField.text.trim()
                     text: d.t("重命名","重新命名","Rename")
-                    onClicked: {
-                        account.s.editDevice(row.modelData.binding, aliasField.text, !!row.modelData.pinned)
-                        aliasField.clear()
-                    }
+                    onClicked: aliasField.rename()
                 }
                 ZButton {
                     d: account.d; glyph: "pin"; small: true; selected: !!row.modelData.pinned; quiet: true
@@ -247,10 +264,8 @@ ColumnLayout {
                 ZChoice {
                     objectName: "accountView" + row.index
                     d: account.d; current: row.preferred
-                    options: [["standard",d.t("标准融合","標準融合","Fusion")],
-                              ["desktop",d.t("整屏","整個桌面","Desktop")],
-                              ["hd",d.t("高清融合","高畫質融合","HD fusion")]]
-                    onPicked: value => row.preferred = value
+                    options: d.viewChoices(row.availableViews)
+                    onPicked: value => row.chosenView = value
                 }
                 Item { Layout.fillWidth: true }
                 DeviceButton {
@@ -285,10 +300,29 @@ ColumnLayout {
             }
         }
     }
-    ZText { d: account.d; visible: account.online; strong: true; text: d.t("临时协助","臨時協助","Temporary assistance") }
+    RowLayout {
+        Layout.fillWidth: true; visible: account.online
+        ZButton {
+            objectName: "toggleAssistance"
+            d: account.d; quiet: true; small: true
+            glyph: account.assisting ? "down" : "chevron"
+            text: d.t("临时协助","臨時協助","Temporary assistance")
+            onClicked: {
+                account.assisting = !account.assisting
+                if (account.assisting) hostId.forceActiveFocus()
+                else { hostId.clear(); code.clear() }
+            }
+        }
+        Item { Layout.fillWidth: true }
+        ZButton {
+            d: account.d; small: true; quiet: true
+            text: d.t("退出账号","登出帳號","Sign out")
+            onClicked: account.s.signOut()
+        }
+    }
     RowLayout {
         id: invitation
-        visible: account.online
+        visible: account.online && account.assisting
         readonly property bool ready: account.available && !!account.dataView.device &&
                                       hostId.text.trim() !== account.dataView.device &&
                                       /^[A-Za-z0-9_-]{24}$/.test(hostId.text.trim()) &&
@@ -334,7 +368,7 @@ ColumnLayout {
     }
     ZToggle {
         objectName: "assistExtended"; d: account.d; Layout.fillWidth: true
-        visible: account.online && !account.dataView.extended
+        visible: invitation.visible && !account.dataView.extended
         enabled: invitation.ready
         on: account.assistExtended
         text: d.t("本次申请扩展权限","本次申請額外權限","Request extra access this time")
@@ -343,5 +377,9 @@ ColumnLayout {
                      "Only when requesting control. Windows can approve files, clipboard and audio individually until disconnect.")
         onUpdateValue: value => account.assistExtended = value
     }
-    ZButton { d: account.d; visible: account.s.busy; danger: true; text: account.online ? d.t("退出账号","登出帳號","Sign out") : d.stopTitle; onClicked: account.online || account.dataView.state === "offline" ? account.s.signOut() : account.s.disconnectHost() }
+    ZButton {
+        d: account.d; visible: account.s.busy && !account.online
+        text: account.dataView.state === "offline" ? d.t("退出账号","登出帳號","Sign out") : d.t("取消","取消","Cancel")
+        onClicked: account.dataView.state === "offline" ? account.s.signOut() : account.s.disconnectHost()
+    }
 }

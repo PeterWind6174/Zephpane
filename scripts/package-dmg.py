@@ -14,18 +14,17 @@ DISK = "/usr/sbin/diskutil"
 HDI = "/usr/bin/hdiutil"
 NOTICE = """Zephpane   {version}   ·   Mac arm64
 
-请先核对包的来源与校验值。退出正在使用的版本后，把 Zephpane.app
-复制到新的版本目录后打开。请保留原版本，避免覆盖当前正在使用的应用。
-这是本地临时签名的内测包。系统若阻止打开，请保留提示并反馈。
+退出正在使用的 Zephpane，将 Zephpane.app 拖到「应用程序」，
+从「应用程序」打开。想保留旧版时，请先将它移到另一个文件夹。
+{zh}。如果系统阻止打开，请保留提示并反馈。
 
-請先核對套件來源與校驗值。結束目前版本後，把 Zephpane.app
-拷貝到新的版本資料夾再開啟。請保留原版本，避免覆寫使用中的程式。
-這是本機臨時簽署的內測套件。若系統阻止開啟，請保留提示並回報。
+結束使用中的 Zephpane，將 Zephpane.app 拖至「應用程式」後開啟。
+想保留舊版時，請先將舊版移至其他資料夾。
+{tw}。若系統阻止開啟，請保留提示並回報。
 
-Verify the source and checksum. Quit the running version first.
-Copy Zephpane.app to a new version folder before opening it. Keep the
-previous version. This private test build has an ad hoc signature.
-If macOS blocks it, keep the warning and report it.
+Quit Zephpane. Move the previous app to another folder if you want to
+keep it. Drag Zephpane.app to Applications, then open it from there.
+{en}. If macOS blocks it, keep the warning and report it.
 """
 
 
@@ -65,7 +64,20 @@ def package(version):
         source = Path(tmp) / "payload"
         source.mkdir()
         run("/usr/bin/ditto", app, source / app.name)
-        notice = NOTICE.format(version=version)
+        (source / "Applications").symlink_to("/Applications")
+        signature = subprocess.check_output(
+            ["/usr/bin/codesign", "-dv", "--verbose=2", app], stderr=subprocess.STDOUT, text=True)
+        if "Authority=Apple Development:" in signature:
+            notes = ("此内测版使用 Apple 开发签名，未公证",
+                     "此測試版使用 Apple 開發簽署，未公證",
+                     "This local build uses an Apple Development signature without notarization")
+        elif "Signature=adhoc" in signature:
+            notes = ("此内测版使用本地临时签名", "此測試版使用本機臨時簽署",
+                     "This local build has an ad hoc signature")
+        else:
+            notes = ("请核对包的来源与签名", "請核對套件來源與簽署",
+                     "Verify the source and signature before opening")
+        notice = NOTICE.format(version=version, zh=notes[0], tw=notes[1], en=notes[2])
         (source / "Read me.txt").write_text(notice, encoding="utf-8")
         output = Path(tmp) / "candidate.dmg"
         volume = "Zephpane " + version
@@ -77,6 +89,10 @@ def package(version):
         else:
             run(HDI, "create", "-format", "UDZO", "-fs", "HFS+",
                 "-volname", volume, "-srcfolder", source, output)
+        identity = os.environ.get("ZP_CODESIGN_IDENTITY")
+        if identity and identity != "-":
+            run("/usr/bin/codesign", "--sign", identity, "--timestamp=none", output)
+            run("/usr/bin/codesign", "--verify", "--strict", output)
         run(HDI, "verify", output)
         # Keep the mount point outside TemporaryDirectory. A failed unmount
         # must never cause recursive cleanup to walk a mounted volume.
@@ -87,7 +103,8 @@ def package(version):
             if not mount.is_mount():
                 raise RuntimeError("The trial image did not mount at the requested path")
             try:
-                if (verify(mount / app.name) != original or
+                if (os.readlink(mount / "Applications") != "/Applications" or
+                        verify(mount / app.name) != original or
                         (mount / "Read me.txt").read_text(encoding="utf-8") != notice):
                     raise ValueError("Mounted contents do not match")
             finally:

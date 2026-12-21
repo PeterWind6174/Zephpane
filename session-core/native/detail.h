@@ -27,6 +27,8 @@ public:
   // resumed is set only for the first change after a confirmed still.
   bool observe(uint64_t track, int w, int h, const uint8_t *bgra, int stride,
                bool *resumed = nullptr);
+  // Re-offer the unchanged pixels after a hold without reusing an old receipt.
+  void refresh(uint64_t track);
   void forget(uint64_t track);
   // Prefer a settled foreground track. This never bypasses the settle time
   // or the final receiver-side authorization check.

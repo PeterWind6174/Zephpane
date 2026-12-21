@@ -1,5 +1,5 @@
 param([string]$BuildDir="build/win", [string]$TestRoot="$env:USERPROFILE\ZephpanePhase1",
-      [string]$ReleaseRoot="$TestRoot\releases")
+      [string]$ReleaseRoot="$TestRoot\releases", [switch]$WithService)
 $ErrorActionPreference = 'Stop'
 Push-Location "$PSScriptRoot\.."
 try {
@@ -8,7 +8,10 @@ try {
     $out = "$ReleaseRoot\$id"
     if ($id -cnotmatch '^phase1-[0-9a-f]{12}$') { throw 'Invalid build ID' }
     $zip="$ReleaseRoot\Zephpane-$id-win-x64.zip"
-    if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath $zip)) {
+    $installer="$ReleaseRoot\Zephpane-$id-setup-win-x64.zip"
+    if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath $zip) -or
+        ($WithService -and ((Test-Path -LiteralPath $installer) -or
+            (Test-Path -LiteralPath "$ReleaseRoot\Zephpane-$id-service-x64")))) {
         throw 'Choose a clean release root. An existing package or state cannot be overwritten.'
     }
     New-Item -ItemType Directory -Force $ReleaseRoot | Out-Null
@@ -17,7 +20,6 @@ try {
     Copy-Item "$BuildDir/ZephpaneHost.exe", "scripts/Start-Host.cmd" $out -Force
     $defaultRules = '# One application ID or executable name per line.'
     Set-Content -Encoding UTF8 "$out/blacklist.txt" $defaultRules
-    Copy-Item -Recurse -Force tests/e2e/fixtures $out
     Copy-Item LICENSE,THIRD_PARTY.md,LICENSES/*.txt "$out/Notices" -Force
     Copy-Item "$TestRoot/tools/offline/win-x64-release/LICENSE.md" "$out/Notices/WebRTC.md" -Force
     Copy-Item "$TestRoot/tools/offline/rust/share/doc/rust/COPYRIGHT-library.html" "$out/Notices/Rust-library.html" -Force
@@ -44,4 +46,15 @@ try {
     }
     Compress-Archive -Path "$out\*" -DestinationPath $zip
     Get-FileHash $zip
+    if ($WithService) {
+        if (!$quick) { throw 'The installed workspace requires the Qt runtime.' }
+        $output = (Resolve-Path -LiteralPath $ReleaseRoot).ProviderPath
+        $package = & "$PSScriptRoot\package-service.ps1" -BuildDir $BuildDir -Runtime $out -OutputDirectory $output
+        $bundle = $package.Bundle
+        $verified = & "$bundle\Setup-ZephpaneService.ps1"
+        if (!$verified.Verified -or $verified.BuildId -cne $id) { throw 'Invalid Windows installer.' }
+        Compress-Archive -Path "$bundle\*" -DestinationPath $installer
+        Get-FileHash $installer
+        $package
+    }
 } finally { Pop-Location }

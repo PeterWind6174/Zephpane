@@ -62,9 +62,6 @@ try {
     }
     if (!$Install) { return $check }
     if ($owner -notmatch '^S-1-5-21-[0-9-]+$') { throw 'Install as the Windows user of this PC.' }
-    if (Get-Process -Name ZephpaneHost -ErrorAction SilentlyContinue) {
-        throw 'Quit the running Zephpane workspace from the tray before installing.'
-    }
     if (!$admin) {
         # Only the explicit desktop installation opens a Windows consent
         # prompt. Trials and unattended checks never ask for elevation.
@@ -77,7 +74,23 @@ try {
         if ($child.ExitCode) { throw 'Windows setup did not finish. Use Verify and Status before retrying.' }
         return
     }
-    & $manager -Action Install -ManifestHash $manifest -TestInstance:$TestInstance -NoStart:$NoStart
+    $service = if ($TestInstance) { 'ZephpaneTest' } else { 'Zephpane' }
+    $existing = Get-Service -Name $service -ErrorAction SilentlyContinue
+    $prefix = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) "$service\versions\"
+    foreach ($process in Get-CimInstance Win32_Process -Filter "Name='ZephpaneHost.exe'") {
+        if (!$existing -or !$process.ExecutablePath -or
+            !$process.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Quit the other Zephpane workspace from the tray before installing.'
+        }
+    }
+    $action = if ($existing) { 'Upgrade' } else { 'Install' }
+    if ($existing) { $existing.Dispose() }
+    $status = & $manager -Action $action -ManifestHash $manifest -TestInstance:$TestInstance -NoStart:$NoStart
+    if ($status.Current -cne $build) { throw 'Unexpected installed build.' }
+    if (!$NoStart -and $status.Service -ne 'Running') {
+        $status = & $manager -Action Start -TestInstance:$TestInstance
+    }
+    $status
 } finally {
     foreach ($file in $locks) { $file.Dispose() }
 }

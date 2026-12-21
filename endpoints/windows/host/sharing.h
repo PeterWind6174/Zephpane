@@ -13,6 +13,7 @@
 #include <string>
 #include <utility>
 #include <windows.h>
+#include <wtsapi32.h>
 
 inline bool traceLocalPriority() {
   wchar_t value[2]{};
@@ -49,12 +50,21 @@ inline ULONG remoteInputTag() {
   }();
   return value;
 }
+using ElevatedInputHook = UINT (*)(UINT count, const INPUT *items, ULONG tag);
+inline ElevatedInputHook &elevatedInputHook() {
+  static ElevatedInputHook hook{};
+  return hook;
+}
 inline UINT sendRemoteInput(UINT count, INPUT *items) {
   for (UINT n = 0; n < count; ++n) {
     if (items[n].type == INPUT_MOUSE)
       items[n].mi.dwExtraInfo = remoteInputTag();
     else
       items[n].ki.dwExtraInfo = remoteInputTag();
+  }
+  if (auto hook = elevatedInputHook()) {
+    if (UINT sent = hook(count, items, remoteInputTag()))
+      return sent;
   }
   return SendInput(count, items, sizeof(INPUT));
 }
@@ -398,7 +408,7 @@ class SharingPanel {
   zeph::ControlGate &gate;
   bool receiveActivity = false;
   bool stopped = false;
-  bool sessionChanged = false, desktopAway = false;
+  bool sessionEnded = false, lockBoundary = false, desktopAway = false;
   const char *lastOrigin = "none";
   bool traceMotion = false, sampled = false, reportedStationary = false;
   POINT priorCursor{};
@@ -493,8 +503,12 @@ class SharingPanel {
     if (self && msg == WM_DISPLAYCHANGE)
       self->sampled = false;
     if (self && msg == WM_WTSSESSION_CHANGE) {
-      // A lock followed by an unlock between polls also ends continuity.
-      self->sessionChanged = true;
+      // A lock followed by an unlock between polls ends continuity unless the
+      // personal owner session is actively bridged through the SYSTEM helper.
+      if (w == WTS_SESSION_LOCK || w == WTS_SESSION_UNLOCK)
+        self->lockBoundary = true;
+      else
+        self->sessionEnded = true;
       return 0;
     }
     if (self && msg == WM_INPUT)
@@ -586,7 +600,10 @@ public:
     arrange();
   }
   HWND clipboardOwner() const { return panel; }
-  bool sameSession() const { return !sessionChanged; }
+  bool sameSession(bool allowLockUnlock = false) const {
+    return !sessionEnded && (allowLockUnlock || !lockBoundary);
+  }
+  void clearLockBoundary() { lockBoundary = false; }
   void waitForDesktop(bool value) {
     desktopAway = value;
     sampled = false;

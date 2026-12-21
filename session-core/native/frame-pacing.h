@@ -187,6 +187,22 @@ constexpr bool paceBackground(bool streamRelay, unsigned visible, bool front,
   return !front && interest < 3 && visible > (streamRelay ? 1u : 4u);
 }
 
+// Two to four visible surfaces are the common office case. Only let a
+// large AVC keyframe reserve the next capture turn. A menu, transient
+// dialog or newly focused surface can always appear immediately.
+constexpr bool staggerFirstFrame(unsigned visible, bool lead,
+                                 unsigned interest, bool transient) {
+  return visible > 1 && visible <= 4 && !lead && interest < 3 && !transient;
+}
+
+constexpr std::chrono::milliseconds firstKeyframeGap(
+    bool local, unsigned visible, bool avc, uint64_t pixels) {
+  using namespace std::chrono_literals;
+  if (!avc || visible < 2 || visible > 4 || pixels < 1280u * 720u)
+    return 0ms;
+  return local ? 36ms : 60ms;
+}
+
 constexpr std::chrono::milliseconds relayStartDelay(uint64_t pixels) {
   using namespace std::chrono_literals;
   return pixels >= 1920u * 1080u ? 400ms : pixels >= 640u * 480u ? 260ms : 120ms;

@@ -19,6 +19,27 @@ ApplicationWindow {
     readonly property bool serverOffline: signedIn && session.server.status.state === "offline"
     readonly property bool sharing: ["sharing", "local", "link", "paused", "desktopAway"].includes(phase)
     readonly property bool held: phase === "paused" || phase === "local" || phase === "link" || phase === "desktopAway"
+    readonly property string readyHint: {
+        // Installed, listening and authorized are independent states.
+        if (sharing || session.request.pin || session.request.localOnly || session.agentStatus === 2)
+            return access.guidance
+        if (session.local.trustFailed || session.local.folderSelected)
+            return access.permissionHint
+        if (!occupied)
+            return managedWorkspace
+                ? design.t("后台服务已启动，打开「允许本机被控」即可接收连接。","背景服務已啟動，開啟「允許控制本機」即可接收連線。","The service is running. Turn on Allow remote access to receive connections.")
+                : design.t("已打开便携版，开启「允许本机被控」后请保持应用运行。","已開啟可攜版，開啟「允許控制本機」後請讓應用程式繼續執行。","Portable mode. Turn on Allow remote access and keep Zephpane running.")
+        if (signedIn || !session.idleStandby || session.adding || session.local.confirmEach)
+            return access.guidance
+        if (session.publicLan)
+            return design.t("已开启接入。附近找不到这台电脑时，请选择「账号与协助」。","已開啟連線。附近找不到這部電腦時，請選擇「帳號與協助」。","Access is on. If this PC is missing in Nearby, choose Account & help.")
+        const control = session.standbyGrants.control
+        if (managedWorkspace && control > 0 && !session.standbyGrants.watch)
+            return design.t("后台已就绪，可从已配对的 %1 台 Mac 直接连接。","背景已就緒，可從已配對的 %1 部 Mac 直接連線。","Ready in the background for %1 paired Mac(s).").arg(control)
+        if (!control && !session.standbyGrants.watch && session.local.nearby)
+            return design.t("可以配对了，在 Mac 的「附近设备」中选择这台电脑。","可以配對了，在 Mac 的「附近裝置」選擇這部電腦。","Ready to pair. Select this PC in Nearby on your Mac.")
+        return access.guidance
+    }
     readonly property string stateText: {
         if (sharing && session.viewOnly) return design.t("仅观看","僅檢視","View only")
         if (sharing && session.customAccess) return design.t("自定义共享","自訂分享","Custom sharing")
@@ -147,7 +168,7 @@ ApplicationWindow {
                     DeviceBanner {
                         d: design; eyebrow: "WINDOWS  /  " + root.stateText
                         title: root.sharing ? d.t("正在共享此电脑","正在共享這部電腦","Sharing this PC") : d.t("在 Mac 上使用 Windows","在 Mac 上使用 Windows","Use Windows on your Mac")
-                        summary: root.occupied ? access.guidance : d.t("在 Mac 上操作这台电脑的应用或整个桌面。自己的设备可以直接连接，临时协助由你确认。","在 Mac 上操作這部電腦的應用程式或整個桌面。自己的裝置可直接連線，臨時協助由你確認。","Share apps or the desktop with a Mac. Connect your devices or approve temporary help.")
+                        summary: root.readyHint
                         wideActions: true
                         ZButton {
                             objectName: "accessPage"; d: design; glyph: "shield"
@@ -179,11 +200,54 @@ ApplicationWindow {
                             on: root.occupied && root.phase !== "stopping"
                             enabled: root.phase !== "stopping" && !root.session.local.trustFailed &&
                                      (!root.session.local.folderSelected || root.occupied)
-                            caption: root.session.local.confirmEach
+                            caption: root.session.local.trustFailed ? root.explain("trust")
+                              : root.session.local.folderSelected && !root.occupied
+                              ? d.t("先在「文件」恢复默认文件夹，即可重新开启。","先在「檔案」還原預設資料夾，即可重新開啟。","Restore the default folder in Files to resume access.")
+                              : root.session.local.confirmEach
                               ? d.t("每次连接都需在这台电脑上确认。","每次連線都需在這部電腦上確認。","Each connection requires local confirmation.")
-                              : on ? access.permissionHint
+                              : on ? d.t("关闭后暂停接入，已配对的设备会保留。","關閉後暫停連線，已配對的裝置會保留。","Turning this off pauses access and keeps paired devices.")
                               : d.t("关闭时暂停接入，保留登录和配对记录。","關閉時暫停接入，保留登入和配對記錄。","Access is paused. Sign-in and pairings are kept.")
                             onUpdateValue: value => root.session.allowRemote(value)
+                        }
+                        RowLayout {
+                            visible: root.session.publicLan && !root.signedIn && (!root.occupied || root.phase === "waiting")
+                            Layout.fillWidth: true; spacing: 8
+                            ZText {
+                                objectName: "publicLanHint"; d: design; px: 12
+                                Layout.fillWidth: true; wrap: true; color: d.warning
+                                text: d.t("Windows 将当前网络标为公用，附近连接可能受限。只在信任的网络下使用专用设置。",
+                                          "Windows 將目前網路標為公用，附近連線可能受限。只在信任的網路使用私人設定。",
+                                          "Nearby connections may be limited on this public network. Use Private only on networks you trust.")
+                            }
+                            ZButton {
+                                objectName: "openNetworkSettings"; d: design
+                                small: true; quiet: true; glyph: "prefs"
+                                text: d.t("网络设置","網路設定","Network settings")
+                                onClicked: {
+                                    if (!Qt.openUrlExternally("ms-settings:network-status"))
+                                        notification.showMessage(d.t("请在 Windows 设置中打开「网络和 Internet」。",
+                                                                     "請在 Windows 設定中開啟「網路和網際網路」。",
+                                                                     "Open Network & internet in Windows Settings."))
+                                }
+                            }
+                        }
+                        RowLayout {
+                            visible: root.phase === "waiting" && !root.signedIn && !!root.session.listeningAddress
+                            Layout.fillWidth: true; spacing: 8
+                            ZText {
+                                d: design; muted: true; px: 12
+                                text: d.t("局域网地址","區域網路位址","LAN address")
+                            }
+                            ZText {
+                                objectName: "standbyAddress"
+                                d: design; strong: true; Layout.fillWidth: true
+                                text: root.session.listeningAddress
+                            }
+                            ZButton {
+                                d: design; quiet: true; small: true; glyph: "copy"
+                                text: d.t("复制地址","複製位址","Copy address")
+                                onClicked: root.session.copyEndpoint(root.session.listeningAddress)
+                            }
                         }
                     }
                     PanelTitle {
@@ -216,7 +280,7 @@ ApplicationWindow {
                         }
                     }
                     Box {
-                        d: design; visible: root.session.devices.length === 0 || !!root.session.local.trustFailed
+                        d: design; visible: root.session.devices.length === 0 && !root.session.local.trustFailed
                         RowLayout {
                             spacing: 14
                             EntryIcon { d: design; glyph: "devices"; size: 39 }
@@ -225,9 +289,8 @@ ApplicationWindow {
                                 objectName: "connectionGuide"
                                 text: root.session.local.trustFailed ? root.explain("trust") :
                                       root.session.request.localOnly || root.session.request.pin ? access.guidance :
-                                      root.signedIn ? d.t("在 Mac 上登录同一账号，从「设备」中选择这台电脑。","在 Mac 上登入同一帳號，從「裝置」選取這部電腦。","Sign in to the same account on your Mac and select this PC in Devices.") :
-                                      !root.occupied ? d.t("打开「允许本机被控」，然后在 Mac 上搜索附近设备。","打開「允許控制本機」，然後在 Mac 上搜尋附近裝置。","Turn on remote access, then search for nearby devices on your Mac.") :
-                                      d.t("在 Mac 的「附近设备」中选择这台电脑。用 6 位码配对，或在这里点「允许」。","在 Mac 的「附近裝置」選取這部電腦。用 6 位碼配對，或在此按「允許」。","Find this PC in Nearby on your Mac. Enter the six-digit code or click Allow here.")
+                                      !root.occupied ? d.t("配对后，可以在这里管理每台 Mac 的权限。","配對後，可以在這裡管理每部 Mac 的權限。","Manage what each Mac can do here after pairing.") :
+                                      d.t("记住的 Mac 会显示在这里，点设备名称即可管理权限。","已記住的 Mac 會顯示在這裡，按裝置名稱即可管理權限。","Paired Macs appear here. Select a name to manage access.")
                             }
                         }
                     }

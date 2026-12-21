@@ -110,12 +110,25 @@ unsigned DropCenter::formats() const {
              ? s.rights & v.rights & (ClipText | ClipImage)
              : 0u;
 }
+QJsonObject DropCenter::pasteStatus() const {
+  const auto s = v.dataControls.clipboardStatus();
+  if (!(s.mode & ToHost) || (!s.confirms(ClipText) && !s.confirms(ClipImage)))
+    return {};
+  return {{"epoch", int(s.epoch)}, {"revision", qint64(s.pasteRevision)},
+          {"images", s.confirms(ClipImage)}, {"text", s.confirms(ClipText)},
+          {"unsent", qint64(s.unsentRevision)},
+          {"ready", s.pasteResult == ClipboardDelivery::Written},
+          {"failed", s.pasteResult == ClipboardDelivery::Failed ||
+                     s.pasteResult == ClipboardDelivery::Replaced}};
+}
 void DropCenter::refresh() {
   if (fileSession && (!fileActive() || fileEpoch != v.epoch))
     cancelDownloads();
   const auto next = formats() | (v.documentCenter.acceptsPaste() ? uint32_t(ClipFile) : 0u);
-  if (announced != next) {
+  const auto paste = pasteStatus();
+  if (announced != next || paste != lastPaste) {
     announced = next;
+    lastPaste = paste;
     for (auto &[_, agent] : v.agents)
       v.configure(*agent);
   }

@@ -5,6 +5,8 @@
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
+#include <QSet>
+#include <QStringList>
 #include <QTimer>
 #include <QVariantMap>
 class Viewer;
@@ -20,12 +22,18 @@ class StartMenuBridge final : public QObject {
   QDeadlineTimer retry;
   quint64 generation{};
   QString language, theme;
-  bool preview{}, desktop{}, paused{}, launch{};
+  bool preview{}, desktop{}, paused{}, launch{}, allowPin{};
   QHash<QString, QVariantMap> targets;
-  QHash<QString, QString> art;
+  QHash<QString, QString> art, targetKeys;
+  QSet<QString> pendingArt;
+  bool needCatalog{true}, showQueued{};
   QByteArray previous;
   bool eligible() const;
+  bool canPin() const;
   void schedule();
+  void queueUpdate();
+  QJsonObject iconUpdates(const QStringList &priority = {});
+  bool sendShow(bool toggle = false);
   void start();
   void sync();
   QJsonObject snapshot();
@@ -33,8 +41,11 @@ class StartMenuBridge final : public QObject {
   bool accept(const QJsonObject &request);
 public:
   explicit StartMenuBridge(Viewer &viewer);
+  static QString executable();
   void close();
+  quint64 activeSession() const;
   quint64 shortcutSession() const;
+  bool showFromMenu();
   bool showByShortcut(quint64 session);
 signals:
   void shortcutChanged();

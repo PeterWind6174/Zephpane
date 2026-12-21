@@ -94,6 +94,19 @@ static bool zoomedInputMapping() {
 
 int main() {
   using namespace zeph;
+  HoverPacing mouse;
+  if (mouse.offer(1.) != 0 || mouse.offer(1.004) <= 0)
+    return 50;
+  const auto first = mouse.ticket;
+  if (mouse.offer(1.010) >= 0 || !mouse.flush(first, 1.016) ||
+      mouse.flush(first, 1.017) || mouse.offer(1.022) <= 0)
+    return 51;
+  const auto old = mouse.ticket;
+  mouse.cancel();
+  if (mouse.offer(1.026) <= 0 || mouse.flush(old, 1.033) ||
+      !mouse.flush(mouse.ticket, 1.034) || mouse.offer(1.041) <= 0 ||
+      mouse.flush(mouse.ticket, 1.200) || mouse.offer(1.201) != 0)
+    return 52;
   if (!inputMapping())
     return 17;
   if (!zoomedInputMapping())
@@ -215,6 +228,44 @@ int main() {
     if (surfaceChange(source, target, requested) != FrameChange::Clear)
       return 10;
   }
+  const auto odd = alignedViewport(contain(955, 815, 478, 408), 2., 955, 815);
+  const auto doubled = alignedViewport(contain(640, 480, 640, 480), 2., 640, 480);
+  if (!crispPixels(odd, 2., 955, 815) || !crispPixels(doubled, 2., 640, 480) ||
+      crispPixels(odd, 2., 600, 400) || crispPixels({}, 2., 0, 0) ||
+      !odd.inside(477.25, 407.25) || odd.inside(477.5, 407.5))
+    return 12;
+  const auto pin = WindowZoomAnchor::at(odd, 348, 72);
+  if (!pin.active() || WindowZoomAnchor::at(odd, -2, 50).active())
+    return 34;
+  for (auto view : {doubled, alignedViewport(contain(955, 815, 763, 652), 2, 955, 815), odd}) {
+    const auto [x, y] = pin.point(view);
+    if (view.input(x, y, 955, 815) != odd.input(348, 72, 955, 815))
+      return 35;
+  }
+  const auto zoom = pixelZoom(3840, 2160, 1440, 900, 2.);
+  const auto full = contain(3840, 2160, 1440, 900);
+  const auto native = contain(3840, 2160, 1440, 900, zoom);
+  const auto [px, py] = anchoredPan(full, native, 1080, 450);
+  const auto zoomed = contain(3840, 2160, 1440, 900, zoom, px, py);
+  if (!crispPixels(zoomed, 2., 3840, 2160) ||
+      full.input(1080, 450, 3840, 2160) != zoomed.input(1080, 450, 3840, 2160) ||
+      anchoredPan(zoomed, full, 1080, 450) != std::pair{0., 0.} ||
+      pixelZoom(1280, 720, 1280, 800, 2.) != .5 ||
+      pixelZoom(1280, 720, 0, 800, 2.) != 1.)
+    return 14;
+  const Viewport notebook{0, 40, 1440, 825}, left{-1920, 0, 1920, 1080};
+  if (!reachableCaption({-500, 80, 800, 600}, notebook) ||
+      !reachableCaption({-1800, 40, 940, 700}, left) ||
+      reachableCaption({-1800, 40, 940, 700}, notebook) ||
+      reachableCaption({1200, 140, 480, 755}, notebook) ||
+      reachableCaption({1430, 90, 500, 520}, notebook) ||
+      reachableCaption({20, -240, 450, 300}, notebook))
+    return 13;
+  if (anchor(-100, 300) != 0 || anchor(250, 100) != 1 || anchor(25, 100) != .25 ||
+      anchor(12, 0) != .5 || restoredScale(0, 800, 900, 600, 900, 800) != 0 ||
+      restoredScale(2000, 1000, 1700, 850, 1000, 800) != .5 ||
+      std::round(restoredScale(1600, 900, 960, 700, 1920, 1080) * 900) != 540)
+    return 11;
   if (!sameAspect(1921, 1079, 960, 540) || sameAspect(1920, 1080, 640, 480) ||
       sameAspect(64, 50, 0, 0))
     return 7;

@@ -20,12 +20,52 @@
 #include <propkey.h>
 #include <wincrypt.h>
 #include <winrt/base.h>
+#ifdef ZP_WINDOWS_QUICK
+#include "../../ui/CatalogArtwork.h"
+#endif
 using winrt::com_ptr;
 std::wstring lower(std::wstring s) {
   if (!s.empty())
     CharLowerBuffW(s.data(), DWORD(s.size()));
   return s;
 }
+#ifdef ZP_WINDOWS_QUICK
+// Resolve artwork only on the existing Shell worker. Request the icon, never
+// a document thumbnail, and don't enlarge a 16/32px resource on the sender.
+static std::wstring shellArtwork(PCIDLIST_ABSOLUTE id) {
+  com_ptr<IShellItemImageFactory> images;
+  if (!id || FAILED(SHCreateItemFromIDList(id, IID_PPV_ARGS(images.put()))))
+    return {};
+  HBITMAP raw{};
+  if (FAILED(images->GetImage({64, 64}, SIIGBF_ICONONLY, &raw)) || !raw)
+    return {};
+  std::unique_ptr<std::remove_pointer_t<HBITMAP>, decltype(&DeleteObject)>
+      owner(raw, DeleteObject);
+  BITMAP bitmap{};
+  if (!GetObjectW(raw, sizeof(bitmap), &bitmap) || bitmap.bmBitsPixel != 32 ||
+      bitmap.bmWidth < 48 || bitmap.bmWidth > 64 || bitmap.bmHeight != bitmap.bmWidth)
+    return {};
+  const int size = bitmap.bmWidth;
+  QImage pixels(size, size, QImage::Format_ARGB32_Premultiplied);
+  if (pixels.isNull())
+    return {};
+  HDC dc = CreateCompatibleDC(nullptr);
+  if (!dc)
+    return {};
+  BITMAPINFO info{};
+  info.bmiHeader = {sizeof(BITMAPINFOHEADER), size, -size, 1, 32, BI_RGB};
+  const int lines = GetDIBits(dc, raw, 0, size, pixels.bits(), &info, DIB_RGB_COLORS);
+  DeleteDC(dc);
+  if (lines != size)
+    return {};
+  // Older Shell providers return no alpha. Keep their original HICON mask.
+  auto *first = reinterpret_cast<const QRgb *>(pixels.constBits());
+  if (std::none_of(first, first + size * size, [](QRgb p) { return qAlpha(p) != 0; }))
+    return {};
+  return zeph::artwork::highResolution(pixels).toStdWString();
+}
+#endif
+
 static std::wstring iconData(HICON icon) {
   if (!icon)
     return {};
@@ -88,6 +128,16 @@ struct AppIcons::Queue {
         job = std::move(pending.front());
         pending.pop_front();
       }
+#ifdef ZP_WINDOWS_QUICK
+      if (job.pidl) {
+        job.identity.icon = shellArtwork(job.pidl.get());
+        if (!job.identity.icon.empty()) {
+          std::lock_guard lock(mutex);
+          ready.push_back(std::move(job.identity));
+          continue;
+        }
+      }
+#endif
       SHFILEINFOW info{};
       auto resource = job.pidl ? reinterpret_cast<LPCWSTR>(job.pidl.get())
                                : job.identity.exe.c_str();

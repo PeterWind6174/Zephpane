@@ -3,10 +3,12 @@
 #include "AccessibilityRefresh.h"
 #include "ActivationIntent.h"
 #include "CaptionGesture.h"
+#include "CatalogImage.h"
 #include "CursorStyle.h"
 #include "FrameMemory.h"
 #include "KeyBindings.h"
 #include "LayerFrame.h"
+#include "PictureMenu.h"
 #include "RemoteAccessibility.h"
 #include "ResizePreview.h"
 #include "Viewport.h"
@@ -28,20 +30,31 @@ static void emitJSON(NSDictionary *j) {
   fputc('\n', stdout);
   fflush(stdout);
 }
-static CGImageRef bitmap(NSData *data, int w, int h) {
-  if (w < 1 || h < 1 || (uint64_t)w * h * 4 != data.length)
+// Own the pixels before the pipe slot is acknowledged. This path runs on
+// the serial reader, so large screen copies do not block AppKit input.
+static id prepareLayerFrame(const uint8_t *bytes, size_t length, int w, int h) {
+  if (!bytes || w < 1 || h < 1 || uint64_t(w) * h * 4 != length ||
+      length > zeph::FrameMemory::capacity)
     return nil;
-  CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-  CGDataProviderRef provider =
-      CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
-  CGImageRef img =
-      CGImageCreate(w, h, 8, 32, w * 4, space,
-                    (uint32_t)kCGBitmapByteOrder32Little |
-                        (uint32_t)kCGImageAlphaPremultipliedFirst,
-                    provider, nil, false, kCGRenderingIntentDefault);
+#ifdef ZP_AX_FIXTURE
+  if (!getenv("ZP_TEST_BITMAP_FALLBACK"))
+#endif
+    if (auto surface = zeph::makeLayerFrame(bytes, length, w, h))
+      return CFBridgingRelease(surface);
+  NSData *owned = [NSData dataWithBytes:bytes length:length];
+  auto provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)owned);
+  if (!provider)
+    return nil;
+  auto space = CGColorSpaceCreateDeviceRGB();
+  auto image = space ? CGImageCreate(w, h, 8, 32, size_t(w) * 4, space,
+                     uint32_t(kCGBitmapByteOrder32Little) |
+                         uint32_t(kCGImageAlphaPremultipliedFirst),
+                     provider, nullptr, false, kCGRenderingIntentDefault)
+                     : nullptr;
   CGDataProviderRelease(provider);
-  CGColorSpaceRelease(space);
-  return img;
+  if (space)
+    CGColorSpaceRelease(space);
+  return CFBridgingRelease(image);
 }
 static NSString *word(NSDictionary *preferences, NSString *zh, NSString *tw,
                       NSString *en) {
@@ -54,7 +67,7 @@ static void workspace(NSInteger section) {
   emitJSON(@{@"type" : @"workspace", @"section" : @(section)});
 }
 @interface RemoteWindow : NSWindow
-@property(nonatomic) BOOL restoreFusionEdges;
+@property(nonatomic) BOOL restoreFusionEdges, awaitingFirstFrame;
 @property(nonatomic, weak) RemoteWindow *dialogOwner;
 - (void)finishFullscreenResize;
 @end
@@ -135,6 +148,14 @@ enum class DeskKey : NSInteger {
 - (void)surfaceBecameKey:(NSWindow *)window;
 - (void)surfaceMinimized:(NSWindow *)window;
 @end
+// Keep composition in this Mac view. The Windows application receives only
+// committed text, and the overlay must never intercept a click on the document.
+@interface PreeditLabel : NSTextField
+@end
+@implementation PreeditLabel
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+@end
+
 @interface Surface : NSView <NSTextInputClient, NSWindowDelegate,
                              NSMenuItemValidation, RemoteAccessibilityOwner>
 - (void)desktopKey:(NSMenuItem *)sender;
@@ -154,6 +175,9 @@ enum class DeskKey : NSInteger {
 @property(nonatomic, copy) NSDictionary *meta;
 @property(nonatomic, copy) NSDictionary *config;
 @property(nonatomic, copy) NSString *marked;
+@property(nonatomic) NSRange markedSelection;
+@property(nonatomic, strong) PreeditLabel *preedit;
+- (void)positionPreedit;
 @property(nonatomic) BOOL usedLocalIME;
 @property(nonatomic, strong) CALayer *pixels;
 @property(nonatomic, strong) CALayer *resizeCover;
@@ -169,7 +193,8 @@ enum class DeskKey : NSInteger {
 @property(nonatomic) BOOL ready, applying, localDrag, pendingFocus;
 @property(nonatomic) NSPoint lastMouse, pan, caret;
 @property(nonatomic) CGFloat zoom, scale, wheelX, wheelY, pinch;
-@property(nonatomic) BOOL waitForScrollStart, waitForPinchStart;
+@property(nonatomic) BOOL desktopPixels;
+@property(nonatomic) BOOL waitForScrollStart, waitForPinchStart, localPinch;
 @property(nonatomic) BOOL panning;
 @property(nonatomic) NSUInteger pressedButtons, gesture;
 @property(nonatomic) NSPoint dragPoint;
@@ -177,8 +202,10 @@ enum class DeskKey : NSInteger {
 - (void)receiveCaption:(NSDictionary *)reply;
 @property(nonatomic) NSUInteger resizeToken;
 @property(nonatomic) NSUInteger holdToken;
-@property(nonatomic) CFTimeInterval lastHover;
+- (void)cancelHover;
 @property(nonatomic, strong) NSPopUpButton *screenChoice;
+@property(nonatomic, strong) NSSegmentedControl *quickScreens;
+- (void)updateDisplayControls;
 @property(nonatomic, strong) NSTextField *controlState;
 @property(nonatomic, strong) NSTitlebarAccessoryViewController *tools;
 @property(nonatomic, strong) NSButton *fusionButton, *fitButton, *moreButton;
@@ -195,8 +222,7 @@ enum class DeskKey : NSInteger {
 @property(nonatomic) CFTimeInterval geometryAt, activationAt;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *held;
 - (void)update:(NSDictionary *)row;
-- (BOOL)frameBytes:(const uint8_t *)bytes length:(size_t)length
-             width:(int)w height:(int)h;
+- (BOOL)installFrame:(id)content width:(int)w height:(int)h;
 #ifdef ZP_AX_FIXTURE
 - (BOOL)frameData:(NSData *)data width:(int)w height:(int)h;
 #endif
@@ -204,9 +230,12 @@ enum class DeskKey : NSInteger {
 - (void)configure:(NSDictionary *)options;
 - (void)fitWindow:(id)sender;
 - (void)actualPixels:(id)sender;
+- (void)updateFitButton;
 - (void)resetZoom:(id)sender;
 - (void)requestSize;
 - (void)recoverSize;
+- (void)reportMacFrame;
+- (void)refitForDisplayChange;
 - (void)receiveResize:(NSDictionary *)event;
 - (void)endResize:(NSUInteger)token;
 - (void)placeTools;
@@ -245,12 +274,22 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
 }
 @implementation Surface {
   zk::KeyMap bindings;
+  NSEvent *pendingPaste;
+  NSUInteger pasteRevision, pasteEpoch;
+  NSTimer *pasteTimer;
+  CFTimeInterval pasteStarted;
+  bool pasteProblem;
   // The OS can keep repeating a physical key after focus or control changes.
   // A repeat belongs only to the surface that received its current key down.
   NSMutableIndexSet *pressedCodes;
   zeph::CaptionGesture captionRequest;
   NSPoint lastDragInWindow;
-  bool hadDrag, retaking;
+  bool hadDrag, retaking, saveAfterResize;
+  int framePixelWidth, framePixelHeight;
+  zeph::WindowZoomAnchor zoomAnchor;
+  zeph::HoverPacing hover;
+  NSEvent *__strong deferredHover;
+  NSPoint zoomScreenPoint;
   bool pendingPanel, restorePanelShadow;
   uint64_t otherGestures[5];
   zeph::PointerTrace nextLayer;
@@ -263,7 +302,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     deskKey = DeskKey::Default;
     _zoom = 1.;
     _scale = 1.;
-    self.layer.backgroundColor = NSColor.blackColor.CGColor;
+    self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
     _pixels = [CALayer layer];
     _pixels.contentsGravity = kCAGravityResizeAspect;
     _pixels.magnificationFilter = kCAFilterLinear;
@@ -481,11 +520,26 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   NSView *hit = [super hitTest:point];
   return hit && hit == self.waiting ? self : hit;
 }
+- (CGFloat)desktopZoom {
+  if (!self.desktopPixels)
+    return self.zoom;
+  return zeph::pixelZoom([self.meta[@"width"] doubleValue], [self.meta[@"height"] doubleValue],
+                          NSWidth(self.bounds), NSHeight(self.bounds),
+                          MAX(1., self.window.backingScaleFactor));
+}
 - (zeph::Viewport)viewport {
-  return zeph::contain([self.meta[@"width"] doubleValue],
-                       [self.meta[@"height"] doubleValue], NSWidth(self.bounds),
-                       NSHeight(self.bounds), [self isDesktop] ? self.zoom : 1.,
-                       self.pan.x, self.pan.y);
+  const bool desktop = [self isDesktop];
+  const double w = [self.meta[@"width"] doubleValue], h = [self.meta[@"height"] doubleValue];
+  const auto area = zeph::contain(w, h, NSWidth(self.bounds), NSHeight(self.bounds),
+                                  desktop ? [self desktopZoom] : 1., self.pan.x, self.pan.y);
+  if (desktop && !self.desktopPixels)
+    return area;
+  const auto backing = MAX(1., self.window.backingScaleFactor);
+  return zeph::alignedViewport(area, backing, w, h);
+}
+- (void)viewDidChangeBackingProperties {
+  [super viewDidChangeBackingProperties];
+  self.needsLayout = YES;
 }
 - (BOOL)offersAX {
   return [self.config[@"axEnabled"] boolValue] &&
@@ -666,6 +720,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
           f.y + f.height -
               ([caret[@"y"] doubleValue] + [caret[@"height"] doubleValue]) *
                   f.height / MAX(1., [self.meta[@"height"] doubleValue]));
+      [self positionPreedit];
       [self.inputContext invalidateCharacterCoordinates];
     }
     return;
@@ -739,8 +794,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     [self removeTrackingArea:self.tracking];
   self.tracking = [[NSTrackingArea alloc]
       initWithRect:NSZeroRect
-           options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow |
-                   NSTrackingInVisibleRect
+           options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
+                   NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
              owner:self
           userInfo:nil];
   [self addTrackingArea:self.tracking];
@@ -789,6 +844,14 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
 - (void)styleSurface {
   [self layoutResizeCover];
   self.pixels.mask = nil;
+  if (!self.ready && !self.pixels.contents && !pendingPanel &&
+      ![self.config[@"secureDesktop"] boolValue]) {
+    self.layer.backgroundColor = NSColor.windowBackgroundColor.CGColor;
+    self.waiting.textColor = NSColor.secondaryLabelColor;
+    self.waiting.drawsBackground = NO;
+    return;
+  }
+  self.waiting.textColor = NSColor.whiteColor;
   if ([self isDesktop]) {
     self.layer.backgroundColor = NSColor.blackColor.CGColor;
     return;
@@ -847,11 +910,26 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   auto visible = [self viewport];
   self.pixels.frame =
       NSMakeRect(visible.x, visible.y, visible.width, visible.height);
+  if (![self isDesktop] || self.desktopPixels) {
+    const auto backing = MAX(1., self.window.backingScaleFactor);
+    // The mapped rectangle already maintains aspect. Applying a second
+    // aspect fit to a codec-aligned frame can blur text along one edge.
+    self.pixels.contentsGravity = kCAGravityResize;
+    self.pixels.contentsScale = backing;
+    self.pixels.magnificationFilter =
+        zeph::crispPixels(visible, backing, framePixelWidth, framePixelHeight)
+            ? kCAFilterNearest : kCAFilterLinear;
+  } else {
+    self.pixels.contentsGravity = kCAGravityResizeAspect;
+    self.pixels.contentsScale = 1.;
+    self.pixels.magnificationFilter = kCAFilterLinear;
+  }
   self.layer.masksToBounds = YES;
   [self styleSurface];
   [self placeMarker];
   [self placeTools];
   [CATransaction commit];
+  [self positionPreedit];
   [self.waiting sizeToFit];
   self.waiting.frameSize = NSMakeSize(
       MIN(NSWidth(self.waiting.frame), MAX(1., NSWidth(self.bounds) - 24)),
@@ -871,6 +949,10 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
           bool(down)};
 }
 - (void)action:(NSString *)name extras:(NSDictionary *)extras {
+  if (deferredHover && ![name isEqual:@"move"])
+    [self cancelHover];
+  if (pendingPaste && ![name isEqual:@"move"] && ![name isEqual:@"up"])
+    [self cancelPendingPaste];
   const bool take = [name isEqual:@"retake"] && [self.config[@"canRetake"] boolValue];
   if (!self.ready || (([self.meta[@"restricted"] boolValue] ||
                        ([self.config[@"paused"] boolValue] && !take) ||
@@ -911,12 +993,15 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   // be pending before the first marked string (for example, a dead key).
   const BOOL discard = self.usedLocalIME || self.marked != nil;
   self.usedLocalIME = NO;
-  self.marked = nil;
+  [self unmarkText];
   self.caretAt = 0;
   if (discard)
     [self.inputContext discardMarkedText];
 }
 - (void)discardGestures {
+  [self cancelHover];
+  zoomAnchor = {};
+  self.localPinch = NO;
   self.pinch = self.wheelX = self.wheelY = 0;
   self.waitForScrollStart = self.waitForPinchStart = YES;
 }
@@ -926,6 +1011,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
          ![self.config[@"canControl"] boolValue];
 }
 - (void)clearInteraction {
+  [self cancelPendingPaste];
   self.afterPress = nil;
   deskKey = DeskKey::Default;
   retaking = false;
@@ -992,7 +1078,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   const BOOL held = key && ![self isDesktop] && canControl && paused;
   const BOOL reselect = key && [self.config[@"clickToResume"] boolValue] &&
                         canControl && !paused;
-  self.waiting.hidden = !restricted && !slow && !viewOnly && !reselect && !held;
+  const BOOL showPaste = key && (pasteProblem || (pendingPaste &&
+                         CACurrentMediaTime() - pasteStarted > 0.18));
+  self.waiting.hidden = !restricted && !slow && !viewOnly && !reselect && !held && !showPaste;
   self.waiting.drawsBackground = !self.waiting.hidden;
   if (!self.waiting.hidden) {
     if (restricted)
@@ -1038,6 +1126,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
           word(self.config, @" 桌面已恢复 · 点击目标后继续输入 ",
                @" 桌面已恢復 · 點選目標後繼續輸入 ",
                @" Desktop restored · Click your target to resume typing ");
+    else if (reselect && [self.config[@"refreshing"] boolValue])
+      self.waiting.stringValue =
+          word(self.config, @" 正在更新画面 ", @" 正在更新畫面 ", @" Updating picture ");
     else if (reselect && [self.config[@"localHandoff"] boolValue])
       self.waiting.stringValue =
           word(self.config, @" 已交还控制 · 点击目标后继续输入 ",
@@ -1048,6 +1139,12 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
           word(self.config, @" 网络已恢复 · 点击目标后继续输入 ",
                @" 網路已恢復 · 點選目標後繼續輸入 ",
                @" Reconnected · Click your target to resume typing ");
+    else if (showPaste && pasteProblem)
+      self.waiting.stringValue = word(self.config, @" 未粘贴，请重新复制后再试 ",
+          @" 未貼上，請重新複製後再試 ", @" Nothing pasted. Copy and try again. ");
+    else if (showPaste)
+      self.waiting.stringValue = word(self.config, @" 正在同步剪贴板… ",
+          @" 正在同步剪貼簿… ", @" Syncing clipboard… ");
     else
       self.waiting.stringValue = word(self.config, @" 仅查看 · 未允许远程输入 ",
                                       @" 僅檢視 · 未允許遠端輸入 ",
@@ -1109,33 +1206,24 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       !self.meta || [self.meta[@"track"] longLongValue]
           ? tr(@"等待远端画面", @"等待遠端畫面", @"Waiting for video")
           : tr(@"采集暂停", @"擷取暫停", @"Capture paused");
+  if (pendingPaste)
+    [self checkPendingPaste];
   [self refreshNotice];
   [self refreshControl];
-  self.fitButton.title = tr(@"适配", @"符合視窗", @"Fit");
-  self.fusionButton.title = [options[@"preview"] boolValue]
-                                ? tr(@"收起", @"收起", @"Hide")
-                                : tr(@"融合", @"融合", @"Fusion");
-  self.fusionButton.enabled = [options[@"canFusion"] boolValue];
+  [self updateFitButton];
+  const BOOL secure = [options[@"secureDesktop"] boolValue];
+  self.fusionButton.title = secure
+                                ? @"Ctrl+Alt+Del"
+                                : [options[@"preview"] boolValue]
+                                      ? tr(@"收起", @"收起", @"Hide")
+                                      : tr(@"融合", @"融合", @"Fusion");
+  self.fusionButton.enabled =
+      secure ? [options[@"sas"] boolValue] : [options[@"canFusion"] boolValue];
   self.moreButton.toolTip = tr(@"会话操作", @"連線操作", @"Session actions");
   self.tools.hidden = self.floating || ![options[@"toolbar"] boolValue];
   if (![options[@"toolbar"] boolValue])
     self.floating.hidden = YES;
-  [self.screenChoice removeAllItems];
-  NSArray *screens = options[@"screens"];
-  for (NSUInteger i = 0; i < screens.count; i++)
-    [self.screenChoice
-        addItemWithTitle:[NSString stringWithFormat:@"%@ %lu",
-                                                    tr(@"显示器", @"顯示器",
-                                                       @"Display"),
-                                                    i + 1]];
-  if (screens.count > 1)
-    [self.screenChoice
-        addItemWithTitle:tr(@"全部分屏", @"所有螢幕", @"All displays")];
-  NSUInteger idx = [options[@"allScreens"] boolValue] && screens.count > 1
-                       ? screens.count
-                       : [screens indexOfObject:options[@"display"] ?: @""];
-  if (idx != NSNotFound)
-    [self.screenChoice selectItemAtIndex:idx];
+  [self updateDisplayControls];
   if (scale && self.meta)
     [self resetZoom:nil];
 }
@@ -1147,6 +1235,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   return usable;
 }
 - (void)applySize:(NSSize)size {
+  [self applySize:size keepPointer:NO];
+}
+- (void)applySize:(NSSize)size keepPointer:(BOOL)keepPointer {
   if (size.width <= 0 || size.height <= 0 ||
       (self.window.styleMask & NSWindowStyleMaskFullScreen))
     return;
@@ -1155,12 +1246,60 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   NSRect old = self.window.frame;
   [self.window setContentSize:size];
   NSSize real = self.window.frame.size;
-  NSPoint top = NSMakePoint(
-      MAX(NSMinX(safe), MIN(NSMinX(old), NSMaxX(safe) - real.width)),
-      MIN(NSMaxY(safe), MAX(NSMaxY(old), NSMinY(safe) + real.height)));
+  NSPoint top = NSMakePoint(NSMinX(old), NSMaxY(old));
+  if (keepPointer && zoomAnchor.active()) {
+    const auto [x, y] = zoomAnchor.point([self viewport]);
+    const auto target = [self convertPoint:NSMakePoint(x, y) toView:nil];
+    const auto now = [self.window convertPointToScreen:target];
+    top.x = round(NSMinX(self.window.frame) + zoomScreenPoint.x - now.x);
+    top.y = round(NSMaxY(self.window.frame) + zoomScreenPoint.y - now.y);
+  }
+  top.x = MAX(NSMinX(safe), MIN(top.x, NSMaxX(safe) - real.width));
+  top.y = MIN(NSMaxY(safe), MAX(top.y, NSMinY(safe) + real.height));
   [self.window setFrameTopLeftPoint:top];
   self.applying = NO;
   self.needsLayout = YES;
+}
+- (void)refitForDisplayChange {
+  NSWindow *w = self.window;
+  if (!w || !self.ready || ![self.meta[@"app"] length] || [self isDesktop] ||
+      w.parentWindow || w.miniaturized || self.changingSpace || self.applying ||
+      self.inLiveResize || self.edges || self.localDrag || self.pointerHeld ||
+      self.issued.width || saveAfterResize || (w.styleMask & NSWindowStyleMaskFullScreen) ||
+      [self.meta[@"owner"] longLongValue] || [self.meta[@"menu"] boolValue] ||
+      [self.meta[@"activeDialog"] boolValue] || [self.meta[@"restricted"] boolValue])
+    return;
+  const NSRect frame = w.frame;
+  auto rect = [](NSRect r) -> zeph::Viewport {
+    return {NSMinX(r), NSMinY(r), NSWidth(r), NSHeight(r)};
+  };
+  bool reachable = false;
+  int displays = 0;
+  for (NSScreen *screen in NSScreen.screens) {
+    if (!NSIntersectsRect(frame, screen.visibleFrame))
+      continue;
+    ++displays;
+    reachable |= zeph::reachableCaption(rect(frame), rect(screen.visibleFrame));
+  }
+  const auto safe = (w.screen ?: NSScreen.mainScreen).visibleFrame;
+  const auto chrome = MAX(0., NSHeight(frame) - NSHeight(self.bounds));
+  const auto usableHeight = NSHeight(safe) - chrome;
+  // AppKit may have already shrunk the window to fit the laptop screen.
+  // Suppress that pending synthetic resize, never save it as a user gesture.
+  const bool adjusted = self.resizeTimer.valid && self.desired.width > 0;
+  if (!adjusted && reachable && (displays > 1 ||
+      (NSWidth(frame) <= NSWidth(safe) && NSHeight(frame) <= NSHeight(safe))))
+    return;
+  const auto width = [self.meta[@"width"] doubleValue];
+  const auto height = [self.meta[@"height"] doubleValue];
+  const auto scale = zeph::restoredScale(width, height, NSWidth(self.bounds),
+                                         NSHeight(self.bounds), NSWidth(safe), usableHeight);
+  if (scale <= 0)
+    return;
+  [self.resizeTimer invalidate];
+  self.desired = NSZeroSize;
+  self.scale = scale;
+  [self applySize:NSMakeSize(round(width * scale), round(height * scale))];
 }
 - (void)scaleToPixels:(BOOL)original zoom:(CGFloat)zoom {
   NSRect available = [self available];
@@ -1171,16 +1310,50 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       NSWidth(available), NSHeight(available), original, zoom);
   [self applySize:NSMakeSize(round(w * self.scale), round(h * self.scale))];
 }
+- (void)updateFitButton {
+  if (!self.fitButton)
+    return;
+  const bool fit = self.desktopPixels || self.zoom != 1. || [self.config[@"secureDesktop"] boolValue];
+  self.fitButton.title = fit ? word(self.config, @"适配", @"符合視窗", @"Fit") : @"1:1";
+  self.fitButton.toolTip = fit
+      ? word(self.config, @"显示完整桌面", @"顯示完整桌面", @"Fit the desktop in the window")
+      : word(self.config, @"原始像素 · 按住 ⌥ 拖动画面", @"原始像素 · 按住 ⌥ 拖動畫面",
+             @"Actual pixels · Option-drag to pan");
+  self.fitButton.accessibilityLabel = self.fitButton.toolTip;
+}
+- (void)toggleDesktopScale:(id)sender {
+  if (self.desktopPixels || self.zoom != 1. || [self.config[@"secureDesktop"] boolValue])
+    [self resetZoom:sender];
+  else
+    [self actualPixels:sender];
+}
 - (void)actualPixels:(id)sender {
   self.pan = NSZeroPoint;
+  if ([self isDesktop] && ![self.config[@"secureDesktop"] boolValue]) {
+    self.desktopPixels = YES;
+    [self updateFitButton];
+    self.needsLayout = YES;
+    return;
+  }
   self.zoom = 1.;
   [self scaleToPixels:YES zoom:1.];
+  if (sender)
+    [self reportMacFrame];
 }
 - (void)resetZoom:(id)sender {
+  self.desktopPixels = NO;
   self.zoom = 1.;
   self.pan = NSZeroPoint;
+  if ([self isDesktop]) {
+    [self updateFitButton];
+    self.needsLayout = YES;
+    if (sender)
+      return;
+  }
   [self scaleToPixels:[self.config[@"scaleMode"] isEqual:@"pixel"]
                  zoom:[self.config[@"zoom"] doubleValue] ?: 1.];
+  if (sender)
+    [self reportMacFrame];
 }
 - (void)fitWindow:(id)sender {
   if ([self isDesktop]) {
@@ -1190,11 +1363,13 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   if (!self.ready || ![self.config[@"canControl"] boolValue] ||
       [self.config[@"paused"] boolValue])
     return;
+  saveAfterResize = true;
   self.desired = [self available].size;
   self.scale = 96. / MAX(48., [self.meta[@"dpi"] doubleValue]);
   [self requestSize];
 }
 - (void)recoverSize {
+  saveAfterResize = false;
   [self removeResizeCover];
   [self.resizeTimer invalidate];
   self.issued = NSZeroSize;
@@ -1259,6 +1434,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
                  ![self.meta[@"epoch"] isEqual:row[@"epoch"]] ||
                  ![self.meta[@"id"] isEqual:row[@"id"]] ||
                  ![self.meta[@"app"] isEqual:row[@"app"]];
+  if (changed || !allowed || !sameContext ||
+      [row[@"activeDialog"] boolValue] != [self.meta[@"activeDialog"] boolValue])
+    [self cancelPendingPaste];
   if (changed || !allowed || !sameContext || [row[@"activeDialog"] boolValue])
     [self endPanelWait];
   if (changed || accessChanged || !sameContext ||
@@ -1350,32 +1528,23 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
 }
 #ifdef ZP_AX_FIXTURE
 - (BOOL)frameData:(NSData *)data width:(int)w height:(int)h {
-  return [self frameBytes:static_cast<const uint8_t *>(data.bytes)
-                   length:data.length width:w height:h];
+  id content = prepareLayerFrame(static_cast<const uint8_t *>(data.bytes), data.length, w, h);
+  return [self installFrame:content width:w height:h];
 }
 #endif
-- (BOOL)frameBytes:(const uint8_t *)bytes length:(size_t)length
-             width:(int)w height:(int)h {
-  if (!zeph::sameAspect([self.meta[@"width"] doubleValue],
-                        [self.meta[@"height"] doubleValue], w, h))
-    return NO;
-  if (!bytes || w < 1 || h < 1 || uint64_t(w) * h * 4 != length ||
-      length > zeph::FrameMemory::capacity)
-    return NO;
-  id content = nil;
-#ifdef ZP_AX_FIXTURE
-  if (!getenv("ZP_TEST_BITMAP_FALLBACK"))
-#endif
-    content = CFBridgingRelease(zeph::makeLayerFrame(bytes, length, w, h));
-  if (!content) {
-    NSData *owned = [NSData dataWithBytes:bytes length:length];
-    content = CFBridgingRelease(bitmap(owned, w, h));
-  }
-  if (!content)
+- (BOOL)installFrame:(id)content width:(int)w height:(int)h {
+  // Recheck against the live window, including resizes during preparation.
+  if (!content || !zeph::sameAspect([self.meta[@"width"] doubleValue],
+                                    [self.meta[@"height"] doubleValue], w, h))
     return NO;
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   self.pixels.contents = content;
+  if (framePixelWidth != w || framePixelHeight != h) {
+    framePixelWidth = w;
+    framePixelHeight = h;
+    self.needsLayout = YES;
+  }
   if (!self.edges && !self.inLiveResize && !self.desired.width &&
       !self.issued.width)
     [self removeResizeCover];
@@ -1415,6 +1584,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   }
   if (self.desired.width > 0 && !self.inLiveResize)
     [self requestSize];
+  if (saveAfterResize && !self.desired.width && !self.issued.width &&
+      !self.edges && !self.inLiveResize)
+    [self reportMacFrame];
   return YES;
 }
 - (void)requestSize {
@@ -1449,6 +1621,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     self.desired = NSZeroSize;
     [self removeResizeCover];
     self.needsLayout = YES;
+    if (saveAfterResize && !self.inLiveResize)
+      [self reportMacFrame];
   }
 }
 - (void)windowDidResize:(NSNotification *)n {
@@ -1475,12 +1649,14 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   if ([self isDesktop] || self.changingSpace ||
       self.window.styleMask & NSWindowStyleMaskFullScreen)
     return;
+  saveAfterResize = true;
   self.desired = self.bounds.size;
   [self requestSize];
 }
 - (void)reportInterest {
   if (!self.meta || ![self.meta[@"track"] longLongValue] || !self.window ||
-      !self.ready)
+      !self.ready || ([self.window isKindOfClass:RemoteWindow.class] &&
+                      ((RemoteWindow *)self.window).awaitingFirstFrame))
     return;
   NSInteger level =
       self.window.miniaturized || NSApp.hidden                        ? 0
@@ -1653,20 +1829,62 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   }
   [self action:name extras:payload];
 }
+- (void)cancelHover {
+  hover.cancel();
+  deferredHover = nil;
+}
+- (void)mouseExited:(NSEvent *)e {
+  [self cancelHover];
+  [super mouseExited:e];
+}
+- (void)flushHover:(uint64_t)ticket {
+  if (ticket != hover.ticket)
+    return;
+  auto event = deferredHover;
+  deferredHover = nil;
+  if (!hover.flush(ticket, CACurrentMediaTime()) || !event ||
+      event.window != self.window || !self.window.isKeyWindow ||
+      self.pointerHeld || self.localDrag || self.panning ||
+      NSEvent.pressedMouseButtons || [self awaitingInputTarget])
+    return;
+  // Don't replay a location after the window or pointer has moved.
+  const NSPoint p = self.window.mouseLocationOutsideOfEventStream;
+  if (fabs(event.locationInWindow.x - p.x) < 1. &&
+      fabs(event.locationInWindow.y - p.y) < 1.)
+    [self pointer:event action:@"move" right:NO];
+}
 - (void)mouseMoved:(NSEvent *)e {
   if (self.floating && [self.config[@"toolbar"] boolValue]) {
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
     if (self.bottom ? p.y < 48 : p.y > NSHeight(self.bounds) - 60) {
       [self showTools];
-      if (NSPointInRect(p, self.floating.frame))
+      if (NSPointInRect(p, self.floating.frame)) {
+        [self cancelHover];
         return;
+      }
     }
   }
-  if (CACurrentMediaTime() - self.lastHover < .016 || self.pointerHeld ||
-      self.localDrag)
+  if (self.pointerHeld || self.localDrag || self.panning) {
+    [self cancelHover];
     return;
-  self.lastHover = CACurrentMediaTime();
-  [self pointer:e action:@"move" right:NO];
+  }
+  const auto delay = hover.offer(CACurrentMediaTime());
+  if (!delay) {
+    deferredHover = nil;
+    [self pointer:e action:@"move" right:NO];
+    return;
+  }
+  if ([self awaitingInputTarget] || [self.config[@"secureDesktop"] boolValue]) {
+    [self cancelHover];
+    return;
+  }
+  deferredHover = e;
+  if (delay > 0) {
+    const auto ticket = hover.ticket;
+    __weak Surface *owner = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ [owner flushHover:ticket]; });
+  }
 }
 - (void)otherMouseDown:(NSEvent *)e {
   captionRequest = {};
@@ -1680,23 +1898,80 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       (self.pressedButtons & (1U << e.buttonNumber)))
     [self pointer:e action:@"move" right:NO];
 }
+- (BOOL)canZoomLocally {
+  if (!self.ready || self.changingSpace || self.inLiveResize || self.edges ||
+      [self.config[@"secureDesktop"] boolValue])
+    return NO;
+  return [self isDesktop] || !(self.window.styleMask & NSWindowStyleMaskFullScreen);
+}
+- (void)zoomLocally:(CGFloat)factor at:(NSPoint)point finish:(BOOL)finish {
+  if ([self isDesktop]) {
+    if (factor == 1.)
+      return;
+    const auto before = [self viewport];
+    const auto current = [self desktopZoom];
+    self.desktopPixels = NO;
+    self.zoom = std::clamp(current * factor, std::min(1., current),
+                           std::max(5., current));
+    self.pan = NSZeroPoint;
+    const auto [x, y] = zeph::anchoredPan(before, [self viewport], point.x, point.y);
+    self.pan = NSMakePoint(x, y);
+    [self updateFitButton];
+    self.needsLayout = YES;
+    return;
+  }
+  const CGFloat w = [self.meta[@"width"] doubleValue];
+  const CGFloat h = [self.meta[@"height"] doubleValue];
+  if (!w || !h || self.changingSpace || self.inLiveResize || self.edges ||
+      (self.window.styleMask & NSWindowStyleMaskFullScreen)) {
+    zoomAnchor = {};
+    return;
+  }
+  if (factor != 1. && !zoomAnchor.active()) {
+    zoomAnchor = zeph::WindowZoomAnchor::at([self viewport], point.x, point.y);
+    const auto p = [self convertPoint:point toView:nil];
+    zoomScreenPoint = [self.window convertPointToScreen:p];
+  }
+  if (!zoomAnchor.active())
+    return;
+  if (factor != 1.) {
+    const auto area = [self available];
+    self.scale = MIN(MIN(NSWidth(area) / w, NSHeight(area) / h),
+                     MAX(96. / w, self.scale * factor));
+    [self applySize:NSMakeSize(round(w * self.scale), round(h * self.scale))
+         keepPointer:YES];
+  }
+  if (finish) {
+    zoomAnchor = {};
+    [self reportMacFrame];
+  }
+}
+- (void)localZoomStep:(NSMenuItem *)item {
+  if (![self canZoomLocally])
+    return;
+  zoomAnchor = {};
+  const auto point = NSMakePoint(NSMidX(self.bounds), NSMidY(self.bounds));
+  [self zoomLocally:(item.tag > 0 ? 1.2 : 1. / 1.2) at:point finish:YES];
+}
 - (void)magnifyWithEvent:(NSEvent *)e {
-  if (e.modifierFlags & NSEventModifierFlagOption) {
+  const bool began = e.phase == NSEventPhaseBegan;
+  const bool discrete = e.phase == NSEventPhaseNone;
+  const bool ended = e.phase == NSEventPhaseEnded || e.phase == NSEventPhaseCancelled;
+  if (began || discrete) {
+    zoomAnchor = {};
+    self.localPinch = NO;
+  }
+  if (began)
+    self.pinch = 0;
+  // Keep a local pinch local through its last event, including on desktop
+  // surfaces where there is no window resize anchor.
+  const bool local = (e.modifierFlags & NSEventModifierFlagOption) || self.localPinch;
+  self.localPinch = local && !ended && !discrete;
+  if (local) {
     self.pinch = 0;
     self.waitForPinchStart = YES;
-    if ([self isDesktop]) {
-      self.zoom = std::clamp(self.zoom * (1. + e.magnification), 1., 5.);
-      self.needsLayout = YES;
-    } else {
-      CGFloat w = [self.meta[@"width"] doubleValue],
-              h = [self.meta[@"height"] doubleValue];
-      if (!w || !h)
-        return;
-      NSRect area = [self available];
-      self.scale = MIN(MIN(NSWidth(area) / w, NSHeight(area) / h),
-                       MAX(96. / w, self.scale * (1. + e.magnification)));
-      [self applySize:NSMakeSize(round(w * self.scale), round(h * self.scale))];
-    }
+    const auto point = [self convertPoint:e.locationInWindow fromView:nil];
+    [self zoomLocally:1. + e.magnification at:point finish:ended || discrete];
     return;
   }
   if ([self awaitingInputTarget] || !self.ready ||
@@ -1704,14 +1979,12 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     [self discardGestures];
     return;
   }
-  if (self.waitForPinchStart) {
-    if (e.phase != NSEventPhaseBegan &&
-        (e.phase != NSEventPhaseNone || !e.magnification))
-      return;
-    self.waitForPinchStart = NO;
-  }
-  self.pinch += e.magnification;
-  if (fabs(self.pinch) < .06)
+  if (self.waitForPinchStart && !began && !(discrete && e.magnification))
+    return;
+  self.waitForPinchStart = ended;
+  const auto amount = self.pinch + e.magnification;
+  self.pinch = ended || fabs(amount) >= .06 ? 0. : amount;
+  if (e.phase == NSEventPhaseCancelled || fabs(amount) < .06)
     return;
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
   auto f = [self viewport];
@@ -1723,11 +1996,11 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
         extras:@{
           @"x" : @(x),
           @"y" : @(y),
-          @"delta" : @(self.pinch > 0 ? 120 : -120)
+          @"delta" : @(amount > 0 ? 120 : -120)
         }];
-  self.pinch = 0.;
 }
 - (void)mouseDown:(NSEvent *)e {
+  [self cancelHover];
   if (self.pressedButtons & 1)
     return;
   self.afterPress = nil;
@@ -1750,7 +2023,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     return;
   }
   if ((e.modifierFlags & NSEventModifierFlagOption) && [self isDesktop] &&
-      self.zoom > 1.) {
+      [self desktopZoom] > 1.) {
     self.panning = YES;
     return;
   }
@@ -1786,21 +2059,30 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   return hypot(self.dragPoint.x - self.lastMouse.x,
                self.dragPoint.y - self.lastMouse.y);
 }
+- (void)reportMacFrame {
+  // Only persist a completed gesture with an accepted size. Mac screen
+  // coordinates stay in the viewer, and no remote move is requested.
+  saveAfterResize = false;
+  if (!self.ready || !self.window || [self isDesktop] || self.changingSpace ||
+      [self.meta[@"owner"] longLongValue] || [self.meta[@"menu"] boolValue] ||
+      [self.meta[@"activeDialog"] boolValue] || [self.meta[@"restricted"] boolValue] ||
+      self.window.miniaturized || (self.window.styleMask & NSWindowStyleMaskFullScreen))
+    return;
+  NSScreen *screen = self.window.screen ?: NSScreen.mainScreen;
+  const NSRect safe = screen.visibleFrame, frame = self.window.frame;
+  const auto x = zeph::anchor(NSMinX(frame) - NSMinX(safe), NSWidth(safe) - NSWidth(frame));
+  const auto y = zeph::anchor(NSMaxY(safe) - NSMaxY(frame), NSHeight(safe) - NSHeight(frame));
+  emitJSON(@{@"type" : @"macPlacement", @"id" : self.meta[@"id"],
+             @"epoch" : self.meta[@"epoch"], @"geometry" : self.meta[@"geometry"],
+             @"track" : self.meta[@"track"], @"left" : @(NSMinX(frame)),
+             @"top" : @(NSMaxY(frame)),
+             @"macFrame" : @[screen.deviceDescription[@"NSScreenNumber"] ?: @0, @(x), @(y),
+                            @(NSWidth(self.bounds)), @(NSHeight(self.bounds))],
+             @"viewerGeneration" : self.config[@"viewerGeneration"] ?: @0});
+}
 - (void)traceCaptionPosition {
-  // Send the final Mac position only, not each drag sample. This private
-  // message never requests a Windows move or sends a keyboard/mouse event.
-  if (self.ready && self.window && ![self isDesktop] &&
-      ![self.meta[@"owner"] longLongValue] && ![self.meta[@"menu"] boolValue] &&
-      ![self.meta[@"restricted"] boolValue] && !self.window.miniaturized &&
-      !(self.window.styleMask & NSWindowStyleMaskFullScreen) &&
-      !NSEqualPoints(self.window.frame.origin, self.dragStart.origin)) {
-    const NSRect frame = self.window.frame;
-    emitJSON(@{@"type" : @"macPlacement", @"id" : self.meta[@"id"],
-               @"epoch" : self.meta[@"epoch"], @"geometry" : self.meta[@"geometry"],
-               @"track" : self.meta[@"track"], @"left" : @(NSMinX(frame)),
-               @"top" : @(NSMaxY(frame)),
-               @"viewerGeneration" : self.config[@"viewerGeneration"] ?: @0});
-  }
+  if (!NSEqualPoints(self.window.frame.origin, self.dragStart.origin))
+    [self reportMacFrame];
   [self clickTrace:YES].record(
       NSEqualPoints(self.window.frame.origin, self.dragStart.origin)
           ? "local-still"
@@ -1916,6 +2198,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     self.dragPoint = eventPosition(e, self.window);
   if (self.edges) {
     self.edges = 0;
+    saveAfterResize = true;
     self.desired = self.bounds.size;
     [self requestSize];
     return;
@@ -2154,6 +2437,8 @@ static zk::Chord chord(NSEvent *e) {
         tr(@"本机优先", @"本機優先", @"Local control");
   else if (![self.config[@"canControl"] boolValue])
     self.controlState.stringValue = tr(@"仅查看", @"僅檢視", @"View only");
+  else if ([self.config[@"refreshing"] boolValue])
+    self.controlState.stringValue = tr(@"恢复中", @"恢復中", @"Resuming");
   else if ([self.config[@"clickToResume"] boolValue])
     self.controlState.stringValue = tr(@"请点选", @"請點選", @"Click first");
   else if (deskKey == DeskKey::Default)
@@ -2168,11 +2453,11 @@ static zk::Chord chord(NSEvent *e) {
         tr(@"仅查看。Windows 未允许使用键盘和鼠标。",
            @"僅檢視。Windows 未允許使用鍵盤和滑鼠。",
            @"View only. Windows has not granted keyboard and mouse access.");
-  else if ([self.config[@"linkPaused"] boolValue])
+  else if ([self.config[@"linkPaused"] boolValue] || [self.config[@"refreshing"] boolValue])
     self.controlState.toolTip =
-        tr(@"网络恢复后，请重新点击远端窗口。",
-           @"網路恢復後，請重新點選遠端視窗。",
-           @"Click the remote window again after the connection recovers.");
+        tr(@"正在恢复连接。如 Windows 前台窗口未变，画面更新后可以继续输入。",
+           @"正在恢復連線。若 Windows 前景視窗未變，畫面更新後就能繼續輸入。",
+           @"Reconnecting. If the same window stays active, typing will resume when the picture updates.");
   else if ([self.config[@"manual"] boolValue])
     self.controlState.toolTip =
         tr(@"Windows 端已暂停控制。请等待对方恢复。",
@@ -2210,6 +2495,8 @@ static zk::Chord chord(NSEvent *e) {
          !self.localDrag;
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+  if (item.action == @selector(localZoomStep:))
+    return [self canZoomLocally];
   if (item.action != @selector(desktopKey:))
     return YES;
   auto key = DeskKey(item.tag);
@@ -2263,7 +2550,86 @@ static zk::Chord chord(NSEvent *e) {
   [self key:vk down:NO];
   [self key:modifier down:NO];
 }
+// Keep only the user's own ⌘V. A remote receipt alone must never create
+// an input event or retarget an earlier paste to another window.
+- (void)cancelPendingPaste {
+  if (!pasteTimer && !pendingPaste && !pasteProblem)
+    return;
+  [pasteTimer invalidate];
+  pasteTimer = nil;
+  pendingPaste = nil;
+  pasteProblem = false;
+  [self refreshNotice];
+}
+- (void)checkPendingPaste {
+  const auto elapsed = CACurrentMediaTime() - pasteStarted;
+  if (pasteProblem) {
+    if (elapsed > 2)
+      [self cancelPendingPaste];
+    return;
+  }
+  NSDictionary *state = self.config[@"pasteStatus"];
+  if (!pendingPaste || !self.window.isKeyWindow || self.window.firstResponder != self ||
+      ![self canType] || self.hasMarkedText || self.pointerHeld || self.localDrag ||
+      pasteEpoch != [state[@"epoch"] unsignedIntegerValue] ||
+      pasteRevision != NSUInteger(NSPasteboard.generalPasteboard.changeCount + 1)) {
+    [self cancelPendingPaste];
+    return;
+  }
+  const BOOL match = pasteRevision == [state[@"revision"] unsignedIntegerValue];
+  // Never send a stale Windows Ctrl+V or wait for an impossible receipt
+  // for content that predates sharing or was excluded by the source.
+  if (elapsed > 8 || pasteRevision == [state[@"unsent"] unsignedIntegerValue] ||
+      (match && [state[@"failed"] boolValue])) {
+    pendingPaste = nil;
+    pasteProblem = true;
+    pasteStarted = CACurrentMediaTime();
+  } else if (match && [state[@"ready"] boolValue]) {
+    NSEvent *userPaste = pendingPaste;
+    [self cancelPendingPaste];
+    [self keyDown:userPaste];
+    [pressedCodes removeIndex:userPaste.keyCode];
+    return;
+  }
+  [self refreshNotice];
+}
+- (BOOL)waitForClipboard:(NSEvent *)event {
+  NSDictionary *state = self.config[@"pasteStatus"];
+  if (![state[@"epoch"] unsignedIntegerValue])
+    return NO;
+  auto board = NSPasteboard.generalPasteboard;
+  const auto revision = NSUInteger(board.changeCount + 1);
+  if ([board.types containsObject:NSPasteboardTypeFileURL] ||
+      [board.types containsObject:@"org.zephpane.clipboard.received"])
+    return NO;
+  // Inspect formats, not contents. V2 speaks only for pictures. A Windows
+  // copy, an explicit file paste or a disabled format keeps its own path.
+  const BOOL image = [state[@"images"] boolValue] &&
+      [board availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.jpeg"]];
+  const BOOL text = [state[@"text"] boolValue] &&
+      [board availableTypeFromArray:@[NSPasteboardTypeString]];
+  if (!image && !text)
+    return NO;
+  if (revision == [state[@"revision"] unsignedIntegerValue] && [state[@"ready"] boolValue])
+    return NO;
+  if (event.isARepeat)
+    return YES;
+  pasteEpoch = [state[@"epoch"] unsignedIntegerValue];
+  pasteRevision = revision;
+  pendingPaste = event;
+  pasteStarted = CACurrentMediaTime();
+  __weak Surface *weak = self;
+  pasteTimer = [NSTimer scheduledTimerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *timer) {
+    Surface *view = weak;
+    if (view) [view checkPendingPaste];
+    else [timer invalidate];
+  }];
+  [self checkPendingPaste];
+  return YES;
+}
 - (void)keyDown:(NSEvent *)e {
+  if (!e.isARepeat)
+    [self cancelPendingPaste];
   auto modifiers = e.modifierFlags &
                    (NSEventModifierFlagCommand | NSEventModifierFlagOption |
                     NSEventModifierFlagControl | NSEventModifierFlagShift);
@@ -2287,6 +2653,9 @@ static zk::Chord chord(NSEvent *e) {
     if (!key)
       return;
     if ((input.mods & zk::command) && [self.held containsObject:@(key->vk)])
+      return;
+    if (key->vk == 'V' && key->mods == zk::control &&
+        input.mods == zk::command && [self waitForClipboard:e])
       return;
     if (key->vk == 'V' && key->mods == zk::control &&
         [self.config[@"filePaste"] boolValue]) {
@@ -2333,27 +2702,108 @@ static zk::Chord chord(NSEvent *e) {
 - (void)doCommandBySelector:(SEL)selector {
   if (![self canType])
     return;
-  int key = virtualKey(NSApp.currentEvent);
+  if (self.hasMarkedText) {
+    // Candidate navigation, deletion and Return belong to the input
+    // method until it calls insertText: or ends the composition.
+    if (selector == @selector(cancelOperation:))
+      [self cancelComposition];
+    return;
+  }
+  const auto event = NSApp.currentEvent;
+  const BOOL keyboard = event && event.type == NSEventTypeKeyDown;
+  int key = 0;
+  if (selector == @selector(deleteBackward:))
+    key = 8;
+  else if (selector == @selector(deleteForward:))
+    key = 46;
+  else if (selector == @selector(insertNewline:) || selector == @selector(insertLineBreak:))
+    key = 13;
+  else if (selector == @selector(insertTab:) || selector == @selector(insertBacktab:))
+    key = 9;
+  else if (selector == @selector(cancelOperation:))
+    key = 27;
+  else if (keyboard)
+    key = virtualKey(event);
+  if (!key)
+    return;
+  // AppKit sends a selector for Shift+arrows/Return/Tab instead of text.
+  const bool shift = selector == @selector(insertBacktab:) ||
+                     (keyboard && (event.modifierFlags & NSEventModifierFlagShift));
+  [self syncModifiers:shift ? zk::shift : 0];
   [self key:key down:YES];
   [self key:key down:NO];
+  if (shift)
+    [self syncModifiers:0];
 }
 - (void)insertText:(id)s replacementRange:(NSRange)r {
-  self.marked = nil;
+  [self unmarkText];
   self.caretAt = 0;
   if (![self canType])
     return;
   NSString *text = [s isKindOfClass:NSAttributedString.class] ? [s string] : s;
-  [self action:@"text" extras:@{@"text" : text}];
+  if (text.length)
+    [self action:@"text" extras:@{@"text" : text}];
+}
+- (NSPoint)compositionPoint {
+  const NSPoint pos = NSEqualPoints(self.caret, NSZeroPoint)
+                        ? NSMakePoint(14, NSHeight(self.bounds) - 38)
+                        : self.caret;
+  return NSMakePoint(MAX(0., MIN(pos.x, NSWidth(self.bounds) - 2)),
+                     MAX(0., MIN(pos.y, NSHeight(self.bounds) - 20)));
+}
+- (void)positionPreedit {
+  if (!self.preedit || self.preedit.hidden)
+    return;
+  const NSPoint pos = [self compositionPoint];
+  const CGFloat width = MIN(MAX(28., self.preedit.attributedStringValue.size.width + 16),
+                            MAX(1., NSWidth(self.bounds) - 12));
+  self.preedit.frame = NSMakeRect(MAX(6., MIN(pos.x - 4, NSWidth(self.bounds) - width - 6)),
+      MAX(3., MIN(pos.y, NSHeight(self.bounds) - 26)), width, 23);
 }
 - (void)setMarkedText:(id)s
         selectedRange:(NSRange)sel
      replacementRange:(NSRange)r {
   if (![self canType])
     return;
-  self.marked = [s isKindOfClass:NSAttributedString.class] ? [s string] : s;
+  NSString *text = [s isKindOfClass:NSAttributedString.class] ? [s string] : s;
+  if (!text.length) {
+    [self unmarkText];
+    return;
+  }
+  self.marked = text;
+  const auto start = MIN(sel.location, text.length);
+  self.markedSelection = NSMakeRange(start, MIN(sel.length, text.length - start));
+  if (!self.window || [self.config[@"secureDesktop"] boolValue])
+    return;
+  if (!self.preedit) {
+    self.preedit = [[PreeditLabel alloc] initWithFrame:NSZeroRect];
+    self.preedit.editable = self.preedit.selectable = NO;
+    self.preedit.bordered = self.preedit.bezeled = NO;
+    self.preedit.focusRingType = NSFocusRingTypeNone;
+    self.preedit.drawsBackground = YES;
+    self.preedit.backgroundColor = NSColor.controlBackgroundColor;
+    self.preedit.lineBreakMode = NSLineBreakByTruncatingHead;
+    self.preedit.wantsLayer = YES;
+    self.preedit.layer.cornerRadius = 5;
+    self.preedit.layer.masksToBounds = YES;
+    [self addSubview:self.preedit];
+  }
+  auto display = [[NSMutableAttributedString alloc] initWithString:text attributes:@{
+      NSFontAttributeName: [NSFont systemFontOfSize:14],
+      NSForegroundColorAttributeName: NSColor.labelColor,
+      NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle)}];
+  if (self.markedSelection.length)
+    [display addAttribute:NSBackgroundColorAttributeName value:NSColor.selectedTextBackgroundColor
+                    range:self.markedSelection];
+  self.preedit.attributedStringValue = display;
+  self.preedit.hidden = NO;
+  [self positionPreedit];
 }
 - (void)unmarkText {
   self.marked = nil;
+  self.markedSelection = NSMakeRange(0, 0);
+  self.preedit.hidden = YES;
+  self.preedit.stringValue = @"";
 }
 - (BOOL)hasMarkedText {
   return self.marked.length > 0;
@@ -2363,14 +2813,21 @@ static zk::Chord chord(NSEvent *e) {
                             : NSMakeRange(NSNotFound, 0);
 }
 - (NSRange)selectedRange {
-  return NSMakeRange(0, 0);
+  return self.markedSelection;
 }
 - (NSArray *)validAttributesForMarkedText {
-  return @[];
+  return @[ NSUnderlineStyleAttributeName, NSMarkedClauseSegmentAttributeName ];
 }
 - (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)r
                                                 actualRange:(NSRangePointer)a {
-  return nil;
+  if (a)
+    *a = NSMakeRange(NSNotFound, 0);
+  if (r.location >= self.marked.length || !r.length)
+    return nil;
+  r.length = MIN(r.length, self.marked.length - r.location);
+  if (a)
+    *a = r;
+  return [[NSAttributedString alloc] initWithString:[self.marked substringWithRange:r]];
 }
 - (NSUInteger)characterIndexForPoint:(NSPoint)p {
   return NSNotFound;
@@ -2381,28 +2838,100 @@ static zk::Chord chord(NSEvent *e) {
   if (CACurrentMediaTime() - self.caretAt > .24 &&
       [self sendAX:@{@"action" : @"caret"}])
     self.caretAt = CACurrentMediaTime();
-  NSPoint pos = NSEqualPoints(self.caret, NSZeroPoint)
-                    ? NSMakePoint(14, NSHeight(self.bounds) - 38)
-                    : self.caret;
+  NSPoint pos = [self compositionPoint];
+  if (self.hasMarkedText && self.preedit && !self.preedit.hidden) {
+    const auto field = self.preedit.frame;
+    const auto before = [self.marked substringToIndex:MIN(r.location, self.marked.length)];
+    const auto offset = [before sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:14]}].width;
+    pos = NSMakePoint(MIN(NSMaxX(field) - 2, NSMinX(field) + 3 + offset), NSMinY(field));
+  }
   return [self.window
-      convertRectToScreen:[self convertRect:NSMakeRect(pos.x, pos.y, 1, 18)
+      convertRectToScreen:[self convertRect:NSMakeRect(pos.x, pos.y, 1, 20)
                                      toView:nil]];
 }
-- (void)screenSelected:(NSPopUpButton *)sender {
+- (void)updateDisplayControls {
+  if (!self.screenChoice)
+    return;
   NSArray *screens = self.config[@"screens"];
-  NSUInteger idx = sender.indexOfSelectedItem;
-  emitJSON(@{
-    @"type" : @"view",
-    @"kind" : @"screen",
-    @"display" : idx < screens.count ? screens[idx] : @"",
-    @"all" : @(idx >= screens.count)
-  });
+  const auto count = screens.count;
+  auto tr = [&](NSString *zh, NSString *tw, NSString *en) {
+    return word(self.config, zh, tw, en);
+  };
+  const bool quick = count >= 2 && count <= 3 && ![self.config[@"secureDesktop"] boolValue];
+  self.quickScreens.hidden = !quick;
+  self.screenChoice.hidden = quick || count < 2;
+  if (count < 2)
+    return;
+  const auto primary = [screens indexOfObject:self.config[@"primaryDisplay"] ?: @""];
+  const auto selected = [self.config[@"allScreens"] boolValue] ? count :
+      [screens indexOfObject:self.config[@"display"] ?: @""];
+  const auto caption = tr(@"选择 Windows 显示器", @"選擇 Windows 顯示器", @"Choose a Windows display");
+  [self.screenChoice setAccessibilityLabel:caption];
+  [self.quickScreens setAccessibilityLabel:caption];
+  if (quick)
+    self.quickScreens.segmentCount = count + 1;
+  else
+    [self.screenChoice removeAllItems];
+  NSArray *virtuals = self.config[@"virtualDisplays"];
+  for (NSUInteger i = 0; i <= count; ++i) {
+    const bool all = i == count;
+    const bool virtualScreen = !all && [virtuals containsObject:screens[i]];
+    NSString *label = nil;
+    if (all)
+      label = tr(@"全部", @"全部", @"All");
+    else if (i == primary)
+      label = tr(@"主屏", @"主螢幕", @"Main");
+    else if (count == 2 && primary != NSNotFound)
+      label = tr(@"副屏", @"副螢幕", @"Second");
+    else
+      label = [NSString stringWithFormat:@"%@ %lu", tr(@"屏幕", @"螢幕", @"Display"), i + 1];
+    const auto tip = all ? tr(@"每块屏幕各开一个窗口", @"每個螢幕各開一個視窗",
+                              @"Open a window for each display") :
+        virtualScreen ? tr(@"切到虚拟显示器", @"切換到虛擬顯示器",
+                            @"Switch to the virtual display") : label;
+    if (quick) {
+      [self.quickScreens setLabel:label forSegment:i];
+      [self.quickScreens setToolTip:tip forSegment:i];
+      [self.quickScreens setWidth:0 forSegment:i];
+    } else {
+      [self.screenChoice addItemWithTitle:label];
+      self.screenChoice.lastItem.toolTip = tip;
+    }
+  }
+  if (quick)
+    self.quickScreens.selectedSegment = selected == NSNotFound ? -1 : (NSInteger)selected;
+  else if (selected != NSNotFound)
+    [self.screenChoice selectItemAtIndex:selected];
+  self.needsLayout = YES;
+}
+- (void)screenSelected:(NSControl *)sender {
+  NSArray *screens = self.config[@"screens"];
+  NSInteger choice = sender == self.quickScreens ? self.quickScreens.selectedSegment :
+      self.screenChoice.indexOfSelectedItem;
+  if (choice < 0 || (NSUInteger)choice > screens.count || screens.count < 2)
+    return;
+  const auto idx = (NSUInteger)choice;
+  // Reflect the last confirmed screen until the host changes the view.
+  // A denied request must never leave the wrong display highlighted.
+  [self updateDisplayControls];
+  const bool all = idx == screens.count;
+  if (all == [self.config[@"allScreens"] boolValue] &&
+      (all || [screens[idx] isEqual:self.config[@"display"]]))
+    return;
+  emitJSON(@{@"type" : @"view", @"kind" : @"screen",
+             @"display" : all ? @"" : screens[idx], @"all" : @(all)});
 }
 - (void)toggleFusion:(id)sender {
-  emitJSON(@{@"type" : @"view", @"kind" : @"fusion"});
+  if ([self.config[@"secureDesktop"] boolValue])
+    emitJSON(@{@"type" : @"view", @"kind" : @"sas"});
+  else
+    emitJSON(@{@"type" : @"view", @"kind" : @"fusion"});
 }
 - (void)toolsAction:(NSMenuItem *)sender {
   switch (sender.tag) {
+  case 24:
+    emitJSON(@{@"type" : @"view", @"kind" : @"sas"});
+    break;
   case 20:
     self.bottom = !self.bottom;
     [self placeTools];
@@ -2423,6 +2952,14 @@ static zk::Chord chord(NSEvent *e) {
     break;
   }
 }
+- (void)pickPicture:(NSMenuItem *)sender {
+  if (![self isDesktop] || ![self.config[@"pictureMenu"] boolValue] ||
+      ![sender.representedObject isKindOfClass:NSString.class])
+    return;
+  emitJSON(@{@"type": @"picturePreset", @"name": sender.representedObject,
+             @"epoch": self.meta[@"epoch"] ?: @0,
+             @"viewerGeneration": self.config[@"viewerGeneration"] ?: @0});
+}
 - (void)openTools:(id)sender {
   NSMenu *menu = [NSMenu new];
   auto item = [&](NSInteger tag, NSString *zh, NSString *tw, NSString *en) {
@@ -2435,9 +2972,18 @@ static zk::Chord chord(NSEvent *e) {
                        ? NSControlStateValueOn
                        : NSControlStateValueOff;
   };
+  if ([self isDesktop] && [self.config[@"pictureMenu"] boolValue])
+    zeph::addPictureMenu(menu, self.config[@"language"], self.config[@"quality"],
+                         self, @selector(pickPicture:));
   item(0, @"网络与会话…", @"網路與連線…", @"Network & session…");
   item(3, @"显示与输入…", @"顯示與輸入…", @"Display & input…");
   if ([self isDesktop]) {
+    if ([self.config[@"sas"] boolValue] ||
+        [self.config[@"secureDesktop"] boolValue]) {
+      item(24, @"发送 Ctrl+Alt+Del", @"傳送 Ctrl+Alt+Del",
+           @"Send Ctrl+Alt+Del");
+      [menu addItem:NSMenuItem.separatorItem];
+    }
     auto keys = desktopKeys(self.config, self);
     auto entry = [menu addItemWithTitle:keys.title
                                  action:nil
@@ -2552,18 +3098,25 @@ static zk::Chord chord(NSEvent *e) {
                                  pullsDown:NO];
   self.screenChoice.target = self;
   self.screenChoice.action = @selector(screenSelected:);
+  self.quickScreens = [NSSegmentedControl segmentedControlWithLabels:@[@"1", @"2"]
+      trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(screenSelected:)];
+  self.quickScreens.controlSize = NSControlSizeSmall;
+  self.quickScreens.segmentStyle = NSSegmentStyleAutomatic;
   self.controlState = [NSTextField labelWithString:@""];
+  self.controlState.lineBreakMode = NSLineBreakByTruncatingTail;
+  [self.controlState setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                              forOrientation:NSLayoutConstraintOrientationHorizontal];
   self.fusionButton = [NSButton buttonWithTitle:@"Fusion"
                                          target:self
                                          action:@selector(toggleFusion:)];
   self.fitButton = [NSButton buttonWithTitle:@"Fit"
                                       target:self
-                                      action:@selector(resetZoom:)];
+                                      action:@selector(toggleDesktopScale:)];
   self.moreButton = [NSButton buttonWithTitle:@"•••"
                                        target:self
                                        action:@selector(openTools:)];
   self.buttons = [NSStackView stackViewWithViews:@[
-    self.controlState, self.screenChoice, self.fitButton, self.fusionButton,
+    self.controlState, self.quickScreens, self.screenChoice, self.fitButton, self.fusionButton,
     self.moreButton
   ]];
   self.buttons.spacing = 6;
@@ -2585,6 +3138,41 @@ static zeph::ActivationIntent::Target activationTarget(NSDictionary *row) {
 }
 // Use the original top-left only when that display is still present.
 // Keep the whole window inside the visible frame after a Dock/size change.
+static bool restoreMacFrame(NSWindow *w, NSArray *frame) {
+  Surface *surface = (Surface *)w.contentView;
+  if (![frame isKindOfClass:NSArray.class] || frame.count != 5 ||
+      ![surface.meta[@"app"] length] || [surface.meta[@"owner"] longLongValue] ||
+      [surface.meta[@"menu"] boolValue] || [surface.meta[@"restricted"] boolValue])
+    return false;
+  for (id field in frame)
+    if (![field isKindOfClass:NSNumber.class] || !std::isfinite([field doubleValue]))
+      return false;
+  NSScreen *screen = NSScreen.mainScreen;
+  for (NSScreen *candidate in NSScreen.screens)
+    if ([candidate.deviceDescription[@"NSScreenNumber"] isEqual:frame[0]]) {
+      screen = candidate;
+      break;
+    }
+  const auto area = screen.visibleFrame;
+  const auto chrome = MAX(0., NSHeight(w.frame) - NSHeight(surface.bounds));
+  const double width = [surface.meta[@"width"] doubleValue],
+               height = [surface.meta[@"height"] doubleValue];
+  const auto scale = zeph::restoredScale(width, height, [frame[3] doubleValue],
+                                          [frame[4] doubleValue], NSWidth(area),
+                                          NSHeight(area) - chrome);
+  if (scale <= 0)
+    return false;
+  surface.applying = YES;
+  surface.scale = scale;
+  [w setContentSize:NSMakeSize(round(width * scale), round(height * scale))];
+  const auto x = NSMinX(area) + [frame[1] doubleValue] * MAX(0., NSWidth(area) - NSWidth(w.frame));
+  const auto y = NSMaxY(area) - [frame[2] doubleValue] * MAX(0., NSHeight(area) - NSHeight(w.frame));
+  [w setFrameTopLeftPoint:NSMakePoint(round(x), round(y))];
+  surface.applying = NO;
+  surface.needsLayout = YES;
+  return true;
+}
+
 static bool restoreMacOrigin(NSWindow *w, NSArray *origin) {
   if (![origin isKindOfClass:NSArray.class] || origin.count != 2 ||
       ![origin[0] isKindOfClass:NSNumber.class] ||
@@ -2737,6 +3325,13 @@ static bool restoreMacOrigin(NSWindow *w, NSArray *origin) {
     [s action:@"activate" extras:@{}];
   else
     s.pendingFocus = YES;
+}
+- (void)applicationDidChangeScreenParameters:(NSNotification *)n {
+  // Let the window server finish placing moved windows before testing them.
+  dispatch_async(dispatch_get_main_queue(), ^{
+    for (RemoteWindow *window in self.windows.allValues)
+      [(Surface *)window.contentView refitForDisplayChange];
+  });
 }
 - (void)applicationDidHide:(NSNotification *)n {
   wake.cancel();
@@ -2916,37 +3511,36 @@ static bool restoreMacOrigin(NSWindow *w, NSArray *origin) {
   RemoteWindow *w = [self registeredWindow:NSApp.keyWindow];
   [(Surface *)w.contentView action:@"maximize" extras:@{}];
 }
-- (void)packet:(NSData *)data {
-  if (!data.length)
+- (void)revealNewWindow:(RemoteWindow *)window {
+  if (!window.awaitingFirstFrame || [self registeredWindow:window] != window)
     return;
-  const uint8_t *bytes = (const uint8_t *)data.bytes;
-  if (bytes[0] == 'F' || bytes[0] == 'M') {
-    const auto frame = sharedPixels.picture(bytes, data.length);
-    if (!frame.track || !frame.serial)
-      return;
-    NSNumber *track = @(frame.track);
-    BOOL shown = NO;
-    for (NSWindow *w in self.windows.allValues) {
-      Surface *s = (Surface *)w.contentView;
-      if ([s.meta[@"track"] isEqual:track]) {
-        if (frame.pixels) {
-          BOOL first = !s.ready;
-          shown = [s frameBytes:frame.pixels length:frame.length
-                          width:frame.width height:frame.height];
-          if (shown && first)
-            [self followDialog];
-        }
-        break;
-      }
-    }
-    emitJSON(@{
-      @"frameRead" : track,
-      @"serial" : @(frame.serial),
-      @"shown" : @(shown),
-      @"windows" : @(self.windows.count)
-    });
-    return;
+  window.awaitingFirstFrame = NO;
+  if (!window.miniaturized && !NSApp.hidden && !window.visible) {
+    [window.contentView layoutSubtreeIfNeeded];
+    [window orderFront:nil];
   }
+  [(Surface *)window.contentView reportInterest];
+}
+- (void)presentFrame:(id)content track:(uint32_t)source serial:(uint32_t)serial
+               width:(int)width height:(int)height {
+  NSNumber *track = @(source);
+  BOOL shown = NO;
+  for (NSWindow *w in self.windows.allValues) {
+    Surface *s = (Surface *)w.contentView;
+    if (![s.meta[@"track"] isEqual:track])
+      continue;
+    BOOL first = !s.ready;
+    shown = [s installFrame:content width:width height:height];
+    if (shown && first) {
+      [self revealNewWindow:(RemoteWindow *)w];
+      [self followDialog];
+    }
+    break;
+  }
+  emitJSON(@{@"frameRead" : track, @"serial" : @(serial),
+             @"shown" : @(shown), @"windows" : @(self.windows.count)});
+}
+- (void)packet:(NSData *)data {
   NSDictionary *j = [NSJSONSerialization JSONObjectWithData:data
                                                     options:0
                                                       error:nil];
@@ -3038,17 +3632,8 @@ static bool restoreMacOrigin(NSWindow *w, NSArray *origin) {
     return;
   }
   if ([t isEqual:@"identity"]) {
-    NSData *pixels = [[NSData alloc]
-        initWithBase64EncodedString:([j[@"icon"] isKindOfClass:NSString.class]
-                                         ? j[@"icon"]
-                                         : @"")
-                            options:0];
-    CGImageRef img = bitmap(pixels, 32, 32);
-    if (img) {
-      NSApp.applicationIconImage =
-          [[NSImage alloc] initWithCGImage:img size:NSMakeSize(32, 32)];
-      CGImageRelease(img);
-    }
+    if (auto *icon = catalogImage(j[@"icon"], 32))
+      NSApp.applicationIconImage = icon;
     return;
   }
   if ([t isEqual:@"remove"]) {
@@ -3120,9 +3705,9 @@ static bool restoreMacOrigin(NSWindow *w, NSArray *origin) {
     if ([j[@"kind"] isEqual:@"fit"])
       [(Surface *)w.contentView fitWindow:nil];
     if ([j[@"kind"] isEqual:@"pixel"])
-      [(Surface *)w.contentView actualPixels:nil];
+      [(Surface *)w.contentView actualPixels:w];
     if ([j[@"kind"] isEqual:@"reset"])
-      [(Surface *)w.contentView resetZoom:nil];
+      [(Surface *)w.contentView resetZoom:w];
     if ([j[@"kind"] isEqual:@"minimize"])
       [w miniaturize:nil];
     if ([j[@"kind"] isEqual:@"reveal"] && w) {
@@ -3161,16 +3746,39 @@ static bool restoreMacOrigin(NSWindow *w, NSArray *origin) {
   }
   [(Surface *)w.contentView update:j];
   if (fresh) {
-    if (!restoreMacOrigin(w, j[@"macOrigin"])) {
+    if ([j[@"secureDialog"] boolValue]) {
+      w.level = NSFloatingWindowLevel;
       [w center];
-      NSRect available = (w.screen ?: NSScreen.mainScreen).visibleFrame;
-      auto offset = 14 * ((self.windows.count - 1) % 7);
-      [w setFrameOrigin:NSMakePoint(MIN(NSMaxX(available) - NSWidth(w.frame),
-                                        NSMinX(w.frame) + offset),
-                                    MIN(NSMaxY(available) - NSHeight(w.frame),
-                                        NSMinY(w.frame) + offset))];
+      [NSApp activate];
+      [w makeKeyAndOrderFront:nil];
+      [self focus:w];
+    } else {
+      const bool restored = restoreMacFrame(w, j[@"macFrame"]);
+      if (!restoreMacOrigin(w, j[@"macOrigin"]) && !restored) {
+        [w center];
+        NSRect available = (w.screen ?: NSScreen.mainScreen).visibleFrame;
+        auto offset = 14 * ((self.windows.count - 1) % 7);
+        [w setFrameOrigin:NSMakePoint(MIN(NSMaxX(available) - NSWidth(w.frame),
+                                          NSMinX(w.frame) + offset),
+                                      MIN(NSMaxY(available) - NSHeight(w.frame),
+                                          NSMinY(w.frame) + offset))];
+      }
+      // Wait briefly for actual pixels instead of ordering an empty desktop
+      // or a stack of black windows. Owned panels reserve their hit region
+      // immediately and a silent source still gets a visible waiting state.
+      if ([j[@"track"] longLongValue] > 0 && ![j[@"owner"] longLongValue] &&
+          ![j[@"menu"] boolValue] && ![j[@"activeDialog"] boolValue] &&
+          ![self.options[@"secureDesktop"] boolValue]) {
+        w.awaitingFirstFrame = YES;
+        __weak RemoteWindow *pending = w;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 330 * NSEC_PER_MSEC),
+                       dispatch_get_main_queue(), ^{
+                         [self revealNewWindow:pending];
+                       });
+      } else {
+        [w orderFront:nil];
+      }
     }
-    [w orderFront:nil];
   }
   for (RemoteWindow *child in self.windows.allValues) {
     Surface *view = (Surface *)child.contentView;
@@ -3245,6 +3853,10 @@ static bool restoreMacOrigin(NSWindow *w, NSArray *origin) {
   [view addItemWithTitle:tr(@"适应当前屏幕", @"符合目前螢幕", @"Fit to Screen")
                   action:@selector(fitWindow:)
            keyEquivalent:@""];
+  [view addItemWithTitle:tr(@"在 Mac 上放大", @"在 Mac 上放大", @"Zoom In on Mac")
+                  action:@selector(localZoomStep:) keyEquivalent:@""].tag = 1;
+  [view addItemWithTitle:tr(@"在 Mac 上缩小", @"在 Mac 上縮小", @"Zoom Out on Mac")
+                  action:@selector(localZoomStep:) keyEquivalent:@""].tag = -1;
   [view addItemWithTitle:tr(@"原始像素", @"原始像素", @"Actual Pixels")
                   action:@selector(actualPixels:)
            keyEquivalent:@""];
@@ -3285,9 +3897,24 @@ static bool restoreMacOrigin(NSWindow *w, NSArray *origin) {
         NSMutableData *d = [NSMutableData dataWithLength:size];
         if (fread(d.mutableBytes, 1, size, stdin) != size)
           break;
-        dispatch_sync(dispatch_get_main_queue(), ^{
-          [self packet:d];
-        });
+        const auto *bytes = static_cast<const uint8_t *>(d.bytes);
+        if (*bytes == 'F' || *bytes == 'M') {
+          const auto frame = sharedPixels.picture(bytes, size);
+          if (!frame.track || !frame.serial)
+            continue;
+          const auto track = frame.track, serial = frame.serial;
+          const int width = int(frame.width), height = int(frame.height);
+          id content = prepareLayerFrame(frame.pixels, frame.length, width, height);
+          // Keep wire order and one outstanding frame. Only the immutable
+          // content and header cross queues, never the borrowed pixel view.
+          dispatch_sync(dispatch_get_main_queue(), ^{
+            [self presentFrame:content track:track serial:serial width:width height:height];
+          });
+        } else {
+          dispatch_sync(dispatch_get_main_queue(), ^{
+            [self packet:d];
+          });
+        }
       }
     }
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -3306,6 +3933,10 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--frame-fd") &&
         !sharedPixels.receive(atoi(argv[2])))
       return 2;
+#ifdef ZP_AX_FIXTURE
+    if (argc == 2 && !strcmp(argv[1], "--layer-copy"))
+      return layerFrameProbe();
+#endif
     [NSApplication sharedApplication];
 #ifdef ZP_AX_FIXTURE
     if (argc == 2 && !strcmp(argv[1], "--dock-probe"))

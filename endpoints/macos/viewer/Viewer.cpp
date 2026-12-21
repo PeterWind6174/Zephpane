@@ -6,6 +6,7 @@
 #include "policy.h"
 #include "trust.h"
 #include <QCoreApplication>
+#include <QScopedValueRollback>
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QDir>
@@ -67,7 +68,12 @@ void Viewer::initializeWorkspace() {
   connect(this, &Viewer::devicesChanged, this, &Viewer::homeChanged);
   connect(this, &Viewer::accountChanged, this, &Viewer::homeChanged);
   connect(this, &Viewer::changed, this, &Viewer::updateDesktopSeconds);
+  connect(this, &Viewer::changed, this, &Viewer::updateConnectionSummary);
+  connect(this, &Viewer::videoChanged, this, &Viewer::updateConnectionSummary);
   setupAutomation();
+  // Older builds stored a single side of the shortcut pair if the other
+  // side was unchanged. Keep that user's previous target and key together.
+  const bool customShortcut = settings.contains("hotkey") || settings.contains("hotkeyTarget");
   const QVariantMap defaults{{"desktopIme", "windows"},
                              {"fusionIme", "mac"},
                              {"scaleMode", "auto"},
@@ -95,14 +101,15 @@ void Viewer::initializeWorkspace() {
                              {"axEnabled", true},
                              {"axInput", false},
                              {"keepLayout", false},
+                             {"rememberMacFrames", true},
                              {"skipHD", false},
                              {"restoreDelay", 30},
                              {"compact", false},
                              {"contrast", false},
                              {"opaque", false},
                              {"badgeStyle", "arrow"},
-                             {"hotkey", "off"},
-                             {"hotkeyTarget", "palette"},
+                             {"hotkey", customShortcut ? "off" : "optSpace"},
+                             {"hotkeyTarget", customShortcut ? "palette" : "start"},
                              {"rememberDevices", true},
                              {"lanKey", true},
                              {"useSystemAccent", false},
@@ -121,10 +128,20 @@ void Viewer::initializeWorkspace() {
   timer.setTimerType(Qt::PreciseTimer);
   timer.setInterval(15);
   connect(&timer, &QTimer::timeout, this, &Viewer::tick);
+  connect(this, &Viewer::changed, this, [this] {
+    // An explicit connect or sign-in should never wait for the idle timer.
+    if (timer.isActive() && timer.interval() > 15 && needsSessionPoll()) {
+      timer.setTimerType(Qt::PreciseTimer);
+      timer.setInterval(15);
+    }
+  });
   timer.start();
   loadServiceProfile();
 }
 void Viewer::finishConnection() {
+  mediaNotice.reset();
+  controlWakes = false;
+  activeMedia = QDeadlineTimer(0);
   if (peer && connected() && confirmedPair) {
     QJsonObject end{{"action", "goodbye"}, {"op", qint64(++sequence)},
                     {"epoch", qint64(epoch)}, {"inputVersion", qint64(inputVersion)}};
@@ -150,26 +167,33 @@ Viewer::~Viewer() {
   pending = {};
   clear();
 }
+void Viewer::requestAgentStop(Agent &a) {
+  a.starting = false;
+  a.signer.disconnect(this);
+  a.process.disconnect(this);
+  if (a.signer.state() != QProcess::NotRunning)
+    a.signer.kill();
+  if (a.process.state() != QProcess::NotRunning)
+    a.process.closeWriteChannel();
+}
+void Viewer::finishAgentStop(Agent &a, const QDeadlineTimer &deadline) {
+  auto &p = a.process;
+  if (p.state() != QProcess::NotRunning &&
+      !p.waitForFinished(int(deadline.remainingTime()))) {
+    p.kill();
+    p.waitForFinished(1500);
+  }
+  if (a.signer.state() != QProcess::NotRunning)
+    a.signer.waitForFinished(200);
+}
 void Viewer::stopAgent(const QString &key) {
   auto it = agents.find(key);
   if (it == agents.end())
     return;
   if (pointerTarget && sources.value(pointerTarget)["app"].toString() == key)
     pointerTarget = 0;
-  auto &signer = it->second->signer;
-  signer.disconnect(this);
-  if (signer.state() != QProcess::NotRunning)
-    signer.kill();
-  auto &p = it->second->process;
-  p.disconnect(this);
-  if (p.state() != QProcess::NotRunning)
-    p.closeWriteChannel();
-  if (p.state() != QProcess::NotRunning && !p.waitForFinished(150)) {
-    p.kill();
-    p.waitForFinished(1500);
-  }
-  if (signer.state() != QProcess::NotRunning)
-    signer.waitForFinished(200);
+  requestAgentStop(*it->second);
+  finishAgentStop(*it->second, QDeadlineTimer(150));
   agents.erase(it);
 }
 void Viewer::clear() {
@@ -189,13 +213,17 @@ void Viewer::clear() {
   displayInfo.clear();
   parked.clear();
   solo.clear();
-  launching.clear();
-  launchOp = 0;
-  existingAtLaunch.clear();
+  finishLaunch();
   pendingActivation = {};
   activationOp = 0;
-  while (!agents.empty())
-    stopAgent(agents.begin()->first);
+  // End one view as a batch. Each helper can exit as soon as its own pipe
+  // closes. The grace period is shared rather than charged per window.
+  const QDeadlineTimer deadline(150);
+  for (auto &[_, a] : agents)
+    requestAgentStop(*a);
+  for (auto &[_, a] : agents)
+    finishAgentStop(*a, deadline);
+  agents.clear();
   sources.clear();
   placement.reset();
   apps.clear();
@@ -219,6 +247,9 @@ void Viewer::closeSession(bool staySignedIn) {
   desktopPause.reset();
   desktopNotice = false;
   desktopWaitOffered = 0;
+  offeredDesktopFollow = false;
+  onSecureDesktop = false;
+  sasSupported = false;
   agentLink.reset();
   broker.revoke();
   cancelAutomation("disconnected", false);
@@ -260,7 +291,7 @@ void Viewer::closeSession(bool staySignedIn) {
   expectedKey.clear();
   expectedBinding.clear();
   comparison.clear();
-  loadingKey = persistentKey = confirmedPair = quickPair = remembered = false;
+  loadingKey = persistentKey = oneTimePair = confirmedPair = quickPair = remembered = false;
   endpoint.clear();
   isFusion = false;
   fileView = supportsFileView = hiddenView = false;
@@ -282,17 +313,49 @@ void Viewer::closeSession(bool staySignedIn) {
   emit catalogChanged();
   emit changed();
 }
-QString Viewer::localAddress() const {
-  for (auto type : {QNetworkInterface::Wifi, QNetworkInterface::Ethernet})
-    for (auto nic : QNetworkInterface::allInterfaces())
-      if (nic.type() == type &&
-          nic.flags().testFlag(QNetworkInterface::IsRunning))
-        for (auto addr : nic.addressEntries())
-          if (addr.ip().protocol() == QAbstractSocket::IPv4Protocol &&
-              (addr.ip().isPrivateUse() || addr.ip().isLinkLocal()))
-            return addr.ip().toString() + ":48730";
+QString Viewer::startupIssue() const {
+  // Do not launch helpers, unlock Keychain or probe remote machines on startup.
+  auto dir = QCoreApplication::applicationDirPath();
+#ifdef ZP_VIEWER_BINARY
+  dir = QFileInfo(QString::fromUtf8(ZP_VIEWER_BINARY)).absolutePath();
+#endif
+  const auto runnable = [](const QString &path) {
+    const QFileInfo info(path);
+    return info.isFile() && info.isExecutable();
+  };
+  if (!runnable(dir + "/ZephpaneAgent"))
+    return "viewer";
+  if (!runnable(StartMenuBridge::executable()))
+    return "menu";
   return {};
 }
+
+QStringList Viewer::localAddresses() const {
+  // A self-assigned Wi-Fi address must not hide a usable wired connection.
+  QStringList wifi, wired, link;
+  for (const auto &nic : QNetworkInterface::allInterfaces()) {
+    if ((nic.type() != QNetworkInterface::Wifi &&
+         nic.type() != QNetworkInterface::Ethernet) ||
+        !nic.flags().testFlag(QNetworkInterface::IsUp) ||
+        !nic.flags().testFlag(QNetworkInterface::IsRunning) ||
+        nic.flags().testFlag(QNetworkInterface::IsLoopBack))
+      continue;
+    for (const auto &addr : nic.addressEntries()) {
+      const auto ip = addr.ip();
+      if (ip.protocol() != QAbstractSocket::IPv4Protocol ||
+          (!ip.isPrivateUse() && !ip.isLinkLocal()) || ip.isLoopback())
+        continue;
+      auto &list = ip.isLinkLocal() ? link
+                   : nic.type() == QNetworkInterface::Wifi ? wifi : wired;
+      list.append(ip.toString() + ":48730");
+    }
+  }
+  auto all = wifi + wired + link;
+  all.removeDuplicates();
+  return all;
+}
+
+QString Viewer::localAddress() const { return localAddresses().value(0); }
 
 quint64 Viewer::send(QJsonObject j) {
   if (!peer || !epoch || desktopPause)
@@ -329,6 +392,9 @@ quint64 Viewer::send(QJsonObject j) {
   const auto id = j["id"].toInt();
   if (id && sources.contains(id)) {
     const auto action = j["action"].toString();
+    if (controlWakes && (action == "down" || action == "wheel" || action == "key" ||
+                         action == "zoom" || action == "text" || action == "activate"))
+      activeMedia.setRemainingTime(1400);
     if (action == "down" || (action == "key" && j["down"].toBool()))
       releaseOnPause.insert(id);
     else if (action == "blur")
@@ -337,14 +403,15 @@ quint64 Viewer::send(QJsonObject j) {
   return sequence;
 }
 void Viewer::switchMode() {
-  if (!isFusion && connected() && (rights & zeph::Fusion) &&
-      fusionTarget().isEmpty() &&
-      receivers(SIGNAL(fusionChoiceNeeded(bool))) > 0) {
-    planFusion(true);
+  if (!connected() || hiddenView || !(rights & (isFusion ? zeph::Desktop : zeph::Fusion)))
     return;
-  }
-  if (!isFusion)
+  if (!isFusion) {
+    // Enter ordinary Fusion immediately. Moving apps to a virtual screen
+    // remains an explicit choice in the display settings.
+    if (fusionTarget().isEmpty())
+      requestedView = "standard";
     stopLayout = false;
+  }
   send({{"action", "mode"},
         {"mode", isFusion ? "desktop" : "fusion"},
         {"keepLayout", prefs.value("keepLayout").toBool()}});
@@ -451,6 +518,12 @@ void Viewer::hidePreview() {
   if (isPreview)
     send({{"action", "preview"}, {"show", false}});
 }
+bool Viewer::hasFusionWindow() const {
+  for (const auto &row : sources)
+    if (!row["app"].toString().isEmpty() && visibleSource(row))
+      return true;
+  return false;
+}
 QVariantList Viewer::monitors() const {
   QVariantList rows;
   for (const auto &key : displays)
@@ -463,30 +536,55 @@ QJsonObject Viewer::agentConfiguration(const QString &app) const {
   j["device"] = device;
   j["label"] = deviceName();
   j["isDesktop"] = app.isEmpty();
+  j["pictureMenu"] = app.isEmpty() && canAdjustPicture();
   j["inputVersion"] = qint64(inputVersion);
   j["viewerGeneration"] = viewerGeneration;
   j["paused"] = suspended;
   j["canRetake"] = canRetake();
   j["linkPaused"] = linkPaused();
   j["clickToResume"] = needsTarget() && !suspended;
+  j["refreshing"] = resume.id && !suspended && reselectAfterLink &&
+                    !reselectAfterDesktop && !reselectAfterLocal;
   j["localHandoff"] = reselectAfterLocal && !suspended;
   j["desktopReturned"] = reselectAfterDesktop;
   if (app.isEmpty() && !desktopRefusal.isEmpty() && needsTarget() && !suspended)
     j["desktopRefusal"] = desktopRefusal;
   j["manual"] = manuallyPaused();
   j["canControl"] = bool(rights & zeph::Input);
-  j["canReceiveFiles"] = bool(rights & zeph::FileReceive);
-  j["filePaste"] = documentCenter.acceptsPaste();
-  j["dropText"] = bool(dropCenter.formats() & zeph::ClipText);
-  j["dropImage"] = bool(dropCenter.formats() & zeph::ClipImage);
+  j["secureDesktop"] = onSecureDesktop;
+  j["sas"] = sasSupported;
+  j["canReceiveFiles"] = !onSecureDesktop && bool(rights & zeph::FileReceive);
+  j["filePaste"] = !onSecureDesktop && documentCenter.acceptsPaste();
+  if (!onSecureDesktop && !hiddenView && !watchOnly && !agentLink &&
+      (rights & zeph::Input) && (rights & (zeph::ClipImage | zeph::ClipText)))
+    j["pasteStatus"] = dropCenter.pasteStatus();
+  j["dropText"] = !onSecureDesktop && bool(dropCenter.formats() & zeph::ClipText);
+  j["dropImage"] = !onSecureDesktop && bool(dropCenter.formats() & zeph::ClipImage);
   j["preview"] = isPreview;
-  j["screens"] = QJsonArray::fromStringList(displays);
+  auto order = displays;
+  if (app.isEmpty() && order.size() > 1) {
+    QString primary;
+    QJsonArray virtuals;
+    for (const auto &name : std::as_const(order)) {
+      const auto info = displayInfo.value(name);
+      if (info["primary"].toBool())
+        primary = name;
+      if (info["virtualScreen"].toBool())
+        virtuals << name;
+    }
+    if (!primary.isEmpty()) {
+      order.move(order.indexOf(primary), 0);
+      j["primaryDisplay"] = primary;
+    }
+    j["virtualDisplays"] = virtuals;
+  }
+  j["screens"] = QJsonArray::fromStringList(order);
   j["display"] = displayedScreen;
   j["allScreens"] = multi;
-  j["canFusion"] = bool(rights & zeph::Fusion);
-  j["axEnabled"] = (rights & zeph::Inspect) && !automationPaused &&
+  j["canFusion"] = !onSecureDesktop && bool(rights & zeph::Fusion);
+  j["axEnabled"] = !onSecureDesktop && (rights & zeph::Inspect) && !automationPaused &&
                    prefs.value("axEnabled").toBool();
-  j["axInput"] = (rights & zeph::Automate) && !automationPaused && !suspended &&
+  j["axInput"] = !onSecureDesktop && (rights & zeph::Automate) && !automationPaused && !suspended &&
                  prefs.value("axInput").toBool();
   return j;
 }
@@ -517,9 +615,16 @@ void Viewer::setPreference(QString key, QVariant value) {
       pending.key.startsWith("AX:"))
     cancelAutomation("ax-disabled");
   settings.setValue(key, value);
+  if (key == "hotkey" || key == "hotkeyTarget") {
+    const auto other = key == "hotkey" ? "hotkeyTarget" : "hotkey";
+    settings.setValue(other, prefs.value(other));
+  }
   if (desktopPause && !value.toBool() &&
       (key == "rememberDevices" || (key == "lanKey" && !selfHosted())))
     stopDesktopWait();
+  if (loadingKey && !selfHosted() && milestones.contains("identity") &&
+      !value.toBool() && (key == "lanKey" || key == "rememberDevices"))
+    cancelOpening();
   if (recovery && !value.toBool() &&
       (key == "recoverLink" || key == "rememberDevices" ||
        (key == "lanKey" && recovery->domain.isEmpty())))
@@ -584,9 +689,10 @@ void Viewer::applyAccess(const QJsonObject &j) {
       fresh && j["fileVersion"].toInt() >= 4 && j["openDocuments"].toBool();
   // An assistance ticket has the same peer key as a regular connection,
   // but no verified device binding. Never open its saved TCP rules.
-  const bool keepPorts = !peerKey.isEmpty() && (!selfHosted() || !trustRecord().isEmpty());
+  const bool keepPorts = !oneTimePair && !peerKey.isEmpty() && (!selfHosted() || !trustRecord().isEmpty());
   dataControls.bind(peer.get(), rights, folder, keepPorts ? &settings : nullptr,
-                    keepPorts ? deviceKey() : QString{}, personal);
+                    keepPorts ? deviceKey() : QString{}, personal,
+                    zeph::clipboardProtocol(j["clipboardVersion"].toInt()));
   const bool alreadyHeld = hostPaused, wasManual = manualPause;
   focusProtocol = j["focusVersion"].toInt() == 1;
   retakeOffered = j["canRetake"].toBool();
@@ -662,8 +768,13 @@ void Viewer::applyAccess(const QJsonObject &j) {
         row["epoch"].toInteger() == qint64(epoch) && visibleSource(row) &&
         !row["restricted"].toBool() && (rights & zeph::Input)) {
       auto &a = *it->second;
-      a.frames.remove(track);
-      resume = {id, track, geometry, a.frameSerial, inputVersion, false};
+      // Agent queues are keyed by source id, while the decoder inbox is
+      // keyed by track. Neither may acknowledge pixels from before the gap.
+      a.frames.remove(id);
+      if (peer)
+        peer->discardFrame(track);
+      resume = {id, track, geometry, a.frameSerial, inputVersion, false,
+                QDeadlineTimer(3000)};
     }
   }
   applyInputBoundary(wasSuspended, priorVersion);
@@ -679,11 +790,16 @@ void Viewer::finishResume() {
     return;
   auto candidate = std::exchange(resume, {});
   const auto row = sources.value(candidate.id);
-  if (!reselectAfterLink || reselectAfterDesktop || reselectAfterLocal ||
+  if (candidate.deadline.hasExpired() || !reselectAfterLink ||
+      reselectAfterDesktop || reselectAfterLocal ||
       candidate.version != inputVersion || row["track"].toInteger() != candidate.track ||
       row["geometry"].toInteger() != candidate.geometry ||
-      row["epoch"].toInteger() != qint64(epoch) || !canControlSource(row))
+      row["epoch"].toInteger() != qint64(epoch) || !canControlSource(row)) {
+    for (auto &[_, a] : agents)
+      configure(*a);
+    emit changed();
     return;
+  }
   // A displayed frame from the matching track and a new host lease are
   // both necessary. Neither event alone can resume input.
   reselectAfterLink = false;
@@ -710,11 +826,18 @@ void Viewer::checkPulse(uint64_t now, uint64_t token, uint64_t confirmed,
       ++b->linkReturns;
   }
   // No new media report may arrive during a control outage. Keep the chart
-  // history but don't present the previous RTT as a current measurement.
+  // history but don't present previous samples as current measurements.
   if (viewerPulse.waiting()) {
+    previousStats.clear();
     lastControlMs = -1;
-    if (videoView.contains("controlMs"))
+    controlAge.invalidate();
+    controlProbe = 0;
+    controlTime.invalidate();
+    if (!videoView.isEmpty()) {
       videoView["controlMs"] = -1;
+      videoView["peakShownRate"] = -1;
+      videoView.remove("stillVisible");
+    }
   }
   const bool wasSuspended = suspended;
   suspended = hostPaused || viewerPulse.waiting();
@@ -779,7 +902,7 @@ void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
     if (pointerTarget)
       localAction("clearPointer", std::exchange(pointerTarget, 0));
     ignoreInputThrough = sequence;
-    launchOp = 0;
+    finishLaunch();
     activationOp = 0;
     pendingActivation = {};
   }
@@ -791,6 +914,13 @@ void Viewer::applyInputBoundary(bool wasSuspended, uint32_t priorVersion) {
   finishResume();
   for (auto &[_, a] : agents)
     configure(*a);
+}
+void Viewer::finishLaunch(bool missingWindow) {
+  const bool wasOpening = std::exchange(launchOp, 0) != 0;
+  launching.clear();
+  existingAtLaunch.clear();
+  if (wasOpening || missingWindow)
+    emit launchActivity(false, missingWindow);
 }
 void Viewer::selectEntry(QVariantMap entry) {
   int id = entry.value("id").toInt();
@@ -808,17 +938,33 @@ void Viewer::selectEntry(QVariantMap entry) {
   if (!id &&
       (!apps.value(app)["launchable"].toBool() || !(rights & zeph::Launch)))
     return;
+  // The host waits for a new top-level window and rejects duplicate
+  // launches while it is starting. Preserve the first request's receipt.
+  if (!id && launchOp && launching == app)
+    return;
   remember(app);
   parked.remove(app);
-  launchOp = 0;
+  finishLaunch();
   if (!id) {
     pendingActivation = {};
     activationOp = 0;
-    existingAtLaunch.clear();
     for (auto it = sources.cbegin(); it != sources.cend(); ++it)
       existingAtLaunch.insert(it.key());
     launching = app;
     launchOp = send({{"action", "launch"}, {"app", app}});
+    if (!launchOp)
+      return finishLaunch(true);
+    // Don't flash a progress hint for fast apps. The host searches for up
+    // to 12 s. Stop waiting locally if the result is lost, without retrying.
+    const auto operation = launchOp;
+    QTimer::singleShot(450, this, [this, operation] {
+      if (launchOp == operation)
+        emit launchActivity(true, false);
+    });
+    QTimer::singleShot(15000, this, [this, operation] {
+      if (launchOp == operation)
+        finishLaunch(true);
+    });
     return;
   }
   auto row = sources.value(id);
@@ -994,13 +1140,12 @@ void Viewer::write(Agent &a, QByteArray data) {
 void Viewer::presentSource(Agent &a, const QJsonObject &row) {
   if (a.starting || a.process.state() != QProcess::Running)
     return;
-  write(a, wire(placement.forAgent(row)));
+  write(a, wire(sourceForAgent(row)));
 }
 void Viewer::sendIcon(Agent &a) {
-  // Only a validated 32 x 32 image should change a running Dock item.
-  if (!icons.value(a.app).isEmpty() && a.process.state() == QProcess::Running)
-    write(a, wire({{"type", "identity"},
-                   {"icon", apps.value(a.app)["icon"].toString()}}));
+  const auto icon = nativeIcon(a.app);
+  if (!icon.isEmpty() && a.process.state() == QProcess::Running)
+    write(a, wire({{"type", "identity"}, {"icon", icon}}));
 }
 Viewer::Agent *Viewer::ensureAgent(const QString &key) {
   auto it = agents.find(key);
@@ -1294,7 +1439,7 @@ void Viewer::readAgent(Agent &a) {
     }
     if (j["type"] == "macPlacement") {
       if (fresh && personalControl() && isFusion && !desktopPause && !hiddenView)
-        placement.moved(sources.value(j["id"].toInt()), j, a.app);
+        rememberMacFrame(sources.value(j["id"].toInt()), j, a.app);
       continue;
     }
     if (j["type"] == "visibility") {
@@ -1320,6 +1465,12 @@ void Viewer::readAgent(Agent &a) {
         emit showWorkspace(section);
       continue;
     }
+    if (j["type"] == "picturePreset") {
+      if (fresh && a.app.isEmpty() && j["epoch"].toInteger() == qint64(epoch) &&
+          (!isFusion || isPreview) && (rights & zeph::Desktop))
+        selectPicturePreset(j["name"].toString());
+      continue;
+    }
     if (j["type"] == "view" && a.app.isEmpty()) {
       if (j["kind"] == "close") {
         closeDesktop();
@@ -1330,6 +1481,8 @@ void Viewer::readAgent(Agent &a) {
           switchMode();
       } else if (j["kind"] == "screen") {
         showDesktop(j["display"].toString(), isPreview, j["all"].toBool());
+      } else if (j["kind"] == "sas") {
+        sendSas();
       }
       continue;
     }
@@ -1400,8 +1553,9 @@ void Viewer::readAgent(Agent &a) {
     }
     if (action == "pasteRequest") {
       auto board = j["board"].toInteger();
-      if (board <= 0 || !documentCenter.pasteFromFinder(j, uint64_t(board)))
-        emit documentCenter.directResult("error");
+      if (!documentCenter.pastingFiles() &&
+          (board <= 0 || !documentCenter.pasteFromFinder(j, uint64_t(board))))
+        emit documentCenter.directResult("pasteRejected");
       continue;
     }
     if (action != "move" && action != "up")
@@ -1423,7 +1577,7 @@ void Viewer::readAgent(Agent &a) {
         a.resizes.remove(id);
     }
     if (trace.op && (action == "down" || action == "activate")) {
-      launchOp = 0;
+      finishLaunch();
       pendingActivation = {};
       activationOp = 0;
     }
@@ -1491,6 +1645,8 @@ void Viewer::receiveFrames(std::vector<zeph::Frame> frames) {
   // Consider the entire decode batch before picking a winner. The track
   // iteration order says nothing about which window the user is using.
   const bool batch = frames.size() > 1;
+  if (!frames.empty())
+    activeMedia.setRemainingTime(1400);
   for (auto &f : frames) {
     if (retiredForWake.contains(f.track))
       continue;
@@ -1586,6 +1742,9 @@ void Viewer::pointerUpdate(const QJsonObject &j) {
 bool Viewer::desktopNeedsReconnect() const {
   return desktopPause && desktopWaitOffered == zeph::reconnectControl;
 }
+bool Viewer::desktopAutoReturn() const {
+  return desktopPause && desktopPause->follow;
+}
 QString Viewer::desktopDevice() const {
   return lockReturn ? lockReturn->name : deviceName();
 }
@@ -1622,7 +1781,7 @@ void Viewer::updateDesktopSeconds() {
 
 bool Viewer::canResumeDesktop() const {
   if (!desktopPause || !desktopWaitOffered || !peer || !confirmedPair ||
-      !trusted() || !quickPair || agentLink || recovery || watchOnly ||
+      !trusted() || (!quickPair && !desktopAutoReturn()) || agentLink || recovery || watchOnly ||
       hiddenView || fileView || isPreview || !movedDisplay.isEmpty())
     return false;
   const auto &original = desktopPause->grant;
@@ -1752,6 +1911,14 @@ void Viewer::desktopStartUnavailable() {
   emit changed();
 }
 
+void Viewer::sendSas() {
+  if (!connected() || !peer || !(rights & zeph::Input))
+    return;
+  send(QJsonObject{{"action", "sas"},
+                   {"epoch", qint64(epoch)},
+                   {"inputVersion", qint64(inputVersion)}});
+}
+
 void Viewer::dismissDesktop() {
   if (desktopNotice) {
     desktopNotice = false;
@@ -1781,8 +1948,8 @@ void Viewer::resumeDesktop() {
     return;
   if (!canResumeDesktop())
     return stopDesktopWait();
-  // No input API or MCP command can carry this token. A new click on the
-  // local resume control is required after the host announces readiness.
+  // This single-use ticket only resumes a regular desktop. A saved owner
+  // can follow its return automatically. Older hosts still require a click.
   const QJsonObject request{
       {"action", desktopNeedsReconnect() ? "desktopReconnect" : "desktopResume"},
       {"epoch", qint64(epoch)}, {"ticket", desktopPause->ticket}};
@@ -1846,13 +2013,16 @@ bool Viewer::desktopTransition(const QJsonObject &j) {
     return reject();
   if (kind == "desktopWait") {
     const bool fresh = desktopWaitOffered == zeph::reconnectControl;
+    const bool follow = fresh && offeredDesktopFollow && personalControl() &&
+                        j["follow"] == true;
     if (desktopPause || !desktopWaitOffered || !connected() ||
-        (fresh ? (j.size() != 4 || j["reconnect"] != true) : j.size() != 3) ||
+        (fresh ? (j.size() != (follow ? 5 : 4) || j["reconnect"] != true) : j.size() != 3) ||
         incoming != qint64(epoch + 1) || next <= qint64(revision) || manualPause ||
         !zeph::canWaitForDesktop(rights, trustScope, isFusion, desktopWaitOffered,
                                  personalPair))
       return reject();
     rememberDesktop();
+    desktopPause->follow = follow;
     if (!canResumeDesktop())
       return reject();
     epoch = incoming;
@@ -1887,9 +2057,12 @@ bool Viewer::desktopTransition(const QJsonObject &j) {
       return reject();
     auto attempt = desktopPause->grant;
     attempt.afterDesktop = true;
-    // This click starts one new, time-bounded connection. The old peer
-    // gets a goodbye, not a reset, and no old transfer or input is replayed.
-    attempt.delay = QDeadlineTimer(2000);
+    // A new signed handshake, never reuse an old transfer or input.
+    // The LAN listener rebinds after 250 ms. The account path already
+    // waits for a fresh online list, so it needs no fixed two-second wait.
+    attempt.delay = QDeadlineTimer(desktopAutoReturn()
+                                       ? (attempt.domain.isEmpty() ? 700 : 0)
+                                       : 2000);
     attempt.deadline = QDeadlineTimer(35000);
     if (!queueReconnect(std::move(attempt)))
       return reject();
@@ -1904,7 +2077,10 @@ bool Viewer::desktopTransition(const QJsonObject &j) {
     revision = next;
     desktopPause->ticket = ticket;
     recordStage("desktopReady");
-    emit changed();
+    if (desktopAutoReturn())
+      resumeDesktop();
+    else
+      emit changed();
     return true;
   }
   if (!validDesktopReturn(j))
@@ -1960,9 +2136,16 @@ void Viewer::receive(QJsonObject j) {
     separatePointer = j["pointerVersion"].toInt() == 1;
     ignoreInputThrough = sequence;
     desktopRefusal.clear();
-    isFusion = j["mode"] == "fusion";
-    note = isFusion ? "融合视图" : "传统桌面";
+    onSecureDesktop = j["secureDesktop"].toBool();
+    sasSupported = j["sas"].toBool();
+    isFusion = !onSecureDesktop && j["mode"] == "fusion";
+    note = onSecureDesktop ? "Windows 安全桌面"
+                           : isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
+    if (onSecureDesktop) {
+      cancelAutomation("secure-desktop", false);
+      broker.revoke();
+    }
     if (personalControl() && movedDisplay.isEmpty() && !hiddenView)
       placement.reset(std::move(origins));
     if (restored && (rights & zeph::Input)) {
@@ -1985,13 +2168,13 @@ void Viewer::receive(QJsonObject j) {
         if (connected() && link == keyRequest && isFusion)
           planFusion(false);
       });
-    if (!agentLink && (!first || isFusion || requestedView == "desktop"))
+    if (!onSecureDesktop && !agentLink && (!first || isFusion || requestedView == "desktop"))
       saveView();
     const bool preferFusion = requestedView.isEmpty()
-        ? settings.value("startFusion", false).toBool() : requestedView != "desktop";
-    if (first && preferFusion && !isFusion && (rights & zeph::Fusion))
+        ? prefs.value("startFusion").toBool() : requestedView != "desktop";
+    if (!onSecureDesktop && first && preferFusion && !isFusion && (rights & zeph::Fusion))
       QTimer::singleShot(0, this, [this, link = keyRequest] {
-        if (connected() && link == keyRequest && !isFusion)
+        if (connected() && link == keyRequest && !isFusion && !onSecureDesktop)
           switchMode();
       });
   } else if (t == "report" || t == "videoStats" || t == "resumeVideo" ||
@@ -2048,6 +2231,8 @@ void Viewer::receive(QJsonObject j) {
     if (key.startsWith('d')) {
       displays.removeAll(key.mid(1));
       displayInfo.remove(key.mid(1));
+      if (auto it = agents.find(""); it != agents.end())
+        configure(*it->second);
     }
     if (key.startsWith('s')) {
       int id = key.mid(1).toInt();
@@ -2086,11 +2271,13 @@ void Viewer::receive(QJsonObject j) {
   } else if (t == "launchResult") {
     if (!launchOp || launchOp != quint64(j["op"].toInteger()))
       return;
-    launchOp = 0;
-    int id = j["id"].toInt();
-    if (id && !existingAtLaunch.contains(id) && sources.contains(id) &&
-        sources.value(id)["app"].toString() == launching)
-      selectEntry({{"id", id}, {"app", launching}});
+    const auto app = launching;
+    const int id = j["id"].toInt();
+    const bool found = id && !existingAtLaunch.contains(id) && sources.contains(id) &&
+                       sources.value(id)["app"].toString() == app;
+    finishLaunch(!found);
+    if (found)
+      selectEntry({{"id", id}, {"app", app}});
     else
       note = "Windows 尚未返回可用窗口";
   } else if (t == "local") {
@@ -2120,8 +2307,8 @@ void Viewer::receive(QJsonObject j) {
       layoutDue = QDeadlineTimer(350);
       scheduling = true;
     }
-    if (!j["ok"].toBool() && launchOp == quint64(j["op"].toInteger()))
-      launchOp = 0;
+    if (launchOp && !j["ok"].toBool() && launchOp == quint64(j["op"].toInteger()))
+      finishLaunch(true);
     // A direct command or superseded resize still has a receipt. Account
     // for it even when it must not reach the current window or its status.
     if (j.value("action") != "move" || !j.value("ok").toBool())
@@ -2249,7 +2436,39 @@ void Viewer::receive(QJsonObject j) {
     emit operationFinished(j);
   }
 }
+bool Viewer::needsSessionPoll() const {
+  return busy() || connected() || lobby.client || recovery || lockReturn ||
+         desktopPause || agentLink || pending.op;
+}
+void Viewer::observeMedia() {
+  auto notice = std::make_shared<std::atomic_bool>(false);
+  // Control and video share one queued delivery. Only the owner thread can
+  // inspect the session and drain control changes before decoded pixels.
+  auto wake = [owner = QPointer<Viewer>(this), notice] {
+    if (notice->exchange(true))
+      return;
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [owner, notice] {
+      if (!owner || owner->mediaNotice != notice || !notice->exchange(false) ||
+          !owner->peer || owner->ticking || !owner->timer.isActive() ||
+          owner->suspended || owner->hiddenView || owner->desktopPause ||
+          owner->onSecureDesktop || owner->prefs.value("quality") == "economy")
+        return;
+      owner->tick();
+    }, Qt::QueuedConnection);
+  };
+  if (peer->onVideoReady(wake)) {
+    mediaNotice = std::move(notice);
+    controlWakes = peer->onControlReady(std::move(wake));
+    activeMedia.setRemainingTime(1400);
+  }
+}
 void Viewer::tick() {
+  if (ticking)
+    return;
+  QScopedValueRollback inTick(ticking, true);
+  // A packet arriving after we start draining needs a new notification.
+  if (mediaNotice)
+    mediaNotice->store(false);
   if (lobby.client && !busy())
     restoreLobby();
   if (lockReturn && (lockReturn->target.deadline.hasExpired() ||
@@ -2281,9 +2500,18 @@ void Viewer::tick() {
     presentation = presentationActivity();
   else if (!realtime && presentation)
     presentation.reset();
-  const int interval = realtime && prefs.value("quality") != "economy" ? 4 : 15;
-  if (timer.interval() != interval)
+  // At the device list, discovery and shortcuts already use event sources.
+  // Leave a coarse fallback for deferred work, not a 66 Hz session poll.
+  const bool idle = !needsSessionPoll();
+  // A quiet document can rely on the two inbox notifications. Keep fast
+  // polling during interaction, and whenever either observer is absent.
+  const bool quiet = controlWakes && activeMedia.hasExpired() && !onSecureDesktop;
+  const bool fast = realtime && !quiet && prefs.value("quality") != "economy";
+  const int interval = idle ? 500 : fast ? 4 : 15;
+  if (timer.interval() != interval) {
+    timer.setTimerType(idle ? Qt::CoarseTimer : Qt::PreciseTimer);
     timer.setInterval(interval);
+  }
   if (service && !peer)
     accountTick();
   if (recovery)
@@ -2308,6 +2536,9 @@ void Viewer::tick() {
       if (desktopPause)
         return stopDesktopWait(DesktopStop::Disconnected);
       auto error = QString::fromStdString(e.text);
+      if ((error.contains("os error") || error.contains("timed out")) &&
+          stopUnansweredLan(keyRequest))
+        return;
       if (!connected() && !peerKey.isEmpty() && error == "peer closed")
         error = "配对已结束，尚未开始共享";
       if (beginReconnect(error))
@@ -2322,8 +2553,10 @@ void Viewer::tick() {
     if (e.kind == zeph::Event::Pair &&
         !acceptKey(QString::fromStdString(e.text)))
       return;
-    if (e.kind == zeph::Event::Open)
+    if (e.kind == zeph::Event::Open) {
+      observeMedia();
       recordStage("verified");
+    }
     if (e.kind == zeph::Event::ServiceStatus)
       accountStatus(e.text);
     if (e.kind == zeph::Event::Interrupted || e.kind == zeph::Event::Rejoined) {
@@ -2374,6 +2607,34 @@ void Viewer::tick() {
         note = "配对成功，正在连接";
         emit changed();
         continue;
+      }
+      if (confirmedPair && !peerKey.isEmpty() && j.size() == 1 &&
+          j["type"] == "handoffToUser") {
+        // Pre-login / lock-screen SYSTEM helper finished unlocking Windows and
+        // is handing control over to the user's ZephpaneHost session.
+        const auto viewPref = requestedView.isEmpty()
+            ? (settings.value("startFusion", false).toBool() ? QStringLiteral("standard")
+                                                             : QStringLiteral("desktop"))
+            : requestedView;
+        const auto expectedRights =
+            service ? (trustScope & service->ceiling()) : trustScope;
+        Reconnect attempt{trustRecord(), peerKey, keyHint,
+                          pairAlias.isEmpty() ? device : pairAlias,
+                          accountDomain, expectedBinding, viewPref, trustScope,
+                          expectedRights, trustSince, trustDays, false,
+                          personalPair};
+        attempt.afterDesktop = true;
+        attempt.delay = QDeadlineTimer(1200);
+        attempt.deadline = QDeadlineTimer(35000);
+        if (queueReconnect(std::move(attempt))) {
+          note = "Windows 已解锁，正在进入桌面…";
+          emit changed();
+          return;
+        }
+        disconnectHost();
+        note = "Windows 已解锁，请重新连接";
+        emit changed();
+        return;
       }
       if (confirmedPair && !peerKey.isEmpty() && j["type"] == "desktopLocked") {
         if (j.size() == 1)
@@ -2427,6 +2688,14 @@ void Viewer::tick() {
     return;
   }
   receiveFrames(peer->frames());
+  if (resume.id && resume.deadline.hasExpired()) {
+    // A retired or stalled target cannot leave an indefinite "updating"
+    // badge. Keep the regular manual selection requirement in that case.
+    resume = {};
+    for (auto &[_, a] : agents)
+      configure(*a);
+    update = true;
+  }
   mediaTick();
   if (catalogDirty) {
     scheduling = true;

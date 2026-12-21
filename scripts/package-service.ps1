@@ -63,6 +63,7 @@ foreach ($name in 'Manage-ZephpaneService.ps1','Uninstall-ZephpaneService.cmd') 
 if ($setup -match '@[A-Za-z0-9.-]+@') { throw 'Unresolved installer template.' }
 [IO.File]::WriteAllText("$bundle\Setup-ZephpaneService.ps1", $setup, [Text.UTF8Encoding]::new($true))
 [IO.File]::Copy("$PSScriptRoot\Install-ZephpaneService.cmd", "$bundle\Install-ZephpaneService.cmd", $false)
+[IO.File]::Copy("$PSScriptRoot\windows-install.txt", "$bundle\Read me.txt", $false)
 [pscustomobject]@{
     BuildId=$id; Bundle=$bundle; ManifestHash=$hash; Count=$files.Count
     SetupHash=(Get-FileHash -LiteralPath "$bundle\Setup-ZephpaneService.ps1").Hash
