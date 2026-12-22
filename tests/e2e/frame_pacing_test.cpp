@@ -34,6 +34,13 @@ bool controlWake() {
   using namespace std::chrono_literals;
   using namespace zeph;
   const auto start = FrameClock::time_point{} + 2s;
+  if (waitingForFirstPicture(false, 1, start, start + 5ms) ||
+      !waitingForFirstPicture(false, 2, start, start + 40ms) ||
+      !waitingForFirstPicture(false, 8, start, start + 90ms) ||
+      waitingForFirstPicture(true, 2, start, start + 40ms) ||
+      waitingForFirstPicture(false, 2, start, start + 125ms) ||
+      waitingForFirstPicture(false, 12, start, start + 15ms))
+    return false;
   ControlWake wake;
   if (!wake.due(start) || wake.due(start + 20ms))
     return false; // Still one pending batch, even after a slow readback.
@@ -423,6 +430,18 @@ bool localPressure() {
     return false;
   PacketSendDelay packets;
   CapturePacing pace;
+  {
+    CapturePacing local;
+    local.sender(47, t, true);
+    if (local.limit(60, t) != 60)
+      return 131;
+    local.sender(54, t + 200ms, true);
+    if (local.limit(60, t + 200ms) != 30 || local.limit(15, t + 200ms) != 15)
+      return 132;
+    local.sender(8, t + 400ms, true);
+    if (local.limit(60, t + 400ms) != 60)
+      return 133;
+  }
   pace.sender(packets.observe(3642, 26478), t);
   if (pace.limit(60, t) != 60)
     return false;
@@ -502,6 +521,20 @@ bool isolatedRecovery() {
       if (sample.due(0, t + dt, true))
         return false;
   }
+  CapturePacing wifi;
+  BacklogReport burst;
+  if (burst.due(116, start, true, true) || !burst.due(105, start + 42ms, true, true) ||
+      burst.due(18, start + 58ms, true, true) || burst.due(17, start + 98ms, true, true) ||
+      !burst.due(20, start + 141ms, true, true))
+    return false;
+  wifi.feedback(105, start + 42ms, true);
+  if (wifi.limit(60, start + 95ms) != 30 || !wifi.recovered(20, start + 141ms, true) ||
+      wifi.limit(60, start + 142ms) != 60)
+    return false;
+  wifi.feedback(118, start + 500ms, true);
+  wifi.feedback(122, start + 690ms, true);
+  if (wifi.limit(60, start + 900ms) != 24)
+    return false;
   CapturePacing pace;
   if (pace.recovered(0, start))
     return false;

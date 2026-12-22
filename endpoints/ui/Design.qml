@@ -113,12 +113,12 @@ QtObject {
         {id: 3, icon: "prefs", label: t("设置","設定","Settings"), keys: "shezhi pianhao yuyan 显示输入法键盘画质 about language appearance shortcuts"},
         {id: 4, icon: "folder", label: t("文件","檔案","Files"), keys: "chuanshu wenjian jian tie ban yinpin file clipboard sound audio port tcp 传输声音剪贴板"},
         {id: 5, icon: "shield", label: t("允许本机被控","允許控制本機","Allow access"), keys: "beikong host share 共享 被控"}
-    ]
+    ].slice(0, hostSide ? 6 : 5)
     readonly property string modeTitle: !hostSide && session.fusion ? t("返回整屏", "返回整個桌面", "Return to desktop")
                                                        : t("进入融合", "進入融合", "Enter Fusion")
-    readonly property string previousHd: t("上次使用高清融合。直接连接会打开标准融合，重新选择高清融合需 Windows 本次同意。",
-                                           "上次使用高畫質融合。直接連線會開啟標準融合，重新選擇高畫質融合需 Windows 本次同意。",
-                                           "Last used HD fusion. Quick connections use standard fusion. Select HD again to request Windows approval.")
+    readonly property string previousHd: t("此设备没有保存高清融合权限。可直接使用标准融合，或单独申请高清融合。",
+                                           "此裝置未儲存高畫質融合權限。可直接使用標準融合，或另行申請高畫質融合。",
+                                           "HD access is not saved for this device. Connect in standard Fusion or request HD access.")
     readonly property string stopTitle: t("断开", "中斷連線", "Disconnect")
     readonly property string previewTitle: !hostSide && session.preview ? t("收起临时桌面", "收起臨時桌面", "Hide preview")
                                                            : t("临时桌面", "臨時桌面", "Desktop preview")
@@ -207,7 +207,7 @@ QtObject {
         case "网络连接中断，正在重新核验设备": return t(s,"網路中斷，正在重新核驗裝置","Connection lost. Verifying the device again.")
         case "未能恢复原授权，请在设备页重新连接": return t(s,"無法恢復原授權，請在裝置頁重新連線","Couldn’t verify the previous permissions. Reconnect from Devices.")
         case "等待期间连接中断。请重新连接": return t(s,"等候期間連線中斷。請重新連線。","The connection dropped while waiting. Please reconnect.")
-        case "网络延迟，已暂停远程操作": return t(s,"網路延遲，已暫停遠端操作","Remote input is paused while the connection recovers.")
+        case "控制响应超时，已暂停远程操作": return t(s,"控制回應逾時，已暫停遠端操作","Control timed out. Remote input is paused.")
         case "网络已恢复，正在更新画面": return t(s,"網路已恢復，正在更新畫面","Connection restored. Updating the picture.")
         case "已交还操作，请重新点击目标": return t(s,"已交回操作權，請重新按一下目標","You have control again. Click your target to continue.")
         case "操作发送失败": return t(s,"操作傳送失敗","Could not send this action.")
@@ -263,16 +263,37 @@ QtObject {
         if (!hostSide && session.secureDesktop) return t("Windows 系统界面","Windows 系統介面","Windows system screen")
         if (session.desktopState) return t("共享已暂停","分享已暫停","Sharing paused")
         if (session.inBackground) return t("后台 Agent","背景 Agent","Background")
-        if (session.linkPaused) return t("网络延迟","網路延遲","Slow connection")
+        if (session.linkPaused) return t("控制超时","控制逾時","Control timeout")
         if (session.paused) return session.manuallyPaused
             ? t("已暂停","已暫停","Paused") : t("本机优先","本機優先","Local priority")
         return session.fusion ? t("融合模式","融合模式","Fusion") : t("传统桌面","傳統桌面","Desktop")
     }
     function screen(m, i): string {
         if (!m) return ""
+        if (m.virtualOutput || m.virtualScreen) {
+            const label = m.primary ? t("虚拟主屏","虛擬主螢幕","Virtual main display") : t("虚拟屏","虛擬螢幕","Virtual display")
+            const suffix = (m.display || "").split("DISPLAY").pop()
+            return label + (suffix ? " " + suffix : "") + (m.adapter ? " · " + m.adapter : "")
+        }
         if (m.primary) return t("主显示器","主要顯示器","Main display")
-        if (m.virtualScreen) return t("虚拟显示器","虛擬顯示器","Virtual display")
         return t("显示器 ","顯示器 ","Display ") + (i + 1)
+    }
+    function screenStats(m, includeRates: bool): string {
+        if (!m) return ""
+        const parts = [m.width + " × " + m.height]
+        if (m.refreshHz) parts.push(m.refreshHz + " Hz")
+        if (m.dpi) parts.push(Math.round(m.dpi * 100 / 96) + "% (" + m.dpi + " DPI)")
+        if (m.virtualOutput) {
+            parts.push(m.hdrActive ? t("HDR 已开启","HDR 已開啟","HDR on")
+                       : m.hdrSupported === true ? t("支持 HDR · 未开启","支援 HDR · 未開啟","HDR supported · off")
+                       : m.hdrSupported === false ? t("不支持 HDR","不支援 HDR","No HDR")
+                       : t("HDR 待确认","HDR 待確認","HDR unknown"))
+        }
+        let text = parts.join("  ·  ")
+        if (includeRates && m.refreshRates?.length > 1)
+            text += "\n" + t("此分辨率可用 ","此解析度可用 ","Available at this resolution  ") +
+                    m.refreshRates.join(" / ") + " Hz"
+        return text
     }
     function match(needle: string, source: string): bool {
         const q = needle.toLowerCase().trim().replace(/\s/g, "")

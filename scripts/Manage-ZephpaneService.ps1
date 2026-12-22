@@ -11,6 +11,7 @@ param(
     [switch] $TestInstance,
     [switch] $NoStart,
     [switch] $Apply,
+    [switch] $Wizard,
     [switch] $InteractiveUninstall
 )
 Set-StrictMode -Version Latest
@@ -396,15 +397,25 @@ function Start-Managed {
 }
 function Stop-Managed {
     $svc = Get-Service -Name $name
-    if ($svc.Status -ne 'Stopped') { Stop-Service -Name $name }
-    $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
-    $svc.Dispose()
-    # Refuse to remove or swap a live tree. Never kill a portable host.
-    foreach ($p in Get-CimInstance Win32_Process -Filter "Name='ZephpaneHost.exe' OR Name='ZephpaneService.exe'") {
-        if ($p.ExecutablePath -and $p.ExecutablePath.StartsWith("$base\", [StringComparison]::OrdinalIgnoreCase)) {
-            throw "An installed process is still draining. Retry after exit."
+    try {
+        if ($svc.Status -ne 'Stopped') { Stop-Service -Name $name }
+        $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+    } finally { $svc.Dispose() }
+    # The SCM can report Stopped just before the last image is released.
+    # Wait only for this installation. Never terminate an interactive app.
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $draining = $false
+        foreach ($p in Get-CimInstance Win32_Process -Filter "Name='ZephpaneHost.exe' OR Name='ZephpaneService.exe'") {
+            if ($p.ExecutablePath -and $p.ExecutablePath.StartsWith("$base\", [StringComparison]::OrdinalIgnoreCase)) {
+                $draining = $true
+                break
+            }
         }
-    }
+        if (!$draining) { return }
+        Start-Sleep -Milliseconds 200
+    } while ($wait.ElapsedMilliseconds -lt 4500)
+    throw 'The previous Zephpane workspace has not exited. Quit Zephpane from the tray and retry.'
 }
 function Remove-Registration($State = $null) {
     if ($State -and $State.PSObject.Properties['Listing'] -and (Test-Path -LiteralPath $listingPath)) {
@@ -531,9 +542,9 @@ function Sync-DesktopEntries($State, [string] $From, [switch] $Remove) {
             if ($rule) { Remove-NetFirewallRule -Name $ruleId -PolicyStore PersistentStore }
         } elseif ($rule) {
             # Preserve an explicit user decision to disable a rule.
-            Set-NetFirewallRule -Name $ruleId -PolicyStore PersistentStore -Profile Private -Program $program -RemoteAddress LocalSubnet
+            Set-NetFirewallRule -Name $ruleId -PolicyStore PersistentStore -Profile Private,Public -Program $program -RemoteAddress LocalSubnet
         } else {
-            [void](New-NetFirewallRule -Name $ruleId -DisplayName "Zephpane LAN ($protocol)" -Group $marker -PolicyStore PersistentStore -Program $program -Direction Inbound -Protocol $protocol -Profile Private -RemoteAddress LocalSubnet -Action Allow)
+            [void](New-NetFirewallRule -Name $ruleId -DisplayName "Zephpane LAN ($protocol)" -Group $marker -PolicyStore PersistentStore -Program $program -Direction Inbound -Protocol $protocol -Profile Private,Public -RemoteAddress LocalSubnet -Action Allow)
         }
     }
 
@@ -630,15 +641,20 @@ function Switch-InstalledVersion($State, $Package) {
         if ($Package.Manifest.Id -ceq (Get-RetiringId $State)) {
             throw 'Complete the pending cleanup before reinstalling this build.'
         }
-        $newEntry = Install-Version $Package
-        $target = $newEntry.Id
+        $target = $Package.Manifest.Id
+        if (Test-Path -LiteralPath (Join-Path $versions $target)) {
+            throw 'Existing version. Use Rollback or choose a new build.'
+        }
     } else {
         $target = $State.Previous
         if (!$target -or $target -ceq $old) {throw 'No previous version to restore.'}
     }
     $wasRunning = (Get-InstalledService).State -eq 'Running'
+    # A timed-out old workspace must leave no unregistered version folder.
+    # Stage only once the previous host has released its files.
+    Stop-Managed
     try {
-        Stop-Managed
+        if ($Package) { $newEntry = Install-Version $Package }
         Set-Image $target
         $State.Current = $target
         $State.Previous = $old
@@ -713,6 +729,13 @@ try {
                         throw 'The package does not match this installed build.'
                     }
                     if ($targetId -ceq $state.Previous) { Switch-InstalledVersion $state $null }
+                    elseif ($Wizard -and !$TestInstance) {
+                        # Same-version repair. Keep the validated payload,
+                        # reconcile owned rules and reopen the workspace.
+                        Sync-DesktopEntries $state $state.Current
+                        Stop-Managed
+                        if (!$NoStart) { Start-Managed }
+                    }
                 } else {
                     Switch-InstalledVersion $state $package
                 }

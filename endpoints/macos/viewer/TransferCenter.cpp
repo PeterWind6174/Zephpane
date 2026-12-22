@@ -437,6 +437,12 @@ void TransferCenter::process() {
       continue; // dismissal also discards a late cancel or error
     if (r.status)
       lastError = r.status;
+    if (!r.job.dropTicket.empty()) {
+      // Direct window drops are outside the exchange pane and never become
+      // editable originals or upload-history paths.
+      emit completed(r);
+      continue;
+    }
     if (r.job.op == FileOp::Download && r.job.selection) {
       // A Finder promise lives outside both panes. Never create a writeback
       // record, history path or a pane refresh for the private staging file.

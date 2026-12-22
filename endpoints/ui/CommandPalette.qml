@@ -42,7 +42,7 @@ Popup {
                     d.t("仅观看","僅觀看","View only"))
             }
         }
-        for (const index of d.primaryPages.concat([5])) {
+        for (const index of d.hostSide ? d.primaryPages.concat([5]) : d.primaryPages) {
             const page = pages[index]
             add("p" + page.id, page.icon, page.label, page.keys, "page", page.id)
         }

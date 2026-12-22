@@ -11,7 +11,7 @@ class InputPulse {
     uint64_t token{}, sent{};
   };
   std::array<Probe, 8> probes{};
-  uint64_t serial{}, seen{}, last{}, next{};
+  uint64_t serial{}, seen{}, last{}, next{}, previousSend{}, sendGap{};
   unsigned interval{}, expiry{};
   bool interrupted{};
 
@@ -21,6 +21,7 @@ public:
     interval = lan ? 300 : 500;
     expiry = 5 * interval;
     last = next = now;
+    previousSend = sendGap = 0;
     probes = {};
   }
   bool enabled() const { return interval != 0; }
@@ -35,6 +36,7 @@ public:
     gate.holdForLink(true, now);
   }
   uint64_t confirmed() const { return seen; }
+  uint64_t sendGapMs() const { return sendGap; }
   unsigned timeoutMs() const { return expiry; }
 
   // Check before draining every batch, and again before each command in a
@@ -50,6 +52,8 @@ public:
     }
     if (now < next)
       return 0;
+    sendGap = previousSend && now >= previousSend ? now - previousSend : 0;
+    previousSend = now;
     next = now + interval;
     ++serial;
     probes[serial % probes.size()] = {serial, now};
@@ -107,6 +111,9 @@ public:
   // timeout even while probes continue to arrive at the normal interval.
   struct Stats {
     uint64_t timeouts{}, recovered{}, lastHoldMs{}, longestHoldMs{}, maxGapMs{};
+    // Three observations of the same pair of probes. All are differences
+    // on one clock, never a claimed one-way network latency or an input grant.
+    uint64_t sendGapMs{}, arrivalGapMs{}, dispatchMs{};
   };
 
 private:
@@ -117,7 +124,7 @@ private:
   uint64_t latest{}, verified{}, last{};
   unsigned expiry{};
   bool held{}, interrupted{};
-  uint64_t previousProbe{}, heldSince{};
+  uint64_t previousProbe{}, previousArrival{}, heldSince{};
   Stats summary{};
 
 public:
@@ -153,7 +160,7 @@ private:
 
 public:
   void observe(uint64_t now, uint64_t token, uint64_t confirmed,
-               unsigned timeoutMs) {
+               unsigned timeoutMs, uint64_t sendGap = 0, uint64_t arrival = 0) {
     poll(now);
     // Older hosts send just the token. Keep echoing it, but don't wait
     // for an acknowledgement they cannot send.
@@ -163,9 +170,14 @@ public:
     if (!expiry) {
       expiry = timeoutMs;
       last = now;
-    } else if (now >= previousProbe) {
-      summary.maxGapMs = std::max(summary.maxGapMs, now - previousProbe);
+    } else if (now >= previousProbe && now - previousProbe > summary.maxGapMs) {
+      summary.maxGapMs = now - previousProbe;
+      summary.sendGapMs = token == latest + 1 && sendGap <= 3600000 ? sendGap : 0;
+      summary.arrivalGapMs = previousArrival && arrival >= previousArrival && arrival <= now
+                                 ? arrival - previousArrival : 0;
+      summary.dispatchMs = arrival && arrival <= now ? now - arrival : 0;
     }
+    previousArrival = arrival <= now ? arrival : 0;
     previousProbe = now;
     const auto &receipt = receipts[confirmed % receipts.size()];
     if (confirmed > verified && receipt.token == confirmed &&

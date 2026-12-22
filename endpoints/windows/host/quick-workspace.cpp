@@ -16,6 +16,15 @@
 #include <QTemporaryDir>
 #include <QTime>
 #include <QThread>
+#include <QProcess>
+#include <QDir>
+#include <QScopeGuard>
+#include <QWinEventNotifier>
+#include <shlobj.h>
+#include <shellapi.h>
+#include <QDateTime>
+#include <QRegularExpression>
+#include <QSettings>
 #include <QUuid>
 #include <chrono>
 #include <iostream>
@@ -42,13 +51,26 @@ HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
         account.status().contains("incomingKey") && tray)
       tray->reveal();
   });
+  account.canAccept = [this] { return accountSlot(); };
   connect(&account, &QuickAccount::verified, this, [this] {
-    if (!run || !home.account || !editable()) {
-      home.account.reset();
+    auto login = account.takeVerified();
+    if (!login || !accountSlot())
+      return;
+    retry.stop();
+    if (task.valid()) {
+      // Joining the waiting LAN worker is the hand-off barrier. Login alone
+      // never touches its session data or stops the discovery socket.
+      pendingAccount = std::move(login);
+      rebind = true;
+      home.pairingUntil = 0;
+      announceTimer.stop();
+      home.cancel = true;
       return;
     }
+    home.account = std::move(login);
     home.address = L"selfhost";
-    this->start();
+    if (!this->start())
+      arm();
   });
   connect(&appScope, &QuickScope::finished, this, [this](bool saved) {
     refresh();
@@ -100,6 +122,63 @@ HostWorkspaceModel::~HostWorkspaceModel() {
     task.wait();
   }
 }
+// The installed workbench does the same opt-in as the Devices page. The
+// installer neither edits the user's protected preferences nor starts a
+// second copy of the host. The marker is machine-owned, short-lived and
+// read only at startup of the matching managed build.
+bool HostWorkspaceModel::finishSetup() {
+  if (home.managedLease.empty() || home.isolated)
+    return false;
+  DWORD session{};
+  if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session)
+    return false;
+  auto read = [expected = build(), session](bool *requested) -> QString {
+    QSettings setup("HKEY_LOCAL_MACHINE\\SOFTWARE\\ZephpaneSetup", QSettings::NativeFormat);
+    auto id = setup.value("Id").toString();
+    const auto elapsed = QDateTime::currentSecsSinceEpoch() - setup.value("Created").toLongLong();
+    if (setup.value("Session").toUInt() != session || setup.value("Build").toString() != expected ||
+        elapsed < 0 || elapsed > 600 ||
+        !QRegularExpression("\\A[a-f0-9]{32}\\z").match(id).hasMatch())
+      return {};
+    *requested = setup.value("Choice").toInt() == 1;
+    return id;
+  };
+  bool requested{};
+  const auto id = read(&requested);
+  if (id.isEmpty())
+    return false;
+  if (home.prefs.standby && !ready(false)) {
+    hold = true;
+    Q_EMIT notice("settings");
+    return true;
+  }
+  const auto name = ("Local\\Zephpane.Setup." + id).toStdWString();
+  SetLastError(ERROR_SUCCESS);
+  winrt::handle event(CreateEventW(nullptr, FALSE, TRUE, name.c_str()));
+  if (!event || GetLastError() == ERROR_ALREADY_EXISTS)
+    return true;
+  auto receipt = std::make_shared<winrt::handle>(std::move(event));
+  auto poll = new QTimer(this);
+  poll->setInterval(320);
+  connect(poll, &QTimer::timeout, this, [this, poll, id, read, receipt] {
+    bool allow{};
+    if (exiting || read(&allow) != id) {
+      poll->stop();
+      poll->deleteLater();
+      return;
+    }
+    if (!allow)
+      return;
+    poll->stop();
+    poll->deleteLater();
+    if (home.prefs.standby || allowRemote(true))
+      SetEvent(receipt->get());
+    if (tray)
+      tray->reveal();
+  });
+  poll->start();
+  return true;
+}
 void HostWorkspaceModel::initializeDesktop(bool fromLogin) {
   if (!window || !run || launched)
     return;
@@ -130,24 +209,14 @@ void HostWorkspaceModel::initializeDesktop(bool fromLogin) {
       }
     });
     refresh();
-    if (fromLogin && home.prefs.closeToTray && tray->available() &&
+    const bool installing = finishSetup();
+    if (fromLogin && !installing && home.prefs.closeToTray && tray->available() &&
         ((home.prefs.standby && canListen()) || account.automatic()))
       window->hide();
   }
-  if (account.automatic() && settingsCurrent() && account.startSaved(true))
-    return;
-  // A fresh installation shows its workspace to the signed-in owner. It
-  // may announce for pairing, but it never pre-approves a device. A saved
-  // stop, user restriction or prior sign-in always wins over the default.
-  std::error_code ec;
-  if ((!fromLogin || !home.managedLease.empty()) &&
-      !home.recovered && !home.folder && !account.hasLogin() &&
-      account.serviceProfile().isEmpty() && deviceChoices.isEmpty() &&
-      !config.value("trustFailed").toBool() &&
-      !std::filesystem::exists(home.state / L"workspace.dat", ec) && !ec) {
-    allowRemote(true);
-    return;
-  }
+  // Signing in restores an identity, not consent to remote access.
+  if (account.automatic() && settingsCurrent())
+    account.startSaved(true);
   arm();
 }
 void HostWorkspaceModel::reportInterruption(bool restarted) {
@@ -256,22 +325,19 @@ void HostWorkspaceModel::updateTray() {
                                 L"End and suspend access")
                         : label(L"停止接入", L"停止接入", L"Stop accepting"),
                 label(L"退出", L"結束", L"Quit")},
-               busy() || account.active(), sharing && stage != Stage::DesktopAway &&
+               busy() || home.prefs.standby, sharing && stage != Stage::DesktopAway &&
                                                access == ShareAccess::Control);
 }
 QVariantMap HostWorkspaceModel::standbyGrants() const {
-  // Count local, unexpired grants for this listener only. A receipt from
-  // another service account or a suspended LAN listener is not usable here.
-  const bool hosted = account.active();
+  // Count valid routes independently. A LAN grant is never an account grant.
   const auto now = zeph::utcSeconds();
   int control = 0, watch = 0;
-  if (!config.value("folderSelected").toBool() &&
-      !config.value("trustFailed").toBool() &&
-      (hosted ? !busy() : idleStandby())) {
+  if (home.prefs.standby && !hold && !config.value("trustFailed").toBool() &&
+      (!busy() || idleStandby() || retrying())) {
     for (const auto &row : deviceChoices) {
       const zeph::LocalGrant grant{row.rights, row.since, row.days, row.options};
-      if (row.account != hosted || !grant.valid(now) ||
-          (hosted && !account.listedForDisplay(row.key)))
+      if (!grant.valid(now) ||
+          (row.account ? !account.listedForDisplay(row.key) : !idleStandby()))
         continue;
       if (row.rights & zeph::Input)
         ++control;
@@ -296,14 +362,15 @@ void HostWorkspaceModel::retryAfter(int ms) {
   Q_EMIT activityChanged();
 }
 void HostWorkspaceModel::arm() {
-  if (!run || exiting || hold || !home.prefs.standby || busy() || account.active())
+  if (!run || exiting || hold || !home.prefs.standby || busy() || pendingAccount)
     return;
-  if (!editable()) {
+  if (dialog || appScope.active()) {
     retryAfter(2000);
     return;
   }
   if (!settingsCurrent() || !home.prefs.standby)
     return;
+  home.folder = {}; // A one-shot folder never becomes the standby destination.
   refresh();
   if (!canListen())
     return;
@@ -325,9 +392,7 @@ bool HostWorkspaceModel::ready(bool enabled) {
     stop();
     return true;
   }
-  if (!editable() || !run || (enabled && (!canListen() || home.folder)))
-    return false;
-  if (enabled && account.automatic() && !account.loginOption("automatic", false))
+  if (!run || busy() || (enabled && !canListen()))
     return false;
   auto options = home.prefs;
   options.standby = enabled;
@@ -337,70 +402,105 @@ bool HostWorkspaceModel::ready(bool enabled) {
   retry.stop();
   if (enabled)
     arm();
+  Q_EMIT activityChanged();
   return true;
 }
 bool HostWorkspaceModel::allowRemote(bool enabled) {
-  if (exiting || !run || enteringService)
+  if (exiting || !run)
     return false;
   if (!enabled) {
-    resumeNearby = false;
-    if (account.active()) {
-      account.suspend();
-      account.cancel(); // keep the protected receipt, unlike Sign out
-      hold = true;
-      return !account.automatic();
-    }
-    if (busy()) {
-      stop();
-      return true;
-    }
-    return ready(false);
+    stop();
+    return !home.prefs.standby || (busy() && home.cancel);
   }
-  if (!editable() || !settingsCurrent() || home.folder ||
+  if (busy() || dialog || appScope.active() || !settingsCurrent() ||
       config.value("trustFailed").toBool())
     return false;
-  if (account.hasLogin() && !home.prefs.standby) {
-    if (!account.automatic() && !account.loginOption("automatic", true))
-      return false;
-    hold = false;
-    return account.startSaved(false);
-  }
   auto options = home.prefs;
   options.nearby = options.standby = true;
   if (!persist(std::move(options)))
     return false;
   hold = false;
   arm();
-  return standby();
+  return home.prefs.standby;
 }
-void HostWorkspaceModel::beginServiceForm() {
-  enteringService = false;
+void HostWorkspaceModel::showServer() {
   if (!exiting && (account.active() || openServer()))
     Q_EMIT serverFormReady();
 }
-void HostWorkspaceModel::showServer() {
-  if (exiting || enteringService)
-    return;
-  resumeNearby = false;
-  if (idleStandby() || retrying()) {
-    // Release the LAN worker first. A queued local form never reuses a
-    // half-open connection or carries a pending decision into the lobby.
-    if (task.valid() && home.stage != Stage::Waiting)
-      return;
-    resumeNearby = enteringService = true;
-    stop();
-    if (busy())
-      return;
-  }
-  beginServiceForm();
-}
-void HostWorkspaceModel::cancelServerForm() {
-  if (!std::exchange(resumeNearby, false) || exiting || busy() ||
-      account.active() || home.account || !editable())
-    return;
-  ready(true);
-}
 QString HostWorkspaceModel::build() const { return QString::fromLatin1(zeph::buildId()); }
+void HostWorkspaceModel::cleanOldVersions() {
+  if (home.managedLease.empty() || home.isolated || cleanup == "running")
+    return;
+  // No path, command, or version can be supplied by the UI or the peer.
+  // Only the installer's own script may choose and validate old versions.
+  cleanup = "failed";
+  auto report = qScopeGuard([this] { Q_EMIT cleanupChanged(); });
+  PWSTR folder{};
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &folder)))
+    return;
+  auto base = std::filesystem::path(folder) / L"Zephpane";
+  CoTaskMemFree(folder);
+  const auto installed = base / L"versions" / build().toStdWString() / L"ZephpaneHost.exe";
+  auto actual = QDir::toNativeSeparators(QCoreApplication::applicationFilePath()).toStdWString();
+  if (_wcsicmp(installed.c_str(), actual.c_str()) != 0)
+    return;
+  auto script = base / L"Manage-ZephpaneService.ps1";
+  const auto flags = GetFileAttributesW(script.c_str());
+  if (flags == INVALID_FILE_ATTRIBUTES || flags & (FILE_ATTRIBUTE_REPARSE_POINT |
+                                                   FILE_ATTRIBUTE_DIRECTORY) ||
+      (GetFileAttributesW(base.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT))
+    return;
+  wchar_t system[MAX_PATH]{};
+  const auto length = GetSystemDirectoryW(system, MAX_PATH);
+  if (!length || length >= MAX_PATH)
+    return;
+  const auto shell = std::filesystem::path(system) / L"WindowsPowerShell" / L"v1.0" /
+                     L"powershell.exe";
+  const auto args = L"-NoLogo -NoProfile -NonInteractive -File \"" + script.wstring() +
+                    L"\" -Action Cleanup -Apply";
+  SHELLEXECUTEINFOW op{sizeof(op)};
+  op.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+  op.hwnd = window ? reinterpret_cast<HWND>(window->winId()) : nullptr;
+  op.lpVerb = L"runas";
+  op.lpFile = shell.c_str();
+  op.lpParameters = args.c_str();
+  op.lpDirectory = system;
+  op.nShow = SW_HIDE;
+  if (!ShellExecuteExW(&op) || !op.hProcess) {
+    if (GetLastError() == ERROR_CANCELLED)
+      cleanup = "cancelled";
+    return;
+  }
+  cleanup = "running";
+  auto process = std::make_shared<winrt::handle>(op.hProcess);
+  auto *done = new QWinEventNotifier(op.hProcess, this);
+  connect(done, &QWinEventNotifier::activated, this, [this, done, process] {
+    done->setEnabled(false);
+    done->deleteLater();
+    DWORD code{};
+    cleanup = GetExitCodeProcess(process->get(), &code) && code == 0 ? "done" : "failed";
+    Q_EMIT cleanupChanged();
+  });
+}
+void HostWorkspaceModel::showServices() {
+  wchar_t path[MAX_PATH]{};
+  auto n = GetSystemDirectoryW(path, MAX_PATH);
+  if (n && n < MAX_PATH) {
+    auto base = QString::fromWCharArray(path, n);
+    QProcess::startDetached(base + "/mmc.exe", {base + "/services.msc"}, base);
+  }
+}
+void HostWorkspaceModel::checkConnection() {
+  QVariantMap data{{"nearby", announcing()}, {"access", home.prefs.standby},
+                   {"accountOnline", account.status().value("state") == "online"},
+                   {"live", access != ShareAccess::Idle}};
+  {
+    std::lock_guard lock(home.versionMutex);
+    data["peerBuild"] = QString::fromStdString(home.peerBuild);
+    data["protocol"] = home.peerProtocol;
+  }
+  diagnostic.begin(account.serviceProfile(), data);
+}
 bool HostWorkspaceModel::contrast() const {
   HIGHCONTRASTW hc{sizeof(HIGHCONTRASTW)};
   return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
@@ -495,7 +595,7 @@ void HostWorkspaceModel::checkNetwork() {
   worker->start();
 }
 void HostWorkspaceModel::refresh() {
-  if (!editable() && !idleAccess())
+  if ((!idleAccess() && busy()) || dialog || appScope.active())
     return;
   checkNetwork();
   auto &p = home.prefs;
@@ -586,7 +686,7 @@ bool HostWorkspaceModel::settingsCurrent() {
   return false;
 }
 bool HostWorkspaceModel::persist(HostOptions options) {
-  if ((!editable() && !idleAccess()) || !settingsCurrent())
+  if ((!idleAccess() && busy()) || dialog || appScope.active() || !settingsCurrent())
     return false;
   try {
     if (options.store(home.state)) {
@@ -602,11 +702,17 @@ bool HostWorkspaceModel::persist(HostOptions options) {
 }
 bool HostWorkspaceModel::setPreference(const QString &key,
                                        const QVariant &value) {
+  if (key == "muteRemote" && busy() && !idleAccess()) {
+    home.muteRemote = value.toBool(); // Active-session override only.
+    Q_EMIT activityChanged();
+    return true;
+  }
   // The worker owns a snapshot of other options, but checks the atomic
   // local-approval lock again at the authenticated request boundary.
   const bool presentation = key == "login" || key == "recoverCrash" || key == "hideOnShare" ||
                             key == "closeToTray" || key == "theme" || key == "language" ||
-                            key == "listMode" || key == "compact" || key == "confirmEach";
+                            key == "listMode" || key == "compact" || key == "confirmEach" ||
+                            key == "muteRemote";
   if (!editable() && !(idleAccess() && presentation))
     return false;
   auto options = home.prefs;
@@ -618,6 +724,8 @@ bool HostWorkspaceModel::setPreference(const QString &key,
     options.tr.value = text == "en" ? 2 : text == "zh-Hant" ? 1 : 0;
   else if (key == "delay" && value.toInt() >= 1 && value.toInt() <= 30)
     options.delay = unsigned(value.toInt()) * 1000;
+  else if (key == "muteRemote")
+    options.muteRemote = value.toBool();
   else if (key == "compact")
     options.compact = value.toBool();
   else if (key == "listMode")
@@ -810,14 +918,15 @@ bool HostWorkspaceModel::respond(const QString &ticket,
   return ok;
 }
 bool HostWorkspaceModel::share(bool listen, const QString &address) {
-  if (!editable() || !run)
+  if (busy() || home.account || dialog || appScope.active() || pendingAccount || !run ||
+      (account.active() && !idleAccess()))
     return false;
   const auto target = pairEndpoint(address).toStdWString();
   if (target.empty()) {
     Q_EMIT notice("address");
     return false;
   }
-  if (!listen && !saveMac(address))
+  if (!listen && !account.active() && !saveMac(address))
     return false;
   home.address = listen ? target : L"dial@" + target;
   return start();
@@ -850,7 +959,15 @@ bool HostWorkspaceModel::editApps() {
   return editable() && settingsCurrent() && appScope.begin();
 }
 bool HostWorkspaceModel::openServer() {
-  return editable() && run && settingsCurrent() && account.begin();
+  if (!run || exiting || dialog || appScope.active() || pendingAccount ||
+      (task.valid() && (!idleStandby() || home.stage != Stage::Waiting)) ||
+      !settingsCurrent())
+    return false;
+  if (!task.valid() && home.folder) {
+    home.folder = {};
+    refresh();
+  }
+  return account.begin();
 }
 void HostWorkspaceModel::openLocal(const QString &which) {
   if (!editable() || !window || QGuiApplication::platformName() != "windows")
@@ -962,30 +1079,25 @@ void HostWorkspaceModel::stop() {
     home.agentInvite = {};
   }
   home.layoutRecovery.requestNow();
-  const bool pending = retrying();
   retry.stop();
-  if (pending) {
+  pendingAccount.reset();
+  if (exiting) {
+    if (account.active())
+      account.cancel();
+  } else {
     hold = true;
-    auto options = home.prefs;
-    options.standby = false;
-    persist(std::move(options));
+    rebind = false;
+    if (!task.valid() && home.prefs.standby) {
+      auto options = home.prefs;
+      options.standby = false;
+      persist(std::move(options));
+    }
+    if (account.active() && !account.waiting() && account.status().contains("incomingKey"))
+      account.decide("reject", account.ticket());
+  }
+  if (!task.valid()) {
     Q_EMIT activityChanged();
     return;
-  }
-  if (account.active()) {
-    hold = true;
-    if (exiting)
-      account.cancel();
-    else
-      account.signOut();
-  }
-  if (!busy())
-    return;
-  if (!exiting) {
-    if (home.account)
-      account.suspend();
-    rebind = false;
-    hold = true;
   }
   home.pairingUntil = 0;
   announceTimer.stop();
@@ -1030,6 +1142,7 @@ void HostWorkspaceModel::restore() {
   home.folder = {};
   home.cancel = false;
   home.access = access = ShareAccess::Idle;
+  home.muteRemote = home.prefs.muteRemote;
   home.trustedOnly = false;
   home.grantPeer.clear();
   home.grantRevoked = home.grantChanged = false;
@@ -1068,6 +1181,10 @@ void HostWorkspaceModel::tick() {
       result = task.get();
     } catch (...) {
     }
+    const bool mismatch = home.protocolRejected && result;
+    home.protocolRejected = false;
+    if (mismatch)
+      Q_EMIT notice("protocolMismatch");
     const bool interrupted = home.desktopInterrupted.exchange(false);
     const bool returning = home.trustedOnly;
     const bool remembered = home.savedPair.exchange(false);
@@ -1086,15 +1203,20 @@ void HostWorkspaceModel::tick() {
     }
     if (interrupted && !cancelled)
       reportInterruption(false);
+    if (pendingAccount) {
+      auto next = std::exchange(pendingAccount, {});
+      if (!wasSharing && accountSlot()) {
+        home.account = std::move(next);
+        home.address = L"selfhost";
+        if (start())
+          return;
+      }
+      account.recover();
+    }
     if (login) {
-      // A signed service session never resumes as a LAN listener. Only a
-      // trusted viewer ending its own session can leave this login waiting.
-      if (returnAccount && account.resume(std::move(login)))
-        return;
-      if (recoverLogin && account.recover())
-        return;
-      Q_EMIT notice(result ? "failed" : "ended");
-      return;
+      if (!mismatch && !(returnAccount && account.resume(login)) &&
+          !(recoverLogin && account.recover()))
+        Q_EMIT notice(result ? "failed" : "ended");
     }
     if (remembered || cancelled) {
       hold = cancelled;
@@ -1104,12 +1226,8 @@ void HostWorkspaceModel::tick() {
           !persist(std::move(options)))
         hold = true;
     }
-    if (!returning || wasSharing || cancelled)
+    if (!mismatch && !login && (!returning || wasSharing || cancelled))
       Q_EMIT notice(result ? "failed" : "ended");
-    if (enteringService) {
-      beginServiceForm();
-      return;
-    }
     if (home.prefs.standby && !hold && canListen()) {
       failures = result && !wasSharing ? std::min(5, failures + 1) : 0;
       retryAfter(failures ? 500 << failures : 250);
@@ -1117,6 +1235,10 @@ void HostWorkspaceModel::tick() {
     return;
   }
   updateConsent();
+  if (lastMute != muteRemote()) {
+    lastMute = muteRemote();
+    Q_EMIT activityChanged();
+  }
   auto next = home.stage.load();
   if (pairingOpen && (next != Stage::Waiting ||
                       !home.acceptingPair(GetTickCount64())))

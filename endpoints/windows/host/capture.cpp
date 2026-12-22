@@ -7,6 +7,7 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
+#include "hdr-convert.h"
 using namespace winrt;
 using namespace winrt::Windows::Graphics::Capture;
 using namespace winrt::Windows::Graphics::DirectX;
@@ -60,8 +61,12 @@ struct Capture::State {
   Direct3D11CaptureFramePool pool{nullptr};
   GraphicsCaptureSession session{nullptr};
   com_ptr<ID3D11Texture2D> staging;
+  std::chrono::steady_clock::time_point sampled{};
+  bool waiting{}, blocking{};
   Direct3D11CaptureFrame pending{nullptr};
-  State(HWND h, HMONITOR m, bool cursor, Context *owner, WindowRef previous) {
+  std::unique_ptr<capture_color::Converter> converter;
+  State(HWND h, HMONITOR m, bool cursor, Context *owner, WindowRef previous,
+        Format format, float white) {
     // One-off captures can share while overlapping, but never retain a
     // device after the last item closes or use another thread's context.
     static thread_local std::weak_ptr<Device> transient;
@@ -73,12 +78,25 @@ struct Capture::State {
     target = previous && previous->matches(h) ? std::move(previous)
                                               : std::make_shared<Target>(h, m);
     auto &item = target->item;
-    pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-        gpu->runtime, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
-        item.Size());
+    auto size = item.Size();
+    auto pixel = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+    if (format != Format::SDR) {
+      converter = std::make_unique<capture_color::Converter>(
+          gpu->device.get(), size.Width, size.Height, format == Format::PQ10, white);
+      pixel = DirectXPixelFormat::R16G16B16A16Float;
+    }
+    pool = Direct3D11CaptureFramePool::CreateFreeThreaded(gpu->runtime, pixel, 2, size);
     session = pool.CreateCaptureSession(item);
     if (!cursor)
       session.IsCursorCaptureEnabled(false);
+    // Older Windows builds retain the OS default. The track's pacing
+    // controller remains authoritative even if WGC supplies frames faster.
+    if (auto lowWait = session.try_as<IGraphicsCaptureSession5>()) {
+      try {
+        lowWait.MinUpdateInterval(winrt::Windows::Foundation::TimeSpan{0});
+      } catch (const hresult_error &) {
+      }
+    }
     session.StartCapture();
     if (owner)
       owner->device = gpu;
@@ -98,9 +116,10 @@ struct Capture::State {
     close(pool);
   }
 };
+Capture::Display Capture::display(HMONITOR monitor) { return capture_color::display(monitor); }
 Capture::Capture(HWND h, HMONITOR m, bool cursor, Context *context,
-                 WindowRef previous)
-    : s(std::make_unique<State>(h, m, cursor, context, std::move(previous))) {}
+                 WindowRef previous, Format format, float white)
+    : s(std::make_unique<State>(h, m, cursor, context, std::move(previous), format, white)) {}
 Capture::WindowRef Capture::windowRef() const {
   return s->target->window && !s->target->closed->load() ? s->target : nullptr;
 }
@@ -114,49 +133,85 @@ void Capture::latest() {
     s->pending = std::move(newer);
   }
 }
-bool Capture::frame(int w, int h,
-                    const std::function<void(const uint8_t *, int)> &consume) {
+bool Capture::reading() const { return s->waiting; }
+std::chrono::steady_clock::time_point Capture::sampleTime() const { return s->sampled; }
+bool Capture::frame(int w, int h, const std::function<void(const uint8_t *, int)> &consume,
+                    bool yieldToInput) {
+  using Clock = std::chrono::steady_clock;
   if (s->target->closed->load())
     throw std::runtime_error("capture item closed");
-  auto f = s->pending ? std::move(s->pending) : s->pool.TryGetNextFrame();
-  if (!f)
-    return false;
-  // The frame pool has two slots. When a slow subscription falls behind,
-  // prefer the newest frame and close the older one before the GPU copy.
-  if (auto newer = s->pool.TryGetNextFrame()) {
-    f.Close();
-    f = std::move(newer);
-  }
-  auto size = f.ContentSize();
-  if (size.Width != w || size.Height != h)
-    throw std::runtime_error("capture geometry changed");
-  com_ptr<ID3D11Texture2D> texture;
-  check_hresult(f.Surface()
-                    .as<::Windows::Graphics::DirectX::Direct3D11::
-                            IDirect3DDxgiInterfaceAccess>()
-                    ->GetInterface(IID_PPV_ARGS(texture.put())));
-  D3D11_TEXTURE2D_DESC desc{};
-  texture->GetDesc(&desc);
-  if (desc.Width < UINT(w) || desc.Height < UINT(h))
-    return false;
-  if (!s->staging) {
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.BindFlags = 0;
-    desc.MiscFlags = 0;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    check_hresult(
-        s->gpu->device->CreateTexture2D(&desc, nullptr, s->staging.put()));
-  }
   auto ctx = s->gpu->context;
-  ctx->CopyResource(s->staging.get(), texture.get());
+  if (!s->waiting) {
+    auto f = s->pending ? std::move(s->pending) : s->pool.TryGetNextFrame();
+    if (!f)
+      return false;
+    // The frame pool has two slots. When a slow subscription falls behind,
+    // prefer the newest frame and close the older one before the GPU copy.
+    if (auto newer = s->pool.TryGetNextFrame()) {
+      f.Close();
+      f = std::move(newer);
+    }
+    auto size = f.ContentSize();
+    if (size.Width != w || size.Height != h)
+      throw std::runtime_error("capture geometry changed");
+    com_ptr<ID3D11Texture2D> texture;
+    check_hresult(f.Surface()
+                      .as<::Windows::Graphics::DirectX::Direct3D11::
+                              IDirect3DDxgiInterfaceAccess>()
+                      ->GetInterface(IID_PPV_ARGS(texture.put())));
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    if (desc.Width < UINT(w) || desc.Height < UINT(h))
+      return false;
+    s->sampled = Clock::now();
+    if (s->converter) {
+      s->converter->submit(ctx.get(), texture.get());
+    } else {
+      if (!s->staging) {
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.MiscFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        check_hresult(
+            s->gpu->device->CreateTexture2D(&desc, nullptr, s->staging.put()));
+      }
+      ctx->CopyResource(s->staging.get(), texture.get());
+    }
+  } else {
+    const auto size = s->target->item.Size();
+    if (size.Width != w || size.Height != h)
+      throw std::runtime_error("capture geometry changed");
+  }
+  ID3D11Resource *staged = s->staging.get();
+  if (s->converter)
+    staged = s->converter->staging();
   D3D11_MAPPED_SUBRESOURCE map{};
-  check_hresult(ctx->Map(s->staging.get(), 0, D3D11_MAP_READ, 0, &map));
+  // A window and its texture belong to this capture only. Let input run
+  // between copying and mapping a large surface, without ever queuing a
+  // second copy or holding a WGC frame while waiting for the GPU.
+  auto flags = yieldToInput && !s->blocking ? D3D11_MAP_FLAG_DO_NOT_WAIT : 0;
+  auto result = ctx->Map(staged, 0, D3D11_MAP_READ, flags, &map);
+  if (flags && result == E_INVALIDARG) {
+    s->blocking = true;
+    result = ctx->Map(staged, 0, D3D11_MAP_READ, 0, &map);
+  }
+  if (result == DXGI_ERROR_WAS_STILL_DRAWING) {
+    if (Clock::now() - s->sampled > std::chrono::milliseconds(750))
+      throw std::runtime_error("GPU readback timed out");
+    if (!s->waiting)
+      ctx->Flush();
+    s->waiting = true;
+    return false;
+  }
+  check_hresult(result);
+  s->waiting = false;
   try {
-    consume(static_cast<const uint8_t *>(map.pData), map.RowPitch);
+    consume(static_cast<const uint8_t *>(map.pData),
+            s->converter ? s->converter->pitch() : map.RowPitch);
   } catch (...) {
-    ctx->Unmap(s->staging.get(), 0);
+    ctx->Unmap(staged, 0);
     throw;
   }
-  ctx->Unmap(s->staging.get(), 0);
+  ctx->Unmap(staged, 0);
   return true;
 }

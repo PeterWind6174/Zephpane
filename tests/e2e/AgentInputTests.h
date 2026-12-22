@@ -366,7 +366,13 @@ void ViewerTests::agentInput() {
   v.retiredForWake.clear();
   reply["kind"] = "fit";
   const auto fit = caption(reply);
-  const auto packet = [&](const J &j) {
+  const auto packet = [&](J j) {
+    // A legacy source without chooser fields is normalized before IPC.
+    // Keep the byte-for-byte comparison, including both explicit booleans.
+    if (j.value("type") == "source") {
+      j["systemDialog"] = false;
+      j["dialogForeground"] = false;
+    }
     auto data = encode(j).chopped(1);
     const auto length = qToBigEndian(quint32(data.size()));
     return QByteArray(reinterpret_cast<const char *>(&length), 4) + data;

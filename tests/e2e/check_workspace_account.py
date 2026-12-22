@@ -16,6 +16,7 @@ import select
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlencode
 
 from check_service import Desk, cli, instance, require
 from check_service_idle import suspended
@@ -36,6 +37,10 @@ def workspace(exe, qt_bin, config):
         "$env:QML_DISABLE_DISK_CACHE='1';$env:QT_QPA_FONTDIR=Join-Path $env:SystemRoot 'Fonts';"
         f"$env:PATH=(Resolve-Path -LiteralPath './{qt_bin}').Path+';'+$env:PATH;"
         f"& './{exe}' {case} -o -,txt;exit $LASTEXITCODE")
+    if config["origin"].startswith("https://"):
+        # Only the test executable's adjacent, pre-provisioned public fixture CA.
+        command = (f"$env:ZP_CA_FILE=(Resolve-Path -LiteralPath './{exe}.ca.pem').Path;"
+                   f"$env:ZP_CA_ORIGIN='{config['origin']}';" + command)
     with loopback_forward(exe, config["origin"]), subprocess.Popen(
             [*SSH, "win", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             bufsize=0) as host:
@@ -104,6 +109,9 @@ def run(server, viewer, host, qt_bin, scenario, linux=None):
     with controller(server, linux) as (request, setup, child):
         info = request("/v1/info")
         base = {"origin": info["origin"], "pin": info["public_key"]}
+        if scenario == "personal":
+            base["link"] = "zephpane://server?" + urlencode(
+                {"v": 1, **base, "mode": "auto", "node": ""})
         automatic = info.get("personal_devices") is True
         login = {"login": "alpha", "password": secrets.token_urlsafe(32)}
         admin = request("/v1/setup", {

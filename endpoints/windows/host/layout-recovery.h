@@ -1,9 +1,75 @@
 #pragma once
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <mutex>
 #include <thread>
 #include <utility>
+
+// The first exact samples allow the view to resume. They are not sufficient
+// to retire a cross-monitor placement: XAML can resize again much later.
+struct LayoutSettlement {
+  unsigned dpi{}, consecutive{};
+  constexpr bool observe(bool exact, unsigned currentDpi) {
+    if (!exact || !currentDpi || currentDpi != dpi)
+      consecutive = 0;
+    dpi = currentDpi;
+    return exact && dpi && ++consecutive >= 5;
+  }
+};
+
+// A dialog's first catalog entry can arrive before its real frame and DPI.
+// Give the same HWND a bounded retry instead of blacklisting it for a session.
+struct LayoutFollowRetry {
+  uint64_t next{};
+  unsigned attempts{};
+  constexpr bool allowed(uint64_t now) const { return attempts < 3 && now >= next; }
+  constexpr void failed(uint64_t now) { next = now + (++attempts == 1 ? 240 : 650); }
+};
+
+// Detect one extra automatic DPI conversion on *both* axes. Small changes
+// from an application's own content grid must not trigger a second resize.
+constexpr bool layoutScaleDrift(int width, int height, int expectedW, int expectedH,
+                                unsigned from, unsigned to) {
+  if (!from || !to || from == to || width < 1 || height < 1 || expectedW < 1 || expectedH < 1)
+    return false;
+  const auto nearScale = [](int current, int expected, unsigned a, unsigned b) {
+    const auto error = int64_t(current) * b - int64_t(expected) * a;
+    return (error < 0 ? -error : error) <= 16 * int64_t(b);
+  };
+  const auto scaled = [&](unsigned a, unsigned b) {
+    return nearScale(width, expectedW, a, b) && nearScale(height, expectedH, a, b);
+  };
+  return !scaled(1, 1) && (scaled(from, to) || scaled(to, from));
+}
+
+// Monotonic time from the first settlement, shared by the session loop,
+// the post-disconnect worker and the crash guard. No sleep per window.
+struct LayoutRecheck {
+  enum class Decision { Wait, Correct, Done, RetryLater };
+  unsigned targetDpi{};
+  uint64_t next{200};
+  bool atTarget{true};
+  bool lastAttempt{};
+  constexpr Decision observe(uint64_t ms, bool exact, unsigned dpi) {
+    if (ms < next)
+      return Decision::Wait;
+    const bool stable = atTarget && targetDpi && dpi == targetDpi;
+    atTarget = targetDpi && dpi == targetDpi;
+    if (stable && exact && ms >= 500)
+      return Decision::Done;
+    if (ms >= 880) {
+      // Returning several unresponsive neighbours can consume the entire
+      // grace before this HWND is polled. Give a settled app one last write
+      // and verify it once, even if the first callback itself was late.
+      if (!stable || lastAttempt)
+        return Decision::RetryLater;
+      lastAttempt = true;
+    }
+    next = stable && exact ? 500 : ms + 40;
+    return stable && !exact ? Decision::Correct : Decision::Wait;
+  }
+};
 
 // Owned by the logged-in workspace, not by any connection. Only the
 // sequential host workers arm and finish a job. Local UI can shorten the

@@ -81,6 +81,24 @@ ColumnLayout {
             visible: prefs.tab === "display"
             d: prefs.ui
             PanelTitle { d: prefs.ui; glyph: "expand"; text: d.t("显示与高清融合","顯示與高畫質融合","Display & HD Fusion") }
+            Repeater {
+                model: prefs.tab === "display" && prefs.ui.session.connected
+                       ? prefs.ui.session.monitors.filter(m => m.virtualOutput || m.virtualScreen) : []
+                ColumnLayout {
+                    id: output
+                    required property var modelData
+                    required property int index
+                    Layout.fillWidth: true; spacing: 4
+                    ZText {
+                        d: prefs.ui; strong: true; wrap: true; Layout.fillWidth: true
+                        text: d.screen(output.modelData, output.index)
+                    }
+                    ZText {
+                        d: prefs.ui; muted: true; wrap: true; px: 12; Layout.fillWidth: true
+                        text: d.screenStats(output.modelData, true)
+                    }
+                }
+            }
             ChoiceLine {
                 setting: "scaleMode"; label: prefs.ui.t("初始窗口尺寸","初始視窗尺寸","Initial window size")
                 items: [["auto",prefs.ui.t("自适应","自動調整","Auto fit")],["pixel",prefs.ui.t("原始像素","原始像素","Actual pixels")]]
@@ -101,6 +119,27 @@ ColumnLayout {
                 caption: d.t("只在这台 Mac 上记住我的设备布局。","只在這部 Mac 上記住我的裝置佈局。","Remember layouts for your own devices on this Mac only.")
             }
             SwitchLine { setting: "toolbar"; text: d.t("显示传统桌面工具栏","顯示傳統桌面工具列","Show the desktop toolbar") }
+            ZText {
+                d: prefs.ui
+                text: d.t("整屏分辨率","整個桌面解析度","Desktop resolution")
+            }
+            ZChoice {
+                objectName: "desktopMatchChoice"
+                d: prefs.ui; Layout.fillWidth: true; spread: true
+                enabled: d.session.desktopMatchAvailable
+                current: d.session.desktopRestorePending ? -1 : (d.session.desktopMatched ? 1 : 0)
+                options: [[0, d.t("保持原分辨率","保留原解析度","Keep original")],
+                          [1, d.t("匹配 Mac 比例","符合 Mac 比例","Match Mac aspect")]]
+                onPicked: value => d.session.setDesktopMatch(value === 1)
+            }
+            ZText {
+                d: prefs.ui; muted: true; wrap: true; px: 12; Layout.fillWidth: true
+                text: d.session.desktopRestorePending
+                    ? d.t("还原尚未完成。请接回同一显示器后选择「保持原分辨率」。","還原尚未完成。請接回同一顯示器後選擇「保留原解析度」。","Reconnect the same display and choose Keep original to restore it.")
+                    : d.session.desktopMatchAvailable
+                    ? d.t("仅临时调整当前 Windows 显示器，切回融合或断开时还原。","僅暫時調整目前的 Windows 顯示器，切回融合或中斷時還原。","Changes only this display until you return to Fusion or disconnect.")
+                    : d.t("控制「我的设备」时，选择单个整屏并允许高清布局即可调整。","控制「我的裝置」時，選取單一桌面並允許高畫質佈局即可調整。","Select one desktop on a personal device with HD layout access.")
+            }
             SwitchLine {
                 setting: "keepLayout"; text: d.t("切换到整屏时保留高清布局","切換至整個桌面時保留高畫質佈局","Preserve HD layout when switching to desktop")
                 caption: d.t("正常断开时仍会还原。虚拟屏由 Windows 管理。","正常中斷時仍會還原。虛擬螢幕由 Windows 管理。","The original layout returns on disconnect. Windows manages the virtual display.")

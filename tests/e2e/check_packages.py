@@ -1,6 +1,7 @@
 """Check the two endpoint archives before producing an isolated trial manifest."""
 import argparse
 import hashlib
+import io
 from pathlib import Path
 import plistlib
 import re
@@ -194,13 +195,40 @@ def inspect_setup(path, portable, build):
         print(path.name, "same host and runtime, service, installer and CRC verified")
 
 
+def setup_payload(exe, build):
+    """Read the csc embedded resource in place, without running a Windows program."""
+    require(0 < exe.stat().st_size < 512 * 1024**2, "installer size")
+    image = exe.read_bytes()
+    require(image.startswith(b"MZ") and b"payload.zip" in image, "setup executable")
+    require(build.encode("utf-16le") in image, "setup executable build")
+    # .NET manifest resources carry a little-endian byte count before the ZIP.
+    for item in re.finditer(b"PK\x03\x04", image):
+        at = item.start()
+        size = int.from_bytes(image[at-4:at], "little")
+        if not (22 < size <= len(image) - at and image[at+size-22:at+size-18] == b"PK\x05\x06"):
+            continue
+        archive = image[at:at+size]
+        digest = hashlib.sha256(archive).hexdigest().upper().encode("utf-16le")
+        require(digest in image[:at] or digest in image[at+size:], "embedded archive digest")
+        resource = io.BytesIO(archive)
+        resource.name = exe.name
+        return resource
+    raise ValueError("missing embedded installer archive")
+
+
 def inspect_release(root):
     build = root.name
     require(re.fullmatch(r"phase1-[a-f0-9]{12}", build), "release folder")
     win = root / f"windows/Zephpane-{build}-win-x64.zip"
     inspect(root / "mac/Zephpane-mac-arm64.zip", build, True, require_start=True)
     inspect(win, build, False, clean=True)
-    inspect_setup(root / f"windows/Zephpane-{build}-setup-win-x64.zip", win, build)
+    exe = root / f"windows/ZephpaneSetup-{build}.exe"
+    legacy = root / f"windows/Zephpane-{build}-setup-win-x64.zip"
+    if exe.exists():
+        with setup_payload(exe, build) as archive:
+            inspect_setup(archive, win, build)
+    else:
+        inspect_setup(legacy, win, build)
 
 
 def run(*args, expect=True):

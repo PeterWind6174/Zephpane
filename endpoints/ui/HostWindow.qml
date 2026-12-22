@@ -14,7 +14,7 @@ ApplicationWindow {
     readonly property bool compact: design.pref.compact || width < 920
     readonly property string phase: session.phase
     readonly property bool signedIn: session.server.active && !!session.server.status.state
-    readonly property bool occupied: session.busy || signedIn
+    readonly property bool occupied: session.busy || !!session.local.standby
     readonly property bool managedWorkspace: !!session.local.managed
     readonly property bool serverOffline: signedIn && session.server.status.state === "offline"
     readonly property bool sharing: ["sharing", "local", "link", "paused", "desktopAway"].includes(phase)
@@ -23,7 +23,7 @@ ApplicationWindow {
         // Installed, listening and authorized are independent states.
         if (sharing || session.request.pin || session.request.localOnly || session.agentStatus === 2)
             return access.guidance
-        if (session.local.trustFailed || session.local.folderSelected)
+        if (session.local.trustFailed)
             return access.permissionHint
         if (!occupied)
             return managedWorkspace
@@ -31,8 +31,6 @@ ApplicationWindow {
                 : design.t("已打开便携版，开启「允许本机被控」后请保持应用运行。","已開啟可攜版，開啟「允許控制本機」後請讓應用程式繼續執行。","Portable mode. Turn on Allow remote access and keep Zephpane running.")
         if (signedIn || !session.idleStandby || session.adding || session.local.confirmEach)
             return access.guidance
-        if (session.publicLan)
-            return design.t("已开启接入。附近找不到这台电脑时，请选择「账号与协助」。","已開啟連線。附近找不到這部電腦時，請選擇「帳號與協助」。","Access is on. If this PC is missing in Nearby, choose Account & help.")
         const control = session.standbyGrants.control
         if (managedWorkspace && control > 0 && !session.standbyGrants.watch)
             return design.t("后台已就绪，可从已配对的 %1 台 Mac 直接连接。","背景已就緒，可從已配對的 %1 部 Mac 直接連線。","Ready in the background for %1 paired Mac(s).").arg(control)
@@ -43,7 +41,8 @@ ApplicationWindow {
     readonly property string stateText: {
         if (sharing && session.viewOnly) return design.t("仅观看","僅檢視","View only")
         if (sharing && session.customAccess) return design.t("自定义共享","自訂分享","Custom sharing")
-        if (signedIn && !sharing) {
+        if (!occupied && signedIn) return design.t("已登录 · 接入已关闭","已登入 · 接入已關閉","Signed in · Access off")
+        if (signedIn && !sharing && (session.server.status.state === "request" || !session.busy)) {
             switch (session.server.status.state) {
             case "online": return design.t("自建服务在线","自建服務上線","Server online")
             case "pending": return design.t("等待批准","等候核准","Awaiting approval")
@@ -87,15 +86,18 @@ ApplicationWindow {
         case "network": return design.t("局域网暂不可用，正在等待网络恢复。","區域網路暫不可用，正在等候網路恢復。","Waiting for a local network connection.")
         case "login": return design.t("无法更改登录启动项，请检查其他版本是否已经启用。","無法變更登入啟動項目，請檢查其他版本是否已啟用。","Cannot change the login item. Check for another installation.")
         case "copied": return design.t("已复制地址","已複製位址","Address copied")
+        case "protocolMismatch": return design.t("两端协议不兼容。请更新较旧的一端。","兩端協定不相容。請更新較舊的一端。","Update the older app to use a compatible protocol.")
         case "failed": return design.t("连接未完成，请检查两端的地址和版本。","連線未完成，請檢查兩端位址和版本。","Connection failed. Check both addresses and versions.")
         case "ended": return design.t("连接已结束","連線已結束","Session ended")
-        default: return design.comingSoon
+        default: return design.t("操作未完成，请重试。","操作未完成，請重試。","Could not complete the action. Try again.")
         }
     }
     Connections {
         target: root.session
         function onServerFormReady() { serverPanel.open() }
-        function onNotice(code: string) { notification.showMessage(root.explain(code)) }
+        function onNotice(code: string) {
+            notification.showMessage(root.explain(code), ["failed","protocolMismatch","address","network"].includes(code))
+        }
         function onSettingsChanged() {
             if (trusted.visible) trusted.close()
             if (limits.visible) limits.close()
@@ -116,6 +118,10 @@ ApplicationWindow {
         else session.quit()
     }
     onClosing: close => {
+        if (session.shutdownReady()) {
+            close.accepted = true
+            return
+        }
         if (consent.visible) {
             close.accepted = false
             consent.deny()
@@ -185,11 +191,6 @@ ApplicationWindow {
                             text: d.t("账号与协助","帳號與協助","Account & help")
                             onClicked: root.session.showServer()
                         }
-                        ZButton {
-                            objectName: "controlPreview"; d: design; glyph: "pc"
-                            hint: d.t("控制其他设备","控制其他裝置","Control a device")
-                            onClicked: notification.showMessage(design.comingSoon)
-                        }
                     }
                     Box {
                         d: design; inset: 14
@@ -198,41 +199,22 @@ ApplicationWindow {
                             d: design; Layout.fillWidth: true
                             text: d.t("允许本机被控","允許控制本機","Allow remote access")
                             on: root.occupied && root.phase !== "stopping"
-                            enabled: root.phase !== "stopping" && !root.session.local.trustFailed &&
-                                     (!root.session.local.folderSelected || root.occupied)
+                            enabled: root.phase !== "stopping" && (!root.session.local.trustFailed || on)
                             caption: root.session.local.trustFailed ? root.explain("trust")
-                              : root.session.local.folderSelected && !root.occupied
-                              ? d.t("先在「文件」恢复默认文件夹，即可重新开启。","先在「檔案」還原預設資料夾，即可重新開啟。","Restore the default folder in Files to resume access.")
                               : root.session.local.confirmEach
                               ? d.t("每次连接都需在这台电脑上确认。","每次連線都需在這部電腦上確認。","Each connection requires local confirmation.")
                               : on ? d.t("关闭后暂停接入，已配对的设备会保留。","關閉後暫停連線，已配對的裝置會保留。","Turning this off pauses access and keeps paired devices.")
                               : d.t("关闭时暂停接入，保留登录和配对记录。","關閉時暫停接入，保留登入和配對記錄。","Access is paused. Sign-in and pairings are kept.")
                             onUpdateValue: value => root.session.allowRemote(value)
                         }
-                        RowLayout {
-                            visible: root.session.publicLan && !root.signedIn && (!root.occupied || root.phase === "waiting")
-                            Layout.fillWidth: true; spacing: 8
-                            ZText {
-                                objectName: "publicLanHint"; d: design; px: 12
-                                Layout.fillWidth: true; wrap: true; color: d.warning
-                                text: d.t("Windows 将当前网络标为公用，附近连接可能受限。只在信任的网络下使用专用设置。",
-                                          "Windows 將目前網路標為公用，附近連線可能受限。只在信任的網路使用私人設定。",
-                                          "Nearby connections may be limited on this public network. Use Private only on networks you trust.")
-                            }
-                            ZButton {
-                                objectName: "openNetworkSettings"; d: design
-                                small: true; quiet: true; glyph: "prefs"
-                                text: d.t("网络设置","網路設定","Network settings")
-                                onClicked: {
-                                    if (!Qt.openUrlExternally("ms-settings:network-status"))
-                                        notification.showMessage(d.t("请在 Windows 设置中打开「网络和 Internet」。",
-                                                                     "請在 Windows 設定中開啟「網路和網際網路」。",
-                                                                     "Open Network & internet in Windows Settings."))
-                                }
-                            }
+                        ZText {
+                            objectName: "publicLanHint"; d: design; px: 12; muted: true
+                            Layout.fillWidth: true; wrap: true
+                            visible: root.session.publicLan && root.phase === "waiting"
+                            text: d.t("公用网络也可直连。只允许你认识的设备配对。","公用網路也可直連。只允許你認識的裝置配對。","Direct connections work on public networks. Pair only with devices you recognize.")
                         }
                         RowLayout {
-                            visible: root.phase === "waiting" && !root.signedIn && !!root.session.listeningAddress
+                            visible: root.phase === "waiting" && !!root.session.listeningAddress
                             Layout.fillWidth: true; spacing: 8
                             ZText {
                                 d: design; muted: true; px: 12
@@ -257,7 +239,7 @@ ApplicationWindow {
                         ZButton {
                             objectName: "resumeFromDevices"
                             d: design; small: true; primary: true; glyph: "play"
-                            visible: !root.occupied && root.session.resumable && !root.session.local.folderSelected
+                            visible: !root.occupied && root.session.resumable
                             text: d.t("恢复接入","恢復接入","Resume access")
                             hint: d.t("允许已授权的 Mac 通过局域网连接","允許已授權的 Mac 透過區域網路連線","Allow trusted Macs to connect on the LAN")
                             onClicked: root.session.ready(true)
@@ -315,10 +297,6 @@ ApplicationWindow {
                                     text: d.t("权限","權限","Permissions"); hint: device.modelData.name
                                     onClicked: trusted.review(device.modelData)
                                 }
-                                ZButton {
-                                    d: design; glyph: "pc"; text: d.t("控制","控制","Control")
-                                    onClicked: notification.showMessage(design.comingSoon)
-                                }
                             }
                         }
                     }
@@ -357,6 +335,16 @@ ApplicationWindow {
         guidance: access.guidance
         onBackToDevices: root.navigate(0)
         onAboutToShow: { commands.close(); trusted.close(); confirmQuit.close() }
+    }
+    Checkup {
+        d: design
+        onRepair: issue => {
+            if (issue === "account") root.session.showServer()
+            else if (issue === "network") Qt.openUrlExternally("ms-settings:network-status")
+            else if (issue === "firewall") Qt.openUrlExternally("windowsdefender://network")
+            else if (issue === "service") root.session.showServices()
+            else root.navigate(0)
+        }
     }
     WorkspaceNotice { id: notification; objectName: "workspaceNotice"; d: design }
     Popup {

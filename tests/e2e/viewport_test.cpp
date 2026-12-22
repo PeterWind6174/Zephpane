@@ -1,7 +1,36 @@
 #include "../../endpoints/macos/viewer/CaptionGesture.h"
 #include "../../endpoints/macos/viewer/Viewport.h"
+#include "../../endpoints/windows/host/virtual-mode.h"
+#include "../../endpoints/windows/host/privacy-screen.h"
 #include <cmath>
 #include <iostream>
+static_assert(zeph::hd::validRequest(1512, 982, 200, 0));
+static_assert(!zeph::hd::validRequest(0, 982, 200, 150));
+static_assert(!zeph::hd::validRequest(1512, 982, 200, 123));
+static_assert(zeph::hd::percent(zeph::hd::scaleIndex(144)) == 150);
+static_assert(zeph::hd::percent(zeph::hd::scaleIndex(192)) == 200);
+static_assert(zeph::hd::scaleIndex(131) < 0);
+static_assert(zeph::hd::virtualAdapter(L"zako display adapter", L"", false));
+static_assert(zeph::hd::virtualAdapter(L"gameviewer virtual display adapter", L"", false));
+static_assert(zeph::hd::virtualAdapter(L"virtual display driver", L"root\\mttvdd", false));
+static_assert(zeph::hd::virtualAdapter(L"iddsampledriver device", L"", true));
+static_assert(!zeph::hd::virtualAdapter(L"virtual display driver", L"pci\\ven_10de", true));
+static_assert(!zeph::hd::virtualAdapter(L"virtual display driver", L"", false));
+static_assert(!zeph::hd::virtualAdapter(L"virtual display driver hdmi", L"root\\display", true));
+static_assert(!zeph::hd::virtualAdapter(L"nvidia geforce rtx 2070 super", L"", true));
+static_assert(zeph::hd::reportedHz(119) == 120 && zeph::hd::reportedHz(144) == 144);
+static_assert(zeph::hd::modeScore(3024, 1890, 60, 3024, 1964, 60) <
+              zeph::hd::modeScore(2560, 1440, 60, 3024, 1964, 60));
+static_assert(zeph::hd::desktopScore(3024, 1890, 60, 3024, 1964, 60) <
+              zeph::hd::desktopScore(2560, 1440, 60, 3024, 1964, 60));
+static_assert(zeph::hd::desktopScore(1920, 1080, 60, 1920, 1200, 60) == UINT64_MAX);
+static_assert(zeph::hd::desktopScore(1920, 1200, 30, 1920, 1200, 60) == UINT64_MAX);
+static_assert(PrivacyScreen::validLease(true, 1000, 1016));
+static_assert(!PrivacyScreen::validLease(true, 1000, 999));
+static_assert(PrivacyScreen::validLease(true, 1000, 2999));
+static_assert(!PrivacyScreen::validLease(false, 1000, 1016));
+static_assert(!PrivacyScreen::validLease(true, 1000, 3000));
+
 static bool inputMapping() {
   unsigned edges = 0, interior = 0, shifted = 0, rejected = 0;
   for (const auto &[w, h] : {std::pair{1365, 767},
@@ -161,6 +190,17 @@ int main() {
       return 16;
   }
   SurfaceVersion source{9, 8, 7, 6, 1024, 768, 96};
+  auto swapped = source;
+  ++swapped.track;
+  if (!canHoldTrack(source, swapped) || canHoldTrack(swapped, source))
+    return 60;
+  for (auto field : {&SurfaceVersion::id, &SurfaceVersion::epoch, &SurfaceVersion::geometry,
+                     &SurfaceVersion::width, &SurfaceVersion::height, &SurfaceVersion::dpi}) {
+    auto changed = swapped;
+    ++(changed.*field);
+    if (canHoldTrack(source, changed))
+      return 61;
+  }
   auto moved = source;
   ++moved.geometry;
   auto resized = moved;

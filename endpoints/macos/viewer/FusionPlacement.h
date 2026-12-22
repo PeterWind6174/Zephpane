@@ -125,6 +125,7 @@ private:
   static bool eligible(const QJsonObject &row) {
     return row["id"].toInt() > 0 && !row["app"].toString().isEmpty() &&
            !row["owner"].toInteger() && !row["menu"].toBool() &&
+           !row["systemDialog"].toBool() &&
            !row["restricted"].toBool() && !row["activeDialog"].toBool() &&
            row["width"].toInt() > 0 && row["height"].toInt() > 0;
   }

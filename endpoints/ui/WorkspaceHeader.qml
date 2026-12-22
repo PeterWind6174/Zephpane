@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls.Basic
 
 RowLayout {
     id: header
@@ -21,21 +22,35 @@ RowLayout {
         onClicked: header.back()
     }
     ZText { objectName: "sectionHeading"; d: header.d; text: header.d.pages[header.section].label; strong: true; px: 23; Layout.fillWidth: true }
-    ZButton {
-        objectName: d.hostSide ? "" : "accessPage"; d: header.d; glyph: "shield"; quiet: true
-        visible: !d.hostSide && header.section === 0
-        hint: d.pages[5].label
-        onClicked: header.showAccess()
-    }
-    signal showAccess()
     Rectangle {
+        id: badge
         objectName: "workspaceStatus"
+        readonly property bool interactive: !header.d.hostSide && !!header.d.shell.available
         implicitWidth: statusLine.implicitWidth + 24; implicitHeight: 29; radius: 15
-        color: header.d.panel; border.color: header.d.line
+        color: quick.hovered ? header.d.hoverColor : header.d.panel
+        border.color: quick.visualFocus ? header.d.accent : header.d.line
+        border.width: quick.visualFocus ? 2 : 1
         RowLayout {
             id: statusLine; anchors.centerIn: parent; spacing: 7
             Rectangle { implicitWidth: 7; implicitHeight: 7; radius: 4; color: header.statusColor }
             ZText { d: header.d; text: header.status; px: 12; muted: true }
+            Glyph { name: "down"; size: 12; ink: header.d.dim; visible: badge.interactive }
+        }
+        // The same AppKit panel is reachable when the menu bar is hidden.
+        Button {
+            id: quick
+            objectName: "quickPanelButton"
+            anchors.fill: parent
+            visible: badge.interactive
+            background: null
+            contentItem: null
+            hoverEnabled: true
+            focusPolicy: Qt.StrongFocus
+            Accessible.name: header.status + " · " + ToolTip.text
+            ToolTip.text: header.d.t("打开快捷面板","打開快速面板","Open quick panel")
+            ToolTip.delay: 500
+            ToolTip.visible: hovered
+            onClicked: header.d.shell.showQuickPanel(mapToItem(null, width / 2, height))
         }
     }
     ZButton {

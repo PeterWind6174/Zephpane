@@ -1,6 +1,9 @@
 #include "api/make_ref_counted.h"
 #include "api/video/i420_buffer.h"
 #include "avc.h"
+#include "api/video/i010_buffer.h"
+#include "chroma.h"
+#include "peer.h"
 #include "common_video/h264/h264_common.h"
 #include "libyuv.h"
 #include "modules/video_coding/include/video_error_codes.h"
@@ -70,17 +73,20 @@ class HardwareDecoder final : public w::VideoDecoder {
   Owned<CMVideoFormatDescriptionRef> format;
   Owned<VTDecompressionSessionRef> session;
   w::DecodedImageCallback *listener{};
-  Bytes sps, pps;
+  Bytes vps, sps, pps;
+  const bool hevc, ten;
   std::atomic_bool hardware{};
   bool needKey = true;
   // The submitting thread waits for the callback before releasing the sample
   // or returning to WebRTC. The callback never enters a WebRTC queue.
-  static void picture(void *, void *context, OSStatus status, VTDecodeInfoFlags,
+  static void picture(void *owner, void *context, OSStatus status, VTDecodeInfoFlags,
                       CVImageBufferRef buffer, CMTime, CMTime) {
+    const bool high = static_cast<HardwareDecoder *>(owner)->ten;
     if (status || !context || !buffer ||
         CVPixelBufferGetPlaneCount(buffer) != 2 ||
         CVPixelBufferGetPixelFormatType(buffer) !=
-            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+            (high ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange :
+                    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange))
       return;
     size_t w1 = CVPixelBufferGetWidth(buffer),
            h = CVPixelBufferGetHeight(buffer);
@@ -93,6 +99,22 @@ class HardwareDecoder final : public w::VideoDecoder {
     if (CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) !=
         kCVReturnSuccess)
       return;
+    if (high) {
+      const auto pitchY = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0);
+      const auto pitchUV = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1);
+      const auto y = static_cast<const uint16_t *>(CVPixelBufferGetBaseAddressOfPlane(buffer, 0));
+      const auto uv = static_cast<const uint16_t *>(CVPixelBufferGetBaseAddressOfPlane(buffer, 1));
+      if (!(w1 & 1) && !(h & 1) && y && uv && pitchY >= w1 * 2 && pitchUV >= w1 * 2) {
+        auto planes = w::I010Buffer::Create(int(w1), int(h));
+        if (!libyuv::P010ToI010(y, int(pitchY / 2), uv, int(pitchUV / 2),
+                                planes->MutableDataY(), planes->StrideY(),
+                                planes->MutableDataU(), planes->StrideU(),
+                                planes->MutableDataV(), planes->StrideV(), int(w1), int(h)))
+          static_cast<Picture *>(context)->pixels = std::move(planes);
+      }
+      CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+      return;
+    }
     auto image = w::make_ref_counted<DecoderPixels>(buffer);
     if (image->DataY() && image->DataUV() &&
         image->StrideY() >= int(w1) && image->StrideUV() >= int((w1 + 1) & ~size_t(1)))
@@ -111,11 +133,16 @@ class HardwareDecoder final : public w::VideoDecoder {
     shutdown();
     if (sps.empty() || pps.empty())
       return false;
-    const uint8_t *data[] = {sps.data(), pps.data()};
-    const size_t sizes[] = {sps.size(), pps.size()};
-    if (CMVideoFormatDescriptionCreateFromH264ParameterSets(
-            kCFAllocatorDefault, 2, data, sizes, 4, &format.value))
+    const uint8_t *data[] = {vps.data(), sps.data(), pps.data()};
+    const size_t sizes[] = {vps.size(), sps.size(), pps.size()};
+    if (hevc) {
+      if (vps.empty() || CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+              kCFAllocatorDefault, 3, data, sizes, 4, nullptr, &format.value))
+        return false;
+    } else if (CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                   kCFAllocatorDefault, 2, data + 1, sizes + 1, 4, &format.value)) {
       return false;
+    }
     auto size = CMVideoFormatDescriptionGetDimensions(format.value);
     if (size.width < 1 || size.height < 1 || size.width > 8192 ||
         size.height > 8192 || int64_t(size.width) * size.height > 16777216)
@@ -132,14 +159,15 @@ class HardwareDecoder final : public w::VideoDecoder {
         spec.value,
         kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
         kCFBooleanTrue);
-    int32_t type = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    int32_t type = ten ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                       : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
     Owned<CFNumberRef> pixelFormat;
     pixelFormat.value = CFNumberCreate(nullptr, kCFNumberSInt32Type, &type);
     if (!pixelFormat.value)
       return false;
     CFDictionarySetValue(attrs.value, kCVPixelBufferPixelFormatTypeKey,
                          pixelFormat.value);
-    VTDecompressionOutputCallbackRecord cb{picture, nullptr};
+    VTDecompressionOutputCallbackRecord cb{picture, this};
     auto status = VTDecompressionSessionCreate(
         nullptr, format.value, spec.value, attrs.value, &cb, &session.value);
     if (status) {
@@ -164,12 +192,14 @@ class HardwareDecoder final : public w::VideoDecoder {
   }
 
 public:
+  explicit HardwareDecoder(bool h265 = false, bool main10 = false) : hevc(h265), ten(main10) {}
   ~HardwareDecoder() override { shutdown(); }
   bool Configure(const Settings &s) override {
     shutdown();
+    vps.clear();
     sps.clear();
     pps.clear();
-    return s.codec_type() == w::kVideoCodecH264;
+    return s.codec_type() == (hevc ? w::kVideoCodecH265 : w::kVideoCodecH264);
   }
   int32_t RegisterDecodeCompleteCallback(w::DecodedImageCallback *cb) override {
     listener = cb;
@@ -177,6 +207,7 @@ public:
   }
   int32_t Release() override {
     shutdown();
+    vps.clear();
     sps.clear();
     pps.clear();
     return WEBRTC_VIDEO_CODEC_OK;
@@ -202,23 +233,26 @@ public:
       if (!n)
         continue;
       auto p = image.data() + nal.payload_start_offset;
-      auto type = h264::ParseNaluType(*p);
-      if (type == h264::kSps || type == h264::kPps) {
+      if (hevc && n < 2)
+        return WEBRTC_VIDEO_CODEC_ERROR;
+      const int type = hevc ? int((*p >> 1) & 63) : int(h264::ParseNaluType(*p));
+      const bool isVps = hevc && type == 32;
+      const bool isSps = hevc ? type == 33 : type == h264::kSps;
+      const bool isPps = hevc ? type == 34 : type == h264::kPps;
+      if (isVps || isSps || isPps) {
         if (n > 65535)
           return WEBRTC_VIDEO_CODEC_ERROR;
-        auto &prev = type == h264::kSps ? sps : pps;
+        auto &prev = isVps ? vps : isSps ? sps : pps;
         if (!std::equal(prev.begin(), prev.end(), p, p + n)) {
           prev.assign(p, p + n);
           changed = true;
         }
         continue;
       }
-      if (type == h264::kAud || type == h264::kFiller)
+      if (hevc ? (type == 35 || type == 38) : (type == h264::kAud || type == h264::kFiller))
         continue;
-      if (type == h264::kIdr)
-        idr = true;
-      if (type == h264::kSlice)
-        slice = true;
+      idr |= hevc ? (type >= 16 && type <= 21) : (type == h264::kIdr);
+      slice |= hevc ? type <= 31 : type == h264::kSlice;
       for (int i = 24; i >= 0; i -= 8)
         sample.push_back(uint8_t(n >> i));
       sample.insert(sample.end(), p, p + n);
@@ -264,5 +298,15 @@ public:
 } // namespace
 std::unique_ptr<w::VideoDecoder> Avc::CreateDecoder(const w::SdpVideoFormat &) {
   return std::make_unique<HardwareDecoder>();
+}
+std::unique_ptr<w::VideoDecoder> Hevc::CreateDecoder(const w::SdpVideoFormat &format) {
+  return std::make_unique<HardwareDecoder>(true, main10(format));
+}
+VideoCapabilities videoCapabilities() {
+  // A successful hardware-only session is still required at the negotiated
+  // profile and resolution, with the first-frame watchdog as the last check.
+  static const bool hardware = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC);
+  static const bool avc = VTIsHardwareDecodeSupported(kCMVideoCodecType_H264);
+  return {hardware, hardware, !Chroma::SupportedFormats().empty(), avc};
 }
 } // namespace zeph

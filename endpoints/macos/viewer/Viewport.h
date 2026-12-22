@@ -47,6 +47,13 @@ struct HoverPacing {
 struct SurfaceVersion {
   int64_t id, epoch, track, geometry, width, height, dpi;
 };
+// A codec rebind changes the track only. Reuse pixels, never the old input map.
+constexpr bool canHoldTrack(SurfaceVersion a, SurfaceVersion b) {
+  return a.id > 0 && a.id == b.id && a.epoch > 0 && a.epoch == b.epoch &&
+         a.track > 0 && b.track > a.track && a.geometry > 0 &&
+         a.geometry == b.geometry && a.width > 0 && a.height > 0 &&
+         a.width == b.width && a.height == b.height && a.dpi == b.dpi;
+}
 enum class ResizePreview { None, Requested, Holding };
 enum class FrameChange { Clear, Reposition, AwaitResize, ContinueResize };
 // Only the first acknowledged size starts a visual hold. Activating a new

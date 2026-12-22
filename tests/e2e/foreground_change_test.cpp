@@ -22,6 +22,25 @@ static bool check(bool accepted, bool responsive, std::initializer_list<int> obs
 }
 
 int main() {
+  using Path = zeph::ForegroundPath;
+  static_assert(zeph::humanForegroundMs == 400);
+  auto path = [](int permissions, bool direct, bool joined, bool move,
+                 Path wanted, int attempts, int joins, int motions) {
+    const auto result = zeph::requestForeground(
+        [&] { return --attempts == 0 && direct; },
+        [&] { return permissions-- > 0; },
+        [&] { --joins; return joined; },
+        [&] { --motions; return move; });
+    return result == wanted && !attempts && !joins && !motions;
+  };
+  if (!path(0, true, false, false, Path::Direct, 1, 0, 0) ||
+      !path(0, false, true, true, Path::Refused, 1, 0, 0) ||
+      !path(1, false, true, true, Path::Attached, 1, 1, 0) ||
+      !path(1, false, false, true, Path::Refused, 1, 1, 0) ||
+      !path(2, false, false, true, Path::Refused, 1, 1, 1) ||
+      !path(3, true, false, true, Path::Motion, 2, 1, 1) ||
+      !path(3, false, false, true, Path::Refused, 2, 1, 1))
+    return 6;
   // On three installed hosts the request was refused. Neither the target
   // queue nor a later switch initiated elsewhere can confirm that operation.
   if (!check(false, true, {}, Change::Denied, 0, 0) ||

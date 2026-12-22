@@ -18,6 +18,7 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 mod clock;
+mod health;
 use clock::Lease;
 
 type R<T> = Result<T, &'static str>;
@@ -219,13 +220,24 @@ impl Http {
         {
             return Err("address");
         }
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
             .timeout(REQUEST_TIMEOUT)
-            .connect_timeout(Duration::from_secs(4))
-            .build()
-            .map_err(|_| "network")?;
+            .connect_timeout(Duration::from_secs(4));
+        // Optional enterprise CA, explicitly provisioned by the local operator.
+        // Neither an import URL nor a server response can select a trust root.
+        if url.scheme() == "https" && std::env::var("ZP_CA_ORIGIN").as_deref() == Ok(origin) {
+            let path = std::path::PathBuf::from(std::env::var_os("ZP_CA_FILE").ok_or("address")?);
+            let meta = std::fs::metadata(&path).map_err(|_| "address")?;
+            if !path.is_absolute() || !meta.is_file() || meta.len() > 65536 {
+                return Err("address");
+            }
+            let pem = std::fs::read(path).map_err(|_| "address")?;
+            let ca = reqwest::Certificate::from_pem(&pem).map_err(|_| "address")?;
+            builder = builder.add_root_certificate(ca);
+        }
+        let client = builder.build().map_err(|_| "network")?;
         Ok(Http {
             client,
             origin: origin.to_owned(),
@@ -715,7 +727,7 @@ impl ClientState {
         }
     }
 
-    async fn session(&mut self, s: &J) -> R<()> {
+    async fn session(&mut self, s: &J, nodes: &J) -> R<()> {
         let at = self.clock()?;
         let other = grant(&s["peer"], &self.info, "device", at)?;
         let (host, viewer) = if self.host {
@@ -840,9 +852,9 @@ impl ClientState {
                 )
                 .as_bytes(),
             );
-            if !self.node.is_empty() {
+            if let Some(node) = session_node(&self.mode, &self.node, &s["node"], nodes) {
                 let resp = self
-                    .call(json!({"op":"relay","session":sid,"node":self.node}))
+                    .call(json!({"op":"relay","session":sid,"node":node}))
                     .await?;
                 guard(
                     integer(&resp["expires"])? > self.clock()?
@@ -933,17 +945,7 @@ impl ClientState {
         let s = &state["session"];
         let mut request_ended = false;
         if !s.is_null() {
-            // Prefer a reservation already made by the other peer. The server
-            // excludes full nodes from its public list even for the last lease.
-            if !s["authorization"].is_null()
-                && self.mode == "auto"
-                && self.node.is_empty()
-                && let Some(id) = s["node"].as_str().or_else(|| state["nodes"][0].as_str())
-            {
-                guard(!id.is_empty() && valid_node(id))?;
-                self.node = id.to_owned();
-            }
-            self.session(s).await?;
+            self.session(s, &state["nodes"]).await?;
         } else {
             if let Some(exchange) = &self.session {
                 if self.host
@@ -1131,6 +1133,21 @@ impl Drop for Service {
 }
 // A listing is a capacity hint, never proof that a network path works.
 // Use the in-memory selection for this login, not a saved profile.
+// Evaluate availability for this session only. Do not carry a full or
+// disabled relay into a new connection. A peer's reservation still counts
+// when it is the last slot, in which case the public list omits it.
+fn session_node<'a>(mode: &str, node: &'a str, reserved: &'a J, nodes: &'a J) -> Option<&'a str> {
+    match mode {
+        "direct" => None,
+        "relay" => Some(node),
+        _ => reserved
+            .as_str()
+            .into_iter()
+            .chain(nodes.as_array().into_iter().flatten().filter_map(J::as_str))
+            .find(|id| !id.is_empty() && valid_node(id) && (node.is_empty() || *id == node)),
+    }
+}
+
 fn relay_state(mode: &str, node: &str, nodes: &J) -> &'static str {
     if mode == "direct" {
         return "direct";
@@ -1392,6 +1409,17 @@ mod tests {
         assert_eq!(relay_state("relay", "east", &listed), "listed");
         assert_eq!(relay_state("auto", "gone", &listed), "missing");
         assert_eq!(relay_state("relay", "gone", &J::Null), "unknown");
+        assert_eq!(session_node("auto", "gone", &J::Null, &listed), None);
+        assert_eq!(session_node("auto", "", &J::Null, &listed), Some("west"));
+        assert_eq!(
+            session_node("auto", "", &json!("east"), &json!([])),
+            Some("east")
+        );
+        assert_eq!(session_node("direct", "", &json!("east"), &listed), None);
+        assert_eq!(
+            session_node("relay", "east", &J::Null, &J::Null),
+            Some("east")
+        );
     }
 
     #[test]

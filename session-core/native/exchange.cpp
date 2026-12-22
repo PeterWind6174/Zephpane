@@ -13,6 +13,7 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 namespace zeph {
 namespace {
@@ -41,7 +42,9 @@ enum Tag : uint8_t {
   PreviewBin,
   StoreBin,
   UndoBin,
-  CreateFolder
+  CreateFolder,
+  DropFile,
+  DropFolder
 };
 struct Problem {
   int code;
@@ -119,6 +122,23 @@ struct Exchange::Impl {
   };
   std::deque<Receipt> receipts;
   std::string pasteTicket;
+  struct Drop {
+    std::string ticket;
+    std::shared_ptr<ZpFiles> directory;
+    std::vector<FileEntry> items;
+    // Root names as actually created. Nested paths can only go below a new
+    // folder in this map, never into a pre-existing directory of that name.
+    std::map<std::string, std::string> names;
+  } drop;
+  void cancelDrop() {
+    Drop old;
+    {
+      std::lock_guard guard(lock);
+      old = std::exchange(drop, Drop{});
+    }
+    if (old.directory)
+      zp_files_revoke(old.directory.get());
+  }
   struct Recovery {
     std::string path;
     std::unique_ptr<ZpRecycle, decltype(&zp_recycle_free)> item{
@@ -179,6 +199,7 @@ struct Exchange::Impl {
       wire.end();
       wake.notify_all();
       zp_files_revoke(root.get());
+      cancelDrop();
       std::shared_ptr<ZpFiles> other;
       {
         std::lock_guard guard(lock);
@@ -258,7 +279,8 @@ struct Exchange::Impl {
           continue; // in-flight blocks from an aborted job
         expect(host && ((t >= List && t <= Mkdir) || t == Manifest ||
                         t == Restore || t == PreviewBin || t == StoreBin ||
-                        t == UndoBin || t == CreateFolder));
+                        t == UndoBin || t == CreateFolder ||
+                        t == DropFile || t == DropFolder));
         serial = id;
       } else if (id < serial)
         continue;
@@ -447,7 +469,8 @@ struct Exchange::Impl {
     if (!current.backup.empty())
       pathCheck(current.backup);
   }
-  void receiver(const std::string &path, const std::string &base) {
+  void receiver(const std::string &path, const std::string &base,
+                const std::string &dropName = {}) {
     if (!base.empty() && !writeback)
       throw Problem{ZP_FILE_DENIED};
     if (!base.empty() && !digest(base))
@@ -509,7 +532,14 @@ struct Exchange::Impl {
     current.actual = zp_file_path(opened);
     current.backup = zp_file_backup(opened);
     current.conflict = zp_file_conflict(opened);
-    if (host && !stopped && base.empty()) {
+    if (host && !current.job.dropTicket.empty()) {
+      if (!dropName.empty()) {
+        std::lock_guard guard(lock);
+        if (drop.directory != current.job.selection)
+          throw Problem{ZP_FILE_DENIED};
+        drop.names.emplace(dropName, current.actual);
+      }
+    } else if (host && !stopped && base.empty()) {
       std::lock_guard guard(lock);
       if (receipts.size() >= 128)
         receipts.pop_front();
@@ -659,10 +689,56 @@ struct Exchange::Impl {
     current.digest = job.expected;
     inTransaction = false;
   }
+  void serveDrop(Tag tag, Cursor &request) {
+    requireRight(rights, Input | Fusion | FileReceive);
+    const auto ticket = request.text();
+    auto path = request.text();
+    request.done();
+    pathCheck(path);
+    const auto slash = path.find('/');
+    const auto top = path.substr(0, slash);
+    const bool folder = tag == DropFolder;
+    {
+      std::lock_guard guard(lock);
+      if (!drop.directory || ticket.empty() || drop.ticket != ticket)
+        throw Problem{ZP_FILE_DENIED};
+      auto item = std::find_if(drop.items.begin(), drop.items.end(),
+                              [&](const FileEntry &row) { return row.path == top; });
+      const bool nested = slash != path.npos;
+      if (item == drop.items.end() || item->directory != (nested || folder) ||
+          nested != drop.names.contains(top))
+        throw Problem{ZP_FILE_DENIED};
+      current.job.selection = drop.directory;
+      current.job.dropTicket = ticket;
+      if (nested)
+        path = drop.names.at(top) + path.substr(slash);
+    }
+    if (!folder) {
+      receiver(path, {}, slash == path.npos ? top : std::string{});
+      return;
+    }
+    int status = zp_files_create_folder(selectedOrRoot(), path.c_str());
+    if (slash == path.npos) {
+      for (int i = 2; status == ZP_FILE_BUSY && i <= 256; ++i) {
+        path = top + " (" + std::to_string(i) + ")";
+        status = zp_files_create_folder(selectedOrRoot(), path.c_str());
+      }
+      check(status);
+      std::lock_guard guard(lock);
+      if (drop.directory != current.job.selection)
+        throw Problem{ZP_FILE_DENIED};
+      drop.names.emplace(top, path);
+    } else {
+      check(status);
+    }
+    send(packet(Complete));
+  }
   void serve() {
     auto [t, request] = receive(true);
     inTransaction = true;
-    if (t == PreviewBin || t == StoreBin || t == UndoBin)
+    if (t == DropFile || t == DropFolder)
+      serveDrop(t, request);
+    else if (t == PreviewBin || t == StoreBin || t == UndoBin)
       serveBin(t, request);
     else if (t == List || t == Manifest)
       serveList(request, t == Manifest);
@@ -713,7 +789,15 @@ struct Exchange::Impl {
       return;
     }
     ++serial;
-    if (folder) {
+    if (!current.job.dropTicket.empty()) {
+      start(packet(folder ? DropFolder : DropFile).text(current.job.dropTicket).text(target));
+      if (folder)
+        read(Complete).done();
+      else {
+        sender(source);
+        current.progress.files++;
+      }
+    } else if (folder) {
       start(packet(current.job.newFolder ? CreateFolder : Mkdir).text(target));
       read(Complete).done();
     } else {
@@ -872,6 +956,13 @@ uint64_t Exchange::submit(FileJob job) {
     return 0;
   if (job.clipboardBudget && (job.op != FileOp::Download || !job.selection))
     return 0;
+  if (!job.dropTicket.empty() &&
+      (job.dropTicket.size() != 32 ||
+       job.dropTicket.find_first_not_of("0123456789abcdef") != job.dropTicket.npos ||
+       !job.selection || job.op != FileOp::Upload || !job.base.empty() ||
+       job.target.find('/') != job.target.npos ||
+       !granted(p->rights, FileReceive)))
+    return 0;
   if (job.newFolder && job.op != FileOp::RemoteFolder &&
       job.op != FileOp::LocalFolder)
     return 0;
@@ -942,6 +1033,41 @@ uint64_t Exchange::submit(FileJob job) {
   p->wake.notify_all();
   return p->next;
 }
+bool Exchange::beginDrop(const std::string &ticket, const std::string &directory,
+                         const std::vector<FileEntry> &items) {
+  if (!p->host || p->stopped || !granted(p->rights, Input | Fusion | FileReceive) ||
+      ticket.size() != 32 || ticket.find_first_not_of("0123456789abcdef") != ticket.npos ||
+      items.empty() || items.size() > 32 || directory.find('\0') != directory.npos)
+    return false;
+  std::set<std::string> seen;
+  for (const auto &item : items)
+    if (!valid(item.path) || item.path.find('/') != item.path.npos || !seen.insert(item.path).second)
+      return false;
+  auto grant = std::shared_ptr<ZpFiles>(zp_files_new(directory.c_str(), ZP_FILE_CREATE), zp_files_free);
+  if (!grant)
+    return false;
+  std::lock_guard guard(p->lock);
+  if (p->stopped || p->drop.directory)
+    return false;
+  p->drop = {ticket, std::move(grant), items, {}};
+  return true;
+}
+std::vector<std::string> Exchange::takeDrop(const std::string &ticket) {
+  std::lock_guard guard(p->lock);
+  if (p->stopped || !p->drop.directory || ticket != p->drop.ticket)
+    return {};
+  auto finished = std::exchange(p->drop, Impl::Drop{});
+  zp_files_revoke(finished.directory.get());
+  std::vector<std::string> names;
+  for (const auto &item : finished.items) {
+    auto n = finished.names.find(item.path);
+    if (n == finished.names.end() || !valid(n->second) || n->second.find('/') != n->second.npos)
+      return {};
+    names.push_back(n->second);
+  }
+  return names;
+}
+void Exchange::cancelDrop() { p->cancelDrop(); }
 bool Exchange::beginPaste(const std::string &ticket) {
   if (!p->host || p->stopped || !granted(p->rights, Input | ClipFile | fileRights) ||
       ticket.size() != 32 || ticket.find_first_not_of("0123456789abcdef") != ticket.npos)

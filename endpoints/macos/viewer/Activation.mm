@@ -2,21 +2,28 @@
 #include <QString>
 #include <QStringList>
 #include <algorithm>
+#include <functional>
 #include <memory>
 
-// A receiving window lives in a separate process. Its visible state still
-// represents interactive work by the transport process. Keep idle sleep
-// enabled, and release the token when there is no visible subscription.
+// The transport and the visible window are separate processes. A control
+// session remains interactive while the window is occluded or changing.
+// Do not prevent idle system sleep.
 std::shared_ptr<void> presentationActivity() {
   id token = [NSProcessInfo.processInfo
       beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
-                        reason:@"Zephpane interactive display"];
+                        reason:@"Zephpane interactive session"];
   return std::shared_ptr<void>(
       (__bridge_retained void *)token, [](void *retained) {
         if (retained)
           [NSProcessInfo.processInfo
               endActivity:(__bridge_transfer id)retained];
       });
+}
+
+// Control must reach the owner thread even during native menu tracking.
+// Never reply from a WebRTC thread on behalf of a stalled application.
+void postControlWake(std::function<void()> work) {
+  dispatch_async(dispatch_get_main_queue(), ^{ work(); });
 }
 
 QString searchWords(const QString &text) {

@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 namespace zeph {
-// Internal proxy packets are F (inline pixels) or M (shared mapping),
+// BGRA F/M, NV12 n/N and P010 p/P are inline/shared plane packets,
 // followed by big-endian track, width, height and per-process serial.
 inline constexpr size_t frameHeaderBytes = 1 + 4 * sizeof(uint32_t);
 // Each proxy inherits only its own anonymous mapping. A single writer posts
@@ -26,12 +26,15 @@ public:
     uint32_t track{}, width{}, height{}, serial{};
     const uint8_t *pixels{};
     size_t length{};
+    bool video{}, pq{};
   };
   // The returned view borrows either the pipe packet or the shared slot.
   // A readable header with invalid pixels still permits a negative receipt.
   Picture picture(const uint8_t *packet, size_t length) const {
-    if (!packet || length < frameHeaderBytes ||
-        (packet[0] != 'M' && packet[0] != 'F'))
+    if (!packet || length < frameHeaderBytes)
+      return {};
+    const bool mapped = packet[0] == 'M' || packet[0] == 'N' || packet[0] == 'P';
+    if (!mapped && packet[0] != 'F' && packet[0] != 'n' && packet[0] != 'p')
       return {};
     uint32_t h[4];
     std::memcpy(h, packet + 1, sizeof(h));
@@ -39,12 +42,17 @@ public:
     const auto count = uint64_t(p.width) * p.height;
     if (!p.track || !p.serial || !count || count > capacity / 4)
       return p;
-    if (packet[0] == 'M' && length == frameHeaderBytes)
+    p.video = packet[0] != 'F' && packet[0] != 'M';
+    p.pq = packet[0] == 'P' || packet[0] == 'p';
+    if (p.video && ((p.width | p.height) & 1))
+      return p;
+    const auto bytes = p.video ? count * 3 / (p.pq ? 1 : 2) : count * 4;
+    if (mapped && length == frameHeaderBytes)
       p.pixels = data();
-    else if (packet[0] == 'F' && length - frameHeaderBytes == count * 4)
+    else if (!mapped && length - frameHeaderBytes == bytes)
       p.pixels = packet + frameHeaderBytes;
     if (p.pixels)
-      p.length = size_t(count) * 4;
+      p.length = size_t(bytes);
     return p;
   }
   FrameMemory() = default;

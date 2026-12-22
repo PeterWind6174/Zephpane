@@ -1,29 +1,39 @@
 # Zephpane
 
-Zephpane 是开发中的跨平台远程桌面项目。当前主线是从 Mac 控制 Windows 11。新设备默认使用标准融合，Windows 应用和 Mac 应用可以并排工作。也可以切到整屏、选择显示器，下次连接时沿用这台设备的整屏或标准融合视图。
+Zephpane 是开发中的跨平台远程桌面项目。当前主线是从 Mac 控制 Windows 11。新设备默认使用标准融合，Windows 应用和 Mac 应用可以并排工作。也可以切到整屏、选择显示器。「我的设备」会记住上次使用的标准融合、高清融合或整屏视图。
 
 ## 窗口融合与整屏
 
 从 Mac 连接 Windows 后，你可以从远程应用列表启动记事本，也可以接着使用已经打开的浏览器。进入融合模式，两块 Windows 显示器上的应用窗口都能出现在 Finder 旁边，黑名单中的应用除外。记事本、浏览器和计算器各有自己的 Mac Dock 入口，沿用 Windows 原图标。点击浏览器，只将浏览器带到前台；从标签栏拖出一个新窗口，它仍归在浏览器图标下。
 
+融合模式尝试将「打开方式」等系统选择框居中显示，不为选择框增加 Dock 图标，也不显示 Windows 通知气泡。若双击文件后没看到选择框，可在「临时查看」中选对应屏幕处理。
+
 在 Mac 上移动或最小化融合窗口，只改变本地布局。拖边调整大小时，Windows 应用按新尺寸重新排版，Mac 跟随呈现。关闭窗口、保存文档和退出应用都遵循远端应用自身的行为。
+
+使用高清融合时，在「设备」中选择一块已启用的虚拟副屏。自动档根据当前 Mac 屏幕选择副屏支持的分辨率和缩放，也可选 150% 或 200%。只调整已确认的独立虚拟副屏。若无法安全切换，会保留原显示参数并提示。选择「切回标准融合」或断开时，应用会尝试恢复迁入前的窗口和显示设置。本版在回到原屏后分两次复核窗口尺寸，修正异步 DPI 变化引起的缩小。闲置后唤回应用也增加了重试。这两项已通过逻辑测试，仍待完整真机复验。
 
 融合时按 `⌥ Space` 打开 Windows 开始菜单，再按一次收起。直接捏合会缩放 Windows 应用里的内容，按住 `⌥` 捏合则在 Mac 上缩放当前画面。用鼠标时，可以在「窗口」菜单选择「在 Mac 上放大」或「在 Mac 上缩小」。整屏可点击「1:1」查看原始像素，按住 `⌥` 拖动查看放大后的其他区域。
 
+「我的设备」下使用人工控制时，可在「设置 → 显示 → 整屏分辨率」选择「匹配 Mac 比例」。整屏默认保留原分辨率，也可从「设备」直接选虚拟屏。单独使用一块虚拟主屏时沿用 Windows 当前设置。
+
+「Windows 隐私屏」默认关闭，可在 Mac 菜单栏或整屏工具栏切换。只在本人设备的人工控制会话中提供。先确认 Windows 实体屏确已遮挡，再处理私密内容。本机按 `Ctrl+Alt+P` 可退出，切换安全桌面时会撤掉遮罩。
+
 ## 试用版与回退
 
-[五分钟试用](docs/23-morning-tryout.md) · [下载文件校验值](dist/phase1-5b274cf47025/SHA256SUMS)
+本轮候选包是 [phase1-41dbe3058ad6](dist/phase1-41dbe3058ad6/)。先退出两个平台的旧客户端，核对构建号。可查看[一页试用指南](docs/25-release-tryout.md)、[校验值](dist/phase1-41dbe3058ad6/SHA256SUMS)和[本轮实测](docs/27-mac-win-graduation-plan.md#三执行进度)。
 
-当前双端同版试用包为 [`phase1-5b274cf47025`](dist/phase1-5b274cf47025/)。Mac 和 Windows 请使用相同构建号。
+- **Mac**　从 [DMG](dist/phase1-41dbe3058ad6/mac/Zephpane-phase1-41dbe3058ad6-mac-arm64.dmg) 拖入「应用程序」，也可打开 [Zephpane.app](dist/phase1-41dbe3058ad6/mac/Zephpane.app) 或解压 [ZIP](dist/phase1-41dbe3058ad6/mac/Zephpane-mac-arm64.zip)。仅适用于 Apple Silicon，应用仅有本地临时签名，未公证。首次连接旧配对时请留意钥匙串提示。若超时，先处理提示再重试。「仅连接这一次」需 Windows 确认，无法使用本人设备专属功能。
+- **Windows 11 x64**　退出便携版后，核对摘要并双击[安装向导](dist/phase1-41dbe3058ad6/windows/ZephpaneSetup-phase1-41dbe3058ad6.exe)。此 EXE 未签名，可安装、升级、修复或卸载。安装版注册自动启动服务和本程序的本地子网规则。首次安装默认关闭接入，可在完成页或「设备」中主动开启「允许本机被控」。[便携版](dist/phase1-41dbe3058ad6/windows/Zephpane-phase1-41dbe3058ad6-win-x64.zip) 解压后运行 `Start-Host.cmd`，请勿与安装版同时运行。安装版可在 Windows 设置页选择「清理旧版本缓存」，保留当前版和上一版。
+- **连接**　首次就近配对，在 Windows 点「添加 Mac」，在 Mac 选附近设备并输入六位码，或在 Windows 点允许。以后在「我的设备」中选控制或观看。登录账号后仍可发现附近设备，Windows 专用和公用网络都支持本地子网直连。访客 Wi-Fi 若隔离客户端，跨网可经账号服务协商点对点连接或中继。账号服务离线时，独立配对仍需有效。临时协助按次授权，Agent 默认关闭。
+- **快捷面板**　左击 Mac 菜单栏 Zephpane 图标或主窗口上方的连接状态，切换融合与整屏、声音、帧率、色度和 HDR，也能唤起可识别的 Windows 托盘应用。右击菜单栏图标保留完整命令。显示器和编解码能力会限制实际画质。
+- **画质**　默认自动编码、4:2:0、自动帧率与自动 HDR。局域网 UDP 优先 60 fps。SDR 优先 H.264 硬编，两端支持 HDR 时优先 HEVC 10 位。最多同时使用六路硬编，驱动资源不足时会回退。4:2:2 或 4:4:4 使用 VP9 软件编码。需要软件编码时会先请你确认，互斥或不支持的选项会说明原因并保留原设置。可在「设置 → 常用 → 画质与性能 → 详细诊断」核对每路编码和延迟。
+- **声音**　获声音授权的个人控制默认由 Mac 播放，Windows 本机暂时静音。两项可分别调整。停听或断开后恢复原设备静音状态。输出设备由 macOS 管理，队列出错时会尝试自动重建。「文件 → 声音」显示接收电平。
+- **合盖与开盖**　Mac 进入系统睡眠时断开，唤醒后仅为已验证的「我的设备」短时重试原视图。主动断开不会触发重连，Windows 不会因此锁屏。外接显示器保持 Mac 唤醒时不会触发睡眠流程。
+- **文件**　个人控制可将访达文件或目录直接拖到融合资源管理器的本地目录或可见子文件夹，重名另存。其他应用须支持 Windows 原生文件拖放。反向传输时，在远端按 `⌘C`，待菜单栏提示后到访达按 `⌘V`。大量文件用「文件」页。
+- **自建**　参照[部署指南](server/deploy/README.md)，从 [Linux x64 包](dist/phase1-41dbe3058ad6/server/zephpane-server-0.1.0-x86_64-unknown-linux-musl.tar.gz) 选择 systemd 或 Docker Compose。两端在账号服务器地址栏粘贴向导生成的 `zephpane://` 链接，核对地址与公钥再登录。
+- **回退**　先保存工作并断开，在 Windows 管理员 PowerShell 中按[试用指南](docs/25-release-tryout.md#回退)执行 `Rollback`，Mac 换回 [e7b8490f76d4](dist/phase1-e7b8490f76d4/)。另保留 [5b274cf47025](dist/phase1-5b274cf47025/) 和 [7fb30e09244c](dist/phase1-7fb30e09244c/)。
 
-- **Mac**　打开 [DMG](dist/phase1-5b274cf47025/mac/Zephpane-phase1-5b274cf47025-mac-arm64.dmg)，把 Zephpane 拖入「应用程序」，或直接运行 [Zephpane.app](dist/phase1-5b274cf47025/mac/Zephpane.app)。本机使用 Apple Development 签名，未公证。
-- **Windows**　完整解压[安装版](dist/phase1-5b274cf47025/windows/Zephpane-phase1-5b274cf47025-setup-win-x64.zip)，双击 `Install-ZephpaneService.cmd`。升级也用此入口。可在「已安装的应用」卸载。只想临时使用时，请在退出安装版后解压[便携版](dist/phase1-5b274cf47025/windows/Zephpane-phase1-5b274cf47025-win-x64.zip)，运行 `Start-Host.cmd`。
-- **连接**　Windows 打开「允许本机被控」。从 Mac「我的设备」选择电脑，点击远程控制或仅观看。首次配对，在 Windows 点「添加 Mac」，在 Mac 选择附近的电脑，输入 Windows 显示的六位码，也可在 Windows 端点允许。若 Windows 提示公用网络，可用账号或可信专用网络连接。现用公网服务首次仍需配对。Mac 出现钥匙串提示时，请核对应用后决定是否允许。临时用一台电脑时，可在「附近设备」或「手动连接」勾选「仅连接这一次」。临时协助单独授权，Agent 默认关闭。
-- **常用电脑**　关闭主窗口后，点 Mac 菜单栏的 Zephpane，在「我的设备」下选一台已记住的个人电脑。菜单按已有授权提供标准融合、整屏或仅观看，最多列三台，固定的优先。完整设备列表和首次配对仍在主窗口。
-- **复制文件**　个人设备上，在远端窗口按 `⌘C`，等 Mac 菜单栏提示可粘贴，再到访达按 `⌘V`。如果是在 Windows 本机复制，先点 Mac 菜单栏的 Zephpane，选择「准备在访达粘贴」。单次最多 32 项、合计 512 MiB，更多文件可用「文件」页传输。
-- **回退**　保存工作，断开会话并退出两端。专用测试机可双击 `%USERPROFILE%\ZephpanePhase1\round5\releases\Return-to-09244c.cmd`，按 Y 确认，脚本会卸载安装版并启动旧便携版。其他 Windows 电脑请先卸载安装版，再使用 [`dist/phase1-7fb30e09244c`](dist/phase1-7fb30e09244c/) 内成对的 Mac 应用和 Windows 便携包。保留原始版本和个人配置，参见[第五轮交付](tests/e2e/2026-12-16-round5-handoff.md)。
-
-[本轮进度](docs/22-codex-resume-plan.md) · [构建与启动](BUILD.md) · [历次结果](tests/e2e/RESULTS.md) · [第三轮交付记录](tests/e2e/2026-12-15-handoff.md)
+[构建与启动](BUILD.md) · [历次结果](tests/e2e/RESULTS.md) · [文档索引](docs/README.md)
 
 ## 平台顺序
 

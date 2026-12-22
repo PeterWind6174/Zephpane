@@ -4,6 +4,7 @@
 [CmdletBinding()]
 param(
     [switch] $Install,
+    [switch] $Wizard,
     [switch] $TestInstance,
     [switch] $NoStart,
     [string] $ExpectedOwner
@@ -61,6 +62,7 @@ try {
         throw 'The verified bundle does not match this installer.'
     }
     if (!$Install) { return $check }
+    if ($Wizard -and (!$admin -or $TestInstance -or $NoStart)) { throw 'Run the setup wizard as the installing user.' }
     if ($owner -notmatch '^S-1-5-21-[0-9-]+$') { throw 'Install as the Windows user of this PC.' }
     if (!$admin) {
         # Only the explicit desktop installation opens a Windows consent
@@ -85,7 +87,7 @@ try {
     }
     $action = if ($existing) { 'Upgrade' } else { 'Install' }
     if ($existing) { $existing.Dispose() }
-    $status = & $manager -Action $action -ManifestHash $manifest -TestInstance:$TestInstance -NoStart:$NoStart
+    $status = & $manager -Action $action -ManifestHash $manifest -TestInstance:$TestInstance -NoStart:$NoStart -Wizard:$Wizard
     if ($status.Current -cne $build) { throw 'Unexpected installed build.' }
     if (!$NoStart -and $status.Service -ne 'Running') {
         $status = & $manager -Action Start -TestInstance:$TestInstance

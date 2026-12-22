@@ -7,7 +7,7 @@ Box {
     id: panel
     objectName: "videoPanel"
     property bool expanded: false
-    property bool showCodec: false
+    property bool showCodec: true
     property string previewText: ""
     readonly property bool preview: previewText.length > 0
     property bool exported: false
@@ -28,7 +28,7 @@ Box {
     readonly property var rows: stats.rows ?? []
     readonly property var samples: stats.series ?? []
     readonly property bool live: stats.fps !== undefined
-    readonly property string chosen: settings.quality || "balanced"
+    readonly property string chosen: settings.quality || "auto"
     function recentRoutes(history): string {
         const labels = []
         for (const entry of history) {
@@ -38,9 +38,22 @@ Box {
         }
         return labels.length > 1 ? labels.slice(-3).join("  →  ") : ""
     }
-    function change(key: string, value) { d.session.setPreference(key,value) }
+    function change(key: string, value) {
+        if (!d.hostSide && ["codec","chroma","hdr","frameRate"].includes(key))
+            d.session.requestPictureSetting(key, value)
+        else
+            d.session.setPreference(key, value)
+    }
     function num(n, precision: int): string {
         return typeof n === "number" && n >= 0 ? n.toFixed(precision) : "—"
+    }
+    function firstPicture(times): string {
+        if (times.display === undefined) return ""
+        if (times.appRequested !== undefined && times.display >= times.appRequested)
+            return d.t("启动应用到首帧 ", "啟動應用到首幀 ", "App launch to first frame ") +
+                   panel.num(times.display - times.appRequested, 0) + " ms"
+        return d.t("从连接到首帧 ", "從連線到首幀 ", "Connection to first frame ") +
+               panel.num(times.display, 0) + " ms"
     }
     function packetLoss(fraction): string {
         // WebRTC reports a fraction for the most recent RTCP interval.
@@ -79,9 +92,9 @@ Box {
     }
     ZText {
         d: panel.d; Layout.fillWidth: true; wrap: true; muted: true; px: 12
-        text: panel.chosen === "auto" ? d.t("结合两端供电和实际连接路径调整。","依雙端電源與實際連線調整。","Uses power status on both ends and the selected route.")
-            : panel.chosen === "smooth" ? d.t("优先连续动态画面，目标 60 帧。","優先連續動態畫面，目標 60 幀。","Prioritizes motion with a target of 60 fps.")
-            : panel.chosen === "economy" ? d.t("目标 15 帧，减少后台与静止画面流量。","目標 15 幀，減少背景及靜止畫面的流量。","Targets 15 fps with less background traffic.")
+        text: panel.chosen === "auto" ? d.t("局域网 UDP 直连优先 60 fps，静止后补清晰画面。拥塞时自动降速。","區域網路 UDP 直連優先 60 fps，靜止後補清晰畫面。壅塞時自動降速。","Targets 60 fps on local UDP, sharpens still images and slows down during congestion.")
+            : panel.chosen === "smooth" ? d.t("优先保持动态画面流畅。","優先保持動態畫面流暢。","Prioritizes smooth motion.")
+            : panel.chosen === "economy" ? d.t("减少后台与静止画面流量。","減少背景及靜止畫面流量。","Reduces background and static image traffic.")
             : panel.chosen === "custom" ? d.t("填写目标帧率和单路码率上限。实际值受设备与网络限制。","輸入目標幀率及單路位元速率上限。實際值受裝置及網路限制。","Set target fps and a bitrate ceiling per stream. Hardware and network conditions affect actual rates.")
             : d.t("动态画面优先响应，静止后补传源像素。显示缩放仍会影响文字。","動態畫面優先回應，靜止時補傳來源像素。顯示縮放仍會影響文字。","Motion favors responsiveness. Still images recover source pixels. Display scaling can still soften text.")
     }
@@ -94,7 +107,7 @@ Box {
             height: 28; verticalAlignment: Text.AlignVCenter
         }
         Repeater {
-            model: [["auto",panel.d.t("自动协商","自動協商","Automatic")],["vp8","VP8"],["avc",panel.d.t("优先硬件 H.264","優先硬體 H.264","Prefer hardware H.264")]]
+            model: [["auto",panel.d.t("自动协商","自動協商","Automatic")],["hevc","HEVC"],["avc","H.264"],["vp8","VP8"]]
             ZButton {
                 required property var modelData
                 d: panel.d; small: true; text: modelData[1]; selected: modelData[0] === panel.settings.codec
@@ -103,12 +116,61 @@ Box {
             }
         }
     }
+    Repeater {
+        model: [
+            ["frameRate",panel.d.t("帧率","幀率","Frame rate"),[0,30,60,120],[panel.d.t("自动","自動","Auto"),"30 fps","60 fps","120 fps"]],
+            ["chroma",panel.d.t("色度","色度","Chroma"),[420,422,444],["4:2:0","4:2:2","4:4:4"]],
+            ["hdr","HDR",["auto","on","off"],[panel.d.t("自动","自動","Auto"),panel.d.t("开启","開啟","On"),panel.d.t("关闭","關閉","Off")]]
+        ]
+        Flow {
+            id: setting
+            required property var modelData
+            visible: panel.showCodec
+            Layout.fillWidth: true; spacing: 6
+            ZText {
+                d: panel.d; muted: true; px: 12
+                text: setting.modelData[1]; height: 28; verticalAlignment: Text.AlignVCenter
+            }
+            Repeater {
+                // Each button owns its key while Qt retires the old row on a language change.
+                model: setting.modelData[2].map((value, i) => ({
+                    key: setting.modelData[0], label: setting.modelData[3][i], value: value
+                }))
+                ZButton {
+                    required property var modelData
+                    d: panel.d; small: true; text: modelData.label
+                    selected: modelData.value === panel.settings[modelData.key]
+                    Accessible.checkable: true; Accessible.checked: selected
+                    onClicked: panel.change(modelData.key, modelData.value)
+                }
+            }
+        }
+    }
+    ZText {
+        d: panel.d; Layout.fillWidth: true; wrap: true; px: 12
+        visible: panel.live && !!panel.stats.pictureLabel
+        text: (panel.stats.pictureLabel ?? "") + (panel.stats.effectiveFps ?
+                d.t(" · 当前流目标 "," · 目前串流目標 "," · Stream target ") + panel.stats.effectiveFps + " fps" : "")
+    }
     ZText {
         d: panel.d; Layout.fillWidth: true; wrap: true; muted: true; px: 12
-        visible: panel.showCodec && panel.settings.codec !== "vp8"
-        text: panel.settings.codec === "avc"
-            ? d.t("最多两路。尺寸不兼容或解码失败时使用 VP8。","最多兩路。尺寸不相容或解碼失敗時使用 VP8。","Up to two streams. Incompatible sizes or decode failures use VP8.")
-            : d.t("在局域网、UDP 直连或 UDP 中继时，大画面优先使用硬件编码。切换编码会短暂刷新画面。","在區域網路、UDP 直連或 UDP 中繼時，大畫面優先使用硬體編碼。切換編碼會短暫重新整理畫面。","Large streams on LAN, direct UDP or relayed UDP prefer hardware encoding. Changing codecs briefly refreshes video.")
+        visible: panel.live && (panel.stats.displayHz > 0 || panel.stats.viewerHz > 0)
+        text: d.t("屏幕刷新率   ","螢幕更新率   ","Display refresh rate   ") +
+                [panel.stats.displayHz > 0 ? "Windows  " + panel.stats.displayHz + " Hz" : "",
+                 panel.stats.viewerHz > 0 ? "Mac  " + panel.stats.viewerHz + " Hz" : ""].filter(s => s.length).join("    ·    ")
+    }
+    ZText {
+        d: panel.d; Layout.fillWidth: true; wrap: true; px: 12
+        visible: panel.live && !!panel.stats.pictureNotice
+        color: d.warning
+        text: panel.stats.pictureNotice ?? ""
+    }
+    ZText {
+        d: panel.d; Layout.fillWidth: true; wrap: true; muted: true; px: 12
+        visible: panel.showCodec
+        text: d.t("HDR 优先使用 HEVC 10 位。4:2:2 和 4:4:4 使用 VP9 软编，帧率受画面大小限制。硬件或网络不支持时自动调整。选 VP8 固定使用 4:2:0 SDR。",
+                  "HDR 優先使用 HEVC 10 位元。4:2:2 和 4:4:4 使用 VP9 軟編，幀率受畫面大小限制。硬體或網路不支援時自動調整。選 VP8 固定使用 4:2:0 SDR。",
+                  "HDR favors 10-bit HEVC. 4:2:2 and 4:4:4 use software VP9 at a size-dependent rate. Settings adapt to the hardware and network. VP8 forces 4:2:0 SDR.")
     }
     RowLayout {
         visible: panel.chosen === "custom"; spacing: 8
@@ -134,7 +196,7 @@ Box {
         visible: panel.live; Layout.fillWidth: true
         ZText { d: panel.d; strong: true; Layout.fillWidth: true; wrap: true
             objectName: "controlSummary"
-            text: d.controlSummary(panel.stats) + "    " + d.t("目标 ","目標 ","Target  ") + panel.num(panel.stats.fps,0) + " fps" }
+            text: d.controlSummary(panel.stats) + "    " + d.t("策略上限 ","策略上限 ","Rate limit ") + panel.num(panel.stats.fps,0) + " fps" }
         ZButton { d: panel.d; text: panel.expanded ? d.t("收起","收合","Collapse") : d.t("详细诊断","詳細診斷","Diagnostics")
             onClicked: panel.expanded = !panel.expanded }
     }
@@ -148,7 +210,7 @@ Box {
             visible: timings.display !== undefined
             text: d.t("网络 ","網路 ","Network ") + panel.num(timings.route, 0) + " ms   ·   " +
                   d.t("授权 ","授權 ","Access ") + panel.num(timings.granted, 0) + " ms   ·   " +
-                  d.t("首帧 ","首幀 ","First frame ") + panel.num(timings.display, 0) + " ms" +
+                  panel.firstPicture(timings) +
                   (timings.ack !== undefined ? "   ·   " + d.t("首次操作确认 ","首次操作確認 ","First input ACK ") +
                         panel.num(timings.ack - timings.input, 0) + " ms" : "")
         }
@@ -190,6 +252,23 @@ Box {
                   "  ·  " + (panel.stats.waitingForReply ? d.t("正在等待恢复","正在等候恢復","Waiting for a reply") :
                   d.t("最长心跳间隔 ","最長心跳間隔 ","Longest heartbeat gap ") + panel.num(panel.stats.maxProbeGapMs,0) + " ms  ·  " +
                   d.t("上次暂停时长 ","上次暫停時間 ","Last input hold ") + panel.num(panel.stats.lastControlHoldMs,0) + " ms")
+        }
+        ZText {
+            d: panel.d; Layout.fillWidth: true; wrap: true; px: 12; muted: true
+            visible: panel.stats.probeSendGapMs > 0
+            text: (panel.stats.controlTimeouts === 0 ?
+                   d.t("控制超时 0 次    ", "控制逾時 0 次    ", "0 control timeouts    ") : "") +
+                  d.t("最长心跳间隔时，Windows 发出间隔 %1 ms，Mac 收到间隔 %2 ms，收到后等待处理 %3 ms",
+                      "最長心跳間隔時，Windows 送出間隔 %1 ms，Mac 收到間隔 %2 ms，收到後等待處理 %3 ms",
+                      "Longest heartbeat gap    Windows send interval %1 ms    Mac arrival interval %2 ms    Mac queue %3 ms")
+                     .arg(panel.stats.probeSendGapMs ?? 0).arg(panel.stats.probeArrivalGapMs ?? 0)
+                     .arg(panel.stats.probeDispatchMs ?? 0) +
+                  (panel.stats.probeDispatchMs >= 50 && panel.stats.probeWaitMs !== undefined ?
+                     d.t("。其中等待 Mac 开始处理 %1 ms，处理同批消息 %2 ms。",
+                         "。其中等候 Mac 開始處理 %1 ms，處理同批訊息 %2 ms。",
+                         ". Mac waited %1 ms before polling and spent %2 ms in that poll.")
+                        .arg(panel.stats.probeWaitMs)
+                        .arg(Math.max(0, panel.stats.probeDispatchMs - panel.stats.probeWaitMs)) : "")
         }
         ZText { d: panel.d; Layout.fillWidth: true; wrap: true; px: 12; muted: true
             text: "Windows  " + panel.num(panel.stats.hostCpu,1) + "% CPU  ·  " + panel.num(panel.stats.hostMB,0) +
@@ -301,7 +380,7 @@ Box {
                 const summary = []
                 if (route && route !== "unknown") summary.push(d.routeSummary(route))
                 if (times.display !== undefined && times.background === undefined)
-                    summary.push(d.t("首帧 ","首幀 ","First frame ") + panel.num(times.display, 0) + " ms")
+                    summary.push(panel.firstPicture(times))
                 if (times.ack !== undefined && times.input !== undefined && times.ack >= times.input)
                     summary.push(d.t("首次操作确认 ","首次操作確認 ","First input ACK ") +
                                  panel.num(times.ack - times.input, 0) + " ms")

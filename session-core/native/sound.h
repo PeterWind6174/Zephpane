@@ -7,7 +7,7 @@ namespace zeph {
 // 20 ms of 48 kHz stereo PCM per Opus packet. The subscription token is
 // the viewer's monotonic control operation, never a PID or native handle.
 bool audioAllowed(uint32_t rights, bool fusion, bool system, uint64_t source,
-                  bool visible);
+                  bool visible, bool personalSystem = false);
 using Stereo = std::array<int16_t, 1920>;
 struct SoundStats {
   uint64_t frames{}, bytes{}, skipped{};

@@ -13,7 +13,7 @@ ApplicationWindow {
     color: design.canvas
     property int section: 0
     property bool autoTucked: false
-    readonly property bool overlayActive: commands.visible || shelf.visible || chooser.visible ||
+    readonly property bool overlayActive: checkup.visible || commands.visible || shelf.visible || chooser.visible ||
                                           review.visible || clipboard.visible ||
                                           incomingFiles.containsDrag || root.session.drops.hovering
     onVisibilityChanged: {
@@ -88,7 +88,6 @@ ApplicationWindow {
                 status: design.state()
                 statusColor: root.session.paused ? design.warning : root.session.connected ? design.success : design.dim
                 showShortcuts: root.session.shortcuts.length > 0
-                onShowAccess: root.navigate(5)
                 onManageShortcuts: shelf.openFor("")
                 onBack: root.navigate(0)
                 onSearch: commands.open()
@@ -107,21 +106,6 @@ ApplicationWindow {
                     }
                 }
                 DataCenter { id: dataPage; d: design; onDevices: root.navigate(0); onToast: message => root.toast(message) }
-                PageFlow {
-                    d: design
-                    DeviceBanner {
-                        d: design; glyph: "shield"; eyebrow: "macOS"
-                        title: d.t("共享这台 Mac","共享這部 Mac","Share this Mac")
-                        summary: d.t("当前版本可以从 Mac 控制 Windows。允许其他设备控制这台 Mac 的功能正在开发中。",
-                                     "目前可從 Mac 控制 Windows。允許其他裝置控制這部 Mac 的功能開發中。",
-                                     "You can control Windows from this Mac. Remote access to this Mac is in development.")
-                        ZButton {
-                            objectName: "hostPreview"; d: design; glyph: "shield"; primary: true
-                            text: d.t("允许访问","允許存取","Allow access")
-                            onClicked: root.toast(design.comingSoon)
-                        }
-                    }
-                }
             }
         }
     }
@@ -147,6 +131,18 @@ ApplicationWindow {
         id: commands; objectName: "viewerCommands"; d: design; pages: root.pages
         onGo: value => root.navigate(value)
         onShowDevice: token => dashboard.showDevice(token)
+    }
+    Checkup {
+        id: checkup; d: design
+        onRepair: issue => {
+            root.navigate(0)
+            if (issue === "account") dashboard.showAccount()
+            else if (root.session.canBrowseLan) {
+                dashboard.adding = true
+                dashboard.accountMode = dashboard.manual = dashboard.listen = false
+                root.session.findHosts(true)
+            }
+        }
     }
     WorkspaceNotice { id: notification; objectName: "workspaceNotice"; d: design }
 }

@@ -3,6 +3,52 @@
 #include <iostream>
 #include <stdexcept>
 #include <winrt/Windows.Foundation.h>
+#include <d3d11.h>
+#include "../../endpoints/windows/host/hdr-convert.h"
+
+// Two neutral scRGB pixels at 0 and 80 nits. Never creates a desktop surface.
+bool hdrPixels() try {
+  winrt::com_ptr<ID3D11Device> gpu;
+  winrt::com_ptr<ID3D11DeviceContext> ctx;
+  winrt::check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+      nullptr, 0, D3D11_SDK_VERSION, gpu.put(), nullptr, ctx.put()));
+  D3D11_TEXTURE2D_DESC d{};
+  d.Width = d.Height = 2;
+  d.SampleDesc.Count = d.MipLevels = d.ArraySize = 1;
+  d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  uint16_t values[] = {0,0,0,15360,15360,15360,15360,15360,0,0,0,15360,15360,15360,15360,15360};
+  D3D11_SUBRESOURCE_DATA data{values, 16};
+  winrt::com_ptr<ID3D11Texture2D> surface;
+  winrt::check_hresult(gpu->CreateTexture2D(&d, &data, surface.put()));
+  bool pq = false, sdr = false;
+  capture_color::Converter(gpu.get(), 2, 2, true, 1.f).convert(ctx.get(), surface.get(),
+      [&](auto bytes, int stride) {
+        auto p = reinterpret_cast<const uint16_t *>(bytes);
+        pq = stride == 4 && p[0] == 64*64 && (p[1]>>6) >= 487 && (p[1]>>6) <= 492 &&
+             p[4] == 512*64 && p[5] == 512*64;
+      });
+  capture_color::Converter(gpu.get(), 2, 2, false, 1.f).convert(ctx.get(), surface.get(),
+      [&](auto bytes, int stride) { sdr = stride == 8 && !bytes[0] && bytes[4] > 235; });
+  // One odd column and row. The original white corner is replicated in
+  // the spare luma pixels. The UV plane starts after all four padded rows.
+  uint16_t odd[3*3*4]{};
+  std::fill_n(odd + 8*4, 4, uint16_t(15360));
+  d.Width = d.Height = 3;
+  data = {odd, 24};
+  surface = nullptr;
+  winrt::check_hresult(gpu->CreateTexture2D(&d, &data, surface.put()));
+  bool edge = false;
+  capture_color::Converter(gpu.get(), 3, 3, true, 1.f).convert(ctx.get(), surface.get(),
+      [&](auto bytes, int stride) {
+        auto p = reinterpret_cast<const uint16_t *>(bytes);
+        edge = stride == 8 && p[9] == 64*64 && (p[10]>>6) >= 487 && (p[10]>>6) <= 492 &&
+               p[10] == p[11] && p[10] == p[14] && p[10] == p[15] &&
+               p[16] == 512*64 && p[22] == 512*64 && p[23] == 512*64;
+      });
+  std::cout << "FP16 GPU PQ=" << pq << " SDR=" << sdr << " odd=" << edge << std::endl;
+  return pq && sdr && edge;
+} catch (...) { return false; }
+
 static LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM w, LPARAM l) {
   if (msg == WM_PAINT) {
     PAINTSTRUCT p;

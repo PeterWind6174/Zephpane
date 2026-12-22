@@ -324,7 +324,7 @@ QVariantMap Viewer::deviceHome() const {
 // Use only saved personal cards. Never derive a connection from a label,
 // an address or the order of the rows in an open menu.
 QList<Viewer::MenuDevice> Viewer::menuDevices() const {
-  if (connected() || (busy() && !idleLobby()) || !prefs.value("rememberDevices").toBool())
+  if (connected() || !canBrowseLan() || !prefs.value("rememberDevices").toBool())
     return {};
   const auto home = deviceHome();
   QList<MenuDevice> rows;
@@ -349,7 +349,8 @@ QList<Viewer::MenuDevice> Viewer::menuDevices() const {
     rows.append({id, name.isEmpty() ? "Windows" : name,
                  source.value("canInput").toBool(),
                  desktop && (!fusion || item.value("view") == "desktop"), desktop && fusion,
-                 item.value("pinned").toBool(), item.value("last").toLongLong()});
+                 item.value("pinned").toBool(), item.value("last").toLongLong(),
+                 modes.contains("hd") && item.value("view") == "hd"});
   };
   for (const auto &value : home.value("local").toList()) {
     const auto row = value.toMap();
@@ -385,11 +386,11 @@ void Viewer::openMenuDevice(const QString &id, bool watch, bool desktop) {
       continue;
     const auto binding = id.section('/', 0, 0);
     const auto lan = id.section('/', 1);
-    const auto view = desktop ? "desktop" : "standard";
+    const auto view = desktop ? "desktop" : card.hd && !watch ? "hd" : "standard";
     if (binding.isEmpty())
       connectDevice(lan, watch, view);
     else
-      connectHome(binding, lan, lan.isEmpty() ? "service" : "lan", watch, view, false);
+      connectHome(binding, lan, lan.isEmpty() ? "service" : "auto", watch, view, false);
     return;
   }
 }
@@ -425,7 +426,7 @@ void Viewer::editDevice(QString id, QString label, bool pinned) {
 void Viewer::connectHome(QString binding, QString lanKey, QString route, bool watch,
                          QString view, bool fresh) {
   if (!idleLobby() || !zeph::deviceId(binding.toStdString()) ||
-      (route != "lan" && route != "service") ||
+      (route != "lan" && route != "service" && route != "auto") ||
       (view != "standard" && view != "desktop" && view != "hd"))
     return;
   const auto rows = deviceHome().value("remote").toList();
@@ -434,8 +435,20 @@ void Viewer::connectHome(QString binding, QString lanKey, QString route, bool wa
     if (row.value("binding") != binding || row.value("state") != "active" ||
         row.value("paused").toBool() || row.value("device") == accountInfo.value("device"))
       continue;
+    const auto lan = row.value("lan").toMap();
+    if (route == "auto") {
+      // Re-evaluate the cryptographically linked LAN card at activation,
+      // including after an address change between rendering and clicking.
+      const bool nearby = !lanKey.isEmpty() && lan.value("key") == lanKey &&
+                          lan.value("saved").toBool() && lan.value("online").toBool() &&
+                          lan.value("direct").toBool();
+      route = nearby && (watch || lan.value("canInput").toBool() ||
+                         !row.value("online").toBool() || !row.value("canInput").toBool())
+                  ? "lan" : "service";
+      if (route == "service" && !row.value("online").toBool())
+        return;
+    }
     if (route == "lan") {
-      const auto lan = row.value("lan").toMap();
       if (lanKey.isEmpty() || lan.value("key") != lanKey ||
           !lan.value("saved").toBool() || !lan.value("direct").toBool())
         return;
@@ -492,6 +505,7 @@ void Viewer::forget(QString key) {
   settings.remove("devices/" + key);
   settings.remove("recent/" + key);
   settings.remove("fusion/" + key);
+  settings.remove("hd/" + key);
   settings.remove("apps/" + key);
   settings.remove("documents/" + key);
   dataControls.forget(key);
@@ -529,12 +543,14 @@ void Viewer::reconnect(QString key) {
   }
   const bool watch = activeTrust(item, zeph::utcSeconds()) &&
                      !(item.value("trustScope", zeph::standard).toUInt() & zeph::Input);
-  const auto view = item.value("view") == "desktop" ? "desktop" : "standard";
+  const bool hd = item.value("view") == "hd" && !watch && item.value("personal").toBool() &&
+                  activeTrust(item, zeph::utcSeconds()) && (item.value("trustScope").toUInt() & zeph::Layout);
+  const auto view = item.value("view") == "desktop" ? "desktop" : hd ? "hd" : "standard";
   loadConnection(address, item["publicKey"].toString(), watch, view);
 }
 void Viewer::connectDevice(QString key, bool watch, QString view,
                            bool requestApproval) {
-  if ((busy() && !idleLobby()) || key.size() != 32 || key.contains('/') ||
+  if (!canBrowseLan() || key.size() != 32 || key.contains('/') ||
       (!view.isEmpty() && view != "standard" && view != "desktop" && view != "hd"))
     return;
   const auto item = settings.value("devices/" + key).toMap();
@@ -578,7 +594,8 @@ void Viewer::connectDevice(QString key, bool watch, QString view,
   const bool extra = requestApproval || (view == "hd" && !personal);
   // Expired LAN entries are address hints only. Keep the expected PC identity
   // and use the same fresh approval as Nearby, never a stale quick grant.
-  emit connectingToCard(key, watch, view, requestApproval);
+  if (!recovery || !recovery->afterSleep)
+    emit connectingToCard(key, watch, view, requestApproval);
   loadConnection(address, identity, watch, view, extra, !current && !extra);
 }
 void Viewer::expiredPair() {
@@ -651,9 +668,8 @@ QJsonObject Viewer::sourceForAgent(const QJsonObject &row) {
   return local;
 }
 void Viewer::saveView() {
-  // A returning viewer can choose a presentation while watching. Only the
-  // view name belongs here. Window positions still require personal control.
-  if (!connected() || oneTimePair || agentLink || isPreview || hiddenView ||
+  // A watch-only visit must not overwrite a saved control layout.
+  if (!connected() || oneTimePair || agentLink || watchOnly || isPreview || hiddenView ||
       !prefs.value("rememberDevices").toBool() || peerKey.isEmpty() ||
       (selfHosted() && (!remembered || trustRecord().isEmpty())))
     return;

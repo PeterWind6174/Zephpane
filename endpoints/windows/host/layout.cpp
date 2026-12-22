@@ -4,6 +4,7 @@
 #include <array>
 #include <bcrypt.h>
 #include <chrono>
+#include <dwmapi.h>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -16,7 +17,11 @@ namespace {
 namespace fs = std::filesystem;
 using winrt::handle;
 constexpr wchar_t property[] = L"Zephpane.Layout.1";
-constexpr DWORD signature = 0x5a504c31;
+constexpr DWORD signature = 0x5a504c31, withDisplay = 0x5a504c32;
+constexpr DWORD withDesktop = 0x5a504c33;
+// The two flags occupy the old tail padding. Older virtual-screen journals
+// never grant permission to reconfigure a primary or physical screen.
+static_assert(sizeof(VirtualDisplay::Snapshot) == 812);
 constexpr size_t limit = 64;
 struct Record {
   ULONG_PTR window{}, marker{};
@@ -31,9 +36,19 @@ struct Header {
   DWORD count{}, parent{};
   ULONGLONG deadline{};
 };
+struct ReturnCheck {
+  Record record;
+  ULONGLONG started{};
+  LayoutRecheck timing;
+};
+using Returns = std::vector<ReturnCheck>;
 struct Journal {
   Header header;
   std::vector<Record> records;
+  std::optional<VirtualDisplay::Snapshot> snapshot;
+  Returns checking;
+  bool active() const { return snapshot || !records.empty(); }
+  bool empty() const { return !active() && checking.empty(); }
 };
 
 std::wstring pathOf(HANDLE process) {
@@ -43,6 +58,21 @@ std::wstring pathOf(HANDLE process) {
     return {};
   s.resize(n);
   return lower(s);
+}
+bool sameApplicationProcess(HWND original, DWORD pid) {
+  DWORD existing{};
+  if (!pid || !GetWindowThreadProcessId(original, &existing))
+    return false;
+  if (existing == pid)
+    return true;
+  // Chromium profiles and packaged applications can create a sibling in a
+  // different process. The caller already compared the full catalog app id.
+  handle a{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, existing)};
+  handle b{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)};
+  if (!a || !b)
+    return false;
+  const auto image = pathOf(a.get());
+  return !image.empty() && image == pathOf(b.get());
 }
 bool matches(const Record &r) {
   auto h = r.hwnd();
@@ -71,16 +101,31 @@ struct LocalData {
   }
 };
 bool storeJournal(const fs::path &file, const Journal &journal) {
-  if (journal.records.empty())
+  if (journal.empty())
     return DeleteFileW(file.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND;
-  if (journal.records.size() > limit)
+  const auto count = journal.records.size() + journal.checking.size();
+  if (count > limit)
     return false;
   Header header = journal.header;
-  header.count = DWORD(journal.records.size());
-  std::vector<BYTE> bytes(sizeof(Header) + header.count * sizeof(Record));
+  header.count = DWORD(count);
+  header.magic = !journal.snapshot ? signature :
+                 journal.snapshot->desktop ? withDesktop : withDisplay;
+  const auto end = sizeof(Header) + header.count * sizeof(Record);
+  std::vector<BYTE> bytes(end + (journal.snapshot ? sizeof(VirtualDisplay::Snapshot) : 0));
   memcpy(bytes.data(), &header, sizeof(header));
-  memcpy(bytes.data() + sizeof(header), journal.records.data(),
-         header.count * sizeof(Record));
+  // Keep the same on-disk format across upgrades. A crash during the
+  // last half-second must still leave the original, not an interim size.
+  auto outRecord = bytes.data() + sizeof(header);
+  for (const auto &r : journal.records) {
+    memcpy(outRecord, &r, sizeof(r));
+    outRecord += sizeof(r);
+  }
+  for (const auto &c : journal.checking) {
+    memcpy(outRecord, &c.record, sizeof(c.record));
+    outRecord += sizeof(c.record);
+  }
+  if (journal.snapshot)
+    memcpy(bytes.data() + end, &*journal.snapshot, sizeof(VirtualDisplay::Snapshot));
   DATA_BLOB raw{DWORD(bytes.size()), bytes.data()};
   LocalData encrypted;
   if (!CryptProtectData(&raw, L"Zephpane window placement", nullptr, nullptr,
@@ -131,14 +176,24 @@ bool loadJournal(const fs::path &file, Journal &result) {
     return false;
   Header header{};
   memcpy(&header, clear.data.pbData, sizeof(header));
-  if (header.magic != signature || !header.parent || !header.count ||
-      header.count > limit ||
-      clear.data.cbData != sizeof(header) + sizeof(Record) * header.count)
+  const bool display = header.magic == withDisplay || header.magic == withDesktop;
+  const auto end = sizeof(header) + sizeof(Record) * header.count;
+  if ((!display && header.magic != signature) || !header.parent ||
+      (!display && !header.count) || header.count > limit ||
+      clear.data.cbData != end + (display ? sizeof(VirtualDisplay::Snapshot) : 0))
     return false;
   result.header = header;
   result.records.resize(header.count);
-  memcpy(result.records.data(), clear.data.pbData + sizeof(header),
-         sizeof(Record) * header.count);
+  if (header.count)
+    memcpy(result.records.data(), clear.data.pbData + sizeof(header), sizeof(Record) * header.count);
+  if (display) {
+    auto &snapshot = result.snapshot.emplace();
+    memcpy(&snapshot, clear.data.pbData + end, sizeof(snapshot));
+    if (header.magic == withDisplay)
+      snapshot.desktop = snapshot.primary = false;
+    if (snapshot.desktop != (header.magic == withDesktop) || !VirtualDisplay::valid(snapshot))
+      return false;
+  }
   return true;
 }
 constexpr UINT positionFlags = SWP_NOZORDER | SWP_NOOWNERZORDER |
@@ -178,9 +233,15 @@ bool restoreNormal(const Record &r, WINDOWPLACEMENT placement) {
   return false;
 }
 
-bool restored(const Record &r) {
+bool restored(const Record &r, bool staging = false, Returns *checking = nullptr,
+              UINT originalDpi = 0) {
   auto h = r.hwnd();
   if (!matches(r))
+    return true;
+  const auto originalMonitor = MonitorFromRect(&r.original, MONITOR_DEFAULTTONULL);
+  const bool crossing = originalMonitor &&
+                        MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != originalMonitor;
+  if (staging && (!crossing || !IsWindowVisible(h) || IsIconic(h)))
     return true;
   if (!responsive(h) || !matches(r))
     return false;
@@ -195,14 +256,20 @@ bool restored(const Record &r) {
   else if (!maximized)
     placement.showCmd = SW_SHOWNOACTIVATE;
   placement.flags |= WPF_ASYNCWINDOWPLACEMENT;
-  const auto originalMonitor = MonitorFromRect(&r.original, MONITOR_DEFAULTTONULL);
   if (maximized && !hidden && !minimized && originalMonitor) {
     if (!restoreNormal(r, placement) && !matches(r))
       return true;
   }
-  if (!SetWindowPlacement(h, &placement))
+  // Moving a 200% window to a 100% screen can post a second resize.
+  // Transfer it first, let the app consume WM_DPICHANGED, then enforce the
+  // saved physical bounds from the destination. Do not scale those again.
+  const bool normalWindow = !hidden && !minimized && !maximized;
+  RECT atStart{};
+  const bool alreadyThere = normalWindow && originalMonitor && !crossing && !IsZoomed(h) &&
+                            GetWindowRect(h, &atStart) && EqualRect(&atStart, &r.original);
+  if (!alreadyThere && !SetWindowPlacement(h, &placement))
     return false;
-  int stable = 0;
+  LayoutSettlement settlement;
   for (int i = 0; i < 28; ++i) {
     if (!matches(r))
       return true;
@@ -214,7 +281,9 @@ bool restored(const Record &r) {
     const bool zoom = bool(IsZoomed(h)) == maximized;
     bool correct = hidden || minimized
         ? normal
-        : zoom && EqualRect(&r.original, &now) && (!maximized || normal);
+        : zoom && (maximized ? normal && originalMonitor &&
+                                  MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == originalMonitor
+                            : EqualRect(&r.original, &now));
     // SetWindowPlacement adjusts an entirely disconnected location to a
     // usable display. Do not push it off-screen again or leave a stale
     // journal that repositions the user's window on every subsequent login.
@@ -228,19 +297,25 @@ bool restored(const Record &r) {
                   visible.bottom - visible.top >= std::min<LONG>(32, now.bottom - now.top) &&
                   now.top >= info.rcWork.top - 32;
     }
-    if (correct) {
-      if (++stable == 2) {
+    const auto monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONULL);
+    const bool arrived = !originalMonitor || monitor == originalMonitor;
+    if (staging && arrived && zoom)
+      return true; // Keep the marker until the display has also settled.
+    const UINT dpi = GetDpiForWindow(h);
+    if (!staging && settlement.observe(correct && (hidden || minimized || arrived), dpi)) {
+      if (checking && normalWindow && originalMonitor) {
+        const UINT expected = originalDpi ? originalDpi : dpi;
+        checking->push_back({r, GetTickCount64(), {expected, 200, dpi == expected}});
+      } else {
         RemovePropW(h, property);
-        return true;
       }
-    } else {
-      stable = 0;
-      if (i == 4 || i == 14) {
-        if (!hidden && !minimized && !maximized && originalMonitor)
-          position(r, r.original);
-        else
-          SetWindowPlacement(h, &placement);
-      }
+      return true;
+    }
+    if (!correct && (i == 3 || i == 10 || i == 20)) {
+      if (normalWindow && arrived && originalMonitor)
+        position(r, r.original);
+      else
+        SetWindowPlacement(h, &placement);
     }
     Sleep(12);
   }
@@ -249,6 +324,71 @@ bool restored(const Record &r) {
             << " monitor=" << (MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == originalMonitor)
             << "\n";
   return false;
+}
+
+// The first pass ran after the display rollback. Keep checking the *same*
+// normal windows on the original monitor without delaying capture or input.
+// Do not fight a local move, a new desktop, a minimize or an explicit resize.
+bool pollReturns(Journal &journal, HWND userResize = nullptr) {
+  if (journal.checking.empty())
+    return false;
+  const auto now = GetTickCount64();
+  bool changed = false;
+  std::erase_if(journal.checking, [&](ReturnCheck &check) {
+    const auto &r = check.record;
+    const auto h = r.hwnd();
+    const auto elapsed = now - check.started;
+    if (userResize ? h != userResize : elapsed < check.timing.next)
+      return false;
+    if (!matches(r))
+      return true;
+    auto finish = [&] {
+      if (matches(r))
+        RemovePropW(h, property);
+      return true;
+    };
+    const auto target = MonitorFromRect(&r.original, MONITOR_DEFAULTTONULL);
+    GUITHREADINFO gui{sizeof(gui)};
+    if (userResize || !target || !IsWindowVisible(h) || IsIconic(h) || IsZoomed(h) ||
+        MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != target ||
+        (GetGUIThreadInfo(r.thread, &gui) && gui.hwndMoveSize))
+      return finish();
+    RECT actual{};
+    const auto dpi = interactiveDesktop() && GetWindowRect(h, &actual) ? GetDpiForWindow(h) : 0;
+    // A position-only change belongs to the user.
+    const bool exact = (actual.right - actual.left == r.original.right - r.original.left &&
+                        actual.bottom - actual.top == r.original.bottom - r.original.top);
+    using Decision = LayoutRecheck::Decision;
+    switch (check.timing.observe(elapsed, exact, dpi)) {
+    case Decision::Correct:
+      changed |= position(r, r.original);
+      std::cout << "layout=late-dpi-correction elapsed=" << elapsed
+                << " dpi=" << dpi << " from=" << actual.right - actual.left
+                << "x" << actual.bottom - actual.top << " to="
+                << r.original.right - r.original.left << "x"
+                << r.original.bottom - r.original.top << "\n";
+      break;
+    case Decision::Done:
+      return finish();
+    case Decision::RetryLater:
+      // A blocked desktop or an unresponsive app is not a confirmed return.
+      // Keep the marker and the durable record for the next recovery owner.
+      journal.records.push_back(r);
+      std::cout << "layout=late-dpi-pending\n";
+      return true;
+    case Decision::Wait:
+      break;
+    }
+    return false;
+  });
+  return changed;
+}
+void finishReturns(Journal &journal) {
+  while (!journal.checking.empty()) {
+    pollReturns(journal);
+    if (!journal.checking.empty())
+      Sleep(16);
+  }
 }
 
 // Some per-monitor aware apps rescale the rectangle they receive as the
@@ -287,7 +427,9 @@ bool placeOnDisplay(const Record &r, HMONITOR monitor, const RECT &box,
       continue;
     }
     const auto dpi = GetDpiForWindow(h);
-    if (dpi != destinationDpi && i < 8)
+    if (dpi != destinationDpi && i < 8 &&
+        GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(h)) ==
+            DPI_AWARENESS_PER_MONITOR_AWARE)
       continue;
     if (!EqualRect(&actual, &box) && (!adjusted || i == 8)) {
       if (!position(r, box))
@@ -325,21 +467,39 @@ bool placeOnDisplay(const Record &r, HMONITOR monitor, const RECT &box,
   return false;
 }
 
+// Keep the original window records and markers until after the display
+// switch. An early correct rectangle can still be overwritten by a delayed
+// per-monitor resize. All exits, including the crash guard, use this order.
+bool returnDisplay(Journal &journal) {
+  if (!journal.snapshot)
+    return true;
+  for (auto it = journal.records.rbegin(); it != journal.records.rend(); ++it)
+    restored(*it, true);
+  if (!VirtualDisplay::restore(*journal.snapshot))
+    return false;
+  journal.snapshot.reset();
+  return true;
+}
+
 bool recoverJournal(const fs::path &file, DWORD expected = 0) {
   Journal journal;
   if (!loadJournal(file, journal))
     return false;
-  if (journal.records.empty() ||
+  if (journal.empty() ||
       (expected && expected != journal.header.parent))
     return true;
   if (!interactiveDesktop())
     return false;
+  returnDisplay(journal);
   std::reverse(journal.records.begin(), journal.records.end());
-  std::erase_if(journal.records, restored);
+  std::erase_if(journal.records, [&](const Record &r) {
+    return restored(r, false, &journal.checking);
+  });
   std::reverse(journal.records.begin(), journal.records.end());
+  finishReturns(journal);
   journal.header.deadline = 0;
   const bool saved = storeJournal(file, journal);
-  return saved && journal.records.empty();
+  return saved && journal.empty();
 }
 bool startGuard(const fs::path &file, handle &done, handle &process) {
   GUID g{};
@@ -378,35 +538,21 @@ bool startGuard(const fs::path &file, handle &done, handle &process) {
 } // namespace
 
 std::wstring WindowLayout::adapter(const Source &screen) {
-  DISPLAY_DEVICEW dd{sizeof(dd)};
-  for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
-    if (screen.display == dd.DeviceName &&
-        (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) &&
-        !(dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER))
-      return dd.DeviceString;
-    dd = {sizeof(dd)};
-  }
-  return {};
+  return VirtualDisplay::adapter(screen);
 }
 bool WindowLayout::ordinary(const Source &s) {
   HWND h = s.window;
-  return h && !s.owner && !s.menu && s.pid != GetCurrentProcessId() &&
+  return h && !s.owner && !s.menu && !s.systemDialog && s.pid != GetCurrentProcessId() &&
          IsWindowVisible(h) && !IsIconic(h) && GetAncestor(h, GA_ROOT) == h &&
          !GetWindow(h, GW_OWNER) &&
-         GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(h)) ==
-             DPI_AWARENESS_PER_MONITOR_AWARE &&
+         GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(h)) !=
+             DPI_AWARENESS_INVALID &&
          !(GetWindowLongPtrW(h, GWL_EXSTYLE) &
            (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) &&
-         (GetWindowLongPtrW(h, GWL_STYLE) & WS_THICKFRAME);
+         (GetWindowLongPtrW(h, GWL_STYLE) & (WS_THICKFRAME | WS_CAPTION));
 }
 bool WindowLayout::eligible(const Source &s) {
-  if (!s.monitor || s.primary || s.window)
-    return false;
-  // Some installed indirect displays advertise HDMI. Do not guess from
-  // coordinates, DPI, a user-editable monitor caption or connector type.
-  auto name = lower(adapter(s));
-  return name == L"zako display adapter" ||
-         name == L"gameviewer virtual display adapter";
+  return VirtualDisplay::eligible(s);
 }
 void WindowLayout::recoverOnStart(const fs::path &directory,
                                   LayoutRecovery &recovery) {
@@ -414,7 +560,7 @@ void WindowLayout::recoverOnStart(const fs::path &directory,
   // instance's guard will now defer to us, even if no new peer ever calls.
   const auto file = fs::absolute(directory / L"layout-state.dpapi");
   Journal journal;
-  if (!loadJournal(file, journal) || journal.records.empty())
+  if (!loadJournal(file, journal) || journal.empty())
     return;
   const auto now = GetTickCount64();
   const auto until = std::min<ULONGLONG>(now + 120000, journal.header.deadline);
@@ -445,25 +591,39 @@ int WindowLayout::guard(const wchar_t *file, DWORD parent,
   if (!notify || !completed || !other || own.empty() ||
       pathOf(other.get()) != own || !SetEvent(notify.get()))
     return 2;
-  // A GUI host can serve many sessions before the process exits. Once
-  // this session's journal has been cleared, this guard has no further job.
+  // The workspace outlives a session. A normal release has no journal.
+  // If recovery was deferred (e.g. a display went away), the next session
+  // may finish it while this parent PID is still alive. Keep crash coverage
+  // until then, without opening the file or blocking an atomic replacement.
   const HANDLE pending[]{completed.get(), other.get()};
   const DWORD result = WaitForMultipleObjects(2, pending, FALSE, INFINITE);
-  if (result == WAIT_OBJECT_0)
-    return 0;
-  if (result != WAIT_OBJECT_0 + 1)
+  if (result == WAIT_OBJECT_0) {
+    for (;;) {
+      if (GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES) {
+        const auto error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+          return 0;
+      }
+      const auto wait = WaitForSingleObject(other.get(), 1000);
+      if (wait == WAIT_OBJECT_0)
+        break;
+      if (wait != WAIT_TIMEOUT)
+        return 3;
+    }
+  } else if (result != WAIT_OBJECT_0 + 1) {
     return 3;
+  }
   Journal journal;
   if (!loadJournal(file, journal))
     return 4;
-  if (journal.records.empty() || journal.header.parent != parent)
+  if (journal.empty() || journal.header.parent != parent)
     return 0;
   const auto until =
       std::min<ULONGLONG>(GetTickCount64() + 120000, journal.header.deadline);
   while (until > GetTickCount64()) {
     Sleep(150);
     Journal status;
-    if (!loadJournal(file, status) || status.records.empty() ||
+    if (!loadJournal(file, status) || status.empty() ||
         status.header.parent != parent)
       return 0;
   }
@@ -484,13 +644,26 @@ struct WindowLayout::State {
   struct Entry {
     std::wstring app, name;
     bool child{};
+    UINT originalDpi{};
+    RECT settled{};
+    ULONGLONG checkUntil{};
+    UINT fromDpi{};
   };
   fs::path file;
   Journal journal;
   std::map<HWND, Entry> entries;
   std::set<std::wstring> scopes;
-  std::set<HWND> failed;
-  std::wstring display;
+  struct Retry {
+    DWORD pid{};
+    HWND owner{};
+    LayoutFollowRetry timing;
+  };
+  std::map<HWND, Retry> failed;
+  std::map<HWND, DWORD> preexisting;
+  std::wstring display, identity;
+  HWND previousFront{};
+  ULONGLONG frontAt{};
+  bool matched{};
   handle done, guard;
   bool available = false, deferred = false;
 
@@ -499,8 +672,15 @@ struct WindowLayout::State {
     journal.header.parent = GetCurrentProcessId();
   }
   ~State() {
-    if (done && journal.records.empty())
-      SetEvent(done.get());
+    if (done)
+      SetEvent(done.get()); // A pending journal still protects its contents.
+  }
+  void retireIdleGuard() {
+    if (!done || !journal.empty())
+      return;
+    SetEvent(done.get());
+    done.close();
+    guard.close();
   }
   void recoverPrevious() {
     available = recoverJournal(file);
@@ -508,11 +688,40 @@ struct WindowLayout::State {
       std::cout << "layout=previous-journal-pending\n";
   }
   bool save() {
-    if (storeJournal(file, journal))
+    const bool stored = storeJournal(file, journal);
+    retireIdleGuard();
+    if (stored)
       return true;
     available = false;
     std::cout << "layout=journal-unavailable\n";
     return false;
+  }
+  bool checkReturns(HWND userResize = nullptr) {
+    const auto size = journal.checking.size();
+    const bool changed = ::pollReturns(journal, userResize);
+    // A timed-out recheck may already be back in the durable list. Never
+    // undo a later explicit resize on disconnect. Active HD originals stay.
+    const bool cancelled = userResize && !entries.contains(userResize) &&
+        std::erase_if(journal.records, [userResize](const Record &r) {
+          if (r.hwnd() != userResize)
+            return false;
+          if (matches(r))
+            RemovePropW(userResize, property);
+          return true;
+        });
+    if (journal.checking.size() != size || cancelled)
+      save();
+    return changed;
+  }
+  void drain() {
+    if (journal.checking.empty())
+      return;
+    finishReturns(journal);
+    save();
+  }
+  bool start() {
+    return (guard && WaitForSingleObject(guard.get(), 0) == WAIT_TIMEOUT) ||
+           startGuard(file, done, guard);
   }
   bool restore(const std::wstring &app) {
     if (!interactiveDesktop())
@@ -521,18 +730,26 @@ struct WindowLayout::State {
       scopes.clear();
     else
       scopes.erase(app);
-    bool all = true;
+    bool all = !app.empty() || returnDisplay(journal);
     auto &v = journal.records;
     // Owned popups must move first, while the owner still exists.
     for (int child = 1; child >= 0; --child) {
       std::erase_if(v, [&](const Record &r) {
         auto it = entries.find(r.hwnd());
-        if (it == entries.end())
-          return !matches(r);
+        if (it == entries.end()) {
+          if (!matches(r))
+            return true;
+          if (child || !app.empty())
+            return false;
+          if (restored(r, false, &journal.checking))
+            return true;
+          all = false;
+          return false;
+        }
         if ((!app.empty() && app != it->second.app) ||
             it->second.child != bool(child))
           return false;
-        if (!restored(r)) {
+        if (!restored(r, false, &journal.checking, it->second.originalDpi)) {
           all = false;
           return false;
         }
@@ -541,31 +758,123 @@ struct WindowLayout::State {
         return true;
       });
     }
-    if (entries.empty()) {
+    if (entries.empty() && (app.empty() || !journal.snapshot)) {
       display.clear();
+      identity.clear();
       failed.clear();
+      preexisting.clear();
+      matched = false;
+      previousFront = nullptr;
     }
-    return save() && all;
+    if (save() && all) {
+      available = true;
+      return true;
+    }
+    return false;
   }
-  bool move(const Source &s, const Source &screen, Entry scope) {
+  void rememberExisting() {
+    preexisting.clear();
+    EnumWindows([](HWND h, LPARAM data) -> BOOL {
+      auto &saved = *reinterpret_cast<std::map<HWND, DWORD> *>(data);
+      DWORD pid{};
+      if (IsWindowVisible(h) && GetWindowThreadProcessId(h, &pid))
+        saved[h] = pid;
+      return TRUE;
+    }, LPARAM(&preexisting));
+  }
+  bool existing(const Source &s) const {
+    const auto it = preexisting.find(s.window);
+    return it != preexisting.end() && it->second == s.pid;
+  }
+  bool prepare(Source screen, const VirtualDisplay::Request &request, bool desktop = false) {
+    auto key = desktop ? VirtualDisplay::desktopIdentity : VirtualDisplay::identity;
+    if (!available || !interactiveDesktop() || request.identity.empty() ||
+        key(screen) != request.identity)
+      return false;
+    if (journal.active()) {
+      if (desktop)
+        return false; // An explicitly retained HD layout owns the snapshot.
+      if (!restore({}))
+        return false;
+      const auto all = displays();
+      auto fresh = std::find_if(all.begin(), all.end(), [&](const Source &s) {
+        return s.display == screen.display && key(s) == request.identity;
+      });
+      if (fresh == all.end())
+        return false;
+      screen = *fresh;
+    }
+    // Only a second, immediate display mutation needs to wait. Capture and
+    // normal standard-mode input continue while the two checks are pending.
+    drain();
+    if (!available || !journal.empty())
+      return false;
+    // Remember windows already on the user's virtual screen. Only new
+    // descendants of migrated apps should come back with their parent.
+    if (!desktop)
+      rememberExisting();
+    const auto plan = VirtualDisplay::plan(screen, request, desktop);
+    if (desktop && !plan)
+      return false;
+    identity = request.identity;
+    display = screen.display;
+    matched = false;
+    if (!plan)
+      return true; // Identified secondary, driver does not support safe tuning.
+    if (!start()) {
+      display.clear();
+      identity.clear();
+      return false;
+    }
+    journal.snapshot = plan->original;
+    if (!save()) {
+      journal.snapshot.reset();
+      retireIdleGuard();
+      identity.clear();
+      display.clear();
+      return false;
+    }
+    if (VirtualDisplay::apply(screen, *plan)) {
+      matched = desktop || !request.scale || request.scale == plan->percent;
+      std::cout << (desktop ? "layout=desktop-matched" : "layout=virtual-configured")
+                << " width=" << plan->mode.dmPelsWidth
+                << " height=" << plan->mode.dmPelsHeight << " scale=" << plan->percent << "\n";
+      return true;
+    }
+    if (!VirtualDisplay::restore(*journal.snapshot)) {
+      available = false;
+      return false;
+    }
+    journal.snapshot.reset();
+    if (desktop) {
+      identity.clear();
+      display.clear();
+      save();
+      return false;
+    }
+    return save();
+  }
+  bool move(const Source &s, const Source &screen, Entry scope, HWND parent = nullptr) {
     auto h = s.window;
+    const bool alreadyThere = MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == screen.monitor;
     const bool owned = scope.child;
     if (!available || !h || s.pid == GetCurrentProcessId() || s.menu ||
         !IsWindowVisible(h) || IsIconic(h) || entries.contains(h) ||
         GetAncestor(h, GA_ROOT) != h || GetPropW(h, property) ||
-        !responsive(h) || journal.records.size() >= limit ||
+        !responsive(h) || journal.records.size() + journal.checking.size() >= limit ||
         GetWindow(h, GW_OWNER) != s.owner ||
         (!owned && (s.owner || GetAwarenessFromDpiAwarenessContext(
-                                   GetWindowDpiAwarenessContext(h)) !=
-                                   DPI_AWARENESS_PER_MONITOR_AWARE)) ||
+                                   GetWindowDpiAwarenessContext(h)) ==
+                                   DPI_AWARENESS_INVALID)) ||
         (!owned && (GetWindowLongPtrW(h, GWL_EXSTYLE) &
                     (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) ||
         (!display.empty() && screen.display != display) ||
-        MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == screen.monitor)
+        (alreadyThere && (!parent || existing(s))) ||
+        (!identity.empty() && identity != VirtualDisplay::identity(screen)))
       return false;
     MONITORINFO mi{sizeof(mi)};
     if (!GetMonitorInfoW(screen.monitor, &mi) ||
-        (mi.dwFlags & MONITORINFOF_PRIMARY))
+        (mi.dwFlags & MONITORINFOF_PRIMARY) || IsRectEmpty(&mi.rcWork) || !screen.dpi)
       return false;
     Record r{};
     r.window = ULONG_PTR(h);
@@ -573,6 +882,47 @@ struct WindowLayout::State {
     if (!r.thread || r.pid != s.pid || !GetWindowPlacement(h, &r.placement) ||
         !GetWindowRect(h, &r.original) || IsRectEmpty(&r.original))
       return false;
+    scope.originalDpi = GetDpiForWindow(h);
+    if (!scope.originalDpi ||
+        (scope.originalDpi != s.dpi &&
+         GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(h)) ==
+             DPI_AWARENESS_PER_MONITOR_AWARE))
+      return false;
+    // New windows can be born directly on the virtual screen. Give those a
+    // normal location on their parent's original display for the return trip.
+    if (alreadyThere) {
+      auto source = std::find_if(journal.records.begin(), journal.records.end(),
+                                [parent](const Record &other) { return other.hwnd() == parent; });
+      if (source == journal.records.end() || !matches(*source))
+        return false;
+      auto dest = MonitorFromRect(&source->original, MONITOR_DEFAULTTOPRIMARY);
+      MONITORINFO info{sizeof(info)};
+      if (dest == screen.monitor || !GetMonitorInfoW(dest, &info) || IsRectEmpty(&info.rcWork))
+        return false;
+      const auto &work = info.rcWork;
+      const auto from = r.placement.showCmd == SW_SHOWMAXIMIZED && !IsRectEmpty(&r.placement.rcNormalPosition)
+                      ? r.placement.rcNormalPosition : r.original;
+      UINT dpi = 96;
+      for (const auto &m : displays())
+        if (m.monitor == dest)
+          dpi = m.dpi;
+      if (GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(h)) ==
+          DPI_AWARENESS_PER_MONITOR_AWARE)
+        scope.originalDpi = dpi;
+      const auto w = std::clamp<LONG>(MulDiv(from.right - from.left, dpi, screen.dpi),
+                                      1, work.right - work.left);
+      const auto height = std::clamp<LONG>(MulDiv(from.bottom - from.top, dpi, screen.dpi),
+                                           1, work.bottom - work.top);
+      const auto &anchor = source->original;
+      const LONG x = std::clamp((anchor.left + anchor.right - w) / 2, work.left, work.right - w);
+      const LONG y = std::clamp((anchor.top + anchor.bottom - height) / 2, work.top, work.bottom - height);
+      r.original = {x, y, x + w, y + height};
+      r.placement.rcNormalPosition = r.original;
+      r.placement.ptMaxPosition = {-1, -1};
+      if (!(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW))
+        OffsetRect(&r.placement.rcNormalPosition, info.rcMonitor.left - work.left,
+                   info.rcMonitor.top - work.top);
+    }
     handle p{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, r.pid)};
     FILETIME end{}, kernel{}, user{};
     DWORD sid = 0, ours = 0;
@@ -584,21 +934,30 @@ struct WindowLayout::State {
                         BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0 ||
         !r.marker)
       return false;
-    if ((!guard || WaitForSingleObject(guard.get(), 0) != WAIT_TIMEOUT) &&
-        !startGuard(file, done, guard)) {
+    if (!start()) {
       std::cout << "layout=guard-not-ready\n";
       return false;
     }
     if (!SetPropW(h, property, HANDLE(r.marker))) {
+      retireIdleGuard();
       std::cout << "layout=marker-denied\n";
       return false;
     }
     journal.records.push_back(r);
-    if (!save() || !matches(r)) {
+    const bool saved = save();
+    if (!saved || !matches(r)) {
       if (matches(r))
         RemovePropW(h, property);
       journal.records.pop_back();
+      if (saved)
+        save(); // The window vanished while the original was being persisted.
+      else
+        retireIdleGuard();
       return false;
+    }
+    if (alreadyThere) {
+      entries[h] = std::move(scope);
+      return true;
     }
     auto original = r.original, target = mi.rcWork;
     if (r.placement.showCmd == SW_SHOWMAXIMIZED &&
@@ -617,21 +976,29 @@ struct WindowLayout::State {
     int y = std::clamp<int>((target.top + target.bottom - height) / 2 + shift,
                             target.top, target.bottom - height);
     if (owned) {
-      RECT parent{};
-      if (GetWindowRect(s.owner, &parent)) {
-        x = std::clamp<int>((parent.left + parent.right - w) / 2, target.left,
+      RECT anchor{};
+      if (GetWindowRect(parent ? parent : s.owner, &anchor)) {
+        x = std::clamp<int>((anchor.left + anchor.right - w) / 2, target.left,
                             target.right - w);
-        y = std::clamp<int>((parent.top + parent.bottom - height) / 2,
+        y = std::clamp<int>((anchor.top + anchor.bottom - height) / 2,
                             target.top, target.bottom - height);
       }
     }
     const RECT destination{x, y, x + w, y + height};
     const bool moved = placeOnDisplay(r, screen.monitor, destination, target,
                                       dpi, screen.dpi);
-    if (!moved && restored(r)) {
+    if (!moved && restored(r, false, &journal.checking, scope.originalDpi)) {
       journal.records.pop_back();
       save();
       return false;
+    }
+    if (moved && !IsZoomed(h) && GetWindowRect(h, &scope.settled)) {
+      scope.checkUntil = GetTickCount64() + 1600;
+      scope.fromDpi = dpi;
+    }
+    if (moved && GetForegroundWindow() == h) {
+      previousFront = h;
+      frontAt = GetTickCount64();
     }
     entries[h] = std::move(scope);
     display = screen.display;
@@ -656,7 +1023,7 @@ void WindowLayout::prepareShare() {
     state->recoverPrevious();
 }
 WindowLayout::~WindowLayout() {
-  if (!active())
+  if (state->journal.empty())
     return;
   if (state->deferred) {
     if (!recovery)
@@ -667,6 +1034,7 @@ WindowLayout::~WindowLayout() {
     if (recovery->schedule(delay, [pending = state] {
           try {
             const bool ok = pending->restore({});
+            pending->drain();
             std::cout << "layout=delayed-recovery ok=" << ok << "\n";
           } catch (...) {
             std::cout << "layout=delayed-recovery failed\n";
@@ -676,13 +1044,36 @@ WindowLayout::~WindowLayout() {
   }
   try {
     restore();
+    if (state->journal.checking.empty())
+      return;
+    if (recovery && recovery->schedule(std::chrono::milliseconds(0), [pending = state] {
+          try {
+            pending->drain();
+          } catch (...) {
+            std::cout << "layout=recheck-pending\n";
+          }
+        }))
+      return;
+    state->drain();
   } catch (...) {
   }
 }
+bool WindowLayout::prepareDisplay(const Source &screen, const VirtualDisplay::Request &request) {
+  return eligible(screen) && state->prepare(screen, request);
+}
+bool WindowLayout::matchDesktop(const Source &screen, const VirtualDisplay::Request &request) {
+  return !active() && state->prepare(screen, request, true);
+}
+bool WindowLayout::desktopMode() const {
+  return state->journal.snapshot && state->journal.snapshot->desktop;
+}
+bool WindowLayout::matchedDisplay() const { return state->matched; }
 bool WindowLayout::begin(const Source &s, const Source &screen,
                          const std::wstring &name) {
   if (!eligible(screen) || s.app.empty() || s.owner || !interactiveDesktop())
     return false;
+  if (!state->journal.active() && state->display.empty())
+    state->rememberExisting();
   if (!state->move(s, screen, {s.app, name, false}))
     return false;
   state->scopes.insert(s.app);
@@ -697,10 +1088,21 @@ bool WindowLayout::follow(const std::vector<Source> &rows,
   auto it = std::find_if(screens.begin(), screens.end(), [&](const auto &s) {
     return s.display == state->display;
   });
-  if (it == screens.end() || !eligible(*it)) {
-    restore();
-    return true;
+  const bool desktop = desktopMode();
+  if (it == screens.end() || (state->identity.empty() ? !eligible(*it) :
+       state->identity != (desktop ? VirtualDisplay::desktopIdentity(*it) : VirtualDisplay::identity(*it)))) {
+    // A disconnected device is not permission to modify the screen that
+    // inherited its GDI number. Keep the snapshot for reattach/startup.
+    const bool changed = !state->entries.empty() || !state->display.empty();
+    if (changed) {
+      restore();
+      return true;
+    }
+    return state->journal.snapshot && VirtualDisplay::locate(*state->journal.snapshot) &&
+           restore();
   }
+  if (desktop)
+    return false;
   auto &v = state->journal.records;
   if (std::erase_if(v, [&](const Record &r) {
         if (matches(r))
@@ -712,7 +1114,8 @@ bool WindowLayout::follow(const std::vector<Source> &rows,
     if (v.empty()) {
       state->scopes.clear();
       state->failed.clear();
-      state->display.clear();
+      if (!state->journal.snapshot)
+        state->display.clear();
       return true;
     }
   }
@@ -721,44 +1124,143 @@ bool WindowLayout::follow(const std::vector<Source> &rows,
       restore(key);
       return true;
     }
+  const auto front = GetForegroundWindow();
+  const auto now = GetTickCount64();
+  if (state->entries.contains(front)) {
+    state->previousFront = front;
+    state->frontAt = now;
+  } else if (front && front != state->previousFront &&
+             std::none_of(rows.begin(), rows.end(), [front](const Source &s) {
+               return s.window == front && (s.systemDialog || s.owner || s.menu);
+             })) {
+    state->previousFront = nullptr;
+  }
   if (!allowMoves || !interactiveDesktop())
     return false;
-  for (auto &s : rows) {
-    if (!s.window || s.menu || s.display == it->display ||
-        state->entries.contains(s.window) || state->failed.contains(s.window) ||
-        !state->scopes.contains(s.app))
+  std::erase_if(state->failed, [](const auto &p) { return !IsWindow(p.first); });
+  std::erase_if(state->preexisting, [](const auto &p) { return !IsWindow(p.first); });
+  for (const auto &s : rows) {
+    if (!s.window || s.menu || excluded.contains(s.app))
+      continue;
+    if (auto placed = state->entries.find(s.window); placed != state->entries.end()) {
+      auto &item = placed->second;
+      if (!item.checkUntil || now > item.checkUntil || !state->scopes.contains(item.app))
+        continue;
+      // A few XAML dialogs honor their owner's old position one event
+      // after migration. Correct once, only during initial settling.
+      auto record = std::find_if(v.begin(), v.end(), [&](const Record &r) {
+        return r.hwnd() == s.window && r.pid == s.pid;
+      });
+      GUITHREADINFO gui{sizeof(gui)};
+      RECT actual{};
+      if (record == v.end() || IsIconic(s.window) || IsZoomed(s.window) ||
+          (GetGUIThreadInfo(record->thread, &gui) && gui.hwndMoveSize) ||
+          !GetWindowRect(s.window, &actual)) {
+        item.checkUntil = 0;
+        continue;
+      }
+      const auto &box = item.settled;
+      const bool leftTarget = s.display != it->display;
+      if ((leftTarget && item.child) ||
+          (!leftTarget && layoutScaleDrift(actual.right - actual.left, actual.bottom - actual.top,
+                           box.right - box.left, box.bottom - box.top, item.fromDpi, it->dpi))) {
+        item.checkUntil = 0;
+        if (position(*record, box))
+          return true;
+      }
+      continue;
+    }
+    if (auto failed = state->failed.find(s.window); failed != state->failed.end()) {
+      if (failed->second.pid != s.pid || failed->second.owner != s.owner)
+        state->failed.erase(failed);
+      else if (!failed->second.timing.allowed(now))
+        continue;
+    }
+    if (s.display == it->display && state->existing(s))
       continue;
     auto owner = state->entries.find(s.owner);
-    if (!s.owner) {
-      // A new top-level window must share both the application and a live
-      // process with a migrated root. Packaged app IDs alone are not trusted.
-      owner = std::find_if(
-          state->entries.begin(), state->entries.end(), [&](const auto &pair) {
-            DWORD pid{};
-            return !pair.second.child && pair.second.app == s.app &&
-                   GetWindowThreadProcessId(pair.first, &pid) && pid == s.pid;
-          });
+    if (owner == state->entries.end() && s.owner && GetWindow(s.window, GW_OWNER) == s.owner)
+      owner = state->entries.find(GetAncestor(s.owner, GA_ROOTOWNER));
+    // System choosers can have an invisible Shell owner. Relate just the
+    // foreground chooser which replaced a recently focused migrated window.
+    if (owner == state->entries.end() && s.systemDialog && front == s.window &&
+        !state->existing(s) && now - state->frontAt < 4000)
+      owner = state->entries.find(state->previousFront);
+    if (owner == state->entries.end() && !s.owner && !s.systemDialog &&
+        !state->existing(s) && ordinary(s)) {
+      owner = std::find_if(state->entries.begin(), state->entries.end(), [&](const auto &pair) {
+        return !pair.second.child && pair.second.app == s.app &&
+               sameApplicationProcess(pair.first, s.pid);
+      });
     }
-    if (owner == state->entries.end() || owner->second.app != s.app)
+    if (owner == state->entries.end() || !state->scopes.contains(owner->second.app) ||
+        (owner->second.app != s.app && !s.systemDialog && !activeOwnedDialog(s)))
       continue;
-    if (state->move(s, *it, {s.app, owner->second.name, bool(s.owner)}))
+    if (state->move(s, *it, {owner->second.app, owner->second.name, bool(s.owner) || s.systemDialog},
+                    owner->first)) {
+      state->failed.erase(s.window);
       return true;
-    state->failed.insert(s.window);
+    }
+    auto &failure = state->failed[s.window];
+    failure.pid = s.pid;
+    failure.owner = s.owner;
+    failure.timing.failed(GetTickCount64());
   }
   return false;
 }
 bool WindowLayout::restore(std::wstring app) {
-  return !active() || state->restore(app);
+  return (!active() && state->display.empty()) || state->restore(app);
+}
+bool WindowLayout::pollReturns() { return state->checkReturns(); }
+void WindowLayout::userResized(HWND h) {
+  if (auto it = state->entries.find(h); it != state->entries.end())
+    it->second.checkUntil = 0;
+  if (h)
+    state->checkReturns(h);
 }
 void WindowLayout::onTransportLoss(unsigned seconds) {
-  if (!active() || !seconds)
+  if (!active() || !seconds || desktopMode())
     return;
   state->journal.header.deadline =
       GetTickCount64() + std::min(seconds, 120u) * 1000;
   state->deferred = state->save();
 }
+bool WindowLayout::resize(HWND h, int width, int height) const {
+  auto record = std::find_if(state->journal.records.begin(), state->journal.records.end(),
+                             [h](const Record &r) { return r.hwnd() == h; });
+  if (record == state->journal.records.end() || !matches(*record))
+    return false;
+  if (IsZoomed(h)) {
+    if (!ShowWindowAsync(h, SW_SHOWNOACTIVATE))
+      return false;
+    for (int i = 0; i < 12 && IsZoomed(h); ++i)
+      Sleep(10);
+  }
+  RECT outer{}, visible{};
+  if (!matches(*record) || IsZoomed(h) || !GetWindowRect(h, &outer) ||
+      FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof(visible))))
+    return false;
+  for (const auto &s : displays()) {
+    if (s.display != state->display ||
+        MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != s.monitor ||
+        (state->identity.empty() ? !eligible(s) : state->identity != VirtualDisplay::identity(s)))
+      continue;
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(s.monitor, &mi) || IsRectEmpty(&mi.rcWork))
+      return false;
+    const auto &work = mi.rcWork;
+    const LONG w = std::clamp<LONG>(width + (outer.right - outer.left) -
+        (visible.right - visible.left), 1, work.right - work.left);
+    const LONG tall = std::clamp<LONG>(height + (outer.bottom - outer.top) -
+        (visible.bottom - visible.top), 1, work.bottom - work.top);
+    const LONG x = std::clamp(outer.left, work.left, work.right - w);
+    const LONG y = std::clamp(outer.top, work.top, work.bottom - tall);
+    return position(*record, {x, y, x + w, y + tall});
+  }
+  return false;
+}
 bool WindowLayout::contains(HWND h) const { return state->entries.contains(h); }
-bool WindowLayout::active() const { return !state->entries.empty(); }
+bool WindowLayout::active() const { return state->journal.active(); }
 std::wstring WindowLayout::summary() const {
   std::set<std::wstring> names;
   for (const auto &[_, entry] : state->entries)
@@ -771,4 +1273,6 @@ std::wstring WindowLayout::summary() const {
   }
   return result;
 }
-std::wstring WindowLayout::display() const { return state->display; }
+std::wstring WindowLayout::display() const {
+  return desktopMode() ? std::wstring{} : state->display;
+}

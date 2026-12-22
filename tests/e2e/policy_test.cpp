@@ -528,8 +528,8 @@ int main() {
   }
   static_assert(preferAvc(Automatic, 2560, 1440, false, false, 0,
                           ice::directUdp("host", "prflx", "udp", "udp")));
-  static_assert(!preferAvc(Automatic, 2560, 1440, false, false, 0,
-                           ice::directUdp("srflx", "relay", "udp", "udp")));
+  static_assert(!ice::directUdp("srflx", "relay", "udp", "udp"));
+  static_assert(preferAvc(Automatic, 2560, 1440, false, false, 0, false));
   static_assert(chooseVideo(0, false, false, 30, 0, true).kbps == 4200);
   {
     constexpr auto balanced = chooseVideo(0, true, false, 0, 0, true);
@@ -551,17 +551,52 @@ int main() {
                       .senderHz(2560, 1440, true, true, false) == 15);
   }
   static_assert(preferAvc(Automatic, 1920, 1080, true, false, 0));
-  static_assert(!preferAvc(Automatic, 1920, 1080, false, false, 0));
+  static_assert(preferAvc(Automatic, 1920, 1080, false, false, 0));
   static_assert(preferAvc(Automatic, 1920, 1080, false, false, 0, true));
-  static_assert(!preferAvc(Automatic, 1280, 720, false, false, 0, true));
+  static_assert(preferAvc(Automatic, 1280, 720, false, false, 0, true));
   static_assert(!preferAvc(Software, 2560, 1440, false, false, 0, true));
   static_assert(!preferAvc(Automatic, 2560, 1440, false, true, 0, true));
-  static_assert(!preferAvc(Automatic, 2560, 1440, false, false, 2, true));
-  static_assert(!preferAvc(Automatic, 1024, 768, true, false, 0));
+  static_assert(preferAvc(Automatic, 2560, 1440, false, false, 2, true));
+  static_assert(preferAvc(Automatic, 1024, 768, true, false, 0));
+  static_assert(preferAvc(Automatic, 1298, 1050, true, false, 0));
+  static_assert(preferAvc(Automatic, 160, 120, true, false, 5));
+  {
+    using namespace std::chrono_literals;
+    static_assert(retryHardware(true, false, false, 2, false, 3s));
+    static_assert(!retryHardware(true, false, false, 3, false, 2999ms));
+    static_assert(!retryHardware(true, true, false, 3, false, 5s));
+    static_assert(!retryHardware(true, false, false, 1, false, 5s));
+    static_assert(!retryHardware(true, false, false, 3, true, 5s));
+    static_assert(!retryHardware(false, false, false, 3, false, 5s));
+    static_assert(!retryHardware(true, false, true, 3, false, 5s));
+  }
+  static_assert(!preferAvc(Automatic, 158, 120, true, false, 5));
+  static_assert(!preferAvc(Automatic, 160, 120, true, false, 6));
+  static_assert(hardwarePath(Automatic, true, true, false, true) == HardwarePath::Avc);
+  static_assert(hardwarePath(Automatic, false, true, false, false) == HardwarePath::Hevc);
+  static_assert(hardwarePath(Automatic, true, true, true, true) == HardwarePath::Main10);
+  static_assert(hardwarePath(PreferHardware, false, true, false, true) == HardwarePath::None);
+  static_assert([] {
+    HardwarePool pool;
+    for (unsigned i = 1; i <= 6; ++i)
+      if (!pool.reserve(i, i == 1, i * 20, i != 2))
+        return false;
+    return !pool.reserve(6, true, 0, false) && !pool.reserve(7, false, 0, true) &&
+           pool.reserve(7, true, 120, false) && !pool.contains(3) &&
+           pool.contains(1) && pool.contains(2) && pool.contains(6) &&
+           pool.reserve(8, true, 130, false) && !pool.contains(4) &&
+           pool.reserve(9, true, 140, false) && pool.reserve(10, true, 150, false) &&
+           !pool.reserve(11, true, 160, false) && pool.count == 6;
+  }());
+  static_assert(preferAvc(Automatic, 1280, 720, true, false, 1));
+  static_assert(interactiveVideo(6, true, true, true, 0, 0, true).hz == 60);
+  static_assert(interactiveVideo(6, true, true, false, 0, 0, true).stillDelay > 0);
+  static_assert(interactiveVideo(6, true, false, false, 0, 0, true).hz == 30);
+  static_assert(interactiveVideo(0, true, true, false, 0, 0, true).hz == 30);
   static_assert(!preferAvc(PreferHardware, 1921, 1080, true, false, 0));
   static_assert(preferAvc(PreferHardware, 1232, 812, false, false, 1));
   static_assert(!preferAvc(PreferHardware, 5120, 2880, true, false, 0));
-  static_assert(!preferAvc(PreferHardware, 1920, 1080, true, false, 2));
+  static_assert(preferAvc(PreferHardware, 1920, 1080, true, false, 2));
   static_assert(!preferAvc(Automatic, 1920, 1080, true, true, 0));
   static_assert(!preferAvc(Software, 1920, 1080, true, false, 0));
   static_assert(avcGopFrames(60, 2560, 1440, true, true) == 480);
@@ -573,9 +608,11 @@ int main() {
   static_assert(avcGopFrames(30, 1080, 1920, true, true) == 120);
   static_assert(avcGopFrames(60, 3840, 2160, false, true) == 120);
   static_assert(avcGopFrames(60, 1920, 1080, true, false) == 120);
-  static_assert(avcGopFrames(60, 1920, 1078, true, true) == 120);
+  static_assert(avcGopFrames(60, 1920, 1078, true, true) == 240);
+  static_assert(avcGopFrames(60, 1298, 1050, true, true) == 240);
+  static_assert(avcGopFrames(60, 640, 480, true, true) == 120);
   static_assert(avcGopFrames(15, 1920, 1080, true, true) == 30);
-  static_assert(avcGopFrames(120, 1920, 1080, true, true) == 240);
+  static_assert(avcGopFrames(120, 1920, 1080, true, true) == 480);
   ControlGate g;
   const auto initialVersion = g.version();
   if (!g.accepts(initialVersion) || g.activity(30, false, 4) ||
@@ -631,6 +668,14 @@ int main() {
                 p.confirmed(), p.timeoutMs());
       if (v.waiting() || v.stats().recovered != 1)
         return 124;
+      ViewerPulse measured;
+      measured.observe(1000, 1, 0, 1500, 0, 996);
+      measured.observe(2651, 2, 1, 1500, 301, 1300);
+      measured.observe(2700, 3, 2, 1500, 302, 1597);
+      const auto &gaps = measured.stats();
+      if (gaps.maxGapMs != 1651 || gaps.sendGapMs != 301 ||
+          gaps.arrivalGapMs != 304 || gaps.dispatchMs != 1351 || gaps.timeouts != 1)
+        return 176;
       ViewerPulse watch;
       watch.transport(true, start);
       if (!watch.waiting())

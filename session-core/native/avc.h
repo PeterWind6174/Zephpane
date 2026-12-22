@@ -38,4 +38,20 @@ struct Avc {
   CreateDecoder(const w::SdpVideoFormat &);
 #endif
 };
+struct Hevc {
+  static std::vector<w::SdpVideoFormat> SupportedFormats();
+  static bool IsScalabilityModeSupported(w::ScalabilityMode mode) {
+    return mode == w::ScalabilityMode::kL1T1;
+  }
+  static bool main10(const w::SdpVideoFormat &format) {
+    auto it = format.parameters.find("profile-id");
+    return it != format.parameters.end() && it->second == "2";
+  }
+#if defined(_WIN32)
+  static std::unique_ptr<w::VideoEncoder>
+  CreateEncoder(const w::Environment &, const w::SdpVideoFormat &);
+#elif defined(__APPLE__)
+  static std::unique_ptr<w::VideoDecoder> CreateDecoder(const w::SdpVideoFormat &);
+#endif
+};
 } // namespace zeph

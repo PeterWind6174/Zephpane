@@ -1,5 +1,7 @@
 #include "api/video_codecs/video_codec.h"
 #include "avc.h"
+#include "chroma.h"
+#include "peer.h"
 #include "common_video/h264/h264_common.h"
 #include "libyuv.h"
 #include "modules/video_coding/include/video_codec_interface.h"
@@ -18,6 +20,7 @@
 #include <mftransform.h>
 #include <strmif.h>
 #include <thread>
+#include <utility>
 #include <windows.h>
 #include <winsock2.h>
 #include <wrl/client.h>
@@ -66,6 +69,7 @@ struct Sample {
   uint32_t rtp;
 };
 class HardwareEncoder final : public w::VideoEncoder {
+  const bool hevc, ten;
   w::EncodedImageCallback *output{};
   ComPtr<IMFActivate> active;
   ComPtr<IMFTransform> codec;
@@ -75,7 +79,7 @@ class HardwareEncoder final : public w::VideoEncoder {
   ComPtr<IMFMediaBuffer> outputBytes;
   std::deque<Sample> pending;
   UINT32 width{}, height{}, fps{}, rate{}, inputs{}, outputs{};
-  bool com{}, mf{}, paused{}, first{};
+  bool com{}, mf{}, paused{}, first{}, recoverKey{}, skipNext{};
   std::atomic_bool accelerated{};
   const char *operation = "start";
   bool set(const GUID &name, uint32_t value, bool boolean = false) {
@@ -100,8 +104,15 @@ class HardwareEncoder final : public w::VideoEncoder {
     ComPtr<IMFMediaType> result;
     check(MFCreateMediaType(&result));
     check(result->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
-    check(result->SetGUID(MF_MT_SUBTYPE, compressed ? MFVideoFormat_H264
-                                                    : MFVideoFormat_NV12));
+    check(result->SetGUID(MF_MT_SUBTYPE, compressed
+        ? (hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264)
+        : (ten ? MFVideoFormat_P010 : MFVideoFormat_NV12)));
+    if (ten) {
+      check(result->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT2020));
+      check(result->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_2084));
+      check(result->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT2020_10));
+      check(result->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235));
+    }
     check(MFSetAttributeSize(result.Get(), MF_MT_FRAME_SIZE, width, height));
     check(MFSetAttributeRatio(result.Get(), MF_MT_FRAME_RATE, fps, 1));
     check(MFSetAttributeRatio(result.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1));
@@ -109,10 +120,14 @@ class HardwareEncoder final : public w::VideoEncoder {
         result->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
     if (compressed) {
       check(result->SetUINT32(MF_MT_AVG_BITRATE, rate));
-      check(result->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base));
+      const UINT32 profile = hevc
+          ? UINT32(ten ? eAVEncH265VProfile_Main_420_10 : eAVEncH265VProfile_Main_420_8)
+          : UINT32(eAVEncH264VProfile_Base);
+      check(result->SetUINT32(MF_MT_MPEG2_PROFILE, profile));
     } else {
-      check(result->SetUINT32(MF_MT_DEFAULT_STRIDE, width));
-      check(result->SetUINT32(MF_MT_SAMPLE_SIZE, width * height * 3 / 2));
+      const UINT32 pitch = ten ? width * 2 : width;
+      check(result->SetUINT32(MF_MT_DEFAULT_STRIDE, pitch));
+      check(result->SetUINT32(MF_MT_SAMPLE_SIZE, pitch * height * 3 / 2));
       check(result->SetUINT32(MF_MT_FIXED_SIZE_SAMPLES, TRUE));
       check(result->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE));
     }
@@ -160,6 +175,7 @@ class HardwareEncoder final : public w::VideoEncoder {
       throw HRESULT(E_FAIL);
     inputs = outputs = 0;
     first = true;
+    recoverKey = skipNext = false;
     accelerated.store(true);
     std::cerr << "mft-encoder hardware=1 size=" << width << "x" << height
               << " fps=" << fps << " gop_requested=" << gop
@@ -250,9 +266,16 @@ class HardwareEncoder final : public w::VideoEncoder {
     bool idr = false, slice = false;
     for (const auto &n : indices)
       if (n.payload_size) {
-        auto type = h264::ParseNaluType(view.data[n.payload_start_offset]);
-        idr |= type == h264::kIdr;
-        slice |= type == h264::kSlice;
+        auto byte = view.data[n.payload_start_offset];
+        if (hevc) {
+          const int type = (byte >> 1) & 63;
+          idr |= type >= 16 && type <= 21;
+          slice |= type <= 31;
+        } else {
+          auto type = h264::ParseNaluType(byte);
+          idr |= type == h264::kIdr;
+          slice |= type == h264::kSlice;
+        }
       }
     if (!idr && !slice)
       throw HRESULT(MF_E_INVALIDMEDIATYPE);
@@ -266,14 +289,22 @@ class HardwareEncoder final : public w::VideoEncoder {
     image.SetFrameType(idr ? w::VideoFrameType::kVideoFrameKey
                            : w::VideoFrameType::kVideoFrameDelta);
     w::CodecSpecificInfo info{};
-    info.codecType = w::kVideoCodecH264;
-    info.codecSpecific.H264 = {w::H264PacketizationMode::NonInterleaved,
-                               w::kNoTemporalIdx, false, idr};
+    info.codecType = hevc ? w::kVideoCodecH265 : w::kVideoCodecH264;
+    if (!hevc)
+      info.codecSpecific.H264 = {w::H264PacketizationMode::NonInterleaved,
+                                 w::kNoTemporalIdx, false, idr};
     traceVideo("encoded", " rtp=", token.rtp, " bytes=", view.length,
                " key=", idr, " bps=", rate, " fps=", fps);
-    if (output->OnEncodedImage(image, &info).error !=
-        w::EncodedImageCallback::Result::OK)
-      throw HRESULT(E_FAIL);
+    // The sender can reject a frame when the transport pauses or the
+    // transceiver closes. The MFT already produced a valid access unit.
+    // Keep it alive, but never predict a frame from a rejected reference.
+    auto delivered = output->OnEncodedImage(image, &info);
+    if (delivered.error != w::EncodedImageCallback::Result::OK) {
+      recoverKey = true;
+      traceVideo("send-rejected", " rtp=", token.rtp);
+    } else {
+      skipNext = delivered.drop_next_frame;
+    }
   }
   void wait(bool wantsInput) {
     // Poll on the dedicated WebRTC encoder queue, never the input loop.
@@ -303,6 +334,7 @@ class HardwareEncoder final : public w::VideoEncoder {
   }
 
 public:
+  explicit HardwareEncoder(bool h265 = false, bool main10 = false) : hevc(h265), ten(main10) {}
   ~HardwareEncoder() override { Release(); }
   int32_t RegisterEncodeCompleteCallback(w::EncodedImageCallback *cb) override {
     output = cb;
@@ -310,7 +342,8 @@ public:
   }
   int InitEncode(const w::VideoCodec *cfg, const Settings &) override try {
     Release();
-    if (!cfg || cfg->codecType != w::kVideoCodecH264 || cfg->width < 64 ||
+    if (!cfg || cfg->codecType != (hevc ? w::kVideoCodecH265 : w::kVideoCodecH264) ||
+        cfg->width < 64 ||
         cfg->height < 64 || (cfg->width | cfg->height) & 1 ||
         cfg->width > 4096 || cfg->height > 4096 ||
         size_t(cfg->width) * cfg->height > 4096u * 2304)
@@ -328,8 +361,8 @@ public:
     check(MFStartup(MF_VERSION));
     mf = true;
     Catalog devices;
-    MFT_REGISTER_TYPE_INFO input{MFMediaType_Video, MFVideoFormat_NV12};
-    MFT_REGISTER_TYPE_INFO encoded{MFMediaType_Video, MFVideoFormat_H264};
+    MFT_REGISTER_TYPE_INFO input{MFMediaType_Video, ten ? MFVideoFormat_P010 : MFVideoFormat_NV12};
+    MFT_REGISTER_TYPE_INFO encoded{MFMediaType_Video, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264};
     operation = "enumerate";
     check(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
                     MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
@@ -385,12 +418,16 @@ public:
     if (!pixels || pixels->width() != width || pixels->height() != height)
       return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
     wait(true);
-    if (!first && types &&
-        std::find(types->begin(), types->end(),
-                  w::VideoFrameType::kVideoFrameKey) != types->end())
-      requestKey();
+    const bool key = recoverKey || (types && std::find(types->begin(), types->end(),
+        w::VideoFrameType::kVideoFrameKey) != types->end());
+    if (std::exchange(skipNext, false) && !first && !key) {
+      output->OnDroppedFrame(w::EncodedImageCallback::DropReason::kDroppedByMediaOptimizations);
+      return WEBRTC_VIDEO_CODEC_OK;
+    }
+    if (!first && key)
+      recoverKey = !requestKey();
     operation = "sample";
-    DWORD bytes = width * height * 3 / 2;
+    DWORD bytes = width * height * 3 / (ten ? 1 : 2);
     auto sample = storage(bytes);
     ComPtr<IMFMediaBuffer> buffer;
     check(sample->GetBufferByIndex(0, &buffer));
@@ -398,7 +435,17 @@ public:
       Map dest(buffer.Get());
       if (dest.capacity < bytes)
         throw HRESULT(E_INVALIDARG);
-      if (pixels->type() == w::VideoFrameBuffer::Type::kNV12) {
+      if (ten) {
+        if (pixels->type() != w::VideoFrameBuffer::Type::kI010)
+          throw HRESULT(MF_E_INVALIDMEDIATYPE);
+        const auto *yuv = pixels->GetI010();
+        auto words = reinterpret_cast<uint16_t *>(dest.data);
+        if (!yuv || libyuv::I010ToP010(yuv->DataY(), yuv->StrideY(), yuv->DataU(),
+                                       yuv->StrideU(), yuv->DataV(), yuv->StrideV(),
+                                       words, width, words + width * height, width,
+                                       width, height))
+          throw HRESULT(E_INVALIDARG);
+      } else if (pixels->type() == w::VideoFrameBuffer::Type::kNV12) {
         const auto *nv = pixels->GetNV12();
         if (libyuv::NV12Copy(nv->DataY(), nv->StrideY(), nv->DataUV(), nv->StrideUV(),
                              dest.data, width, dest.data + width * height, width,
@@ -452,8 +499,11 @@ public:
     info.requested_resolution_alignment = 2;
     info.supports_simulcast = false;
     info.supports_native_handle = false;
-    info.preferred_pixel_formats = {w::VideoFrameBuffer::Type::kNV12,
-                                    w::VideoFrameBuffer::Type::kI420};
+    if (ten)
+      info.preferred_pixel_formats = {w::VideoFrameBuffer::Type::kI010};
+    else
+      info.preferred_pixel_formats = {w::VideoFrameBuffer::Type::kNV12,
+                                      w::VideoFrameBuffer::Type::kI420};
     return info;
   }
 };
@@ -475,5 +525,35 @@ Avc::Runtime::~Runtime() {
 std::unique_ptr<w::VideoEncoder> Avc::CreateEncoder(const w::Environment &,
                                                     const w::SdpVideoFormat &) {
   return std::make_unique<HardwareEncoder>();
+}
+std::unique_ptr<w::VideoEncoder> Hevc::CreateEncoder(
+    const w::Environment &, const w::SdpVideoFormat &format) {
+  return std::make_unique<HardwareEncoder>(true, main10(format));
+}
+VideoCapabilities videoCapabilities() {
+  static const auto caps = [] {
+    VideoCapabilities result{false, false, !Chroma::SupportedFormats().empty()};
+    const auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(com) && com != RPC_E_CHANGED_MODE)
+      return result;
+    if (SUCCEEDED(MFStartup(MF_VERSION))) {
+      auto can = [](GUID pixel, GUID codec) {
+        MFT_REGISTER_TYPE_INFO in{MFMediaType_Video, pixel};
+        MFT_REGISTER_TYPE_INFO out{MFMediaType_Video, codec};
+        Catalog devices;
+        return SUCCEEDED(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
+            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+            &in, &out, &devices.list, &devices.count)) && devices.count > 0;
+      };
+      result.hevc = can(MFVideoFormat_NV12, MFVideoFormat_HEVC);
+      result.main10 = can(MFVideoFormat_P010, MFVideoFormat_HEVC);
+      result.avc = can(MFVideoFormat_NV12, MFVideoFormat_H264);
+      MFShutdown();
+    }
+    if (SUCCEEDED(com))
+      CoUninitialize();
+    return result;
+  }();
+  return caps;
 }
 } // namespace zeph

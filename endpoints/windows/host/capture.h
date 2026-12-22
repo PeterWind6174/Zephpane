@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <windows.h>
@@ -24,14 +25,27 @@ public:
   // pool are always required before any pixels can be read.
   struct Target;
   using WindowRef = std::shared_ptr<Target>;
+  struct Display {
+    HMONITOR monitor{};
+    bool hdr{}, hdrKnown{}, hdrSupported{};
+    unsigned bits{}, hz{};
+    float peak{}, full{}, white{1.f};
+  };
+  static Display display(HMONITOR monitor);
+  enum class Format { SDR, ToneMap, PQ10 };
   Capture(HWND window, HMONITOR monitor, bool cursor = true,
-          Context *context = nullptr, WindowRef previous = {});
+          Context *context = nullptr, WindowRef previous = {},
+          Format format = Format::SDR, float white = 1.f);
   ~Capture();
   WindowRef windowRef() const;
   // Hold at most one frame on its capture thread until the next scheduled
   // readback. This never maps GPU memory or submits an extra video frame.
   void latest();
+  // When reading() is true retry frame() on the next control poll.
+  bool reading() const;
+  std::chrono::steady_clock::time_point sampleTime() const;
   // Row pitch may exceed the active content width.
   bool frame(int width, int height,
-             const std::function<void(const uint8_t *, int)> &consume);
+             const std::function<void(const uint8_t *, int)> &consume,
+             bool yieldToInput = false);
 };

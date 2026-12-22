@@ -43,7 +43,8 @@ const std::string ready = R"({"files":"ready"})", finish = R"({"files":"end"})",
 struct Fixture {
   bool asHost, asViewer;
   uint64_t size;
-  Scratch windows, mac, profile, drive;
+  Scratch windows, mac, profile, drive, dropFolder;
+  const std::string dropTicket = std::string(32, 'c');
   std::unique_ptr<std::FILE, decltype(&std::fclose)> locked{nullptr,
                                                             std::fclose};
   DeviceKey hostKey, viewerKey;
@@ -52,12 +53,13 @@ struct Fixture {
   Fixture(const std::string &role, bool large)
       : asHost(role != "viewer"), asViewer(role != "host"),
         size(large ? GiB : 2 * 1024 * 1024), windows(asHost), mac(asViewer),
-        profile(asHost), drive(asHost) {
+        profile(asHost), drive(asHost), dropFolder(asHost) {
     require(role == "both" || role == "viewer" || role == "host", "role");
     if (asHost) {
       fs::create_directory(profile.root / "Documents");
       std::ofstream(profile.root / "Documents/manual.txt") << "manual";
       std::ofstream(drive.root / "volume.txt") << "volume";
+      std::ofstream(dropFolder.root / "manual.txt") << "keep";
       pattern(windows.root / "sample.bin", size, false);
       std::ofstream(windows.root / "kept.txt") << "original";
       auto inUse = windows.root / "in-use.txt";
@@ -128,10 +130,14 @@ struct Fixture {
                             {"@disk-Q", utf8(drive.root)}, {"@unknown", utf8(drive.root)}};
                 shared = std::make_unique<Exchange>(
                     host->port(Stream::Files), true,
-                    fileRights | (pass ? uint32_t(Input | ClipFile) : 0u),
+                    fileRights | (pass ? uint32_t(Input | ClipFile | Fusion) : 0u),
                     utf8(windows.root), true, pass != 0, places);
                 require(shared->locations().size() == (pass ? 2u : 0u),
                         "pinned personal locations");
+                // A resolved window folder is independent of the Exchange roots.
+                require(shared->beginDrop(dropTicket, utf8(dropFolder.root),
+                                          {{"manual.txt"}, {"sheet", true}}) == bool(pass),
+                        "window drop permissions");
                 require(!shared->beginPaste("../forbidden"), "ticket accepted");
                 const std::string ticket(32, 'd');
                 require(shared->beginPaste(ticket) == bool(pass), "paste authority");
@@ -164,6 +170,17 @@ struct Fixture {
                   require(host->send(pong), "pong");
                 else {
                   require(e.text == finish, "unexpected control");
+                  if (pass) {
+                    auto names = shared->takeDrop(dropTicket);
+                    require(names.size() == 2 && names[0] != "manual.txt" && names[1] == "sheet" &&
+                                readFile(dropFolder.root / "manual.txt") == "keep" &&
+                                readFile(dropFolder.root / names[0]) == "manual" &&
+                                readFile(dropFolder.root / unicode) == "integration" &&
+                                fs::is_directory(dropFolder.root / "sheet/empty") &&
+                                shared->takeDrop(dropTicket).empty(),
+                            "window drop content, collision or duplicate receipt");
+                    std::cout << "window-drop=ok original=preserved nested=verified\n";
+                  }
                   shared->revoke();
                   if (pass) {
                     locked.reset();
@@ -294,6 +311,12 @@ struct Fixture {
             require(current, "queue");
             require(local->progress().hasWork() == !browsing,
                     "wrong session retention");
+          };
+          auto drop = [&](std::string name, bool folder) {
+            FileJob job{FileOp::Upload, name, name, folder};
+            job.selection.reset(zp_files_new(utf8(mac.root).c_str(), ZP_FILE_READ), zp_files_free);
+            job.dropTicket = dropTicket;
+            submit(std::move(job));
           };
           switch (step++) {
           case 0: {
@@ -590,6 +613,14 @@ struct Fixture {
           case 41:
             require(r.status == ZP_FILE_DENIED, "system directory isolation");
             std::cout << "locations=profile,disk transfer=bidirectional protected=blocked\n";
+            drop("manual.txt", false);
+            break;
+          case 42:
+            require(!r.status && r.progress.files == 1, "window drop file");
+            drop("sheet", true);
+            break;
+          case 43:
+            require(!r.status && r.progress.files == 2, "window drop folder");
             closing = true;
             break;
           default:

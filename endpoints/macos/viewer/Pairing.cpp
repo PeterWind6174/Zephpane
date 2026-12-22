@@ -1,6 +1,8 @@
 #include "../../ui/ServiceFields.h"
 #include "Viewer.h"
 #include "LinkRetry.h"
+#include "compatibility.h"
+#include "build-id.h"
 #include "desktop-return.h"
 #include "trust.h"
 #include <QDateTime>
@@ -13,6 +15,7 @@
 #include <QScopeGuard>
 #include <QUuid>
 #include <limits>
+#include <utility>
 #ifndef ZP_VIEWER_BINARY
 bool localDeviceKey(zeph::DeviceKey &, bool, const std::string & = {});
 bool readLoginReceipt(const std::string &, std::string &);
@@ -57,7 +60,7 @@ void Viewer::pairDevice(QString address, bool watch, bool once) {
   const bool listen = address.startsWith("listen@");
   auto value = pairEndpoint(listen ? address.mid(7) : address);
   if (value.isEmpty()) {
-    if (!busy()) {
+    if (canBrowseLan()) {
       note = "Enter a local IPv4 address and port";
       emit changed();
     }
@@ -70,8 +73,11 @@ void Viewer::pairDevice(QString address, bool watch, bool once) {
 void Viewer::loadConnection(QString a, QString expected, bool watch,
                             QString view, bool requestApproval, bool nearby,
                             bool once) {
-  if (selfHosted())
-    return;
+  if (selfHosted()) {
+    if (!canBrowseLan())
+      return;
+    parkLobby();
+  }
   a = a.trimmed();
   if (busy() && (epoch || endpoint == a))
     return;
@@ -302,6 +308,9 @@ void Viewer::confirmPeer() {
       {"view", requestedView.isEmpty() ? "desktop" : requestedView},
       {"codec", codecChoice()},    {"pointerVersion", 1}, {"inputHeartbeat", 1},
       {"remember", persistentKey}, {"quick", quickPair},  {"consentResult", 1}};
+  confirm["build"] = QString::fromLatin1(zeph::buildId());
+  confirm["protoMin"] = int(zeph::protocolMin);
+  confirm["protoMax"] = int(zeph::protocolMax);
   desktopWaitOffered = 0;
   if (quickPair && !watchOnly && !newApproval && !agentLink && !legacyScope &&
       persistentKey && requestedView != "hd")
@@ -331,6 +340,12 @@ void Viewer::confirmPeer() {
     confirm["agentMask"] = int(agentLink->mask);
     confirm["agentNonce"] = agentLink->nonce;
   }
+  // Older entrances accept at most 512 bytes. The full picture preferences
+  // also follow in the first media message, after the permission decision.
+  auto extendedConfirm = confirm;
+  addVideoChoices(extendedConfirm);
+  if (QJsonDocument(extendedConfirm).toJson(QJsonDocument::Compact).size() <= 512)
+    confirm = std::move(extendedConfirm);
   if (!peer->send(QJsonDocument(confirm)
                       .toJson(QJsonDocument::Compact)
                       .toStdString())) {
@@ -393,12 +408,12 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
     const auto &original = *recovery;
     if (!quick || !saved || original.alias != alias || original.rights != granted ||
         original.personal != reset.value("personal").toBool() ||
-        reset["mode"] != (original.view == "standard" ? "fusion" : "desktop") ||
+        reset["mode"] != (original.view == "desktop" ? "desktop" : "fusion") ||
         reset["viewOnly"] != original.watch || !sameGrant(original))
       return false;
     // The fresh session must start in the same interactive view. A missing
     // flag is not proof that a transfer, agent or layout mode is disabled.
-    if (original.afterDesktop &&
+    if ((original.afterDesktop || original.afterSleep) &&
         (reset["trustScope"].toInteger() != original.scope ||
          reset["trustDays"].toInteger(0) != original.days ||
          reset["inputVersion"].toInteger() <= 0 ||
@@ -640,15 +655,20 @@ void Viewer::closeDiscovery() {
 
 bool Viewer::idleLobby() const {
   return service && !peer && !loadingKey && !loginAttempt &&
-         !lobby.client && accountInfo.value("state") == "online" &&
+         !lobby && accountInfo.value("state") == "online" &&
          !accountInfo.value("submitting").toBool() && expectedBinding.isEmpty() &&
          expectedKey.isEmpty() && !service->ready() && service->error().empty();
 }
 void Viewer::parkLobby() {
-  if (!idleLobby())
+  if (!canBrowseLan() || !selfHosted() || lobby)
     return;
+  const bool retry = loginRetry.isActive();
+  if (retry) {
+    loginRetry.stop();
+    loadingKey = false;
+  }
   lobby = {std::move(service), accountDomain, keyHint, accountInfo,
-           accountExtended, usingRecord};
+           accountExtended, usingRecord, retry};
   accountDomain.clear();
   accountInfo.clear();
   keyHint.clear();
@@ -656,8 +676,14 @@ void Viewer::parkLobby() {
   emit accountChanged();
 }
 void Viewer::restoreLobby() {
-  if (!lobby.client || busy())
+  if (!lobby || busy())
     return;
+  if (lobby.retry) {
+    lobby = {};
+    if (hasLogin())
+      resumeLogin();
+    return;
+  }
   service = std::move(lobby.client);
   accountDomain = lobby.domain;
   keyHint = lobby.hint;
@@ -671,7 +697,7 @@ void Viewer::restoreLobby() {
   emit changed();
 }
 void Viewer::observeDevices(bool enabled) {
-  if (!enabled || (busy() && !idleLobby())) {
+  if (!enabled || !canBrowseLan()) {
     if (!scanning)
       closeDiscovery();
     return;
@@ -700,16 +726,16 @@ void Viewer::findHosts(bool start) {
     note.clear();
   closeDiscovery();
   addresses.clear();
-  if (start && !busy())
+  if (start && canBrowseLan())
     openDiscovery(true);
   emit changed();
 }
 
-void Viewer::openDiscovery(bool manual) {
+void Viewer::openDiscovery(bool manual, quint16 port) {
   if (offlineCheck)
     return;
   auto socket = new QUdpSocket(this);
-  if (!socket->bind(QHostAddress::AnyIPv4, 48733,
+  if (!socket->bind(QHostAddress::AnyIPv4, port,
                     QAbstractSocket::DontShareAddress)) {
     socket->deleteLater();
     if (manual) {
@@ -746,12 +772,15 @@ void Viewer::openDiscovery(bool manual) {
                                          zeph::utcSeconds());
         continue;
       }
-      if (!scanning || data.size() != 6 || addresses.size() >= 12)
+      if ((!scanning && !diagnostic.running()) || data.size() != 6 ||
+          addresses.size() >= 12)
         continue;
       if (local.empty())
         local = lanInterfaces();
       auto address = advertised(data, packet.senderAddress(), local);
-      if (address.isEmpty() || addresses.contains(address))
+      if (diagnostic.running() && !address.isEmpty())
+        checkSawHost = true;
+      if (!scanning || address.isEmpty() || addresses.contains(address))
         continue;
       addresses.append(address);
       updated = true;
@@ -1002,8 +1031,9 @@ void Viewer::forgetServer() {
     eraseLogin(true);
 }
 void Viewer::signOut() {
-  if (lobby.client) {
-    lobby.client->forgetLogin();
+  if (lobby) {
+    if (lobby.client)
+      lobby.client->forgetLogin();
     lobby = {};
   }
   if (service)
@@ -1091,6 +1121,8 @@ bool Viewer::retryLogin(const std::string &reason) {
 }
 
 void Viewer::accountError(const std::string &reason) {
+  if ((reason == "network" || reason == "service-unavailable") && retryWakeConnection())
+    return;
   if (retryLogin(reason))
     return;
   if (reason == "login-expired")
@@ -1452,7 +1484,89 @@ void Viewer::accountTick() {
   }
 }
 
+void Viewer::workspaceWillSleep() {
+  if (sleeping)
+    return;
+  sleeping = true;
+  std::optional<Reconnect> intent;
+  if (trusted() && personalPair && confirmedPair && persistentKey && !oneTimePair &&
+      !legacyScope && !newApproval && !agentLink && !fileView && !hiddenView &&
+      !manualPause && !onSecureDesktop && !desktopPause && !recovery &&
+      (!service || !service->temporary()) &&
+      zeph::canRetryLink(trustScope, rights, watchOnly, true)) {
+    const bool hd = isFusion && !watchOnly && !movedDisplay.isEmpty() &&
+                    zeph::granted(rights, zeph::Layout) && !localRestore && !stopLayout;
+    Reconnect r{trustRecord(), peerKey, keyHint, pairAlias, accountDomain, expectedBinding,
+                hd ? "hd" : isFusion ? "standard" : "desktop",
+                trustScope, rights, trustSince, trustDays, watchOnly, true};
+    r.afterSleep = true;
+    if (hd)
+      r.hdTarget = movedDisplay;
+    if (personalControl())
+      r.origins = placement.snapshot(sources, isFusion);
+    if (sameGrant(r))
+      intent = std::move(r);
+  }
+  // End even temporary and unremembered sessions. Use the normal goodbye
+  // so the host releases its speaker lease and restores the layout.
+  if (connected() || peer || recovery || opening())
+    closeSession(service && !service->temporary());
+  sleepIntent = std::move(intent);
+}
+void Viewer::workspaceDidWake() {
+  if (!sleeping)
+    return;
+  sleeping = false;
+  auto intent = std::exchange(sleepIntent, std::nullopt);
+  if (!intent || peer || recovery || connected() || loadingKey)
+    return;
+  // Start the deadline here, not when the computer went to sleep.
+  intent->delay = QDeadlineTimer(1500);
+  intent->deadline = QDeadlineTimer(20000);
+  if (!sameGrant(*intent))
+    return;
+  startConnection();
+  recovery = std::move(intent);
+  recordStage("reconnect");
+  note = "正在等待网络恢复";
+  emit changed();
+}
+bool Viewer::canRestoreLobby(const Reconnect &r) const {
+  if (!r.afterSleep || !r.personal || r.domain.isEmpty() || service ||
+      !accountDomain.isEmpty() || !hasLogin() || !savedServer.valid())
+    return false;
+  const auto domain = QCryptographicHash::hash(
+      (savedServer.pin + ":" + savedServer.login).toUtf8(), QCryptographicHash::Sha256);
+  return r.domain == QString::fromLatin1(domain.toHex());
+}
+bool Viewer::retryWakeConnection() {
+  // Only retry an unanswered transport. Never repeat an approval, a
+  // credential failure, or a declined connection.
+  if (!recovery || !recovery->afterSleep || !peerKey.isEmpty() || connected() ||
+      recovery->retries >= 3 || recovery->deadline.remainingTime() < 1700 ||
+      !sameGrant(*recovery))
+    return false;
+  auto r = *recovery;
+  r.attempted = r.issuing = false;
+  r.delay = QDeadlineTimer(1000 << r.retries++);
+  closeSession(false);
+  if (!sameGrant(r))
+    return false;
+  startConnection();
+  recovery = std::move(r);
+  recordStage("reconnect");
+  note = "正在等待网络恢复";
+  emit changed();
+  return true;
+}
 bool Viewer::sameGrant(const Reconnect &attempt, bool explicitRequest) const {
+  if (attempt.afterSleep &&
+      (!attempt.personal || attempt.afterDesktop ||
+       !zeph::canRetryLink(attempt.scope, attempt.rights, attempt.watch, true) ||
+       (attempt.view != "standard" && attempt.view != "desktop" &&
+        (attempt.view != "hd" || attempt.watch || attempt.hdTarget.isEmpty() ||
+         !zeph::granted(attempt.rights, zeph::Layout)))))
+    return false;
   if (attempt.afterDesktop &&
       (!attempt.personal || attempt.watch ||
        (attempt.view != "standard" && attempt.view != "desktop") ||
@@ -1460,9 +1574,11 @@ bool Viewer::sameGrant(const Reconnect &attempt, bool explicitRequest) const {
                                  zeph::reconnectControl, true)))
     return false;
   if (attempt.deadline.hasExpired() ||
-      (!explicitRequest && !attempt.afterDesktop && !prefs.value("recoverLink").toBool()) ||
+      (!explicitRequest && !attempt.afterDesktop && !attempt.afterSleep &&
+       !prefs.value("recoverLink").toBool()) ||
       !prefs.value("rememberDevices").toBool() || attempt.key.isEmpty() ||
-      attempt.hint.isEmpty() || attempt.domain != accountDomain ||
+      attempt.hint.isEmpty() ||
+      (attempt.domain != accountDomain && !canRestoreLobby(attempt)) ||
       (attempt.domain.isEmpty() && !prefs.value("lanKey").toBool()))
     return false;
   const auto receipt = settings.value(attempt.record).toMap();
@@ -1529,10 +1645,37 @@ void Viewer::reconnectTick() {
   };
   if (recovery->deadline.hasExpired())
     return stop();
-  if (recovery->attempted || !recovery->delay.hasExpired())
+  if (recovery->attempted) {
+    if (recovery->afterSleep && recovery->domain.isEmpty() && peer &&
+        recovery->unanswered.hasExpired() && peerKey.isEmpty() &&
+        peer->startup().remote < 0 && !retryWakeConnection())
+      return stop();
+    return;
+  }
+  if (!recovery->delay.hasExpired())
     return;
   if (!sameGrant(*recovery))
     return stop();
+  if (recovery->afterSleep) {
+    if (loadingKey || loginAttempt)
+      return;
+    if (!service && recovery->domain.isEmpty() && localAddresses().isEmpty()) {
+      recovery->delay = QDeadlineTimer(750);
+      return;
+    }
+    if (!service && !recovery->domain.isEmpty()) {
+      if (!canRestoreLobby(*recovery))
+        return stop();
+      recovery->issuing = true;
+      const bool ok = resumeLogin();
+      if (!recovery)
+        return;
+      recovery->issuing = false;
+      if (!ok)
+        return stop();
+      return;
+    }
+  }
   const auto attempt = *recovery;
   QVariantMap request;
   if (!attempt.domain.isEmpty()) {
@@ -1559,6 +1702,8 @@ void Viewer::reconnectTick() {
       return stop();
   }
   recovery->attempted = recovery->issuing = true;
+  if (recovery->afterSleep)
+    recovery->unanswered = QDeadlineTimer(4700);
   if (request.isEmpty())
     connectDevice(attempt.record.section('/', 1), attempt.watch, attempt.view, false);
   else
@@ -1566,6 +1711,8 @@ void Viewer::reconnectTick() {
   if (!recovery)
     return;
   recovery->issuing = false;
+  if (recovery->afterSleep && expectedKey.isEmpty() && retryWakeConnection())
+    return;
   if (expectedKey != attempt.key || expectedBinding != attempt.binding ||
       newApproval || watchOnly != attempt.watch || requestedView != attempt.view)
     return stop();

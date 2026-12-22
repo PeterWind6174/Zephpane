@@ -237,6 +237,104 @@ struct Consumer {
   }
 };
 } // namespace
+// Three seconds of an offscreen scrolling document, including an odd-sized
+// viewport. Time echoes on the viewer clock only. No input or screen capture.
+int windowFixture(std::string address, bool host, std::string mode) try {
+  using T = FrameClock::time_point;
+  const auto codec = mode == "vp8" ? VideoCodec::VP8 : mode == "avc" ? VideoCodec::HardwareAvc :
+                     mode == "444" ? VideoCodec::Vp9_444 : mode == "422" ? VideoCodec::Vp9_422 :
+                     VideoCodec::Hevc;
+  const int hz = mode == "120" ? 120 : 60;
+  const int w = mode == "desktop" ? 2560 : 1297, h = mode == "desktop" ? 1440 : 1049;
+  DeviceKey identity;
+  Peer peer(host, address, identity);
+  if (!host)
+    peer.nativeFrames(true);
+  Bytes pixels(size_t(w) * (h + 800) * 4, 255);
+  if (host)
+    for (int y = 0; y < h + 800; ++y)
+      for (int x = 0; x < w; ++x)
+        if (y % 21 < 13 && x % 9 < 6 && x < w - 60 - (y / 21 * 71) % 413 &&
+            ((x / 9 + 3) * (y % 21 + y / 21 + 17) >> (x % 5)) % 3)
+          std::fill_n(&pixels[4 * (size_t(w) * y + x)], 3, uint8_t(26 + (x / 155) % 5 * 22));
+  T start{}, next{}, probe{}, sent{}, last{};
+  std::vector<double> rtt;
+  unsigned frames = 0, peak = 0, seq = 0, settled = 0, tail = 0;
+  bool published = false, waiting = false, confirmed = false;
+  std::string message;
+  auto deadline = FrameClock::now() + 15s;
+  while (FrameClock::now() < deadline) {
+    for (auto &e : peer.poll()) {
+      check(e.kind != Event::Fault, "window connection closed");
+      if (e.kind == Event::Open && host) {
+        published = peer.publish(track, codec, true);
+        check(published && peer.configureVideo(track, hz, 22000, wideChroma(codec)), "publish");
+      }
+      if (e.kind != Event::Control)
+        continue;
+      if (host && e.text == "{\"done\":1}") {
+        std::cout << mode << " submitted=" << frames << std::endl;
+        return 0;
+      }
+      if (host) {
+        if (!confirmed)
+          std::cout << "first_frame_echo_ms=" << std::chrono::duration<double,std::milli>(
+              FrameClock::now() - start).count() << std::endl;
+        confirmed = true;
+        check(peer.send(e.text), "echo");
+      } else if (waiting && e.text == message) {
+        rtt.push_back(std::chrono::duration<double, std::milli>(FrameClock::now() - sent).count());
+        waiting = false;
+      }
+    }
+    const auto now = FrameClock::now();
+    if (published && now >= next && peer.videoReady(track) &&
+        !(hardwareVideo(codec) && waitingForFirstPicture(confirmed, frames, last, now))) {
+      last = now;
+      if (start == T{})
+        start = next = now;
+      peer.push(track, w, h, pixels.data() + size_t(w) * 4 * ((frames * 2) % 800), w * 4);
+      ++frames;
+      next = std::max(now, next) + framePeriod(hz) - std::min(now - next, framePeriod(hz) / 2);
+    }
+    if (!host) {
+      for (auto &f : peer.frames()) {
+        check(f.track == track && f.width == w + (hardwareVideo(codec) && (w & 1)) &&
+              f.height == h + (hardwareVideo(codec) && (h & 1)) &&
+              f.chroma == (mode == "444" ? 444u : mode == "422" ? 422u : 420u), "wrong frame");
+        if (start == T{})
+          start = now;
+        ++frames;
+        peak = std::max(peak, f.backlogMs);
+        if (now >= start + 1s) {
+          ++settled;
+          tail = std::max(tail, f.backlogMs);
+        }
+      }
+      if (start != T{} && now >= start + 3s) {
+        check(peer.finish("{\"done\":1}") && rtt.size() > 3 && frames > 3, "missing replies");
+        std::sort(rtt.begin(), rtt.end());
+        std::cout << mode << " udp=" << peer.udpPath() << " lan=" << peer.localNetwork() << " steady_fps=" << settled / 2.
+                  << " steady_backlog_ms=" << tail
+                  << " backlog_ms=" << peak << " echoes=" << rtt.size() << " median=" << rtt[rtt.size()/2]
+                  << " p95=" << rtt[rtt.size()*95/100] << " max=" << rtt.back() << std::endl;
+        std::this_thread::sleep_for(120ms);
+        return 0;
+      }
+      if (start != T{} && now >= probe && !waiting) {
+        sent = now;
+        probe = now + 55ms;
+        message = "{\"probe\":" + std::to_string(++seq) + "}";
+        waiting = peer.send(message);
+      }
+    }
+    std::this_thread::sleep_for(1ms);
+  }
+  return 26;
+} catch (const std::exception &e) {
+  std::cerr << e.what() << std::endl;
+  return 27;
+}
 int motionFixture(std::string address, const std::string &role, bool avc) try {
   DeviceKey left, right;
   std::unique_ptr<Peer> host, viewer;

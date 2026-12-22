@@ -104,7 +104,7 @@ ColumnLayout {
             }
             function request(watch: bool, fresh: bool) {
                 account.s.connectHome(modelData.binding || "", lan.key || "",
-                                      useLocal ? "lan" : "service", watch, preferred, fresh)
+                                      path === "auto" && !fresh ? "auto" : useLocal ? "lan" : "service", watch, preferred, fresh)
             }
             function requestPairing(watch: bool) {
                 account.s.accountCommand({op:"connect", host:modelData.device, key:modelData.public_key,
@@ -154,7 +154,7 @@ ColumnLayout {
                     enabled: account.available && visible
                     text: d.viewAction(row.alternate)
                     onChosen: account.s.connectHome(row.modelData.binding || "", row.lan.key || "",
-                                                     row.useLocal ? "lan" : "service", false, row.alternate, false)
+                                                     row.path === "auto" ? "auto" : row.useLocal ? "lan" : "service", false, row.alternate, false)
                 }
                 DeviceButton {
                     objectName: "accountChoose" + row.index

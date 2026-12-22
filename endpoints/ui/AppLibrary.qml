@@ -32,7 +32,7 @@ Item {
                                               : items.length ? 0 : -1
     readonly property var current: active < 0 ? undefined : items[active]
     readonly property var editing: d.appCatalog.rows.find(x => x.uid === editingKey)
-    readonly property var hd: s.monitors.filter(x => x.virtualScreen)
+    readonly property var hd: s.monitors.filter(x => x.virtualScreen && !x.primary)
     component LiveIcon: EntryIcon {
         id: image
         required property string appKey
@@ -326,6 +326,7 @@ Item {
                 d: apps.d; visible: !!preferences.row?.open; wrap: true; muted: true; px: 12; Layout.fillWidth: true
                 text: !d.allowed(65536) ? d.t("Windows 需要明确允许调整布局。","Windows 需明確允許調整佈局。","Windows must grant permission to change the layout.")
                     : preferences.row?.owner ? d.t("请从主窗口移动，关联的对话框会跟随。","請從主視窗移動，關聯對話框會跟隨。","Move the parent window. Its dialogs follow it.")
+                    : apps.s.monitors.some(m => m.nativeCanvas) ? d.t("窗口已在唯一在线的虚拟屏上。","視窗已在唯一上線的虛擬螢幕上。","Windows are already on the only connected virtual display.")
                     : !apps.hd.length ? d.t("未找到可用的虚拟屏。","找不到可用的虛擬螢幕。","No suitable virtual display found.")
                     : d.t("窗口会离开物理屏。Windows 主屏会显示已移动的应用，可随时还原。","視窗將離開實體螢幕。Windows 主螢幕會顯示移動清單，可隨時還原。","This moves the window off the physical display. Windows shows a list on the main screen. You can restore it at any time.")
             }

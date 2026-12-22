@@ -10,7 +10,8 @@ try {
     $zip="$ReleaseRoot\Zephpane-$id-win-x64.zip"
     $installer="$ReleaseRoot\Zephpane-$id-setup-win-x64.zip"
     if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath $zip) -or
-        ($WithService -and ((Test-Path -LiteralPath $installer) -or
+        ($WithService -and ((Test-Path -LiteralPath "$ReleaseRoot\ZephpaneSetup-$id.exe") -or
+            (Test-Path -LiteralPath $installer) -or
             (Test-Path -LiteralPath "$ReleaseRoot\Zephpane-$id-service-x64")))) {
         throw 'Choose a clean release root. An existing package or state cannot be overwritten.'
     }
@@ -55,6 +56,7 @@ try {
         if (!$verified.Verified -or $verified.BuildId -cne $id) { throw 'Invalid Windows installer.' }
         Compress-Archive -Path "$bundle\*" -DestinationPath $installer
         Get-FileHash $installer
+        & "$PSScriptRoot\package-setup.ps1" -Archive $installer -BuildId $id -SetupHash $package.SetupHash
         $package
     }
 } finally { Pop-Location }

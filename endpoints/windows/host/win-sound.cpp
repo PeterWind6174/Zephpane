@@ -61,8 +61,8 @@ public:
   }
 };
 ComPtr<IAudioClient> openDevice(std::optional<DWORD> process,
-                                std::stop_token stop) {
-  if (!process) {
+                                std::stop_token stop, DWORD exclude) {
+  if (!process && !exclude) {
     ComPtr<IMMDeviceEnumerator> devices;
     ComPtr<IMMDevice> endpoint;
     ComPtr<IAudioClient> client;
@@ -73,13 +73,14 @@ ComPtr<IAudioClient> openDevice(std::optional<DWORD> process,
                              reinterpret_cast<void **>(client.GetAddressOf())));
     return client;
   }
-  if (!*process)
+  if (process && !*process)
     throw E_INVALIDARG;
   AUDIOCLIENT_ACTIVATION_PARAMS request{};
   request.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
-  request.ProcessLoopbackParams.TargetProcessId = *process;
+  request.ProcessLoopbackParams.TargetProcessId = process.value_or(exclude);
   request.ProcessLoopbackParams.ProcessLoopbackMode =
-      PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
+      process ? PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
+              : PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE;
   PROPVARIANT variant{};
   variant.vt = VT_BLOB;
   variant.blob.cbSize = sizeof(request);
@@ -106,11 +107,11 @@ ComPtr<IAudioClient> openDevice(std::optional<DWORD> process,
 // Ask the shared engine for signed 48 kHz stereo. No default device,
 // volume, session mute or microphone settings are changed.
 ComPtr<IAudioClient> prepare(std::optional<DWORD> process,
-                             std::stop_token stop) {
-  auto client = openDevice(process, stop);
+                             std::stop_token stop, DWORD exclude = 0) {
+  auto client = openDevice(process, stop, exclude);
   WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0};
   auto flags = AUDCLNT_STREAMFLAGS_LOOPBACK;
-  if (!process)
+  if (!process && !exclude)
     flags |= AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
              AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
   check(client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 500000, 0, &format,
@@ -130,13 +131,22 @@ struct WindowsSound::Impl {
   std::vector<zeph::Stereo> frames;
   std::atomic<Status> status{Status::Starting};
   std::jthread worker;
-  explicit Impl(std::optional<DWORD> pid) : process(pid) {
+  Impl(std::optional<DWORD> pid, DWORD exclude) : process(pid) {
     if (pid)
       target.reset(OpenProcess(SYNCHRONIZE, FALSE, *pid));
-    worker = std::jthread([this](std::stop_token stop) {
+    worker = std::jthread([this, exclude](std::stop_token stop) {
       try {
         Apartment apt;
-        auto client = prepare(process, stop);
+        ComPtr<IAudioClient> client;
+        try {
+          // Exclude only the silent companion. Capturing upstream of endpoint
+          // mute also includes apps launched via the remote Start menu.
+          client = prepare(process, stop, exclude);
+        } catch (...) {
+          if (process || !exclude || stop.stop_requested())
+            throw;
+          client = prepare(std::nullopt, stop);
+        }
         ComPtr<IAudioCaptureClient> input;
         check(client->GetService(IID_PPV_ARGS(&input)));
         if (stop.stop_requested() || !alive())
@@ -190,8 +200,8 @@ struct WindowsSound::Impl {
   }
 };
 
-WindowsSound::WindowsSound(std::optional<unsigned long> process)
-    : p(std::make_unique<Impl>(process)) {}
+WindowsSound::WindowsSound(std::optional<unsigned long> process, unsigned long exclude)
+    : p(std::make_unique<Impl>(process, exclude)) {}
 WindowsSound::~WindowsSound() = default;
 WindowsSound::Status WindowsSound::take(std::vector<zeph::Stereo> &out) {
   std::lock_guard guard(p->lock);

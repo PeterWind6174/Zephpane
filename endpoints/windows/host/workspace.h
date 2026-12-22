@@ -49,6 +49,7 @@ struct HostOptions {
   unsigned delay = 3000;
   std::wstring theme = L"system";
   bool compact{}, dense{}, confirmEach{}, nearby{};
+  bool muteRemote{true};
   bool standby{}, closeToTray{true}, hideOnShare{true}, recoverCrash{};
   std::wstring mac;
   std::set<std::wstring> hide, noLaunch, agentAllow, agentDeny, agentCapture;
@@ -107,6 +108,10 @@ struct Workspace {
   std::atomic<bool> savedPair{};
   // The UI can revoke a grant while the session worker is running. A
   // single read/modify/write must never copy a revoked sibling back.
+  std::mutex versionMutex;
+  std::string peerBuild;
+  int peerProtocol{-1};
+  bool protocolRejected{}; // Worker result, consumed once after task.get().
   std::mutex trustMutex;
   std::string grantPeer; // guarded by trustMutex
   zeph::AgentInvitation agentInvite; // guarded by trustMutex, never persisted
@@ -136,6 +141,7 @@ struct Workspace {
   std::filesystem::path state;
   HostOptions prefs;
   std::atomic<bool> localApproval{};
+  std::atomic<bool> muteRemote{true};
   std::wstring savedMac;
   unsigned savedDelay{};
   int savedLanguage{};
@@ -143,6 +149,7 @@ struct Workspace {
     savedMac = prefs.mac;
     savedDelay = prefs.delay;
     localApproval = prefs.confirmEach;
+    muteRemote = prefs.muteRemote;
     savedLanguage = prefs.tr.value;
   }
   bool reloadIfChanged();

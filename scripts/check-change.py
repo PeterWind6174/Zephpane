@@ -16,6 +16,7 @@ CHECKS = {
     "navigation": ("", "navigation", "navigation"),
     "display": ("viewport_test", "displayControls", ""),
     "pacing": ("frame_pacing_test", "", ""),
+    "latency": ("sctp_recovery_test", "controlWhileOccluded viewerLinkRecovery pictureFallbackNotice", ""),
     "video": ("frame_pacing_test", "delaySampling frameTurns recentFramePeaks senderTailReports interruptedReceipt", ""),
     "focus": ("activation_intent_test foreground_change_test", "", ""),
     "input": ("pointer_test selection_input_test policy_test", "cursorOwnership smartHandoff inputStatusAndPause", ""),

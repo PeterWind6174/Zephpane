@@ -311,6 +311,30 @@ int main(int argc, char **argv) {
     return explorerScope();
   if (argc != 1)
     return 2;
+  if (!systemSelector(L"openwith", L"openwith.exe", WS_POPUP, WS_EX_TOOLWINDOW,
+                      640, 480, true, true, false) ||
+      !systemSelector(L"#32770", L"sample.exe", WS_POPUP, 0, 240, 180, true, false, true) ||
+      !systemSelector(L"shell_dialog", L"explorer.exe", WS_POPUP, 0, 120, 80, true, true, true) ||
+      !systemSelector(L"windows.ui.core.corewindow", L"app.exe", WS_POPUP, WS_EX_TOOLWINDOW,
+                      300, 200, true, true, true) ||
+      !systemSelector(L"windows.ui.core.corewindow", L"openwith.exe", WS_POPUP,
+                      WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, 500, 420, true, true, true) ||
+      !systemSelector(L"applicationframewindow", L"pickerhost.exe", 0, 0,
+                      500, 420, true, true, false) ||
+      !systemSelector(L"shell_dialog", L"shellhost.exe", WS_POPUP,
+                      WS_EX_TOOLWINDOW, 500, 420, true, true, true) ||
+      systemSelector(L"shell_dialog", L"openwith.exe", 0, WS_EX_NOACTIVATE,
+                     500, 420, true, false, true) ||
+      systemSelector(L"windows.ui.core.corewindow", L"shellhost.exe", WS_POPUP,
+                     WS_EX_TOOLWINDOW, 500, 420, true, true, true) ||
+      systemSelector(L"toastwindow", L"openwith.exe", WS_POPUP, 0, 400, 300, true, true, true) ||
+      systemSelector(L"#32770", L"textinputhost.exe", WS_POPUP, 0, 400, 300, true, true, true) ||
+      systemSelector(L"#32770", L"app.exe", WS_POPUP, WS_EX_NOACTIVATE, 500, 400, true, true, false) ||
+      systemSelector(L"tool", L"app.exe", WS_POPUP, WS_EX_TOOLWINDOW, 500, 400, true, true, true) ||
+      systemSelector(L"#32770", L"app.exe", WS_POPUP, 0, 100, 60, true, true, false) ||
+      !shellChrome(L"workerw", {}) || !shellChrome(L"progman", {}) ||
+      !shellChrome(L"shell_traywnd", {}) || !shellChrome(L"ime", {}))
+    return 120;
   // Build the actual events without sending input to any live desktop.
   if (!passivePopupStyle(WS_POPUP, WS_EX_NOACTIVATE) ||
       passivePopupStyle(WS_POPUP, 0) ||

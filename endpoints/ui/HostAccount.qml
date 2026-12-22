@@ -40,9 +40,7 @@ Popup {
     }
     onAboutToHide: {
         leaving = true
-        const cancelled = !staying && phase === "form"
         if (!staying) server.cancel()
-        if (cancelled) d.session.cancelServerForm()
         login.clearFields()
         scroll.contentY = 0
     }
@@ -163,6 +161,13 @@ Popup {
                 Identity { objectName: "incomingKey"; visible: panel.incoming; text: panel.info.incomingKey || "" }
                 ColumnLayout {
                     Layout.fillWidth: true; visible: panel.online && !panel.server.reviewing
+                    ZToggle {
+                        objectName: "accountAccessSwitch"; d: panel.d; Layout.fillWidth: true
+                        text: d.t("允许本机被控","允許控制本機","Allow remote access")
+                        on: !!panel.d.session.local.standby
+                        enabled: !panel.d.session.busy || panel.d.session.idleStandby || panel.d.session.phase === "retrying"
+                        onUpdateValue: value => panel.d.session.allowRemote(value)
+                    }
                     ZText { d: panel.d; strong: true; text: d.t("单次协助","單次協助","One-time assistance") }
                     ZText {
                         d: panel.d; wrap: true; muted: true; Layout.fillWidth: true
@@ -173,7 +178,8 @@ Popup {
                     RowLayout {
                         Identity { objectName: "helpCode"; visible: !!panel.info.code; text: panel.info.code || ""; strong: true; px: 17 }
                         Decision {
-                            objectName: "manageCode"; operation: panel.info.code ? "cancel_assist" : "assist"
+                            objectName: "manageCode"; visible: !!panel.info.code || !!panel.d.session.local.standby
+                            operation: panel.info.code ? "cancel_assist" : "assist"
                             text: panel.info.code ? d.t("取消协助码","取消協助碼","Cancel code")
                                                   : d.t("生成协助码","建立協助碼","Get a code")
                         }

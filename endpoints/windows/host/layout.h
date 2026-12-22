@@ -1,5 +1,6 @@
 #pragma once
 #include "catalog.h"
+#include "virtual-display.h"
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -26,14 +27,21 @@ public:
   WindowLayout &operator=(const WindowLayout &) = delete;
   void prepareShare();
   ~WindowLayout();
+  bool prepareDisplay(const Source &screen, const VirtualDisplay::Request &request);
+  bool matchDesktop(const Source &screen, const VirtualDisplay::Request &request);
+  bool desktopMode() const;
+  bool matchedDisplay() const;
   bool begin(const Source &window, const Source &screen,
              const std::wstring &name);
   bool follow(const std::vector<Source> &rows,
               const std::vector<Source> &screens,
               const std::set<std::wstring> &blocked, bool allowMoves);
   bool restore(std::wstring app = {});
+  bool pollReturns();
+  void userResized(HWND window);
   void onTransportLoss(unsigned seconds);
   bool contains(HWND window) const;
+  bool resize(HWND window, int width, int height) const;
   bool active() const;
   std::wstring summary() const;
   std::wstring display() const;

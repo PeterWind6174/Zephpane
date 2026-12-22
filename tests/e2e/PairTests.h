@@ -8,6 +8,62 @@
 
 // Pure settings and connection-request tests. No live host, OS input,
 // credential store, desktop helper or media session is involved.
+void ViewerTests::sleepIntent() {
+  using namespace zeph;
+  enum End { Manual, Help, Cancel, Revoked, Retry, Expired, Hd };
+  for (const auto how : {Manual, Help, Cancel, Revoked, Retry, Expired, Hd}) {
+    QTemporaryDir profile;
+    Viewer v(profile);
+    v.epoch = 10;
+    v.remembered = v.confirmedPair = v.persistentKey = true;
+    v.personalPair = how != Help;
+    v.isFusion = how == Hd;
+    if (v.isFusion)
+      v.movedDisplay = "virtual-A";
+    v.rights = v.trustScope = personalRights;
+    v.trustDays = -1;
+    v.trustSince = utcSeconds();
+    v.peerKey = QString(64,'C');
+    v.keyHint = "local";
+    v.pairAlias = "machine";
+    const auto record = v.trustRecord();
+    v.settings.setValue(record, QVariantMap{{"trusted", true}, {"personal", v.personalPair},
+        {"publicKey", v.peerKey}, {"keyHint", v.keyHint}, {"trustSince", v.trustSince},
+        {"trustScope", v.trustScope}, {"trustDays", v.trustDays}});
+    if (how == Manual)
+      v.endSession();
+    v.workspaceWillSleep();
+    v.workspaceWillSleep();
+    QVERIFY(!v.connected() && !v.rights && !v.peer && !v.recovery);
+    QCOMPARE(bool(v.sleepIntent), how != Manual && how != Help);
+    if (how == Revoked)
+      v.settings.remove(record);
+    v.workspaceDidWake();
+    v.workspaceDidWake();
+    QVERIFY(!v.sleepIntent);
+    if (how == Manual || how == Help || how == Revoked) {
+      QVERIFY(!v.recovery && !v.opening());
+      continue;
+    }
+    QVERIFY(v.recovery && v.opening() && v.recovery->afterSleep && !v.recovery->attempted);
+    QCOMPARE(v.recovery->view, how == Hd ? "hd" : "desktop");
+    QVERIFY(v.recovery->delay.remainingTime() > 0 && v.recovery->deadline.remainingTime() <= 20000);
+    if (how == Hd)
+      QCOMPARE(v.recovery->hdTarget, QString("virtual-A"));
+    if (how == Retry) {
+      QVERIFY(v.retryWakeConnection());
+      QVERIFY(v.recovery && v.recovery->retries == 1 && !v.recovery->attempted);
+    }
+    if (how == Expired) {
+      v.recovery->deadline = QDeadlineTimer(0);
+      v.reconnectTick();
+    } else {
+      v.cancelOpening();
+    }
+    v.workspaceDidWake();
+    QVERIFY(!v.recovery && !v.opening() && !v.connected());
+  }
+}
 void ViewerTests::retryReceipt() {
   using namespace zeph;
   const auto key = QString::fromStdString(DeviceKey{}.publicId());
@@ -314,6 +370,17 @@ void ViewerTests::deviceHome() {
   lanGrant["trustDays"] = LocalGrant::indefinite;
   lanGrant["personal"] = true;
   v.settings.setValue(local, lanGrant);
+  // A saved LAN card and its authorization survive service backoff.
+  v.accountDomain = "test-only";
+  v.accountInfo = {{"state", "offline"}};
+  v.loadingKey = true;
+  v.loginRetry.start(30000);
+  QVERIFY(v.busy() && v.canBrowseLan());
+  QVERIFY(!v.menuDevices().isEmpty());
+  v.parkLobby();
+  QVERIFY(!v.busy() && !v.selfHosted() && v.lobby.retry && !v.loginRetry.isActive());
+  v.restoreLobby();
+  QVERIFY(!v.lobby && !v.busy());
   const auto viewing = v.menuDevices();
   QCOMPARE(viewing.size(), 1);
   QVERIFY(!viewing.first().control && viewing.first().desktop);
@@ -347,6 +414,7 @@ void ViewerTests::deviceHome() {
   v.openMenuDevice(cards.first().id, false, false);
   QVERIFY(!v.busy() && v.menuDevices().isEmpty());
   v.accountDomain = "testRealm";
+  v.keyHint = "Mac";
   lanGrant["personal"] = false;
   accountGrant["trustDays"] = LocalGrant::indefinite;
   accountGrant["personal"] = true;
@@ -368,15 +436,15 @@ void ViewerTests::desktopReconnectProtocol() {
   using namespace zeph;
   if (QGuiApplication::platformName() != "offscreen")
     QSKIP("Protocol fixture uses the offscreen platform only");
-  enum Outcome { DesktopOk, FusionOk, Follow, Revoked, DifferentView, LockedDesktop,
+  enum Outcome { WakeFusion, DesktopOk, FusionOk, Follow, Revoked, DifferentView, LockedDesktop,
                  LockedFusion, LockedRevoked, LockedExpired, LockedDismissed,
                  LockedDuringWait, LockedMalformed, BeforeDesktop, BeforeFusion,
                  BeforeRevoked, BeforeMissingAlias, BeforeWatch };
-  for (const auto outcome : {DesktopOk, FusionOk, Follow, Revoked, DifferentView, LockedDesktop,
+  for (const auto outcome : {WakeFusion, DesktopOk, FusionOk, Follow, Revoked, DifferentView, LockedDesktop,
                              LockedFusion, LockedRevoked, LockedExpired, LockedDismissed,
                              LockedDuringWait, LockedMalformed, BeforeDesktop, BeforeFusion,
                              BeforeRevoked, BeforeMissingAlias, BeforeWatch}) {
-    const bool fusion = outcome == FusionOk || outcome == LockedFusion || outcome == BeforeFusion;
+    const bool fusion = outcome == WakeFusion || outcome == FusionOk || outcome == LockedFusion || outcome == BeforeFusion;
     const bool before = outcome >= BeforeDesktop;
     const bool watch = outcome == BeforeWatch;
     const QString view = fusion ? "standard" : "desktop";
@@ -465,6 +533,12 @@ void ViewerTests::desktopReconnectProtocol() {
       }
       QVERIFY(v.recovery);
       v.timer.stop();
+    } else if (outcome == WakeFusion) {
+      v.timer.stop();
+      v.workspaceWillSleep();
+      QVERIFY(!v.connected() && v.sleepIntent && !v.recovery && !v.peer);
+      v.workspaceDidWake();
+      QVERIFY(v.recovery && v.recovery->afterSleep && !v.recovery->afterDesktop);
     } else if (outcome >= LockedDesktop) {
       if (outcome == LockedDuringWait) {
         QVERIFY(send({{"type", "desktopWait"}, {"epoch", 2}, {"revision", 2},
@@ -546,7 +620,8 @@ void ViewerTests::desktopReconnectProtocol() {
       QCOMPARE(std::count(received.cbegin(), received.cend(), expected), 1);
     }
     QVERIFY(!v.peer && !v.desktopPause && !v.rights && !v.epoch && !v.activationOp);
-    QVERIFY(v.recovery->afterDesktop && !v.recovery->attempted && v.sameGrant(*v.recovery));
+    QCOMPARE(v.recovery->afterDesktop, outcome != WakeFusion);
+    QVERIFY(!v.recovery->attempted && v.sameGrant(*v.recovery));
     QCOMPARE(v.recovery->key, key);
     QCOMPARE(v.recovery->scope, scope);
     QCOMPARE(v.recovery->alias, alias);
@@ -592,7 +667,8 @@ void ViewerTests::desktopReconnectProtocol() {
       continue;
     }
     QVERIFY(v.connected() && v.trusted() && v.isFusion == fusion);
-    QVERIFY(v.reselectAfterDesktop && v.reselectAfterLink && v.agents.empty());
+    QCOMPARE(v.reselectAfterDesktop, outcome != WakeFusion);
+    QVERIFY(v.reselectAfterLink && v.agents.empty());
     QVERIFY(!v.documentCenter.requestingFiles() && !v.activationOp);
     QCOMPARE(v.rights, scope);
     v.disconnectHost();
@@ -1494,10 +1570,22 @@ void ViewerTests::discovery() {
   v.forget(id);
   QVERIFY(v.presence.empty());
   QVERIFY(!v.recordPresence(signal(known, changed, 2902), changed, {local}, 2902));
-  v.findHosts(true);
+  // The user's running viewer owns the public discovery port. Exercise
+  // both exclusive binding and release on one ephemeral port instead.
+  QVERIFY(v.canBrowseLan());
+  v.openDiscovery(true, 0);
   QVERIFY(v.finding());
+  const auto port = v.discovery->localPort();
+  QVERIFY(port);
+  Viewer otherViewer;
+  otherViewer.openDiscovery(true, port);
+  QVERIFY(!otherViewer.finding());
+  QCOMPARE(otherViewer.note, QString("附近设备搜索正被占用"));
   v.findHosts(false);
   QVERIFY(!v.finding() && v.nearby().isEmpty());
+  otherViewer.openDiscovery(true, port);
+  QVERIFY(otherViewer.finding() && otherViewer.note.isEmpty());
+  otherViewer.findHosts(false);
 }
 
 void ViewerTests::savedAccess() {

@@ -5,6 +5,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <windows.h>
 struct App {
@@ -60,13 +61,14 @@ struct Source {
   std::wstring app, title, display;
   RECT rect{};
   UINT dpi = 96;
-  bool primary = false, menu = false;
+  bool primary = false, menu = false, systemDialog = false;
 };
 inline bool sameWindowTarget(const Source &before, const Source &after) {
   return before.window && after.window == before.window &&
          before.pid == after.pid && before.app == after.app &&
          before.display == after.display && before.dpi == after.dpi &&
          before.owner == after.owner && before.menu == after.menu &&
+         before.systemDialog == after.systemDialog &&
          !IsRectEmpty(&before.rect) && !IsRectEmpty(&after.rect);
 }
 inline bool sameWindowGrid(const Source &before, const Source &after) {
@@ -91,6 +93,12 @@ inline bool passivePopupStyle(LONG_PTR style, LONG_PTR extra) {
   return (style & WS_POPUP) && !(style & WS_CHILD) &&
          (extra & WS_EX_NOACTIVATE);
 }
+// Lower-case class and executable names. Independent selectors are still
+// subject to the same image and owner exclusions as normal windows.
+bool shellChrome(std::wstring_view cls, std::wstring_view image);
+bool systemSelector(std::wstring_view cls, std::wstring_view image,
+                    LONG_PTR style, LONG_PTR extra, int width, int height,
+                    bool enabled, bool foreground, bool hiddenOwner);
 bool ownsForegroundPopup(const Source &source);
 bool activeOwnedDialog(const Source &source);
 inline bool ribbonPopupStyle(LONG_PTR style, LONG_PTR extra) {

@@ -29,6 +29,7 @@ public:
   void invoke(int command);
   Viewer &viewer() { return model; }
   Q_INVOKABLE void reveal();
+  Q_INVOKABLE void showQuickPanel(QPointF anchor);
   Q_INVOKABLE void copyText(const QString &value);
   Q_INVOKABLE void exitApp();
 signals:

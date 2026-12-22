@@ -45,6 +45,18 @@ DocumentCenter::DocumentCenter(Viewer &owner) : v(owner) {
   connect(&v.fileCenter, &TransferCenter::closed, this, &DocumentCenter::reset);
   connect(&v.fileCenter, &TransferCenter::completed, this,
           &DocumentCenter::finish);
+  connect(&v.fileCenter, &TransferCenter::changed, this, [this] {
+    if (!droppingFiles() || !v.fileCenter.exchange)
+      return;
+    const auto p = v.fileCenter.exchange->progress();
+    if (!p.total || !windowDrop.jobs.contains(p.id))
+      return;
+    int percent = int(std::min<uint64_t>(99, p.bytes * 100 / p.total));
+    if (windowDrop.lastPercent != percent) {
+      windowDrop.lastPercent = percent;
+      emit directResult("dropProgress" + QString::number(percent));
+    }
+  });
 }
 void DocumentCenter::receiveFiles(QList<QUrl> urls) {
   // Finder may post one QFileOpenEvent per URL. Never transfer in response to
@@ -334,6 +346,8 @@ void DocumentCenter::dismiss() {
   emit offerChanged();
 }
 void DocumentCenter::reset() {
+  abortDrop();
+  supportsDrop = false;
   cancelPaste();
   directWrite = 0;
   supportsPaste = false;
@@ -488,6 +502,8 @@ void DocumentCenter::open(Document &d) {
   }
 }
 void DocumentCenter::reply(const QJsonObject &j) {
+  if (windowDrop.op && windowDrop.op == uint64_t(j["op"].toInteger()))
+    return dropReply(j);
   if (paste.op && paste.op == uint64_t(j["op"].toInteger()))
     return pasteReply(j);
   if (j["action"] != "openDocument" || j["op"].toInteger() <= 0)
@@ -581,6 +597,19 @@ bool DocumentCenter::publish(QString key, QString digest) {
   return true;
 }
 void DocumentCenter::finish(const FileResult &r) {
+  if (!r.job.dropTicket.empty()) {
+    if (!windowDrop.jobs.remove(r.id))
+      return;
+    if (r.status || windowDrop.epoch != v.epoch || !acceptsWindowDrop())
+      return abortDrop();
+    windowDrop.conflict |= r.conflict || r.actual != r.job.target;
+    if (windowDrop.jobs.isEmpty()) {
+      windowDrop.committing = true;
+      windowDrop.op = v.send({{"action", "finishDrop"}, {"ticket", windowDrop.ticket}});
+      waitForDrop();
+    }
+    return;
+  }
   if (directWrite && directWrite == r.id) {
     directWrite = 0;
     emit directResult(r.status ? "writebackError"
@@ -651,6 +680,101 @@ bool DocumentCenter::acceptsPaste() const {
          !v.isPreview && v.peer && granted(v.rights, fileRights | Input | ClipFile) &&
          s.ready && (s.rights & ClipFile) && (s.mode & ToHost);
 }
+bool DocumentCenter::acceptsWindowDrop() const {
+  return supportsDrop && v.personalControl() && !v.suspended && !v.hiddenView &&
+         v.isFusion && !v.isPreview && !v.onSecureDesktop && v.peer &&
+         granted(v.rights, Input | Fusion | FileReceive);
+}
+bool DocumentCenter::dropOnWindow(const QList<QUrl> &urls, const QJsonObject &source,
+                                  const QJsonObject &location) {
+  const auto x = location["x"].toDouble(-1), y = location["y"].toDouble(-1);
+  if (!acceptsWindowDrop() || droppingFiles() || pastingFiles() || v.fileCenter.syncId ||
+      !v.canControlSource(source) || !(x >= 0 && x < 1 && y >= 0 && y < 1) ||
+      source["menu"].toBool() || urls.isEmpty() || urls.size() > 32)
+    return false;
+  WindowDrop next;
+  next.ticket = opaque();
+  next.epoch = v.epoch;
+  QJsonArray items;
+  QSet<QString> unique;
+  for (const auto &url : urls) {
+    if (!url.isValid() || !url.isLocalFile() || !url.authority().isEmpty() ||
+        url.hasQuery() || url.hasFragment())
+      return false;
+    auto path = url.toLocalFile();
+    if (path.size() > 1 && path.endsWith('/'))
+      path.chop(1);
+    QFileInfo info(path);
+    auto name = info.fileName();
+    if (!safe(path) || !info.isReadable() || info.isSymLink() || info.isBundle() ||
+        info.canonicalFilePath() != path || (!info.isFile() && !info.isDir()) ||
+        name.startsWith('.') || !zp_file_valid(name.toUtf8().constData()))
+      return false;
+    const auto leaf = DataControls::distinctLeaf(name, unique);
+    if (!zp_file_valid(leaf.toUtf8().constData()))
+      return false;
+    FileJob job{FileOp::Upload, name.toStdString(), leaf.toStdString(), info.isDir()};
+    job.dropTicket = next.ticket.toStdString();
+    job.selection.reset(zp_files_new(info.absolutePath().toUtf8().constData(), ZP_FILE_READ),
+                        zp_files_free);
+    if (!job.selection)
+      return false;
+    items.append(QJsonObject{{"name", leaf}, {"folder", info.isDir()}});
+    next.uploads << std::move(job);
+  }
+  if (!v.fileCenter.start())
+    return false;
+  next.op = v.send({{"action", "beginDrop"}, {"ticket", next.ticket}, {"items", items},
+                    {"id", source["id"]}, {"track", source["track"]},
+                    {"geometry", source["geometry"]}, {"x", x}, {"y", y}});
+  if (!next.op)
+    return false;
+  windowDrop = std::move(next);
+  emit directResult("dropSending");
+  waitForDrop();
+  return true;
+}
+void DocumentCenter::waitForDrop() {
+  if (!windowDrop.op)
+    return abortDrop();
+  QTimer::singleShot(8000, this, [this, op = windowDrop.op, ticket = windowDrop.ticket] {
+    if (windowDrop.ticket == ticket && windowDrop.op == op)
+      abortDrop();
+  });
+}
+void DocumentCenter::dropReply(const QJsonObject &ack) {
+  const auto expected = windowDrop.committing ? "finishDrop" : "beginDrop";
+  if (ack["action"] != expected || !ack["ok"].toBool() ||
+      windowDrop.epoch != v.epoch || !v.fileCenter.exchange)
+    return abortDrop();
+  if (windowDrop.committing) {
+    bool copy = windowDrop.conflict || ack["copy"].toBool();
+    windowDrop = {};
+    emit directResult(copy ? "dropCopy" : "dropDelivered");
+    return;
+  }
+  if (!acceptsWindowDrop())
+    return abortDrop();
+  windowDrop.op = 0;
+  for (auto &job : windowDrop.uploads) {
+    auto id = v.fileCenter.exchange->submit(std::move(job));
+    if (!id)
+      return abortDrop();
+    windowDrop.jobs.insert(id);
+  }
+  windowDrop.uploads.clear();
+}
+void DocumentCenter::abortDrop() {
+  if (!droppingFiles())
+    return;
+  auto old = std::exchange(windowDrop, WindowDrop{});
+  if (v.fileCenter.exchange)
+    for (auto job : old.jobs)
+      v.fileCenter.exchange->cancel(job);
+  if (v.epoch == old.epoch && v.peer)
+    v.send({{"action", "cancelDrop"}, {"ticket", old.ticket}});
+  emit directResult("dropInterrupted");
+}
 bool DocumentCenter::currentPaste() const {
   auto &data = v.dataControls;
   return paste.board && acceptsPaste() && paste.epoch == v.epoch &&
@@ -668,7 +792,7 @@ void DocumentCenter::cancelPaste() {
   emit directResult("pasteInterrupted");
 }
 bool DocumentCenter::pasteFromFinder(const QJsonObject &source, uint64_t sequence) {
-  if (!acceptsPaste() || !sequence || paste.board || v.fileCenter.syncId)
+  if (!acceptsPaste() || !sequence || paste.board || droppingFiles() || v.fileCenter.syncId)
     return false;
   auto &data = v.dataControls;
   auto paths = pastedPaths(data.clipboardDevice.get(), sequence);

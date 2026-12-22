@@ -56,6 +56,9 @@ function Get-CimInstance($ClassName, $Filter) {
 function Stop-Managed {}
 function Start-Managed { throw 'Unexpected start' }
 function Set-Image([string] $Id) { $script:activeBuild = $Id }
+function Sync-DesktopEntries($State, [string] $From, [switch] $Remove) {
+    Assert-Result (!$Remove -and $State.Current -ceq $script:activeBuild) 'shortcut outside active build'
+}
 function Get-Acl($LiteralPath) {
     $fixture = [Security.AccessControl.DirectorySecurity]::new()
     $extra = if ($script:unprotected) { '(A;;FA;;;WD)' } else { '' }

@@ -1,5 +1,6 @@
 #include "../../endpoints/macos/viewer/DesktopShell.h"
 #include "../../endpoints/macos/viewer/Viewer.h"
+#include "compatibility.h"
 #include "../../endpoints/ui/CatalogArtwork.h"
 #include "McpTestClient.h"
 #include "OfficeSamples.h"
@@ -297,6 +298,69 @@ private slots:
     v.cancelOpening();
     QVERIFY(!v.hasLastDiagnostics() && !v.exportStats());
   }
+  void checkConnection() {
+    QCOMPARE(zeph::commonProtocol(2, 2), 2u);
+    QCOMPARE(zeph::commonProtocol(1, 5), zeph::protocolMax);
+    QCOMPARE(zeph::commonProtocol(4, 5), 0u);
+    QCOMPARE(zeph::commonProtocol(3, 2), 0u);
+    QTemporaryDir profile;
+    Viewer v(profile);
+    auto &check = v.diagnostic;
+    const auto ticket = check.begin({}, {}, true);
+    QVERIFY(ticket && check.running());
+    using namespace zeph::health;
+    constexpr unsigned bits = Complete | Profiles | Public | Rules | Udp | Tcp |
+        ServiceKnown | Installed | ServiceRunning | BridgeKnown | HelperPresent;
+    check.answer(ticket + 1, bits);
+    QVERIFY(!check.report().contains("windows"));
+    check.answer(ticket, bits);
+    QTRY_VERIFY_WITH_TIMEOUT(!check.running(), 3000);
+    auto report = check.report();
+    QVERIFY(report.value("firewall").toBool() && report.value("bridge").toBool());
+    QCOMPARE(report.value("profiles").toString(), "Public");
+    QVERIFY(report.value("elapsed").toInt() <= 3000);
+    const auto limited = check.begin({}, {}, true);
+    QVERIFY(limited);
+    check.answer(limited, bits & ~(BridgeKnown | HelperPresent));
+    QCOMPARE(check.report().value("service").toInt(), 2);
+    QVERIFY(!check.report().contains("bridge")); // Unknown is not missing.
+    v.confirmedPair = true;
+    v.receive({{"type","protocolMismatch"}, {"protoMin",9}, {"protoMax",10},
+               {"build","phase1-123456789def"}});
+    QVERIFY(v.incompatible() && !v.connected());
+    QCOMPARE(v.peerBuild, "phase1-123456789def");
+  }
+  void trayMirror() {
+    QTemporaryDir profile;
+    Viewer v(profile);
+    v.epoch = 1;
+    v.remembered = v.personalPair = v.mirrorTray = true;
+    v.rights = zeph::Launch | zeph::Input | zeph::Fusion;
+    QVERIFY(v.trayAvailable());
+    const QString key(32, 'a');
+    const QJsonObject row{{"key", key}, {"label", "Example"},
+                          {"icon", QString::fromLatin1(QByteArray(4096, 'x').toBase64())}};
+    auto receive = [&](QJsonArray rows, int epoch = 1) {
+      v.receive({{"type", "tray"}, {"epoch", epoch}, {"revision", qint64(v.revision + 1)},
+                 {"rows", rows}});
+    };
+    receive({row}, 2);
+    QCOMPARE(v.trayItems().size(), 0);
+    receive({row, QJsonObject{{"key", ".."}, {"label", "bad"}}});
+    QCOMPARE(v.trayItems().size(), 1);
+    QVERIFY(v.trayItems()[key].image.startsWith("\x89PNG"));
+    v.watchOnly = true;
+    QVERIFY(!v.trayAvailable());
+    v.watchOnly = false;
+    receive({QJsonObject{{"key", key}, {"label", "New"}, {"fallback", true}, {"icon", "*"}}});
+    QCOMPARE(v.trayItems()[key].label, "New");
+    QVERIFY(v.trayItems()[key].fallback && v.trayItems()[key].image.isEmpty());
+    receive({QJsonObject{{"key", key}, {"remove", true}}});
+    QVERIFY(v.trayItems().isEmpty());
+    receive({row});
+    v.clearTray();
+    QVERIFY(v.trayItems().isEmpty() && !v.trayAvailable());
+  }
   void navigation() {
     if (!nativeHoverRun())
       QCOMPARE(QGuiApplication::platformName(), QString("offscreen"));
@@ -327,6 +391,12 @@ private slots:
       QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join("\n")));
       return;
     }
+    v.checkConnection();
+    auto *check = w->findChild<QObject *>("connectionCheck");
+    QVERIFY(check);
+    QTRY_VERIFY(check->property("visible").toBool());
+    QMetaObject::invokeMethod(check, "close");
+    QTRY_VERIFY(!check->property("visible").toBool());
     checkWorkspaceNavigation(w);
     if (QTest::currentTestFailed())
       return;
@@ -360,14 +430,8 @@ private slots:
           w, Qt::LeftButton, {},
           target->mapToScene(target->boundingRect().center()).toPoint());
     };
-    click("accessPage");
-    QTRY_COMPARE(w->property("section").toInt(), 5);
-    click("hostPreview");
-    QVERIFY(item("workspaceNotice"));
-    QTRY_VERIFY(item("workspaceNotice")->isVisible());
+    QVERIFY(!item("accessPage") && !item("hostPreview"));
     QVERIFY(!v.busy() && !v.connected());
-    click("backToDevices");
-    QTRY_COMPARE(w->property("section").toInt(), 0);
     click("nav4");
     auto *dataPage = item("dataPage");
     QVERIFY(dataPage && dataPage->isVisible());
@@ -724,6 +788,8 @@ private slots:
     v.startConnection();
     v.selectedRoute("relay/udp PrivateRoute");
     v.recordStage("display");
+    v.milestones["appRequested"] = 7;
+    v.milestones["display"] = 141;
     v.milestones["input"] = 160;
     v.milestones["ack"] = 201;
     v.recordStage("desktopUnavailable");
@@ -733,6 +799,7 @@ private slots:
       return item("lastSessionSummary")->property("text").toString();
     };
     QTRY_VERIFY(summaryText().contains("UDP") && summaryText().contains("41 ms"));
+    QVERIFY(summaryText().contains("134 ms"));
     QVERIFY(summaryText().contains("Windows") && !summaryText().contains("Private"));
     v.startConnection();
     QTRY_VERIFY(!item("lastSessionSummary")->isVisible() && v.lastRouteKind().isEmpty());
@@ -911,9 +978,9 @@ private slots:
     QVERIFY(!v.busy() && !v.connected());
     click("openAccount");
     QTRY_VERIFY(item("serviceLogin")->isVisible());
-    QVERIFY(!item("lanDevices")->isVisible() && !v.busy());
-    click("togglePairing");
-    QTRY_VERIFY(item("lanDevices")->isVisible());
+    QVERIFY(item("lanDevices")->isVisible() && !v.busy());
+    click("openAccount");
+    QTRY_VERIFY(!item("serviceLogin")->isVisible() && item("lanDevices")->isVisible());
     click("togglePairing");
     QTRY_VERIFY(item("manualPairing")->isVisible());
     QVERIFY(!item("pairAddress")->isVisible());
@@ -1144,7 +1211,121 @@ private slots:
   void liveWriteback();
   void lanPairing();
   void nearbyPairing();
+  void sleepIntent();
   void retryReceipt();
+  void personalScreenControls() {
+    QTemporaryDir profile;
+    Viewer v(profile);
+    v.device = "test-pc";
+    v.epoch = 1;
+    v.remembered = v.personalPair = true;
+    v.rights = zeph::personalRights;
+    v.displayedScreen = "monitor";
+    QVERIFY(!v.privacyAvailable() && !v.desktopMatchAvailable());
+    QJsonObject access{{"privacyVersion", 1}, {"desktopMatchVersion", 1}};
+    v.applyScreenState(access);
+    QVERIFY(v.privacyAvailable() && !v.privacyOn() && !v.desktopMatchAvailable());
+    v.displayInfo["monitor"] = {{"displayKey", "desk-vd-1234"}};
+    QVERIFY(v.desktopMatchAvailable() && !v.desktopMatched());
+    QJsonObject target;
+    QVERIFY(!v.addDesktopTarget(target, "monitor", true));
+    QVERIFY(target.isEmpty());
+    v.displayInfo["virtual"] = {{"displayKey", "desk-vd-5678"}, {"virtualScreen", true},
+                                 {"adapter", "Virtual Display Driver"}, {"refreshHz", 120},
+                                 {"hdrActive", true}, {"width", 3024}, {"height", 1890}};
+    v.displays = {"monitor", "virtual"};
+    QVERIFY(v.addDesktopTarget(target, "virtual", true));
+    QCOMPARE(target["displayKey"].toString(), "desk-vd-5678");
+    QVERIFY(target["logicalWidth"].toInt() && target["backing"].toInt());
+    const auto config = v.agentConfiguration({});
+    const auto info = config["virtualInfo"].toObject()["virtual"].toObject();
+    QVERIFY(info["fit"].toBool() && info["hdr"].toBool() && info["hz"].toInt() == 120);
+    QVERIFY(config["desktopMatchAvailable"].toBool() && config["privacyAvailable"].toBool());
+    QVERIFY(!v.agentConfiguration("notes").contains("privacyOn"));
+    v.multi = true;
+    QVERIFY(!v.desktopMatchAvailable());
+    v.multi = false;
+    access["privacyOn"] = true;
+    access["desktopMatched"] = true;
+    v.applyScreenState(access);
+    QVERIFY(v.privacyOn() && v.desktopMatched());
+    v.watchOnly = true;
+    v.applyScreenState(access);
+    QVERIFY(!v.addDesktopTarget(target, "virtual", true));
+    QVERIFY(!v.privacyOn() && !v.privacyAvailable() && !v.desktopMatched());
+    v.watchOnly = false;
+    v.onSecureDesktop = true;
+    v.applyScreenState(access);
+    QVERIFY(!v.privacyOn() && !v.desktopMatchAvailable());
+    v.onSecureDesktop = false;
+    v.isFusion = true;
+    v.applyScreenState(access);
+    QVERIFY(v.privacyOn() && !v.desktopMatchAvailable());
+    v.applyScreenState({});
+    QVERIFY(!v.privacyOn() && !v.privacyAvailable());
+    v.isFusion = false;
+    v.rights &= ~zeph::Input;
+    v.applyScreenState(access);
+    QVERIFY(!v.privacyOn() && !v.desktopMatched());
+    v.rights = zeph::personalRights;
+    v.applyScreenState(access);
+    QSignalSpy notices(&v, &Viewer::displayNotice);
+    v.screenRequest = 41;
+    v.confirmScreenChange({{"op", 40}, {"ok", false}, {"reason", "display-changed"}});
+    QCOMPARE(v.screenRequest, quint64(41));
+    QVERIFY(notices.isEmpty());
+    v.setPrivacy(false); // No peer. Off must still try, without losing receipt 41.
+    QCOMPARE(notices.size(), 1);
+    QCOMPARE(v.screenRequest, quint64(41));
+    v.disconnectHost();
+    QCOMPARE(v.screenRequest, quint64(0));
+    QVERIFY(!v.privacyOn() && !v.desktopMatched() && v.displayInfo.isEmpty());
+    v.confirmScreenChange({{"op", 41}, {"ok", true}, {"action", "matchDesktop"}});
+    QCOMPARE(notices.size(), 1);
+  }
+  void hdChoice() {
+    QTemporaryDir profile;
+    Viewer v(profile);
+    v.epoch = 4;
+    v.device = "pc";
+    v.peerKey = QString(43, 'C');
+    v.rights = zeph::personalRights;
+    v.remembered = v.personalPair = v.isFusion = true;
+    v.prefs["rememberDevices"] = true;
+    v.displayInfo["HD"] = {{"display", "HD"}, {"virtualScreen", true}, {"virtualKey", "vd-first"}};
+    v.displayInfo["primary"] = {{"primary", true}, {"virtualScreen", true}};
+    v.planFusion(false);
+    QVERIFY(!v.chooseFusion("primary", 200));
+    QVERIFY(!v.chooseFusion("HD", 123));
+    QVERIFY(v.chooseFusion("HD", 150));
+    QCOMPARE(v.hdScale(), 150);
+    QCOMPARE(v.fusionTarget(), "HD");
+    v.displayInfo["HD"]["virtualKey"] = "vd-second";
+    v.layoutDue = QDeadlineTimer(0);
+    QVERIFY(!v.prepareHD());
+    QVERIFY(!v.scheduling);
+    v.displayInfo["renamed"] = {{"virtualScreen", true}, {"virtualKey", "vd-first"}};
+    QCOMPARE(v.fusionTarget(), "renamed");
+    v.setHdScale(200);
+    QCOMPARE(v.hdScale(), 200);
+    v.useStandardFusion();
+    QCOMPARE(v.fusionTarget(), "standard");
+    v.displays = {"only"};
+    v.displayInfo.clear();
+    v.displayInfo["only"] = {{"display", "only"}, {"primary", true}, {"virtualScreen", true},
+                             {"virtualOutput", true}, {"nativeCanvas", true}, {"virtualKey", "vd-only"}};
+    v.planFusion(false);
+    QVERIFY(v.chooseFusion("only", 150));
+    QCOMPARE(v.fusionTarget(), "only");
+    QCOMPARE(v.hdScale(), 200);
+    QVERIFY(!v.prepareHD() && v.preparedKey.isEmpty() && !v.scheduling && !v.layoutOp);
+    QCOMPARE(v.nextMovable("only"), 0);
+    v.useStandardFusion();
+    v.watchOnly = true;
+    v.setHdScale(150);
+    QCOMPARE(v.hdScale(), 200);
+  }
+
   void fusionPlacement() {
     FusionPlacement p;
     QJsonObject row{{"id", 4}, {"app", "notepad"}, {"title", "notes"},
@@ -2570,6 +2751,150 @@ private slots:
     v.resumeDisplayed(52, 15);
     QVERIFY(!config()["canControl"].toBool() && !config()["canRetake"].toBool());
   }
+  void pictureDecisions() {
+    QTemporaryDir profile;
+    Viewer v(profile);
+    v.epoch = 4;
+    v.supportsMedia = true;
+    v.rights = zeph::Fusion;
+    QCOMPARE(v.prefs.value("codec").toString(), QString("auto"));
+    QCOMPARE(v.prefs.value("hdr").toString(), QString("auto"));
+    QCOMPARE(v.prefs.value("frameRate").toInt(), 0);
+    QJsonObject caps{{"encodeAvc",false},{"encodeHevc",false},{"encodeChroma",true}};
+    QVariantMap stream{{"displayHz",60},{"viewerHz",120},{"wideLimit",60},
+                       {"chroma",420},{"interest",3},{"screenHDR",false}};
+    v.evaluatePicture(caps, stream, "VP8");
+    const auto request = v.pictureRequest;
+    v.requestPictureSetting("hdr", "on");
+    QVERIFY(v.pictureChoice && v.pictureChoice->software.isEmpty());
+    v.resolvePictureChoice(v.pictureTicket, true);
+    QCOMPARE(v.prefs.value("hdr").toString(), QString("auto"));
+    v.requestPictureSetting("frameRate", 120);
+    QVERIFY(v.pictureChoice && v.pictureChoice->software.isEmpty());
+    v.requestPictureSetting("codec", "avc");
+    QVERIFY(v.pictureChoice && v.pictureChoice->software == "VP8");
+    v.resolvePictureChoice(v.pictureTicket, false);
+    v.requestPictureSetting("chroma", 444);
+    QVERIFY(v.pictureChoice && v.pictureChoice->software.contains("VP9"));
+    const auto cancelled = v.pictureTicket;
+    v.resolvePictureChoice(cancelled, false);
+    QCOMPARE(v.prefs.value("chroma").toInt(), 420);
+    QCOMPARE(v.pictureRequest, request);
+    v.requestPictureSetting("chroma", 422);
+    v.resolvePictureChoice(cancelled, true);
+    QCOMPARE(v.pictureRequest, request);
+    v.resolvePictureChoice(v.pictureTicket, true);
+    QCOMPARE(v.prefs.value("chroma").toInt(), 422);
+    QCOMPARE(v.pictureRequest, request + 1);
+    v.requestPictureSetting("codec", "vp8");
+    QVERIFY(v.pictureChoice && v.pictureChoice->software.isEmpty());
+    QCOMPARE(v.prefs.value("codec").toString(), QString("auto"));
+    v.requestPictureSetting("chroma", 420);
+    v.requestPictureSetting("codec", "hevc");
+    QVERIFY(v.pictureChoice && v.pictureChoice->software == "VP8");
+    ++v.epoch;
+    v.resolvePictureChoice(v.pictureTicket, true);
+    QCOMPARE(v.prefs.value("codec").toString(), QString("auto"));
+    v.requestPictureSetting("codec", "vp8");
+    v.clearVideo(true);
+    QVERIFY(!v.pictureChoice && v.pictureInfo.isEmpty());
+  }
+  void pictureFallbackNotice() {
+    QTemporaryDir profile;
+    Viewer v(profile);
+    v.epoch = 4;
+    v.supportsMedia = true;
+    v.rights = zeph::Desktop;
+    QCOMPARE(v.prefs["quality"].toString(), QString("auto"));
+    QCOMPARE(v.prefs["chroma"].toInt(), 420);
+    QStringList alerts;
+    connect(&v, &Viewer::pictureNoticeChanged, this, [&](const QString &text) {
+      if (!text.isEmpty())
+        alerts << text;
+    });
+    QJsonObject report{{"fps",60},{"encodeHevc",true},{"encodeAvc",true}};
+    QVariantMap stream{{"displayHz",60},{"viewerHz",120},{"streamCeiling",60},
+                       {"chroma",420},{"interest",3}};
+    v.evaluatePicture(report, stream, "HEVC");
+    QVERIFY(alerts.empty());
+    v.setPreference("frameRate", 120);
+    report["pictureRequest"] = 1;
+    v.evaluatePicture(report, stream, "HEVC");
+    QVERIFY(alerts.empty());
+    report["pictureRequest"] = qint64(v.pictureRequest);
+    v.evaluatePicture(report, stream, "HEVC");
+    v.evaluatePicture(report, stream, "HEVC");
+    QCOMPARE(alerts.size(), 1);
+    QVERIFY(alerts.last().contains("Windows") && alerts.last().contains("60 Hz"));
+    v.setPreference("chroma", 444);
+    stream["chroma"] = 444;
+    stream["streamCeiling"] = 30;
+    report["pictureRequest"] = qint64(v.pictureRequest);
+    v.evaluatePicture(report, stream, "VP9");
+    QVERIFY(alerts.last().contains("4:4:4") && alerts.last().contains("VP9") &&
+            alerts.last().contains("30 fps"));
+    v.setPreference("hdr", "on");
+    report["pictureRequest"] = qint64(v.pictureRequest);
+    v.evaluatePicture(report, stream, "VP9");
+    QVERIFY(alerts.last().contains("SDR"));
+    v.setPreference("frameRate", 0);
+    v.setPreference("hdr", "auto");
+    v.setPreference("chroma", 420);
+    v.setPreference("codec", "hevc");
+    stream["chroma"] = 420;
+    report["pictureRequest"] = qint64(v.pictureRequest);
+    v.evaluatePicture(report, stream, "VP8");
+    QVERIFY(alerts.last().contains("VP8") && alerts.last().contains("HEVC"));
+    QCOMPARE(alerts.size(), 4);
+  }
+  void retireWindowWithoutBlocking() {
+    Viewer v;
+    auto a = std::make_unique<Viewer::Agent>();
+    a->process.start("/bin/sleep", {"2"});
+    QVERIFY(a->process.waitForStarted(1000));
+    v.agents.emplace("old", std::move(a));
+    v.stopAgent("old");
+    QVERIFY(!v.agents.contains("old"));
+    QCOMPARE(v.retiring.size(), size_t(1));
+    QVERIFY(v.retiring.front()->process.state() == QProcess::Running);
+    QTRY_VERIFY_WITH_TIMEOUT(v.retiring.empty(), 1200);
+    QVERIFY(!v.reapTimer.isActive());
+  }
+  void controlWhileOccluded() {
+    Viewer v;
+    v.timer.stop();
+    v.epoch = 7;
+    v.rights = zeph::standard;
+    v.isFusion = true;
+    v.videoView = {{"fps", 30}};
+    QVERIFY(!v.needsActivity(false));
+    v.checkPulse(1000, 1, 0, 1500, -1, 310, 1000);
+    QVERIFY(v.interest.empty() && v.needsActivity(false));
+    v.hiddenView = true;
+    QVERIFY(!v.needsActivity(false));
+    v.hiddenView = false;
+    v.pollStartedMs = 2474;
+    v.checkPulse(2482, 2, 1, 1500, -1, 313, 1313);
+    const auto snapshot = v.video();
+    QCOMPARE(snapshot["probeDispatchMs"].toInt(), 1169);
+    QCOMPARE(snapshot["probeWaitMs"].toInt(), 1161);
+    QCOMPARE(snapshot["probeArrivalGapMs"].toInt(), 313);
+    v.checkPulse(2500);
+    QVERIFY(v.linkPaused() && v.needsActivity(false));
+    v.checkPulse(2512, 3, 2, 1500);
+    QVERIFY(v.linkPaused());
+    v.checkPulse(2825, 4, 3, 1500);
+    QVERIFY(!v.linkPaused() && v.reselectAfterLink);
+    QCOMPARE(v.video()["probeWaitMs"].toInt(), 1161);
+    auto result = v.pendingPower = std::make_shared<std::atomic_int>(-1);
+    QVERIFY(!v.applyPower());
+    result->store(1);
+    QVERIFY(v.applyPower() && v.battery);
+    v.pendingPower = result;
+    v.disconnectHost();
+    result->store(0);
+    QVERIFY(!v.needsActivity(false) && !v.applyPower());
+  }
   void viewerLinkRecovery() {
     {
       Viewer preview;
@@ -2626,7 +2951,7 @@ private slots:
     QVERIFY(!v.video().contains("lastControlHoldMs"));
     QVERIFY(!v.activationOp && v.pendingActivation.isEmpty());
     QCOMPARE(v.ignoreInputThrough, quint64(37));
-    QCOMPARE(v.status(), "网络延迟，已暂停远程操作");
+    QCOMPARE(v.status(), "控制响应超时，已暂停远程操作");
     access(false);
     QVERIFY(v.linkPaused());
     v.checkPulse(3200, 3, 2, 1500);
@@ -2730,7 +3055,7 @@ private slots:
     QVERIFY(!v.activationOp && v.pendingActivation.isEmpty());
     access(3, true, false, true);
     QVERIFY(v.paused() && v.linkPaused() && !v.manuallyPaused());
-    QCOMPARE(v.status(), "网络延迟，已暂停远程操作");
+    QCOMPARE(v.status(), "控制响应超时，已暂停远程操作");
     access(4, true, true, true);
     QVERIFY(v.manuallyPaused() && !v.linkPaused());
     v.apps["A"] = {{"app", "A"}, {"launchable", true}};
@@ -2933,6 +3258,38 @@ private slots:
     QCOMPARE(v.video()["manualControlHolds"].toInt(), 0);
     QCOMPARE(v.status(), "已断开");
     QVERIFY(!v.paused() && !v.manuallyPaused() && !v.ignoreInputThrough);
+  }
+  void systemChooserRouting() {
+    Viewer v;
+    v.timer.stop();
+    v.isFusion = v.hiddenView = true; // inspect metadata without launching a UI
+    v.epoch = 22;
+    v.solo = "editor";
+    QJsonObject row{{"id", 71}, {"app", "explorer"}, {"epoch", 22}, {"track", 9},
+                    {"geometry", 1}, {"title", "打开方式"}, {"width", 450}, {"height", 320},
+                    {"owner", 0}, {"systemDialog", true}, {"dialogForeground", true}};
+    v.source(row);
+    const auto dialog = v.sources.value(71);
+    const auto agent = dialog.value("app").toString();
+    QVERIFY(!agent.isEmpty() && agent != "explorer" && !v.filtered(agent));
+    QVERIFY(v.filtered("explorer") && v.placement.windowSlot(dialog) < 0);
+    QVERIFY(v.sourceForAgent(dialog)["systemDialog"].toBool());
+    QVERIFY(!dialog["inspectable"].toBool() && !dialog["movable"].toBool());
+    row["id"] = 73;
+    row.remove("systemDialog");
+    row.remove("dialogForeground");
+    v.source(row);
+    const auto normal = v.sourceForAgent(v.sources.value(73));
+    QCOMPARE(normal["app"].toString(), "explorer");
+    QCOMPARE(normal["systemDialog"], QJsonValue(false));
+    QCOMPARE(normal["dialogForeground"], QJsonValue(false));
+    QVERIFY(!normal.contains("restricted"));
+    for (const auto &value : normal)
+      QVERIFY(!value.isNull());
+    row["epoch"] = 21;
+    row["id"] = 72;
+    v.source(row);
+    QVERIFY(!v.sources.contains(72));
   }
   void directoryReplayAndOwnership() {
     Viewer v;

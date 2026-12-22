@@ -9,6 +9,7 @@ using namespace std::chrono_literals;
 int detailFixture(std::string, const std::string &);
 int previewFixture(const std::string &);
 int motionFixture(std::string, const std::string &, bool);
+int windowFixture(std::string, bool, std::string);
 int soundFixture(std::string, const std::string &);
 int forwardingFixture(std::string, const std::string &);
 int clipboardFixture(std::string, const std::string &);
@@ -36,12 +37,40 @@ int main(int argc, char **argv) {
     return forwardingFixture(address, "personal");
   if (argc == 4 && std::string(argv[3]) == "--tcp")
     return forwardingFixture(address, role);
+  using Codec = zeph::VideoCodec;
+  const std::string option = argc == 4 ? argv[3] : "";
+  if (option.starts_with("--window-") && (role == "viewer" || role == "host"))
+    return windowFixture(address, role == "host", option.substr(9));
+  const bool odd = option == "--picture-hevc-odd";
+  const auto codec = (option == "--picture-hevc" || odd) ? Codec::Hevc :
+                     option == "--picture-main10" ? Codec::Hevc10 :
+                     option == "--picture-422" ? Codec::Vp9_422 :
+                     option == "--picture-444" ? Codec::Vp9_444 : Codec::VP8;
+  const bool picture = codec != Codec::VP8;
+  constexpr unsigned width = 960, height = 540;
+  std::vector<uint8_t> sample;
+  std::vector<uint16_t> pq;
+  if (picture) {
+    const auto caps = zeph::videoCapabilities();
+    std::cout << option << " caps HEVC=" << caps.hevc << " Main10=" << caps.main10
+              << " VP9-prof1=" << caps.chroma << std::endl;
+    // A static, offscreen grayscale ramp exercises native planes and sampling.
+    sample.resize(width * height * 4, 255);
+    pq.resize(width * height * 3 / 2, 512 << 6);
+    for (size_t i = 0; i < width * height; ++i) {
+      for (int j = 0; j < 3; ++j)
+        sample[4 * i + j] = uint8_t((i % width) * 255 / width);
+      pq[i] = uint16_t((64 + (i % width) * 876 / width) << 6);
+    }
+  }
   std::unique_ptr<zeph::Peer> host, viewer;
   zeph::DeviceKey localHostKey, localViewerKey;
   if (role != "viewer")
     host = std::make_unique<zeph::Peer>(true, address, localHostKey);
   if (role != "host")
     viewer = std::make_unique<zeph::Peer>(false, address, localViewerKey);
+  if (picture && viewer)
+    viewer->nativeFrames(true);
   if (viewer && (viewer->send("{}") || !viewer->remoteKey().empty()))
     return 11;
   if (host && host->publish(719))
@@ -56,6 +85,9 @@ int main(int argc, char **argv) {
   uint64_t outgoingTrack = 719;
   bool redSeen = false;
 #ifdef _WIN32
+  extern bool hdrPixels();
+  if (codec == Codec::Hevc10 && host && !hdrPixels())
+    return 23;
   std::unique_ptr<CaptureFixture> capture;
   if (wgc && host)
     capture = std::make_unique<CaptureFixture>();
@@ -65,7 +97,7 @@ int main(int argc, char **argv) {
   std::vector<uint8_t> red(96 * 64 * 4);
   for (size_t i = 2; i < red.size(); i += 4)
     red[i] = 255;
-  auto end = std::chrono::steady_clock::now() + 40s;
+  auto end = std::chrono::steady_clock::now() + (picture ? 11s : 40s);
   while (std::chrono::steady_clock::now() < end) {
     for (auto *peer : {host.get(), viewer.get()}) {
       if (!peer)
@@ -94,7 +126,10 @@ int main(int argc, char **argv) {
             publishAt = std::chrono::steady_clock::now() + 15s;
             continue;
           }
-          published = peer->publish(outgoingTrack);
+          published = peer->publish(outgoingTrack, codec);
+          if (picture && (!published || !peer->configureVideo(outgoingTrack,
+                    codec == Codec::Hevc ? 120 : codec == Codec::Hevc10 ? 60 : 30, 6000, true)))
+            return 20;
           if (uiFixture) {
             peer->send(
                 R"({"type":"reset","epoch":1,"revision":1,"mode":"desktop","device":"{BBD2F840-0000-0000-0000-000000000001}","rights":3})");
@@ -151,13 +186,36 @@ int main(int argc, char **argv) {
       });
     else
 #endif
-        if (published)
-      host->push(719, 96, 64, red.data(), 96 * 4);
+    if (published) {
+      if (codec == Codec::Hevc10)
+        host->pushP010(719, width, height, pq.data(), width);
+      else if (picture)
+        host->push(719, width - odd, height - odd, sample.data(), width * 4);
+      else
+        host->push(719, 96, 64, red.data(), 96 * 4);
+    }
     if (viewer)
       for (const auto &f : viewer->frames()) {
         if (f.track != 719)
           return 3;
-        if (wgc) {
+        if (picture) {
+          using Layout = zeph::PixelLayout;
+          const auto layout = codec == Codec::Hevc10 ? Layout::P010 :
+                              codec == Codec::Hevc ? Layout::NV12 : Layout::BGRA;
+          const unsigned sampling = codec == Codec::Vp9_422 ? 422u : codec == Codec::Vp9_444 ? 444u : 420u;
+          if (f.width != width || f.height != height || layout != f.layout ||
+              sampling != f.chroma || f.bgra.size() != f.byteCount()) {
+            std::cerr << "unexpected layout=" << int(f.layout) << " sampling=" << f.chroma << "\n";
+            return 21;
+          }
+          auto y = [&](int x) {
+            return layout == Layout::P010 ? f.bgra[2 * x + 1] :
+                   layout == Layout::BGRA ? f.bgra[4 * x] : f.bgra[x];
+          };
+          if (y(80) > 65 || y(875) < 190 ||
+              (odd && (y(width - 1) < 190 || y(width * height - 1) < 190)))
+            return 22;
+        } else if (wgc) {
           if (f.width != 192 || f.height != 128)
             return 3;
           auto pixel = f.bgra.data() + 4 * (64 * f.width + 42);
@@ -209,7 +267,7 @@ int main(int argc, char **argv) {
         return 4;
       if (wgc)
         std::cout << "WGC fixture red -> green; occluder absent at sample\n";
-      std::cout << "VP8 track 719 and DTLS control acknowledgment OK\n";
+      std::cout << (picture ? option : "VP8") << " track 719 and DTLS control acknowledgment OK\n";
       if (host && viewer) {
         host.reset();
         auto until = std::chrono::steady_clock::now() + 5s;

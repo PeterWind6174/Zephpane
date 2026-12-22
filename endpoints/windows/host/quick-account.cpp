@@ -143,8 +143,7 @@ void QuickAccount::signOut() {
 }
 
 bool QuickAccount::loginOption(QString key, bool enabled) {
-  if (!hasLogin() || home.account || (editing && !liveSaved) ||
-      (key == "automatic" && enabled && (home.prefs.standby || home.folder)))
+  if (!hasLogin() || home.account || (editing && !liveSaved))
     return false;
   zeph::ServiceLogin login;
   if (!load(login) || !login.saved() || login.profile != saved)
@@ -187,8 +186,7 @@ void QuickAccount::suspend() {
 }
 
 bool QuickAccount::startSaved(bool startup) {
-  if (editing || home.account || !hasLogin() || home.folder ||
-      home.prefs.standby || (startup && !automatic()))
+  if (editing || home.account || !hasLogin() || (startup && !automatic()))
     return false;
   if (!begin())
     return false;
@@ -196,8 +194,7 @@ bool QuickAccount::startSaved(bool startup) {
   return true;
 }
 bool QuickAccount::resumeLogin() {
-  if (!editing || client || home.account || !hasLogin() || home.folder ||
-      home.prefs.standby)
+  if (!editing || client || home.account || !hasLogin())
     return false;
   reconnectTimer.stop();
   attempt = std::make_unique<zeph::ServiceLogin>();
@@ -212,8 +209,7 @@ bool QuickAccount::resumeLogin() {
 }
 
 bool QuickAccount::recover() {
-  if (!liveSaved || !reconnect() || home.folder || home.prefs.standby ||
-      home.account)
+  if (!liveSaved || !reconnect() || home.account)
     return false;
   // Only reopen the authenticated lobby. No address, pending decision,
   // session ID, temporary code or input is ever retried.
@@ -257,8 +253,7 @@ void QuickAccount::signIn(QString origin, QString pin, QString login,
   attempt->saveProfile = keep || options.value("saveProfile", true).toBool();
   attempt->profile = {origin, pin, login, mode, node, false,
                       options.value("retry", true).toBool(),
-                      keep && options.value("automatic").toBool() &&
-                          !home.prefs.standby && !home.folder};
+                      keep && options.value("automatic").toBool()};
   if (keep) {
     try {
       attempt->generate();
@@ -442,6 +437,21 @@ void QuickAccount::update(const QJsonObject &event) {
   // name or server-provided trust flag. Consent is checked again against
   // the authenticated media peer and the current local grant in Host.
   if (!nextRequest.isEmpty() && client) {
+    if (!canAccept || !canAccept()) {
+      const QJsonObject reject{{"op", "reject"}, {"session", nextRequest}};
+      if (!client->command(QJsonDocument(reject).toJson(QJsonDocument::Compact).toStdString())) {
+        clear("failed");
+        return;
+      }
+      // Do not show an actionable approval after the master switch is off.
+      shown = {{"state", "online"}};
+      request = nextRequest;
+      pendingDevice.clear();
+      submitted = "reject";
+      checking = false;
+      renew();
+      return;
+    }
     if (const auto mask = trustedLimit(event["incoming"].toObject())) {
       const QJsonObject accept{{"op", "accept"}, {"session", nextRequest},
                                {"limit", qint64(mask)}};
@@ -491,6 +501,8 @@ bool QuickAccount::decide(const QString &action, const QString &ticket) {
     renew();
     return true;
   }
+  if ((action == "accept" || action == "assist") && (!canAccept || !canAccept()))
+    return false;
   const auto next = command(action, ticket);
   if (next.isEmpty() || !client)
     return false;
@@ -546,9 +558,15 @@ void QuickAccount::tick() {
       else
         clear("failed");
     } else if (client->ready()) {
-      home.account = std::move(client);
+      if (!canAccept || !canAccept()) {
+        if (!recover())
+          clear("busy");
+        return;
+      }
+      verifiedClient = std::move(client);
       cancel();
       Q_EMIT verified();
+      verifiedClient.reset();
     }
   } catch (...) {
     clear("failed");

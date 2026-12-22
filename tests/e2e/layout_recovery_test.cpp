@@ -5,6 +5,60 @@
 
 using namespace std::chrono_literals;
 int main() {
+  static_assert(layoutScaleDrift(510, 414, 1028, 829, 96, 192));
+  static_assert(layoutScaleDrift(1500, 750, 1000, 500, 144, 96));
+  static_assert(!layoutScaleDrift(1190, 829, 1028, 829, 96, 192));
+  static_assert(!layoutScaleDrift(1024, 828, 1028, 829, 96, 192));
+  LayoutFollowRetry child;
+  child.failed(300);
+  if (child.allowed(500) || !child.allowed(550))
+    return 14;
+  child.failed(550);
+  if (child.allowed(1000) || !child.allowed(1200))
+    return 15;
+  child.failed(1200);
+  if (child.allowed(30000))
+    return 16;
+  // Two correct reads at the old DPI, then the app's 200% -> 100%
+  // suggested half-size. Do not retire the placement journal at either.
+  LayoutSettlement restored;
+  if (restored.observe(true, 192) || restored.observe(true, 192) ||
+      restored.observe(true, 96) || restored.observe(false, 96))
+    return 9;
+  for (int i = 0; i < 4; ++i)
+    if (restored.observe(true, 96))
+      return 10;
+  if (!restored.observe(true, 96) || restored.observe(true, 0))
+    return 11;
+  // A successful first pass is followed by an *independent* XAML resize,
+  // including one arriving after the first 200ms recheck.
+  using Step = LayoutRecheck::Decision;
+  LayoutRecheck explorer{96};
+  auto bounds = [&](unsigned ms, unsigned w, unsigned h, unsigned dpi) {
+    return explorer.observe(ms, w == 511 && h == 413, dpi);
+  };
+  if (bounds(48, 511, 413, 96) != Step::Wait ||
+      bounds(200, 511, 413, 96) != Step::Wait ||
+      bounds(500, 249, 236, 96) != Step::Correct ||
+      bounds(522, 249, 236, 96) != Step::Wait ||
+      bounds(540, 511, 413, 96) != Step::Done)
+    return 12;
+  LayoutRecheck moving{96};
+  if (moving.observe(200, false, 192) != Step::Wait ||
+      moving.observe(240, false, 96) != Step::Wait ||
+      moving.observe(280, false, 96) != Step::Correct ||
+      moving.observe(320, true, 96) != Step::Wait ||
+      moving.observe(500, true, 96) != Step::Done ||
+      LayoutRecheck{96}.observe(900, false, 0) != Step::RetryLater)
+    return 13;
+  LayoutRecheck delayed{96};
+  if (delayed.observe(1050, false, 96) != Step::Correct ||
+      delayed.observe(1090, true, 96) != Step::Done)
+    return 17;
+  LayoutRecheck constrained{96};
+  if (constrained.observe(900, false, 96) != Step::Correct ||
+      constrained.observe(940, false, 96) != Step::RetryLater)
+    return 18;
   std::atomic_int calls{};
   using Clock = std::chrono::steady_clock;
   std::promise<Clock::time_point> recovered;

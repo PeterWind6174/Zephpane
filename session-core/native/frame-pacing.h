@@ -320,6 +320,15 @@ public:
   }
 };
 
+// A large keyframe can take several dozen cadences to cross the link.
+// Submit a second frame for transforms which need it to start, then keep
+// draining capture to its newest frame. A missing receipt cannot wedge video.
+inline bool waitingForFirstPicture(bool confirmed, uint64_t submitted,
+                                   FrameClock::time_point last,
+                                   FrameClock::time_point now) {
+  return !confirmed && submitted >= 2 && submitted < 12 && now >= last &&
+         now - last < std::chrono::milliseconds(125);
+}
 inline constexpr unsigned settledVideoDelayMs = 40;
 inline constexpr unsigned videoDelayThresholdMs = 95;
 
@@ -331,7 +340,8 @@ class BacklogReport {
 public:
   // Allow one early recovery notice after a substantial delay. A cluster
   // released by the decoder in the same instant is not a sustained recovery.
-  bool due(unsigned extraMs, FrameClock::time_point now, bool confirm = false) {
+  bool due(unsigned extraMs, FrameClock::time_point now, bool confirm = false,
+           bool local = false) {
     using namespace std::chrono_literals;
     if (!confirm || now >= confirmUntil || extraMs > settledVideoDelayMs)
       lowSamples = 0;
@@ -361,7 +371,7 @@ public:
     // A second warning is evidence of sustained congestion. Leave the
     // conservative ramp in charge until there has been a quiet interval.
     const bool isolated = next == FrameClock::time_point{} || now >= next + 2s;
-    confirmUntil = confirm && isolated && extraMs >= 180
+    confirmUntil = confirm && isolated && (local || extraMs >= 180)
                        ? now + 750ms
                        : FrameClock::time_point{};
     next = now + 180ms;
@@ -372,32 +382,47 @@ public:
 // Temporarily reduce submissions at the source so queued frames can drain.
 // No sleeps in the input loop. No new video track, resize or codec change.
 class CapturePacing {
-  FrameClock::time_point severe{}, moderate{}, mild{};
-  FrameClock::time_point sendingUntil{};
+  FrameClock::time_point severe{}, moderate{}, mild{}, localDip{};
+  FrameClock::time_point sendingUntil{}, risingUntil{}, trimUntil{};
   unsigned sendingLimit{};
 
 public:
   // Receiver feedback needs a decoded frame and a trip back. Packets can
   // already be stuck locally, including while no whole frame is delivered.
   // A local hold is independent: neither path can clear the other's signal.
-  void sender(double meanMs, FrameClock::time_point now) {
+  void sender(double meanMs, FrameClock::time_point now, bool localUdp = false) {
     using namespace std::chrono_literals;
     if (!std::isfinite(meanMs) || meanMs < 0 || meanMs > 60000)
       return;
-    if (meanMs <= settledVideoDelayMs)
-      sendingUntil = {};
+    if (meanMs <= settledVideoDelayMs) {
+      sendingUntil = risingUntil = trimUntil = {};
+    } else if (localUdp) {
+      // At 60/120 fps even 45 ms puts multiple frames in the WLAN queue.
+      // A single large keyframe is common. Require a second consecutive
+      // slow sample before throttling and release on the first clear sample.
+      if (now < risingUntil)
+        trimUntil = now + 450ms;
+      risingUntil = now + 300ms;
+    }
     if (meanMs < videoDelayThresholdMs)
       return;
     sendingLimit = meanMs >= 360 ? 4u : meanMs >= 180 ? 8u : 15u;
     sendingUntil = now + 500ms;
   }
   bool sendingSlowly(FrameClock::time_point now) const {
-    return sendingLimit && now < sendingUntil;
+    return (sendingLimit && now < sendingUntil) || now < trimUntil || now < localDip;
   }
-  void feedback(unsigned extraMs, FrameClock::time_point now) {
+  void feedback(unsigned extraMs, FrameClock::time_point now, bool localUdp = false) {
     using namespace std::chrono_literals;
     if (extraMs < videoDelayThresholdMs || extraMs > 5000)
       return;
+    // One short WLAN burst doesn't warrant nearly a second at 24 fps.
+    // A repeated warning during this brief hold takes the normal ramp.
+    if (localUdp && extraMs < 180 && now >= mild && now >= localDip) {
+      localDip = now + 360ms;
+      return;
+    }
+    localDip = {};
     if (extraMs >= 360)
       severe = now + 450ms;
     if (extraMs >= 180)
@@ -406,15 +431,23 @@ public:
   }
   // Only shorten an existing hold, leaving a 24 fps probe interval before
   // resuming the negotiated rate. A fresh delay immediately takes priority.
-  bool recovered(unsigned extraMs, FrameClock::time_point now) {
-    if (extraMs > settledVideoDelayMs || now >= mild)
+  bool recovered(unsigned extraMs, FrameClock::time_point now, bool localUdp = false) {
+    if (extraMs > settledVideoDelayMs)
+      return false;
+    if (localUdp && now < localDip) {
+      localDip = {};
+      return true;
+    }
+    if (now >= mild)
       return false;
     severe = moderate = {};
-    mild = std::min(mild, now + std::chrono::milliseconds(300));
+    mild = std::min(mild, now + std::chrono::milliseconds(localUdp ? 120 : 300));
     return true;
   }
   unsigned limit(unsigned planned, FrameClock::time_point now) const {
-    if (sendingSlowly(now))
+    if (now < trimUntil || now < localDip)
+      planned = std::min(planned, 30u);
+    if (sendingLimit && now < sendingUntil)
       planned = std::min(planned, sendingLimit);
     return now < severe     ? std::min(planned, 8u)
            : now < moderate ? std::min(planned, 15u)

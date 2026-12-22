@@ -54,6 +54,13 @@ Rectangle {
         Nav { slot: 2 }
         Item { Layout.fillHeight: true }
         ZButton {
+            objectName: "openCheckup"; d: bar.d; glyph: "pulse"; quiet: true; start: !bar.compact
+            Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 12
+            hint: d.t("连接体检","連線檢查","Connection check")
+            text: bar.compact ? "" : hint; showHint: bar.compact
+            onClicked: bar.d.session.checkConnection()
+        }
+        ZButton {
             objectName: "stopSharing"
             d: bar.d; glyph: "off"; danger: true; quiet: true; start: !bar.compact
             Layout.fillWidth: true; Layout.leftMargin: 12; Layout.rightMargin: 12

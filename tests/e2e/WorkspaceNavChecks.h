@@ -426,12 +426,16 @@ void checkWorkspaceSizes(QQuickWindow *window, Set pref) {
               break;
           }
         }
-        window->setProperty("section", 5);
-        QTRY_VERIFY(item("nav0")->property("selected").toBool());
-        auto *back = item("backToDevices");
-        QVERIFY(back && back->isVisible());
-        QTRY_VERIFY(!heading->property("truncated").toBool());
-        QVERIFY(!heading->property("text").toString().isEmpty());
+        if (item("dashboard")) {
+          QVERIFY(!item("accessPage") && !item("hostPreview"));
+        } else {
+          window->setProperty("section", 5);
+          QTRY_VERIFY(item("nav0")->property("selected").toBool());
+          auto *back = item("backToDevices");
+          QVERIFY(back && back->isVisible());
+          QTRY_VERIFY(!heading->property("truncated").toBool());
+          QVERIFY(!heading->property("text").toString().isEmpty());
+        }
         ++checked;
         for (int page : {0, 1, 4, 2, 3}) {
           QQuickItem *nav = item("nav" + QString::number(page));

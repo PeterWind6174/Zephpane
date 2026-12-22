@@ -131,6 +131,7 @@ impl Service {
             json!({"v":1,"instance":self.store.issuer.id,"public_key":self.store.issuer.public_key,
             "boot":self.boot,"server_time":at,"time_proof":true,"origin":self.origin,"setup":setup,
             "oidc":self.oidc,"poll_seconds":POLL_INTERVAL,"grant_seconds":GRANT_TTL,
+            "turn_udp_port":self.nodes.values().filter_map(|n| n.diagnostic_port(&self.origin)).min(),
             "remember_seconds":REMEMBER_LIMIT,"personal_devices":true,"persistent_device":true}),
         )
     }

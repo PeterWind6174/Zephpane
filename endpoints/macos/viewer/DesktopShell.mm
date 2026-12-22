@@ -9,6 +9,12 @@
 #include <QGuiApplication>
 #include <QTimer>
 
+bool zpHasExtendedDisplay() {
+  for (NSScreen *screen in NSScreen.screens)
+    if (screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.)
+      return true;
+  return false;
+}
 namespace {
 enum {
   Home = 0,
@@ -26,6 +32,12 @@ enum {
   Restore,
   WindowsStart,
   CancelOpening,
+  ToggleAudio,
+  ToggleWindowsMute,
+  TogglePrivacy,
+  MoreActions,
+  CheckConnection,
+  SendSas,
   Transfer = 4
 };
 constexpr OSType hotkeySignature = 0x5a504e45;
@@ -48,8 +60,18 @@ bool systemShortcutAvailable(UInt32 code, UInt32 mods) {
 
 @interface ZephMenu : NSObject <NSMenuDelegate>
 @property(nonatomic, assign) DesktopShell *shell;
+@property(nonatomic, strong) NSPopover *panel;
+@property(nonatomic, strong) NSMenu *commandMenu;
+@property(nonatomic, strong) NSScrollView *scroll;
+@property(nonatomic, weak) NSTextField *summary;
+@property(nonatomic, weak) NSTextField *pictureLabel;
 @end
 @implementation ZephMenu
+- (void)answerPicture:(NSButton *)sender {
+  const auto ticket = sender.tag;
+  if (self.shell)
+    self.shell->viewer().resolvePictureChoice(std::abs(ticket), ticket > 0);
+}
 - (void)pickPicture:(NSMenuItem *)sender {
   auto shell = self.shell;
   if (!shell || ![sender.representedObject isKindOfClass:NSString.class])
@@ -149,6 +171,17 @@ bool systemShortcutAvailable(UInt32 code, UInt32 mods) {
                  ? tr(@"收起临时桌面", @"收起暫時桌面", @"Hide desktop preview")
                  : tr(@"临时查看桌面", @"暫時檢視桌面", @"Preview desktop"),
              Preview);
+      if (v.sound()->personal()) {
+        item(tr(@"在 Mac 播放声音", @"在 Mac 播放音訊", @"Play audio on Mac"), ToggleAudio);
+        menu.itemArray.lastObject.state = v.sound()->listening() ? NSControlStateValueOn : NSControlStateValueOff;
+        item(tr(@"静音 Windows 本机", @"靜音 Windows 本機", @"Mute Windows speakers"),
+             ToggleWindowsMute, v.sound()->listening());
+        menu.itemArray.lastObject.state = v.sound()->muteWindows() ? NSControlStateValueOn : NSControlStateValueOff;
+      }
+      if (v.privacyAvailable()) {
+        item(tr(@"Windows 隐私屏", @"Windows 隱私螢幕", @"Windows privacy screen"), TogglePrivacy);
+        menu.itemArray.lastObject.state = v.privacyOn() ? NSControlStateValueOn : NSControlStateValueOff;
+      }
       if (v.canAdjustPicture())
         zeph::addPictureMenu(menu, lang.toNSString(),
                              v.preferences().value("quality").toString().toNSString(),
@@ -231,11 +264,15 @@ bool systemShortcutAvailable(UInt32 code, UInt32 mods) {
 }
 @end
 
+#include "StatusPanel.h"
+
 struct DesktopShell::Native {
+  QTimer updatePanel, refreshTray;
   NSStatusItem *status = nil;
+  NSPanel *pictureNotice = nil, *pictureDecision = nil;
   ZephMenu *delegate = nil;
   NSVisualEffectView *effect = nil;
-  id accessibility = nil, reopen = nil;
+  id accessibility = nil, reopen = nil, willSleep = nil, didWake = nil;
   EventHotKeyRef key{};
   EventHandlerRef handler{};
   QString shortcut;
@@ -284,6 +321,9 @@ struct DesktopShell::Native {
   }
   ~Native() {
     clearHotkey();
+    [delegate.panel close];
+    [pictureNotice close];
+    [pictureDecision close];
     delegate.shell = nullptr;
     if (status)
       [NSStatusBar.systemStatusBar removeStatusItem:status];
@@ -292,6 +332,10 @@ struct DesktopShell::Native {
           removeObserver:accessibility];
     if (reopen)
       [NSNotificationCenter.defaultCenter removeObserver:reopen];
+    if (willSleep)
+      [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:willSleep];
+    if (didWake)
+      [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:didWake];
     [effect removeFromSuperview];
   }
 };
@@ -363,12 +407,121 @@ void DesktopShell::attach(QWindow *window) {
   auto menu = [NSMenu new];
   menu.autoenablesItems = NO;
   menu.delegate = native->delegate;
-  native->status.menu = menu;
+  native->delegate.commandMenu = menu;
+  auto button = native->status.button;
+  button.target = native->delegate;
+  button.action = @selector(togglePanel:);
+  [button setAccessibilityLabel:@"Zephpane"];
+  [button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+  // The workspace can be tucked away and a remote document can still own
+  // keyboard focus. A non-activating panel also keeps the heartbeat running
+  // for the entire time a picture adjustment is on screen.
+  auto showPicture = [this](NSPanel *__strong &panel, const QString &details, qint64 ticket, bool soft) {
+    [panel close];
+    panel = nil;
+    if (details.isEmpty() || (!ticket && !model.canAdjustPicture()))
+      return;
+    const auto lang = model.preferences().value("language").toString();
+    const auto label = [NSTextField wrappingLabelWithString:details.toNSString()];
+    label.font = [NSFont systemFontOfSize:13];
+    label.textColor = NSColor.labelColor;
+    const CGFloat body = 332;
+    const CGFloat height = ceil([label sizeThatFits:NSMakeSize(body, 600)].height) + 4;
+    panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, body + 98, height + 86)
+                                      styleMask:NSWindowStyleMaskTitled |
+                                                (ticket ? 0 : NSWindowStyleMaskClosable) |
+                                                NSWindowStyleMaskNonactivatingPanel
+                                        backing:NSBackingStoreBuffered defer:NO];
+    panel.title = lang == "en" ? @"Picture settings adjusted" :
+                  lang == "zh-Hant" ? @"已調整畫質設定" : @"已调整画质设置";
+    const bool en = lang == "en", tw = lang == "zh-Hant";
+    if (ticket)
+      panel.title = soft ? (en ? @"Use software encoding?" : tw ? @"改用軟體編碼？" : @"改用软件编码？")
+                         : (en ? @"Setting unavailable" : tw ? @"目前不支援此功能" : @"当前不支持该功能");
+    panel.level = NSFloatingWindowLevel;
+    panel.hidesOnDeactivate = NO;
+    panel.releasedWhenClosed = NO;
+    panel.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace |
+                               NSWindowCollectionBehaviorFullScreenAuxiliary;
+    auto icon = [NSImageView imageViewWithImage:NSApp.applicationIconImage];
+    icon.frame = NSMakeRect(18, height + 21, 44, 44);
+    [panel.contentView addSubview:icon];
+    label.frame = NSMakeRect(76, 63, body, height);
+    [panel.contentView addSubview:label];
+    auto done = [NSButton buttonWithTitle:lang == "en" ? @"Got it" : @"知道了"
+                                   target:panel action:@selector(orderOut:)];
+    if (ticket) {
+      done.tag = soft ? ticket : -ticket;
+      done.target = native->delegate;
+      done.action = @selector(answerPicture:);
+      done.keyEquivalent = @"\r";
+      if (soft) {
+        done.title = en ? @"Use software" : tw ? @"繼續使用軟編" : @"继续使用软编";
+        auto cancel = [NSButton buttonWithTitle:en ? @"Cancel" : tw ? @"取消（恢復原設定）" : @"取消（恢复原设置）"
+                                      target:native->delegate action:@selector(answerPicture:)];
+        cancel.tag = -ticket;
+        cancel.keyEquivalent = @"\033";
+        cancel.frame = NSMakeRect(body - 230, 15, 162, 32);
+        [panel.contentView addSubview:cancel];
+      }
+    }
+    done.frame = NSMakeRect(body - 60, 15, 140, 32);
+    done.bezelColor = NSColor.controlAccentColor;
+    [panel.contentView addSubview:done];
+    [panel center];
+    // An explicit change deserves a reachable confirmation, even when the
+    // new video track brings its own document window to the front. A later
+    // automatic adjustment must leave the remote document's focus alone.
+    if (ticket || model.justAdjustedPicture()) {
+      [panel makeFirstResponder:done];
+      panel.defaultButtonCell = done.cell;
+      [panel makeKeyAndOrderFront:nil];
+    }
+    [panel orderFrontRegardless];
+  };
+  connect(&model, &Viewer::pictureNoticeChanged, this, [this, showPicture](const QString &text) {
+    showPicture(native->pictureNotice, text, 0, false);
+  });
+  connect(&model, &Viewer::pictureDecisionRequired, this,
+          [this, showPicture](qint64 ticket, bool soft, const QString &text) {
+    if (ticket) {
+      [native->delegate.panel performClose:nil];
+      [native->pictureNotice close];
+    }
+    showPicture(native->pictureDecision, text, ticket, soft);
+  });
+  native->updatePanel.setSingleShot(true);
+  auto queuePanel = [this] {
+    if (native->delegate.panel.shown && !native->updatePanel.isActive())
+      native->updatePanel.start(100);
+  };
+  connect(&native->updatePanel, &QTimer::timeout, this, [this] {
+    if (native->delegate.panel.shown && NSEvent.pressedMouseButtons)
+      native->updatePanel.start(150);
+    else
+      [native->delegate refreshPanel];
+  });
+  connect(&model, &Viewer::trayActivated, this, [this] {
+    [native->delegate.panel performClose:nil];
+  });
+  connect(&model, &Viewer::trayChanged, this, queuePanel);
+  connect(&model, &Viewer::changed, this, queuePanel);
+  connect(&model, &Viewer::devicesChanged, this, queuePanel);
+  connect(model.sound(), &SoundCenter::controlsChanged, this, queuePanel);
+  connect(&native->refreshTray, &QTimer::timeout, this, [this] {
+    if (native->delegate.panel.shown)
+      model.refreshTray();
+  });
+  native->refreshTray.start(4000);
   auto updateTooltip = [this] {
+    [native->delegate refreshSummary];
     const auto line = model.connectionSummary();
     native->status.button.toolTip = line.isEmpty() ? @"Zephpane" : line.toNSString();
   };
   connect(&model, &Viewer::connectionSummaryChanged, this, updateTooltip);
+  connect(&model, &Viewer::videoChanged, this, [this] {
+    [native->delegate refreshSummary];
+  });
   updateTooltip();
   // Finder can be frontmost with the viewer tucked away. Show a short,
   // filename-free menu bar hint without activating any window.
@@ -388,6 +541,26 @@ void DesktopShell::attach(QWindow *window) {
     if (!ongoing)
       native->clearFileHint.start(3500);
   };
+  connect(&model, &Viewer::displayNotice, this, [this, showHint](const QString &reason) {
+    const auto language = model.preferences().value("language").toString();
+    auto tr = [&](NSString *zh, NSString *tw, NSString *en) {
+      return language == "en" ? en : language == "zh-Hant" ? tw : zh;
+    };
+    NSString *text =
+        reason == "privacy-on" ? tr(@"隐私屏已开启", @"隱私螢幕已開啟", @"Privacy on") :
+        reason == "privacy-off" ? tr(@"隐私屏已关闭", @"隱私螢幕已關閉", @"Privacy off") :
+        reason == "privacy-hotkey" ? tr(@"Ctrl+Alt+P 已占用，无法开启", @"Ctrl+Alt+P 已使用，無法開啟", @"Ctrl+Alt+P is in use") :
+        reason == "privacy-no-monitor" ? tr(@"没有物理屏可遮挡", @"沒有實體螢幕可遮蔽", @"No physical display") :
+        reason == "privacy-unsupported" ? tr(@"当前系统不支持隐私屏", @"目前系統不支援隱私螢幕", @"Privacy screen unavailable") :
+        reason.startsWith("privacy-") ? tr(@"隐私屏未开启", @"隱私螢幕未開啟", @"Privacy not enabled") :
+        reason == "display-matched" ? tr(@"已匹配 Mac 比例", @"已符合 Mac 比例", @"Matched to Mac") :
+        reason == "display-restored" ? tr(@"已还原分辨率", @"已還原解析度", @"Resolution restored") :
+        reason == "display-restore" ? tr(@"等待还原显示器", @"等待還原顯示器", @"Display restore pending") :
+        reason == "display-no-mode" ? tr(@"无兼容模式，保留原分辨率", @"無相容模式，保留原解析度", @"No compatible resolution") :
+        reason == "display-timeout" ? tr(@"未收到显示状态", @"未收到顯示狀態", @"Display not confirmed") :
+        tr(@"显示设置未更改", @"顯示設定未變更", @"Display unchanged");
+    showHint([@" " stringByAppendingString:text], false);
+  });
   auto *documents = qobject_cast<DocumentCenter *>(model.documents());
   connect(&model, &Viewer::launchActivity, this,
           [this, documents, clearHint, showHint](bool opening, bool missingWindow) {
@@ -396,7 +569,7 @@ void DesktopShell::attach(QWindow *window) {
         clearHint();
       return;
     }
-    if (native->filePhase == 1 || native->filePhase == 4 || documents->pastingFiles())
+    if (native->filePhase == 1 || native->filePhase == 4 || documents->pastingFiles() || documents->droppingFiles())
       return;
     const auto lang = model.preferences().value("language").toString();
     const bool en = lang == "en", tw = lang == "zh-Hant";
@@ -408,11 +581,25 @@ void DesktopShell::attach(QWindow *window) {
   });
   connect(documents, &DocumentCenter::directResult, this,
           [this, showHint](const QString &phase) {
-    if (!phase.startsWith("paste"))
+    if (!phase.startsWith("paste") && !phase.startsWith("drop"))
       return;
     const auto lang = model.preferences().value("language").toString();
     const bool en = lang == "en", tw = lang == "zh-Hant";
-    if (phase == "pasteSending")
+    if (phase == "dropSending")
+      showHint(en ? @" Sending to window…" : tw ? @" 傳至視窗…" : @" 正在拖入…", true);
+    else if (phase.startsWith("dropProgress")) {
+      auto percent = phase.mid(12).toInt();
+      showHint([NSString stringWithFormat:en ? @" Sending %d%%" : tw ? @" 正在傳送 %d%%" : @" 正在传送 %d%%",
+                                         percent], true);
+    } else if (phase == "dropDelivered")
+      showHint(en ? @" Delivered" : tw ? @" 已送達" : @" 已送达", false);
+    else if (phase == "dropCopy")
+      showHint(en ? @" Saved a copy" : tw ? @" 已另存副本" : @" 已另存副本", false);
+    else if (phase == "dropRejected")
+      showHint(en ? @" Check files or current transfer" : tw ? @" 請檢查檔案與傳送狀態" : @" 请检查文件和传输状态", false);
+    else if (phase == "dropInterrupted")
+      showHint(en ? @" Check destination" : tw ? @" 請確認目標視窗" : @" 请确认目标窗口", false);
+    else if (phase == "pasteSending")
       showHint(en ? @" Sending files…" : tw ? @" 傳送檔案中…" : @" 正在发送文件…", true);
     else if (phase == "pasteDelivered")
       showHint(en ? @" Sent to Windows" : tw ? @" 已傳至 Windows" : @" 已发到 Windows", false);
@@ -424,7 +611,7 @@ void DesktopShell::attach(QWindow *window) {
   auto *sharing = qobject_cast<DataControls *>(model.sharing());
   connect(sharing, &DataControls::clipboardChanged, this,
           [this, sharing, documents, clearHint, showHint] {
-    if (documents->pastingFiles())
+    if (documents->pastingFiles() || documents->droppingFiles())
       return;
     const auto view = sharing->clip();
     const int phase = view.value("copyPaused").toBool() ? 4 :
@@ -463,6 +650,15 @@ void DesktopShell::attach(QWindow *window) {
     }
     showHint(hint, phase == 1 || phase == 4);
   });
+  auto workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+  native->willSleep = [workspace addObserverForName:NSWorkspaceWillSleepNotification
+      object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
+        this->model.workspaceWillSleep();
+      }];
+  native->didWake = [workspace addObserverForName:NSWorkspaceDidWakeNotification
+      object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
+        this->model.workspaceDidWake();
+      }];
   native->accessibility = [NSWorkspace.sharedWorkspace.notificationCenter
       addObserverForName:
           NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
@@ -546,6 +742,16 @@ void DesktopShell::configure() {
   }
   emit changed();
 }
+void DesktopShell::showQuickPanel(QPointF anchor) {
+  if (!main || !main->isVisible() || !native->delegate)
+    return;
+  NSView *view = (__bridge NSView *)reinterpret_cast<void *>(main->winId());
+  if (!view.window)
+    return;
+  const auto y = view.isFlipped ? anchor.y() : NSHeight(view.bounds) - anchor.y();
+  [native->delegate presentPanel:view anchor:NSMakeRect(anchor.x(), y, 1, 1)];
+}
+
 void DesktopShell::reveal() {
   if (!main)
     return;
@@ -571,9 +777,26 @@ void DesktopShell::exitApp() {
 }
 void DesktopShell::invoke(int command) {
   switch (command) {
+  case CheckConnection:
+    reveal();
+    model.checkConnection();
+    break;
   case WindowsStart:
     if (!model.localStartMenu().showFromMenu())
       show(Library);
+    break;
+  case SendSas:
+    if (model.canSendSas())
+      model.sendSas();
+    break;
+  case ToggleAudio:
+    model.sound()->setListening(!model.sound()->listening());
+    break;
+  case ToggleWindowsMute:
+    model.sound()->setWindowsMute(!model.sound()->muteWindows());
+    break;
+  case TogglePrivacy:
+    model.setPrivacy(!model.privacyOn());
     break;
   case ToggleMode:
     model.switchMode();

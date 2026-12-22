@@ -13,7 +13,7 @@ PageFlow {
     readonly property string phase: s.phase
     readonly property bool paused: phase === "paused"
     readonly property bool hosted: s.server.active && !!s.server.status.state
-    readonly property bool occupied: s.busy || hosted
+    readonly property bool occupied: s.busy || !!s.local.standby
     property bool listen: true
     property bool advanced: false
     property string macDraft: s.local.mac
@@ -23,10 +23,6 @@ PageFlow {
     readonly property string permissionHint: {
         if (s.local.trustFailed)
             return ui.t("读取授权记录失败，请在设备页刷新。","讀取授權記錄失敗，請在裝置頁重新整理。","Could not read permissions. Refresh the list in Devices.")
-        if (s.local.folderSelected)
-            return ui.t("已为临时协助单独选择目录。恢复默认目录即可待命。",
-                        "已為臨時協助選擇資料夾。還原預設資料夾即可待命。",
-                        "Restore the default folder after temporary assistance to be ready for connections.")
         if (s.local.confirmEach)
             return ui.t("每次连接都需要你在这里点允许。","每次連線都需要你在這裡點允許。","Each connection requires your confirmation here.")
         if (hosted && s.server.status.personalDevices)
@@ -70,9 +66,9 @@ PageFlow {
             return ui.t("Mac 只能观看画面，不能控制键鼠或访问数据。","Mac 只能檢視畫面，不能控制鍵鼠或存取資料。","The Mac can only view the screen. Input and data access are off.")
         if (sharing && s.customAccess)
             return ui.t("远程键鼠已关闭。Mac 仍可使用你单独允许的功能。结束共享会收回本次所有权限。","遠端鍵鼠已關閉。Mac 仍可使用你另行允許的功能。結束分享會收回本次所有權限。","Remote input is off. The Mac still has the extra access you allowed. End sharing to stop all access for this session.")
-        if (hosted) {
+        if (hosted && !sharing && occupied && !s.adding) {
             if (s.server.status.state === "offline")
-                return ui.t("暂时无法接入。正在重连自建服务，局域网接入保持关闭。","暫時無法接入。正在重新連線至自建服務，區域網路接入維持關閉。","Reconnecting to your server. Direct LAN pairing stays off.")
+                return s.idleStandby ? ui.t("正在重连账号，局域网仍可连接。","正在重新登入，區域網路仍可連線。","Reconnecting to your account. LAN access remains available.") : permissionHint
             if (s.server.status.pendingKey)
                 return ui.t("有新设备申请加入账号。请核对公钥，批准后仍需单独授权远程控制。","有新裝置申請加入帳號。請核對公鑰，核准後仍須另外允許遠端控制。","A device wants to join your account. Check its key first. Remote access requires separate approval.")
             if (s.server.status.state === "online") return permissionHint
@@ -84,7 +80,7 @@ PageFlow {
                 return ui.t("正在核对连接请求。请在「账号与协助」查看进度。",
                             "正在核對連線要求。請在「帳號與協助」檢視進度。",
                             "Checking a connection request. See Account & assistance for details.")
-            return ui.t("正在连接自建服务，暂时不能接入。","正在連線至自建服務，暫時無法接入。","Connecting to your server. Access is not available yet.")
+            return s.idleStandby ? permissionHint : ui.t("正在连接账号服务。","正在連線至帳號服務。","Connecting to the account service.")
         }
         switch (phase) {
         case "retrying": return ui.t("暂时不能接入。局域网恢复可用后会自动重试，你也可以暂停接入。","暫時無法接入。區域網路可用後會自動重試，你也可以暫停接入。","This PC is unavailable. Zephpane will retry automatically. You can suspend access at any time.")
@@ -141,13 +137,12 @@ PageFlow {
         ZButton {
             d: access.ui; visible: access.occupied; enabled: access.phase !== "stopping"
             glyph: "off"; danger: true; objectName: "stopRemote"
-            text: access.hosted ? d.t("退出账号","登出帳號","Sign out") : access.sharing ? d.t("结束共享","結束共享","End sharing") : access.s.standby ? d.t("暂停接入","暫停接入","Suspend access") : d.t("停止连接","停止連線","Cancel")
+            text: access.sharing ? d.t("结束共享","結束共享","End sharing") : access.s.standby ? d.t("暂停接入","暫停接入","Suspend access") : d.t("停止连接","停止連線","Cancel")
             onClicked: access.s.stop()
         }
         ZButton {
             d: access.ui; primary: true; glyph: "play"; objectName: "readyRemote"
             visible: !access.occupied && access.s.resumable
-            enabled: !access.s.local.folderSelected
             text: d.t("恢复接入","恢復接入","Resume access")
             onClicked: access.s.ready(true)
         }
@@ -285,7 +280,7 @@ PageFlow {
             subtitle: access.hosted
                 ? d.t("查看设备身份、批准申请或生成一次性协助码","檢視裝置身分、核准申請或產生單次協助碼","Review identities, approve devices or create a one-time code")
                 : access.s.standby
-                ? d.t("登录账号后可在外网连接，关闭登录页会返回局域网。","登入帳號後可從外網連線，關閉登入頁會返回區域網路。","Sign in for internet access. Close the form to return to LAN.")
+                ? d.t("登录可跨网连接，同一网络仍优先直连。","登入可跨網連線，同一網路仍優先直連。","Sign in to connect over the internet. Local connections still take priority.")
                 : d.t("使用自己的服务器或一次性协助码","使用自己的伺服器或單次協助碼","Use your server or a one-time code")
             ZButton {
                 objectName: "openServer"; enabled: !access.s.busy || access.s.idleStandby || access.phase === "retrying"
@@ -301,7 +296,7 @@ PageFlow {
             d: access.ui; Layout.fillWidth: true; muted: true; wrap: true
             text: access.s.server.hasLogin
                 ? access.s.server.automatic
-                  ? d.t("已开启自建服务自动待命。退出账号会清除登录凭据。","已開啟自建服務自動待命。登出帳號會清除登入憑證。","Server standby is on. Signing out removes the saved sign-in.")
+                  ? d.t("启动时会自动登录。能否连接取决于「允许本机被控」。","啟動時會自動登入。能否連線取決於「允許控制本機」。","Sign-in is automatic. The remote access switch controls connections.")
                   : d.t("登录已加密保存。打开自建服务即可恢复登录。","登入已加密儲存。開啟自建服務即可恢復登入。","Your sign-in is encrypted. Open Server to resume it.")
                 : access.hosted
                 ? d.t("本次登录期间有效。退出账号或退出 Zephpane 后需重新登录。","本次登入期間有效。登出帳號或結束 Zephpane 後須重新登入。","Sign in again after quitting Zephpane or signing out of your server.")
@@ -309,8 +304,6 @@ PageFlow {
                 ? d.t("正在尝试恢复待命，当前无法连接。","正在嘗試恢復待命，目前無法連線。","Trying to resume standby. Connections are unavailable.")
                 : access.s.standby
                 ? d.t("已开启。可在设备页查看或撤销已保存的权限。","已啟用。可在裝置頁查看或撤銷已儲存的權限。","Enabled. Review or revoke saved access in Devices.")
-                : access.s.local.folderSelected
-                ? d.t("临时协助选定的目录仅限本次。恢复默认目录即可待命。","個人目錄僅限本次使用。還原預設交換目錄後可待命。","Switch back to Exchange before enabling unattended access.")
                 : d.t("配对时保留「记住这台 Mac」，下次就能直接连接。","配對時保留「記住這部 Mac」，下次就能直接連線。","Keep this Mac remembered during pairing to connect directly next time.")
         }
         ZToggle {
@@ -324,8 +317,8 @@ PageFlow {
         }
         ZToggle {
             d: access.ui; visible: access.s.server.hasLogin; Layout.fillWidth: true
-            enabled: (!access.occupied || access.s.idleAccess) && !access.s.standby && !access.s.local.folderSelected
-            text: d.t("启动后自动连接自建服务并待命","啟動後自動連線至自建服務並待命","Go online with my server at launch")
+            enabled: !access.occupied || access.s.idleAccess
+            text: d.t("启动时自动登录账号","啟動時自動登入帳號","Sign in at launch")
             objectName: "accountAtLaunch"; on: access.s.server.automatic
             onUpdateValue: value => access.s.server.loginOption("automatic", value)
         }

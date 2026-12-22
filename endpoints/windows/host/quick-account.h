@@ -25,6 +25,11 @@ class QuickAccount final : public QObject {
 
 public:
   explicit QuickAccount(Workspace &home);
+  // Login and roster changes do not own the single media worker.
+  std::function<bool()> canAccept;
+  std::shared_ptr<zeph::ServiceClient> takeVerified() {
+    return std::move(verifiedClient);
+  }
   bool begin();
   bool startSaved(bool startup);
   bool recover();
@@ -72,7 +77,7 @@ Q_SIGNALS:
 private:
   friend class HostWorkspaceTest;
   Workspace &home;
-  std::shared_ptr<zeph::ServiceClient> client;
+  std::shared_ptr<zeph::ServiceClient> client, verifiedClient;
   QTimer poll, reconnectTimer;
   zeph::ServiceProfile saved;
   qint64 loginUntil{};

@@ -57,6 +57,28 @@ PageFlow {
                       "可攜版需要先登入 Windows。解鎖、UAC 確認及系統管理員視窗操作請在這部電腦上完成。",
                       "Sign in to Windows before using the portable app. Use this PC to unlock Windows, respond to UAC or control administrator windows.")
         }
+        RowLayout {
+            visible: !!options.local.managed
+            Layout.fillWidth: true
+            ZButton {
+                objectName: options.page === 3 ? "cleanOldVersions" : ""
+                d: options.ui; small: true
+                enabled: options.s.cleanupStatus !== "running"
+                text: enabled ? d.t("清理旧版本缓存","清理舊版本快取","Clean old versions")
+                              : d.t("清理中…","清理中…","Cleaning…")
+                onClicked: options.s.cleanOldVersions()
+            }
+            ZText {
+                d: options.ui; Layout.fillWidth: true; wrap: true; px: 12; muted: true
+                text: options.s.cleanupStatus === "failed"
+                    ? d.t("清理未完成。请用安装账号检查文件占用后重试。","清理未完成。請用安裝帳號檢查檔案佔用後重試。","Use the installing account and close old versions before retrying.")
+                    : options.s.cleanupStatus === "cancelled"
+                    ? d.t("已取消清理。","已取消清理。","Cleanup cancelled.")
+                    : options.s.cleanupStatus === "done"
+                    ? d.t("清理完成，已保留当前版与上一个回退版。","清理完成，已保留目前與上一個回退版本。","Cleanup complete. Current and previous versions kept.")
+                    : d.t("需管理员确认。保留当前版本和上一个回退版本。","需要管理員確認。保留目前和上一個回退版本。","Requires administrator approval. Keeps current and previous versions.")
+            }
+        }
     }
     Box {
         d: options.ui; visible: options.page === 3
@@ -110,6 +132,19 @@ PageFlow {
                 text: d.t("管理应用范围","管理應用程式範圍","Manage apps")
                 onClicked: options.manageApps()
             }
+        }
+    }
+    Box {
+        d: options.ui; visible: options.page === 3
+        ZToggle {
+            d: options.ui; Layout.fillWidth: true
+            objectName: options.page === 3 ? "muteRemote" : ""
+            text: d.t("远程连接时静音 Windows 本机扬声器","遠端連線時靜音 Windows 本機揚聲器","Mute Windows speakers during remote audio")
+            on: options.s.muteRemote
+            caption: options.s.busy && !options.s.idleAccess
+                ? d.t("本次连接生效。停止收听后恢复原静音状态。","本次連線生效。停止收聽後還原原有靜音狀態。","For this session. Original mute is restored when listening stops.")
+                : d.t("我的设备在 Mac 播放系统声音时生效。断开后恢复原状。","我的裝置在 Mac 播放系統音訊時生效。中斷後還原。","While my Mac plays system audio. The prior setting is restored on disconnect.")
+            onUpdateValue: value => options.s.setPreference("muteRemote", value)
         }
     }
     Box {

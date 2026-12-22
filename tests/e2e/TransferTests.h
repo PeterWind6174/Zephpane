@@ -426,6 +426,44 @@ void ViewerTests::testTransfer(FileTest test) {
     QVERIFY(!docs.pastingFiles());
     QCOMPARE(pasteHints.size(), 2);
     QCOMPARE(pasteHints.last().first().toString(), "pasteInterrupted");
+    {
+      QTemporaryDir targetDir;
+      QVERIFY(targetDir.isValid());
+      auto root = QDir(targetDir.path()).canonicalPath();
+      QVERIFY(save(root + "/Note.txt", "keep") && QDir(root).mkdir("MacFolder"));
+      v.isFusion = true;
+      docs.supportsDrop = true;
+      QSignalSpy sheets(&docs, &DocumentCenter::presented);
+      const QList<QUrl> files{QUrl::fromLocalFile(path), QUrl::fromLocalFile(project)};
+      QJsonObject item{{"app", "explorer"}, {"id", 3}, {"geometry", 1}, {"track", 7}};
+      QVERIFY(!docs.dropOnWindow(files, item, {{"x", -1}, {"y", .5}}));
+      QVERIFY(docs.dropOnWindow(files, item, {{"x", .25}, {"y", .5}}));
+      auto request = receive("beginDrop");
+      QVERIFY(!request.isEmpty() && !QJsonDocument(request).toJson().contains(path.toUtf8()));
+      const auto key = request["ticket"].toString().toStdString();
+      QVERIFY(!exchange->beginDrop(key, root.toStdString(), {{"../Note.txt"}}));
+      QVERIFY(exchange->beginDrop(key, root.toStdString(), {{"Note.txt"}, {"MacFolder", true}}));
+      ack(request);
+      auto ready = receive("finishDrop");
+      QCOMPARE(ready["ticket"], request["ticket"]);
+      auto names = exchange->takeDrop(key);
+      QCOMPARE(names.size(), 2u);
+      QVERIFY(exchange->takeDrop(key).empty());
+      QVERIFY(names.front() != "Note.txt" && names.back() != "MacFolder");
+      auto content = [&](QString name) {
+        QFile f(root + "/" + name);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+      };
+      QCOMPARE(content("Note.txt"), "keep");
+      QCOMPARE(content(QString::fromStdString(names.front())), "original");
+      QCOMPARE(content(QString::fromStdString(names.back()) + "/sample.txt"), "from Mac");
+      QVERIFY(QFileInfo(root + "/" + QString::fromStdString(names.back()) + "/空").isDir());
+      QVERIFY(!QFileInfo::exists(root + "/MacFolder/sample.txt"));
+      ack(ready);
+      QVERIFY(!docs.droppingFiles() && docs.offer().isEmpty());
+      QCOMPARE(sheets.size(), 0);
+      v.isFusion = docs.supportsDrop = false;
+    }
     QVERIFY(!model.hasWork());
     QTRY_VERIFY(idle());
     const QList<QUrl> urls{QUrl::fromLocalFile(path)};
@@ -986,6 +1024,7 @@ void ViewerTests::testTransfer(FileTest test) {
     QTRY_COMPARE(channel()["frames"].toInt(), 1);
     QCOMPARE(channel()["leftDb"].toInt(), -96);
     QCOMPARE(channel()["rightDb"].toInt(), -96);
+    QVERIFY(!channel()["heard"].toBool());
     // A signal on the left must reach the meter before local gain. Wait
     // for the codec delay and verify silence resets the display.
     Stereo signal{};
@@ -994,8 +1033,13 @@ void ViewerTests::testTransfer(FileTest test) {
     for (int i = 0; i < 5; ++i)
       QVERIFY(sound.push(token, signal));
     QTRY_VERIFY(channel()["leftDb"].toInt() > -26);
+    QCOMPARE(channel()["reception"].toString(), "signal");
+    speaker.volume(0, 0);
+    QCOMPARE(channel()["reception"].toString(), "muted");
+    speaker.volume(0, 39);
     QVERIFY(channel()["rightDb"].toInt() < channel()["leftDb"].toInt() - 12);
     QTRY_COMPARE(channel()["leftDb"].toInt(), -96);
+    QVERIFY(channel()["heard"].toBool());
     QVERIFY(page->setProperty("tab", 4));
     QTest::qWait(70);
     if (!captures.isEmpty())
@@ -1044,6 +1088,28 @@ void ViewerTests::testTransfer(FileTest test) {
     QVERIFY(speaker.channels().isEmpty());
     speaker.bind(v.peer.get(), grant, 2, true, true);
     QVERIFY(!speaker.granted());
+    QJsonObject system{{"personalSound", true}, {"muteWindows", true}};
+    speaker.bind(v.peer.get(), grant, 3, true, false, true, system);
+    QVERIFY(speaker.personal() && speaker.listening() && speaker.muteWindows());
+    const auto stream = v.sequence;
+    system["systemToken"] = qint64(stream);
+    system["outputMuted"] = true;
+    auto liveMix = system;
+    liveMix["state"] = "live";
+    liveMix["token"] = qint64(stream);
+    speaker.event(liveMix);
+    speaker.bind(v.peer.get(), grant, 4, false, false, true, system);
+    speaker.bind(v.peer.get(), grant, 5, true, false, true, system);
+    speaker.catalog({}, apps);
+    QCOMPARE(v.sequence, stream);
+    QVERIFY(speaker.listening() && speaker.outputMuted() && channel()["state"] == "live");
+    QVERIFY(speaker.setWindowsMute(false) && !speaker.muteWindows());
+    QVERIFY(speaker.setListening(false));
+    speaker.bind(v.peer.get(), grant, 6, false, false, true, system);
+    QVERIFY(!speaker.listening() && !speaker.outputMuted());
+    speaker.close();
+    speaker.bind(v.peer.get(), grant, 7, true, false, false, system);
+    QVERIFY(!speaker.listening() && !speaker.personal() && !speaker.listen(0, false));
   }
   QTest::keyClick(w, Qt::Key_1, Qt::ControlModifier);
   if (!live) {

@@ -213,6 +213,7 @@ HostOptions HostOptions::load(const fs::path &state) {
     prefs.theme = theme;
   prefs.compact = data.GetNamedBoolean(L"compact", false);
   prefs.dense = data.GetNamedBoolean(L"dense", false);
+  prefs.muteRemote = data.GetNamedBoolean(L"muteRemote", true);
   prefs.standby = data.GetNamedBoolean(L"standby", false);
   prefs.nearby = data.GetNamedBoolean(L"nearby", false);
   prefs.confirmEach = data.GetNamedBoolean(L"confirmEach", false);
@@ -245,6 +246,7 @@ bool HostOptions::store(const fs::path &state) const {
   data.Insert(L"theme", JsonValue::CreateStringValue(theme));
   data.Insert(L"compact", JsonValue::CreateBooleanValue(compact));
   data.Insert(L"dense", JsonValue::CreateBooleanValue(dense));
+  data.Insert(L"muteRemote", JsonValue::CreateBooleanValue(muteRemote));
   data.Insert(L"standby", JsonValue::CreateBooleanValue(standby));
   data.Insert(L"nearby", JsonValue::CreateBooleanValue(nearby));
   data.Insert(L"confirmEach", JsonValue::CreateBooleanValue(confirmEach));

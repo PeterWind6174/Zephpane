@@ -1,8 +1,50 @@
-# 单实例部署与恢复
+# 自建 Zephpane 账号和中继服务
 
-控制入口只监听显式回环地址。请使用专用的非管理员系统账号、独立的私有目录和本地 SQLite 文件系统。此版本每个状态目录只允许一个进程持锁，不能多副本共享数据库。服务没有自动安装、自动启动、防火墙配置、遥测上传或官方账号依赖。
+自建服务用来登录、找设备和协商连接。两台电脑在同一网络时仍优先直连。单纯局域网使用可跳过本页。
 
-## 选择安装方式
+## 从 Linux x64 分发包开始
+
+准备 Python 3.9 以上、指向服务器的域名或固定 IP，以及与之匹配的 HTTPS 完整证书链和私钥。解压后在包根目录运行 `sha256sum -c SHA256SUMS`。以管理员身份运行向导，三个进程均用独立于日常账号的非 root 身份工作。首次使用需要新的实例路径，默认 `/var/lib/zephpane`。不允许和其他应用共用状态目录。
+
+1. 放行 HTTPS 入口（示例 TCP 8443）、TURN 的 TCP 和 UDP 3478，以及中继 UDP 49160～49259。云安全组与主机防火墙都要检查。账号进程仅监听回环 TCP 7474。向导不修改防火墙或现有 Nginx 站点。
+2. **选择下面一种方式**。替换公网域名、网卡 IPv4 与证书路径。静态一对一 NAT 可附加 `--external 公网IPv4`，端口要原样映射。若没有域名，把网址换为证书 IP SAN 中的真实 IP。已有 443 站点可沿用示例独立端口。
+3. 按提示设置管理员密码。向导生成随机密钥、初始化账号、验证 TURN，再首次启用 `home` 节点，默认允许 8 路会话。将打印的 `zephpane://server?…` 链接发给自己的设备，在两端「登录账号」的服务器地址栏粘贴导入，核对地址与公钥后登录。链接不包含密码，不会自动授权。Windows 还需主动打开「允许本机被控」。
+
+**使用 Docker Compose v2** 时，主机需要 Docker 和专用、未用于日常工作的 UID/GID。示例用 10001，请先核实。容器使用 Linux 主机网络。可通过 `--nginx-image` 和 `--coturn-image` 指定已经核验的镜像或摘要，入口需提供 `nginx` 与 `turnserver`。
+
+```sh
+sudo python3 deploy/setup.py up --mode compose --user 10001:10001 \
+  --origin https://desk.example.com:8443 --bind 192.0.2.10 \
+  --cert /etc/zephpane/fullchain.pem --key /etc/zephpane/privkey.pem
+```
+
+**使用 systemd** 时，先准备好 nginx、coturn 和专用系统账号 `zephpane`，避免占用冲突。向导仅管理本实例的三个单元，首次启动后随系统启动。安装路径应位于启动时可用且允许执行的本地文件系统。
+
+```sh
+sudo python3 deploy/setup.py up --mode systemd --user zephpane \
+  --origin https://desk.example.com:8443 --bind 192.0.2.10 \
+  --cert /etc/zephpane/fullchain.pem --key /etc/zephpane/privkey.pem
+```
+
+## 检查和维护
+
+```sh
+sudo python3 /var/lib/zephpane/setup.py check   # 输入密码，验证 HTTPS、登录、WebSocket 和 TURN 分配/释放
+sudo python3 /var/lib/zephpane/setup.py link    # 重新显示导入链接
+sudo python3 /var/lib/zephpane/setup.py status  # 查看三个进程
+sudo python3 /var/lib/zephpane/setup.py down    # 停机并取消自启动，保留数据
+sudo python3 /var/lib/zephpane/setup.py up      # 从原目录恢复，不重建账号
+```
+
+- 本机体检可发现证书、登录、代理与 TURN 分配故障。公网可达性请另用外网设备连接确认。若自定义了 `--root`，照向导打印的命令带上相同路径。端口冲突时在首次启动前用 `--control`、`--turn`、`--ports 起始-结束` 调整。
+- 私有 CA 可用 `--ca /绝对路径/ca.pem` 供向导校验。每个客户端须另外由本地管理员为进程设置精确的 `ZP_CA_ORIGIN` 及绝对路径 `ZP_CA_FILE`，只提供公开 CA 证书。此设置不影响其他源及系统信任库。普通使用推荐公共受信证书。
+- 实例下的 `store/instance` 保存数据库和签名身份。证书以副本保存在 `https/chain.pem` 和 `https/key.pem`。轮换证书时先下线，保留属主和 0400 权限更新两份文件，再启动和体检。只在可信的独占目录中运行管理脚本。备份应加密且限制读取，切勿公开实例目录、私钥、`setup.key` 或 TURN 秘密。
+
+## 手动部署与恢复
+
+控制入口只监听显式回环地址。请使用专用的非管理员系统账号、独立的私有目录和本地 SQLite 文件系统。此版本每个状态目录只允许一个进程持锁，不能多副本共享数据库。单独运行二进制时请自行管理启动方式。
+
+### 独立二进制或基础 Compose 模板
 
 独立二进制的步骤见[快速启动](../README.md)。生产数据请在分发包目录之外设置绝对路径 `ZP_STATE`，例如专用目录中的 `instance`。服务创建的目录权限为 0700，数据库、锁、私钥、初始化码和快照为 0600。`init` 只接受空闲的新路径。`check` 检查配置、密钥、文件权限、数据库完整性、模式版本和独占锁，请在停服时运行。在线用 `GET /healthz`。公开网络可达性、身份服务和中继连通性需要单独检查。
 
@@ -19,7 +61,7 @@ docker compose -f deploy/compose.yaml run --rm control check
 docker compose -f deploy/compose.yaml up control
 ```
 
-上述示例面向非 root 用户。`ZP_STORE` 是专用父目录，首次初始化在其中创建 `instance`。实际运维请把父目录移到分发包之外。初始化码位于 `$ZP_STORE/instance/setup.key`，在终端私下读取，避免进入日志、录屏、剪贴板历史或 shell 参数。重启时只运行最后一行。容器停用使用 `docker compose -f deploy/compose.yaml down`，保留绑定的状态目录。尚未在实际 Docker 主机验证该模板。
+上述示例面向非 root 用户。`ZP_STORE` 是专用父目录，首次初始化在其中创建 `instance`。实际运维请把父目录移到分发包之外。初始化码位于 `$ZP_STORE/instance/setup.key`，在终端私下读取，避免进入日志、录屏、剪贴板历史或 shell 参数。重启时只运行最后一行。容器停用使用 `docker compose -f deploy/compose.yaml down`，保留绑定的状态目录。上方一键向导另行生成带 HTTPS 和 TURN 的 Compose 配置。
 
 ## 配置 HTTPS、账号与节点
 
@@ -60,7 +102,7 @@ docker compose -f deploy/compose.yaml up control
 
 TURN 部署使用另外的 coturn 进程。`secret` 应为随机不可猜的可见 ASCII 字符串，与该节点的 `static-auth-secret` 逐字相同，并由节点启用 `use-auth-secret`。不同节点使用不同秘密。配置实际监听、转发地址与端口范围，限制目标网段和回环访问，按节点容量设置带宽、用户和总配额。TLS 节点另配匹配地址的有效证书。控制服务不会替节点开端口、签发证书或验证真实媒体路径。[可选 Compose 补充](compose.turn.yaml)要求另行提供已审查的 `ZP_COTURN_IMAGE` 镜像及 SHA-256 摘要、私有 `ZP_TURN_CONF` 绝对路径。镜像须有 `turnserver` 入口。先在部署环境核对用户、挂载、私钥、证书和端口，按需增加只读挂载。未配置这些条件时仅运行控制平面。
 
-启动后由管理员在「中继节点」启用具体节点。无上报密钥时可限制并发，无法确认负载和实际流量。设置上报摘要后，受信节点或计量程序以单独的随机令牌调用 `POST /v1/report`，令牌放在 `Authorization: Bearer <token>`，不复用 TURN 共享秘密或用户令牌。
+采用手动配置时，启动后由管理员在「中继节点」启用具体节点。无上报密钥时可限制并发，无法确认负载和实际流量。设置上报摘要后，受信节点或计量程序以单独的随机令牌调用 `POST /v1/report`，令牌放在 `Authorization: Bearer <token>`，不复用 TURN 共享秘密或用户令牌。
 
 ```json
 {"node":"lab1","at":1797000000,"bytes":1048576,"load":1200,"healthy":true}

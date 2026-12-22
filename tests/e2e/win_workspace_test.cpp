@@ -171,6 +171,9 @@ private Q_SLOTS:
       QVERIFY(form.w->setProperty("section", 3));
       QVERIFY(!session.build().isEmpty());
       QCOMPARE(edition->property("hint").toString(), session.build());
+      auto *cleanup = form.item("cleanOldVersions");
+      QVERIFY(cleanup && cleanup->isVisible() == managed);
+      QVERIFY(session.cleanupStatus().isEmpty());
       struct Labels {
         const char *language, *installed, *portable, *supervised, *standalone, *unlock;
         const char *tray, *nextLogin, *administrator;
@@ -287,6 +290,9 @@ private Q_SLOTS:
     QVERIFY(folder.isValid());
     Workspace home(folder.path().toStdWString());
     const auto now = zeph::utcSeconds();
+    home.prefs.standby = true;
+    QVERIFY(home.prefs.store(home.state));
+    home.saved();
     zeph::LocalTrust account, lan;
     QVERIFY(account.remember(std::string(64, 'C'), zeph::standard, now, 30));
     QVERIFY(account.remember(std::string(64, 'D'), zeph::Desktop, now, -1));
@@ -370,6 +376,27 @@ private Q_SLOTS:
     QVERIFY(!server->client && !home.account && !session.busy());
     server->cancel();
   }
+  void quitWhileStandby() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    home.prefs.standby = true;
+    HostWorkspaceModel session(home, {}, {}, [] { return std::wstring{}; });
+    QQmlApplicationEngine engine;
+    QVERIFY(session.load(engine));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window && window->property("occupied").toBool());
+    window->show();
+    QVERIFY(!session.shutdownReady());
+    QVERIFY(!window->close());  // Ordinary window close must still protect standby.
+    auto *dialog = window->findChild<QObject *>("quitDialog");
+    QVERIFY(dialog);
+    QMetaObject::invokeMethod(dialog, "close");
+    session.quit(); // The service requests this directly, without a QML click.
+    QVERIFY(session.shutdownReady());
+    QVERIFY(!window->isVisible() || window->close());
+    QVERIFY(home.prefs.standby);
+  }
   void quitOnlineLobby() {
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
@@ -417,6 +444,19 @@ private Q_SLOTS:
     QVERIFY(!tray.nativeEventFilter(native, &msg, &result));
     QCOMPARE(result, 77);
   }
+  void connectionCheck() {
+    QTemporaryDir folder;
+    Workspace home(folder.path().toStdWString());
+    HostWorkspaceModel session(home, [] { return 1; });
+    auto *check = qobject_cast<ConnectionCheck *>(session.connectionCheck());
+    QVERIFY(check);
+    session.checkConnection();
+    QTRY_VERIFY_WITH_TIMEOUT(!check->running(), 3000);
+    const auto r = check->report();
+    qInfo() << "check" << r["elapsed"] << r["profiles"] << r["service"] << r["firewall"];
+    QVERIFY(r.contains("interfaceType") && r.contains("windows"));
+    QVERIFY(!r["access"].toBool() && !session.busy());
+  }
   void navigation() {
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
@@ -457,9 +497,7 @@ private Q_SLOTS:
     };
     auto *quickAccount = window->findChild<QQuickItem *>("openAccountFromDevices");
     QVERIFY(quickAccount && quickAccount->isVisible() && quickAccount->isEnabled());
-    click("controlPreview");
-    auto *notice = window->findChild<QQuickItem *>("workspaceNotice");
-    QVERIFY(notice && notice->isVisible());
+    QVERIFY(!window->findChild<QQuickItem *>("controlPreview"));
     QCOMPARE(starts.load(), 0);
     QVERIFY(home.address.empty() && !home.waiting && !session.announcing());
     QVERIFY(!std::filesystem::exists(home.state / L"lan-device.dat"));
@@ -524,6 +562,9 @@ private Q_SLOTS:
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
     Workspace home(folder.path().toStdWString());
+    home.prefs.standby = true;
+    QVERIFY(home.prefs.store(home.state));
+    home.saved();
     std::atomic<int> starts{};
     HostWorkspaceModel session(home, [&] {
       ++starts;
@@ -620,7 +661,7 @@ private Q_SLOTS:
       QTRY_VERIFY(server->active() && !popup->property("visible").toBool());
       QCOMPARE(w->property("section").toInt(), 0);
       QVERIFY(session.idleAccess() && session.canReview());
-      QVERIFY(!session.editApps() && !session.pairNearby() &&
+      QVERIFY(!session.editApps() && server->canAccept() &&
               !session.setPreference("delay", 22));
       QVERIFY(session.setPreference("theme", "light"));
       const QString previous(language);
@@ -783,7 +824,7 @@ private Q_SLOTS:
         QJsonDocument::fromJson(QByteArray::fromStdString(input)).object();
     const auto origin = cfg["origin"].toString();
     const auto scenario = cfg["scenario"].toString();
-    QVERIFY(QRegularExpression("^http://127[.]0[.]0[.]1:[0-9]{4,5}$")
+    QVERIFY(QRegularExpression("^https?://127[.]0[.]0[.]1:[0-9]{4,5}$")
                 .match(origin)
                 .hasMatch());
     const bool assistWatch = scenario == "assist-watch";
@@ -802,6 +843,9 @@ private Q_SLOTS:
     std::atomic<int> starts{};
     std::atomic<bool> verified{};
     std::atomic<int> workerResult{};
+    home.prefs.standby = true;
+    QVERIFY(home.prefs.store(home.state));
+    home.saved();
     AccountHostFixture fixture;
     HostWorkspaceModel session(home, [&] {
       if (reconnect) {
@@ -850,8 +894,15 @@ private Q_SLOTS:
     form.click("openServer");
     QTRY_VERIFY(server->active());
     auto enter = [&](const QString &pin) {
-      form.item("serverUrl")->setProperty("text", origin);
-      form.item("serverPin")->setProperty("text", pin);
+      if (cfg.contains("link") && pin == cfg["pin"].toString()) {
+        QVERIFY(QMetaObject::invokeMethod(form.item("serviceLogin"), "applyLink",
+                                          Q_ARG(QString, cfg["link"].toString())));
+        QCOMPARE(form.item("serverUrl")->property("text").toString(), origin);
+        QCOMPARE(form.item("serverPin")->property("text").toString(), pin);
+      } else {
+        form.item("serverUrl")->setProperty("text", origin);
+        form.item("serverPin")->setProperty("text", pin);
+      }
       form.item("serverLogin")->setProperty("text", cfg["login"].toString());
       form.item("serverSecret")
           ->setProperty("text", cfg["password"].toString());
@@ -2269,10 +2320,8 @@ private Q_SLOTS:
       QVERIFY(session.load(engine));
       Form form{qobject_cast<QQuickWindow *>(engine.rootObjects().first())};
       session.initializeDesktop(false);
-      if (pass == 1) {
-        QVERIFY(!session.busy() && !home.prefs.standby);
-        form.click("allowRemoteSwitch");
-      }
+      QVERIFY(!session.busy() && !home.prefs.standby);
+      form.click("allowRemoteSwitch");
       QTRY_VERIFY(session.idleStandby());
       QVERIFY(home.prefs.nearby && !session.resumable());
       QVERIFY(loadTrust(home.state).entries.empty());
@@ -2280,12 +2329,12 @@ private Q_SLOTS:
       QVERIFY(session.setPreference("confirmEach", true));
       QVERIFY(home.localApproval);
       session.showServer();
-      QTRY_VERIFY(session.server()->active() && !session.busy());
+      QTRY_VERIFY(session.server()->active() && session.idleStandby());
       auto *dialog = form.w->findChild<QObject *>("accountDialog");
       QTRY_VERIFY(dialog && dialog->property("visible").toBool());
       QTest::keyClick(form.w, Qt::Key_Escape);
       QTRY_VERIFY(!session.server()->active() && session.idleStandby());
-      QCOMPARE(starts.load(), 2);
+      QCOMPARE(starts.load(), 1);
       form.click("allowRemoteSwitch");
       QTRY_VERIFY(!session.busy());
       QVERIFY(!HostOptions::load(home.state).standby);
@@ -2313,11 +2362,16 @@ private Q_SLOTS:
       session.initializeDesktop(true);
       QVERIFY(!session.local()["canLogin"].toBool());
       QVERIFY(session.local()["managed"].toBool());
-      QCOMPARE(home.prefs.standby, pass == 0);
+      QVERIFY(!home.prefs.standby && !session.busy());
       QVERIFY(loadTrust(home.state).entries.empty());
       if (!pass) {
+        QVERIFY(!form.item("allowRemoteSwitch")->property("on").toBool());
+        form.click("allowRemoteSwitch");
         QTRY_VERIFY(session.idleStandby());
         QVERIFY(home.prefs.nearby && !session.resumable());
+        QVERIFY(session.muteRemote() && session.setPreference("muteRemote", false));
+        QVERIFY(!home.muteRemote && !HostOptions::load(home.state).muteRemote);
+        QVERIFY(session.setPreference("muteRemote", true));
         const auto oldLanguage = session.preferences()["language"].toString();
         const auto newLanguage = oldLanguage == "en" ? QString("zh-Hans") : QString("en");
         const auto oldLabel = form.item("connectionGuide")->property("text").toString();
@@ -2428,7 +2482,9 @@ private Q_SLOTS:
       QVERIFY(session.busy() && session.standby() && !session.idleStandby());
       QCOMPARE(session.phase(), QString("retrying"));
       QVERIFY(!session.announcing() && session.canReview());
-      QVERIFY(!session.openServer() && !session.pairNearby());
+      QVERIFY(session.openServer() && !session.pairNearby());
+      QVERIFY(session.server()->canAccept());
+      session.server()->cancel();
       QVERIFY(!session.share(true, "192.0.2.1:48730"));
       QVERIFY(!form.item("readyRemote")->isVisible());
       QVERIFY(session.setPreference("hideOnShare", false));
@@ -2501,7 +2557,9 @@ private Q_SLOTS:
     QVERIFY(!session.setPreference("login", true)); // never touch user Run
     QVERIFY(!session.setPreference("delay", 4));
     QVERIFY(!session.share(true, "192.168.1.25"));
-    QVERIFY(!session.openServer());
+    QVERIFY(session.openServer() && session.idleStandby());
+    QVERIFY(session.server()->canAccept());
+    session.server()->cancel();
     QVERIFY(session.pairNearby());
     QVERIFY(session.adding() && home.acceptingPair(GetTickCount64()));
     QVERIFY(!session.pairNearby());

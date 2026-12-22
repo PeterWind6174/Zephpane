@@ -9,11 +9,20 @@
 #include <vector>
 namespace zeph {
 class SendWindow;
+enum class PixelLayout { BGRA, NV12, P010 };
 struct Frame {
   uint64_t track{};
   int width{}, height{};
   std::vector<uint8_t> bgra;
   unsigned backlogMs{};
+  // In native mode the existing vector carries contiguous video-range planes.
+  PixelLayout layout{PixelLayout::BGRA};
+  unsigned chroma{420};
+  size_t byteCount() const {
+    size_t pixels = size_t(width) * height;
+    return layout == PixelLayout::P010 ? pixels * 3 :
+           layout == PixelLayout::NV12 ? pixels * 3 / 2 : pixels * 4;
+  }
 };
 struct StreamStats {
   uint64_t track{}, frames{}, bytes{}, delivered{};
@@ -34,6 +43,7 @@ struct Event {
   enum Kind { Pair, Open, Control, Route, Signal, ServiceStatus, Fault,
               Interrupted, Rejoined } kind;
   std::string text;
+  uint64_t arrivalMs{}; // Local steady clock at WebRTC delivery, for diagnostics only.
 };
 // Only the fingerprint is available outside the native WebRTC implementation.
 // Create the certificate before requesting a signed grant from a service.
@@ -46,7 +56,17 @@ public:
   MediaIdentity();
   Bytes32 fingerprint() const;
 };
-enum class VideoCodec { VP8, HardwareAvc };
+enum class VideoCodec { VP8, HardwareAvc, Hevc, Hevc10, Vp9_422, Vp9_444 };
+constexpr bool wideChroma(VideoCodec c) {
+  return c == VideoCodec::Vp9_422 || c == VideoCodec::Vp9_444;
+}
+constexpr bool hardwareVideo(VideoCodec c) {
+  return c == VideoCodec::HardwareAvc || c == VideoCodec::Hevc || c == VideoCodec::Hevc10;
+}
+struct VideoCapabilities {
+  bool hevc{}, main10{}, chroma{}, avc{};
+};
+VideoCapabilities videoCapabilities();
 enum class RouteMode { Direct, Automatic, Relay };
 // Local monotonic offsets, recorded once on the thread pumping Peer.
 // They intentionally have no IP, SDP, token or device identifiers. Never
@@ -91,6 +111,7 @@ public:
   // thread and must only signal a wakeup. Notifications may be coalesced.
   // Continue polling normally to check authorization and process messages.
   bool onControlReady(std::function<void()> wake);
+  bool controlPending() const;
   // Viewer only. The first decoded frame in an empty batch signals the
   // normal event loop. Never access the peer from the decoder callback.
   bool onVideoReady(std::function<void()> wake);
@@ -121,6 +142,8 @@ public:
   // Direct or TURN UDP outside the private-host policy. Retain WAN rates.
   bool nonLocalUdp() const;
   uint64_t controlBuffered() const;
+  void nativeFrames(bool receive);
+  bool pushP010(uint64_t track, int width, int height, const uint16_t *planes, int stride);
   void repeat(uint64_t track, bool preview = false);
   void idle(uint64_t track);
   void remove(uint64_t track);

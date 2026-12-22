@@ -174,6 +174,7 @@ void DataControls::refreshClipboard() {
                    {"pasteReady", s.pasteResult == ClipboardDelivery::Written},
                    {"canDrag", clipboard && clipboardDevice &&
                                    clipboard->hasDelivery(*clipboardDevice)},
+                   {"ready", s.ready},
                    {"mode", int(s.mode)},
                    {"formats", int(s.rights)},
                    {"rich", s.rich},

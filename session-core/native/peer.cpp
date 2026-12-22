@@ -11,6 +11,9 @@
 #include "api/stats/rtcstats_objects.h"
 #include "api/transport/bitrate_settings.h"
 #include "api/video/i420_buffer.h"
+#include "api/video/i010_buffer.h"
+#include "api/video/i422_buffer.h"
+#include "api/video/i444_buffer.h"
 #ifdef _WIN32
 #include "api/video/nv12_buffer.h"
 #endif
@@ -19,13 +22,17 @@
 #include "api/video_codecs/video_encoder_factory_template.h"
 #include "api/video_codecs/video_encoder_factory_template_libvpx_vp8_adapter.h"
 #include "avc.h"
+#include "chroma.h"
 #include "frame-pacing.h"
 #include "ice-gathering.h"
 #include "ice-routing.h"
 #include "interactive.h"
+#include "interactive-sctp.h"
 #include "libyuv.h"
 #include "media-sample.h"
 #include "media/base/video_broadcaster.h"
+#include "media/sctp/dcsctp_transport.h"
+#include "media/sctp/sctp_transport_factory.h"
 #include "modules/audio_device/include/audio_device_default.h"
 #include "p2p/base/port.h"
 #include "pc/video_track_source.h"
@@ -52,16 +59,57 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#if defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 namespace zeph {
 namespace w = webrtc;
 using PC = w::PeerConnectionInterface;
 namespace {
+// Keep the pinned WebRTC transport and socket. Its socket factory is the
+// point where dcSCTP accepts per-connection timer settings. Do not change
+// global field trials or tune a possibly relayed route as a local link.
+class DirectSocketFactory final : public dcsctp::DcSctpSocketFactory {
+public:
+  std::unique_ptr<dcsctp::DcSctpSocketInterface> Create(
+      absl::string_view name, dcsctp::DcSctpSocketCallbacks &callbacks,
+      std::unique_ptr<dcsctp::PacketObserver> observer,
+      const dcsctp::DcSctpOptions &defaults) override {
+    const auto options = directSctpOptions(defaults);
+    if (std::getenv("ZP_TRACE"))
+      std::cerr << "direct SCTP RTO floor " << *defaults.rto_min << " -> "
+                << *options.rto_min << " ms, ACK " << *defaults.delayed_ack_max_timeout
+                << " -> " << *options.delayed_ack_max_timeout << " ms\n";
+    return DcSctpSocketFactory::Create(name, callbacks, std::move(observer), options);
+  }
+};
+class DirectTransportFactory final : public w::SctpTransportFactory {
+  w::Thread *network;
+public:
+  explicit DirectTransportFactory(w::Thread *thread)
+      : SctpTransportFactory(thread), network(thread) {}
+  std::unique_ptr<w::SctpTransportInternal> CreateSctpTransport(
+      const w::Environment &env, w::DtlsTransportInternal *channel) override {
+    return std::make_unique<w::DcSctpTransport>(
+        env, network, channel, std::make_unique<DirectSocketFactory>());
+  }
+};
 bool readySsl() {
   static const bool ok = w::InitializeSSL();
   return ok;
 }
 } // namespace
+std::vector<w::SdpVideoFormat> Hevc::SupportedFormats() {
+  const auto caps = videoCapabilities();
+  std::vector<w::SdpVideoFormat> formats;
+  for (bool ten : {false, true})
+    if (ten ? caps.main10 : caps.hevc)
+      formats.emplace_back("H265", w::CodecParameterMap{
+          {"profile-id", ten ? "2" : "1"}, {"tier-flag", "0"},
+          {"level-id", "156"}, {"tx-mode", "SRST"}});
+  return formats;
+}
 struct MediaIdentity::Impl {
   w::scoped_refptr<w::RTCCertificate> cert;
   Bytes32 hash{};
@@ -133,8 +181,15 @@ struct Inbox {
   std::mutex mutex;
   std::condition_variable ended;
   bool terminal{};
-  std::deque<std::pair<char, std::string>> queue;
+  struct Entry {
+    char type;
+    std::string data;
+    uint64_t arrivalMs = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+  };
+  std::deque<Entry> queue;
   std::map<uint64_t, Frame> latest;
+  std::atomic_bool native{};
   std::function<void()> controlReady, videoReady;
   ControlWake controlWake;
   void put(char type, std::string data = {}) {
@@ -151,7 +206,7 @@ struct Inbox {
         lock.unlock();
         controlReady();
       }
-    } else if (queue.back().first != '!')
+    } else if (queue.back().type != '!')
       queue.emplace_back('!', "control queue overflow");
   }
 };
@@ -171,8 +226,38 @@ struct Sink : w::VideoSinkInterface<w::VideoFrame> {
         int64_t(buffer->width()) * buffer->height() > 16777216)
       return;
     Frame f{id, buffer->width(), buffer->height(), {}};
-    f.bgra.resize(size_t(f.width) * f.height * 4);
-    if (buffer->type() == w::VideoFrameBuffer::Type::kNV12) {
+    const auto type = buffer->type();
+    const bool planar = inbox->native.load() && !((f.width | f.height) & 1);
+    using Type = w::VideoFrameBuffer::Type;
+    if (planar && type == Type::kNV12)
+      f.layout = PixelLayout::NV12;
+    if (planar && type == Type::kI010)
+      f.layout = PixelLayout::P010;
+    f.bgra.resize(f.byteCount());
+    if (f.layout == PixelLayout::NV12) {
+      auto nv = buffer->GetNV12();
+      if (libyuv::NV12Copy(nv->DataY(), nv->StrideY(), nv->DataUV(), nv->StrideUV(),
+                            f.bgra.data(), f.width, f.bgra.data() + f.width * f.height,
+                            f.width, f.width, f.height))
+        return;
+    } else if (f.layout == PixelLayout::P010) {
+      auto hi = buffer->GetI010();
+      auto words = reinterpret_cast<uint16_t *>(f.bgra.data());
+      if (libyuv::I010ToP010(hi->DataY(), hi->StrideY(), hi->DataU(), hi->StrideU(),
+                            hi->DataV(), hi->StrideV(), words, f.width,
+                            words + f.width * f.height, f.width, f.width, f.height))
+        return;
+    } else if (type == Type::kI444 || type == Type::kI422) {
+      f.chroma = type == Type::kI444 ? 444 : 422;
+      const w::PlanarYuv8Buffer *yuv = type == Type::kI444
+          ? static_cast<const w::PlanarYuv8Buffer *>(buffer->GetI444())
+          : static_cast<const w::PlanarYuv8Buffer *>(buffer->GetI422());
+      auto convert = type == Type::kI444 ? libyuv::I444ToARGB : libyuv::I422ToARGB;
+      if (!yuv || convert(yuv->DataY(), yuv->StrideY(), yuv->DataU(), yuv->StrideU(),
+                          yuv->DataV(), yuv->StrideV(), f.bgra.data(), f.width * 4,
+                          f.width, f.height))
+        return;
+    } else if (type == Type::kNV12) {
       const auto *nv = buffer->GetNV12();
       if (libyuv::NV12ToARGB(nv->DataY(), nv->StrideY(), nv->DataUV(),
                              nv->StrideUV(), f.bgra.data(), f.width * 4,
@@ -472,7 +557,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   struct Publication {
     w::scoped_refptr<CaptureSource> source;
     w::scoped_refptr<w::RtpTransceiverInterface> transceiver;
-    bool hardwareAvc{};
+    VideoCodec codec{};
     bool offered{}, answered{};
   };
   Handshake auth;
@@ -517,18 +602,20 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     deps.worker_thread = worker.get();
     deps.signaling_thread = signaling.get();
     deps.socket_factory = network->socketserver();
+    if (!route || route->mode == RouteMode::Direct)
+      deps.sctp_factory = std::make_unique<DirectTransportFactory>(network.get());
     using Vp8Encode = Interactive<w::LibvpxVp8EncoderTemplateAdapter>;
     using Vp8Decode = w::LibvpxVp8DecoderTemplateAdapter;
 #ifdef _WIN32
     using Encoders =
-        w::VideoEncoderFactoryTemplate<Vp8Encode, Interactive<Avc>>;
+        w::VideoEncoderFactoryTemplate<Vp8Encode, Interactive<Avc>, Interactive<Hevc>, Interactive<Chroma>>;
 #else
-    using Encoders = w::VideoEncoderFactoryTemplate<Vp8Encode>;
+    using Encoders = w::VideoEncoderFactoryTemplate<Vp8Encode, Interactive<Chroma>>;
 #endif
 #ifdef __APPLE__
-    using Decoders = w::VideoDecoderFactoryTemplate<Vp8Decode, Avc>;
+    using Decoders = w::VideoDecoderFactoryTemplate<Vp8Decode, Avc, Hevc, Chroma>;
 #else
-    using Decoders = w::VideoDecoderFactoryTemplate<Vp8Decode>;
+    using Decoders = w::VideoDecoderFactoryTemplate<Vp8Decode, Chroma>;
 #endif
     deps.video_encoder_factory = std::make_unique<Encoders>();
     deps.video_decoder_factory = std::make_unique<Decoders>();
@@ -769,7 +856,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       if (n > 0)
         remote(std::string(signalBuffer.begin(), signalBuffer.begin() + n));
     }
-    std::deque<std::pair<char, std::string>> items;
+    decltype(q->queue) items;
     {
       std::lock_guard lock(q->mutex);
       items.swap(q->queue);
@@ -777,7 +864,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     }
     if (gathering.due(Clock::now()))
       items.emplace_back('D', std::string{});
-    for (auto &[type, s] : items) {
+    for (auto &[type, s, arrivalMs] : items) {
       if (std::getenv("ZP_TRACE"))
         std::cerr << (host ? "host " : "viewer ") << type
                   << " bytes=" << s.size()
@@ -839,7 +926,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
           std::cerr << "WebRTC using default send rate\n";
       }
       if (type == 'C')
-        events.push_back({Event::Control, s});
+        events.push_back({Event::Control, std::move(s), arrivalMs});
       if (type == 'S' && !initial)
         remote(s);
       if (type == 'R') {
@@ -947,6 +1034,10 @@ bool Peer::acceptSignal(const std::string &sdp) {
 }
 const std::string &Peer::remoteKey() const { return p->auth.peerKey(); }
 Peer::~Peer() = default;
+bool Peer::controlPending() const {
+  std::lock_guard lock(p->q->mutex);
+  return !p->q->queue.empty();
+}
 bool Peer::onControlReady(std::function<void()> wake) {
   if (!wake || p->failed || !p->auth.complete())
     return false;
@@ -1063,17 +1154,24 @@ bool Peer::publish(uint64_t id, VideoCodec codec, bool interactive) {
   w::RtpEncodingParameters encoding;
   encoding.min_bitrate_bps = p->localPair ? 220000 : 50000;
   encoding.max_bitrate_bps = p->localPair ? 16000000 : 7500000;
-  encoding.max_framerate = 60;
+  encoding.max_framerate = wideChroma(codec) ? 60 : 120;
   init.send_encodings.push_back(encoding);
   auto t = p->pc->AddTransceiver(track, init);
   if (!t.ok())
     return false;
   auto transceiver = t.MoveValue();
-  if (codec == VideoCodec::HardwareAvc) {
+  if (codec != VideoCodec::VP8) {
     auto codecs =
         p->factory->GetRtpSenderCapabilities(w::MediaType::VIDEO).codecs;
-    auto found = std::find_if(codecs.begin(), codecs.end(),
-                              [](const auto &c) { return c.name == "H264"; });
+    auto found = std::find_if(codecs.begin(), codecs.end(), [codec](const auto &c) {
+      if (codec == VideoCodec::HardwareAvc)
+        return c.name == "H264";
+      if (wideChroma(codec))
+        return c.name == "VP9" && c.parameters.contains("profile-id") &&
+               c.parameters.at("profile-id") == "1";
+      return c.name == "H265" && c.parameters.contains("profile-id") &&
+             c.parameters.at("profile-id") == (codec == VideoCodec::Hevc10 ? "2" : "1");
+    });
     if (found == codecs.end()) {
       transceiver->StopStandard();
       return false;
@@ -1081,19 +1179,19 @@ bool Peer::publish(uint64_t id, VideoCodec codec, bool interactive) {
     std::rotate(codecs.begin(), found, found + 1);
     auto set = transceiver->SetCodecPreferences(codecs);
     if (!set.ok()) {
-      std::cerr << "H264 preference rejected: " << set.message() << "\n";
+      std::cerr << "video preference rejected: " << set.message() << "\n";
       transceiver->StopStandard();
       return false;
     }
 #ifdef _WIN32
     // Keep only the platform runtime warm between two sizes. Use the
     // existing WebRTC thread, never an MF callback or the UI apartment.
-    if (!p->avcRuntime)
+    if (hardwareVideo(codec) && !p->avcRuntime)
       p->worker->BlockingCall([this] { p->avcRuntime.emplace(); });
 #endif
   }
   p->publications.emplace(id, Impl::Publication{
-      source, transceiver, codec == VideoCodec::HardwareAvc});
+      source, transceiver, codec});
   p->dirty = true;
   return true;
 }
@@ -1110,15 +1208,98 @@ void Peer::remove(uint64_t id) {
   p->publications.erase(i);
   p->dirty = true;
 }
+// Full-resolution BT.601 studio range. Keep each pixel's own chroma. The
+// packaged win-x64 ARGBToI444 path corrupts subsequent caller state on the
+// test machine, including when transfer is already complete.
+static int fullChroma(const uint8_t *src, int pitch, uint8_t *luma, int sy,
+                      uint8_t *blue, int su, uint8_t *red, int sv, int width, int height) {
+  for (int y = 0; y < height; ++y) {
+    const auto *p = src + size_t(y) * pitch;
+    int x = 0;
+#if defined(_M_X64)
+    // Process eight BGRA pixels at a time. BT.601 sums including the
+    // offsets are in [4224, 61456]. The low 16 bits and a logical shift
+    // therefore exactly match the scalar path, including negative terms.
+    for (; x + 8 <= width; x += 8) {
+      auto lo = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p + 4 * x));
+      auto hi = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p + 4 * x + 16));
+      auto channel = [](__m128i a, __m128i b) {
+        const auto mask = _mm_set1_epi32(255);
+        return _mm_packs_epi32(_mm_and_si128(a, mask), _mm_and_si128(b, mask));
+      };
+      const auto b = channel(lo, hi);
+      const auto g = channel(_mm_srli_epi32(lo, 8), _mm_srli_epi32(hi, 8));
+      const auto r = channel(_mm_srli_epi32(lo, 16), _mm_srli_epi32(hi, 16));
+      auto plane = [&](uint8_t *dst, short cr, short cg, short cb, unsigned bias) {
+        auto sum = _mm_add_epi16(_mm_mullo_epi16(r, _mm_set1_epi16(cr)),
+                                 _mm_mullo_epi16(g, _mm_set1_epi16(cg)));
+        sum = _mm_add_epi16(sum, _mm_mullo_epi16(b, _mm_set1_epi16(cb)));
+        sum = _mm_add_epi16(sum, _mm_set1_epi16(static_cast<short>(bias)));
+        auto bytes = _mm_packus_epi16(_mm_srli_epi16(sum, 8), _mm_setzero_si128());
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + x), bytes);
+      };
+      plane(luma, 66, 129, 25, 4224);
+      plane(blue, -38, -74, 112, 32896);
+      plane(red, 112, -94, -18, 32896);
+    }
+#endif
+    for (; x < width; ++x) {
+      const int b = p[4*x], g = p[4*x + 1], r = p[4*x + 2];
+      luma[x] = uint8_t((66 * r + 129 * g + 25 * b + 4224) >> 8);
+      blue[x] = uint8_t((112 * b - 74 * g - 38 * r + 32896) >> 8);
+      red[x] = uint8_t((112 * r - 94 * g - 18 * b + 32896) >> 8);
+    }
+    luma += sy;
+    blue += su;
+    red += sv;
+  }
+  return 0;
+}
 void Peer::push(uint64_t id, int width, int height, const uint8_t *bgra,
                 int stride, bool preview) {
   auto i = p->publications.find(id);
   if (i == p->publications.end() || !bgra || width < 1 || height < 1 ||
       stride < width * 4)
     return;
+  if (wideChroma(i->second.codec)) {
+    auto encode = [&](auto b, auto convert) {
+      if (convert(bgra, stride, b->MutableDataY(), b->StrideY(), b->MutableDataU(),
+                  b->StrideU(), b->MutableDataV(), b->StrideV(), width, height))
+        return;
+      i->second.source->last = b;
+      repeat(id, false);
+    };
+    if (i->second.codec == VideoCodec::Vp9_444)
+      encode(w::I444Buffer::Create(width, height), fullChroma);
+    else
+      encode(w::I422Buffer::Create(width, height), libyuv::ARGBToI422);
+    return;
+  }
 #ifdef _WIN32
+  // An odd-sized window still uses the full source, including the last
+  // column. I420 already rounds both chroma planes up. Extend only luma,
+  // directly in the encoder buffer, never into the borrowed WGC surface.
+  if (hardwareVideo(i->second.codec) && ((width | height) & 1) &&
+      width <= 4096 && height <= 4096) {
+    const auto w2 = width + (width & 1), h2 = height + (height & 1);
+    auto b = w::I420Buffer::Create(w2, h2);
+    auto *y = b->MutableDataY();
+    if (libyuv::ARGBToI420(bgra, stride, y, b->StrideY(), b->MutableDataU(),
+                           b->StrideU(), b->MutableDataV(), b->StrideV(), width, height))
+      return;
+    if (width != w2)
+      for (int row = 0; row < height; ++row) {
+        const int end = row * b->StrideY() + width;
+        y[end] = y[end - 1];
+      }
+    if (height != h2)
+      std::copy_n(y + (height - 1) * b->StrideY(), w2, y + height * b->StrideY());
+    i->second.source->last = std::move(b);
+    repeat(id, preview);
+    return;
+  }
   // MF consumes NV12. Keep the fallback and reduced previews on I420.
-  if (i->second.hardwareAvc && !preview && !((width | height) & 1)) {
+  if (hardwareVideo(i->second.codec) && !preview && !((width | height) & 1)) {
     auto b = w::NV12Buffer::Create(width, height);
     if (!libyuv::ARGBToNV12(bgra, stride, b->MutableDataY(), b->StrideY(),
                             b->MutableDataUV(), b->StrideUV(), width, height)) {
@@ -1136,6 +1317,21 @@ void Peer::push(uint64_t id, int width, int height, const uint8_t *bgra,
   i->second.source->last = b;
   repeat(id, preview);
 }
+void Peer::nativeFrames(bool receive) { p->q->native.store(receive); }
+bool Peer::pushP010(uint64_t id, int width, int height, const uint16_t *planes, int stride) {
+  auto i = p->publications.find(id);
+  if (i == p->publications.end() || i->second.codec != VideoCodec::Hevc10 ||
+      !planes || width < 2 || height < 2 || stride < width || ((width | height) & 1))
+    return false;
+  auto b = w::I010Buffer::Create(width, height);
+  if (libyuv::P010ToI010(planes, stride, planes + size_t(stride) * height, stride,
+                         b->MutableDataY(), b->StrideY(), b->MutableDataU(), b->StrideU(),
+                         b->MutableDataV(), b->StrideV(), width, height))
+    return false;
+  i->second.source->last = b;
+  repeat(id, false);
+  return true;
+}
 void Peer::idle(uint64_t id) {
   auto i = p->publications.find(id);
   if (i != p->publications.end())
@@ -1146,7 +1342,8 @@ void Peer::repeat(uint64_t id, bool preview) {
   if (i == p->publications.end() || !i->second.source->last)
     return;
   auto frame = i->second.source->last;
-  if (preview && frame->width() >= 4 && frame->height() >= 4) {
+  if (preview && !wideChroma(i->second.codec) && i->second.codec != VideoCodec::Hevc10 &&
+      frame->width() >= 4 && frame->height() >= 4) {
     const int divisor = scrollDivisor(frame->width(), frame->height());
     auto scaled = w::I420Buffer::Create((frame->width() / divisor) & ~1,
                                         (frame->height() / divisor) & ~1);

@@ -1,5 +1,6 @@
 #pragma once
 #include "quick-account.h"
+#include "../../ui/ConnectionCheck.h"
 #include "quick-entry.h"
 #include "quick-scope.h"
 #include "workspace.h"
@@ -25,6 +26,7 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(bool viewOnly READ viewOnly NOTIFY activityChanged)
   Q_PROPERTY(int agentStatus READ agentStatus NOTIFY activityChanged)
   Q_PROPERTY(bool customAccess READ customAccess NOTIFY activityChanged)
+  Q_PROPERTY(bool muteRemote READ muteRemote NOTIFY activityChanged)
   Q_PROPERTY(bool standby READ standby NOTIFY activityChanged)
   Q_PROPERTY(bool canReview READ canReview NOTIFY activityChanged)
   Q_PROPERTY(bool adding READ adding NOTIFY activityChanged)
@@ -41,6 +43,8 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(bool busy READ busy NOTIFY activityChanged)
   Q_PROPERTY(bool announcing READ announcing NOTIFY activityChanged)
   Q_PROPERTY(QString build READ build CONSTANT)
+  Q_PROPERTY(QString cleanupStatus READ cleanupStatus NOTIFY cleanupChanged)
+  Q_PROPERTY(QObject *connectionCheck READ connectionCheck CONSTANT)
   Q_PROPERTY(bool contrast READ contrast CONSTANT)
   Q_PROPERTY(bool reduceMotion READ reduceMotion CONSTANT)
 
@@ -60,13 +64,13 @@ public:
   int agentStatus() const { return agentState; }
   Q_INVOKABLE void cancelAgentInvitation();
   bool customAccess() const { return access == ShareAccess::Custom; }
+  bool muteRemote() const { return home.muteRemote.load(); }
   bool standby() const { return retrying() || (task.valid() && home.trustedOnly); }
   bool idleStandby() const {
     return task.valid() && home.trustedOnly &&
            stage == Workspace::Stage::Waiting && !home.cancel;
   }
-  // A signed-in lobby has no media worker. Like LAN standby it permits
-  // local revocation and appearance changes, but no edits to sharing policy.
+  // The lobby may coexist with a listener. Deny edits during a session.
   bool idleAccess() const {
     if (busy())
       return retrying() || idleStandby();
@@ -100,9 +104,11 @@ public:
   Q_INVOKABLE bool ready(bool enabled);
   Q_INVOKABLE bool allowRemote(bool enabled);
   Q_INVOKABLE void showServer();
-  Q_INVOKABLE void cancelServerForm();
   Q_INVOKABLE bool toTray();
   Q_INVOKABLE void quit();
+  // Standby is a saved choice. It must not veto a service-requested exit
+  // after the live session has already stopped.
+  Q_INVOKABLE bool shutdownReady() const { return exiting && !busy(); }
   void initializeDesktop(bool fromLogin);
   Q_INVOKABLE bool respond(const QString &ticket, const QVariantMap &answer);
   Q_INVOKABLE bool rememberNearby(const QString &ticket, bool enabled);
@@ -113,6 +119,11 @@ public:
   Q_INVOKABLE bool editApps();
   QString phase() const;
   QString build() const;
+  QString cleanupStatus() const { return cleanup; }
+  Q_INVOKABLE void cleanOldVersions();
+  QObject *connectionCheck() { return &diagnostic; }
+  Q_INVOKABLE void checkConnection();
+  Q_INVOKABLE void showServices();
   bool contrast() const;
   bool reduceMotion() const;
   bool busy() const { return task.valid() || retrying(); }
@@ -136,12 +147,14 @@ Q_SIGNALS:
   void recoveryChanged();
   void interruptionChanged();
   void settingsChanged();
+  void cleanupChanged();
   void requestChanged();
   void activityChanged();
   void notice(const QString &code);
 
 private:
   Workspace &home;
+  QString cleanup;
   QuickScope appScope;
   QuickAccount account;
   std::function<int()> run;
@@ -153,6 +166,8 @@ private:
   ShareAccess access{ShareAccess::Idle};
   QTimer poll, announceTimer, retry, expiryTimer, recoveryCheck, agentTimer;
   int agentState{};
+  bool lastMute{true};
+  ConnectionCheck diagnostic;
   void refreshAgentStatus();
   struct LimitChange {
     uint32_t rights, options;
@@ -172,9 +187,14 @@ private:
   bool exiting{}, autoHidden{}, rebind{}, hold{}, launched{}, pairingNearby{};
   bool showedConsent{};
   void hideForSharing();
-  bool pairingOpen{}, enteringService{}, resumeNearby{};
+  bool pairingOpen{};
+  std::shared_ptr<zeph::ServiceClient> pendingAccount;
+  bool accountSlot() const {
+    return run && !exiting && !hold && !dialog && !appScope.active() &&
+           home.prefs.standby && !home.account && !pendingAccount &&
+           (!task.valid() || (idleStandby() && home.stage == Workspace::Stage::Waiting));
+  }
   bool canListen() const;
-  void beginServiceForm();
   int failures{};
   uint64_t nextCheck{};
   QVariantMap appearance, config, incoming;
@@ -202,6 +222,7 @@ private:
   void tick();
   void updateConsent();
   void updateTray();
+  bool finishSetup();
   void arm();
   void loadDevices();
   void broadcast();

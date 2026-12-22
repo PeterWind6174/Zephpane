@@ -415,28 +415,87 @@ std::vector<Source> displays() {
       [](const Source &a, const Source &b) { return a.primary > b.primary; });
   return out;
 }
+static bool chooserProcess(std::wstring_view image) {
+  return image == L"openwith.exe" || image == L"pickerhost.exe";
+}
+static bool shellPicker(std::wstring_view cls) {
+  return cls == L"shell_dialog" || cls == L"openwith" || cls == L"openwithwndclass";
+}
+bool shellChrome(std::wstring_view cls, std::wstring_view image) {
+  return cls == L"shell_traywnd" || cls == L"shell_secondarytraywnd" ||
+         cls == L"workerw" || cls == L"progman" || cls == L"tooltips_class32" ||
+         cls == L"ime" || cls == L"msctfime ui" || cls == L"cicerouiwndframe" ||
+         cls.starts_with(L"imecandidate") || cls.starts_with(L"sysshadow") ||
+         cls.find(L"toast") != cls.npos || cls == L"notifyiconoverflowwindow" ||
+         cls == L"windows.ui.input.inputsite.windowclass" ||
+         image == L"textinputhost.exe" || image == L"inputapp.exe" ||
+         image == L"shellexperiencehost.exe" || image == L"shellexperiencehostbroker.exe" ||
+         image == L"startmenuexperiencehost.exe" ||
+         (image == L"shellhost.exe" && !shellPicker(cls)) ||
+         image == L"ctfmon.exe" || image == L"chxsmartscreen.exe";
+}
+bool systemSelector(std::wstring_view cls, std::wstring_view image,
+                    LONG_PTR style, LONG_PTR extra, int width, int height,
+                    bool enabled, bool foreground, bool hiddenOwner) {
+  if (width < 120 || height < 80 || !enabled || (style & (WS_CHILD | WS_DISABLED)) ||
+      (extra & WS_EX_TRANSPARENT) || shellChrome(cls, image))
+    return false;
+  // Some packaged selectors use a nonactivating host. Only accept it when
+  // Windows itself has already put this specific picker in the foreground.
+  const bool selector = chooserProcess(image) || shellPicker(cls);
+  if ((extra & WS_EX_NOACTIVATE) && !(foreground && selector))
+    return false;
+  if (selector || cls == L"#32770")
+    return true;
+  // A XAML island alone also describes many regular application windows.
+  // Require a transient surface, not just a framework or a blank title.
+  const bool xaml = cls == L"windows.ui.core.corewindow" ||
+                    cls == L"winuidesktopwin32windowclass" ||
+                    cls == L"windows.ui.composition.desktopwindowcontentbridge" ||
+                    cls == L"microsoft.ui.content.desktopchildsitebridge";
+  return (xaml || (extra & WS_EX_DLGMODALFRAME)) &&
+         (hiddenOwner || (extra & WS_EX_TOOLWINDOW) ||
+          ((style & WS_POPUP) && !(extra & WS_EX_APPWINDOW))) &&
+         (foreground || hiddenOwner || (extra & WS_EX_DLGMODALFRAME));
+}
+static std::wstring windowImage(DWORD pid) {
+  winrt::handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+  wchar_t path[32768];
+  DWORD n = DWORD(std::size(path));
+  return process && QueryFullProcessImageNameW(process.get(), 0, path, &n)
+             ? lower(std::wstring(path, n)) : std::wstring{};
+}
 struct Directory {
   std::map<std::wstring, App> &apps;
   const std::set<std::wstring> &rules;
   AppIcons *icons;
   std::vector<Source> rows;
+  HWND foreground{};
+  bool sawForeground{}, supplement{};
 };
+static bool cloakedWindow(HWND h) {
+  DWORD cloaked{};
+  return SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+         cloaked;
+}
+static bool desktopOwner(HWND h) {
+  return h && (h == GetShellWindow() || h == GetDesktopWindow() ||
+               zeph::uia::hasClass(h, L"Progman") || zeph::uia::hasClass(h, L"WorkerW"));
+}
+static bool invisibleOwner(HWND h) {
+  return h && (!IsWindowVisible(h) || desktopOwner(h) || cloakedWindow(h));
+}
 static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
   auto &d = *reinterpret_cast<Directory *>(data);
+  const bool front = h == d.foreground;
+  d.sawForeground |= front;
   if (!IsWindowVisible(h) || IsIconic(h) || h == GetShellWindow() ||
-      h == GetDesktopWindow())
-    return TRUE;
-  DWORD cloaked = 0;
-  if (SUCCEEDED(
-          DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
-      cloaked)
+      h == GetDesktopWindow() || cloakedWindow(h))
     return TRUE;
   wchar_t cls[256]{};
   GetClassNameW(h, cls, 256);
-  if (wcscmp(cls, L"Shell_TrayWnd") == 0 ||
-      wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
-      wcscmp(cls, L"WorkerW") == 0 || wcscmp(cls, L"Progman") == 0 ||
-      h == GetConsoleWindow())
+  const auto name = lower(cls);
+  if (h == GetConsoleWindow() || shellChrome(name, {}))
     return TRUE;
   Source s;
   s.window = h;
@@ -451,12 +510,24 @@ static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
   }
   if (s.pid == GetCurrentProcessId())
     return TRUE;
-  if (!s.owner && ((GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) ||
-                   GetWindowTextLengthW(h) == 0))
+  const auto extra = GetWindowLongPtrW(h, GWL_EXSTYLE);
+  const auto style = GetWindowLongPtrW(h, GWL_STYLE);
+  const bool hiddenOwner = invisibleOwner(s.owner);
+  wchar_t title[1024]{};
+  GetWindowTextW(h, title, 1024);
+  s.title = title;
+  if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &s.rect,
+                                   sizeof(s.rect))))
+    GetWindowRect(h, &s.rect);
+  if (IsRectEmpty(&s.rect))
     return TRUE;
-  // Owned windows inherit their root owner's identity, including out-of-process
-  // dialogs.
+  // A desktop HWND has no shareable application identity. Never query
+  // its process as the owner of a picker, or grant this exception to
+  // ordinary windows. Other owners keep their original exclusion rules.
   HWND root = GetAncestor(s.owner ? s.owner : h, GA_ROOTOWNER);
+  const bool desktopOwned = desktopOwner(s.owner) || desktopOwner(root);
+  if (desktopOwned)
+    root = h;
   DWORD pid = 0;
   GetWindowThreadProcessId(root, &pid);
   if (pid == GetCurrentProcessId())
@@ -475,6 +546,38 @@ static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
       GetApplicationUserModelId(process, &a, appId) == ERROR_SUCCESS;
   CloseHandle(process);
   std::wstring exe = path;
+  // Do not assign an out-of-process dialog to its invisible owner's
+  // executable when classifying UI or applying process exclusions.
+  const auto actual = pid == s.pid ? lower(exe) : windowImage(s.pid);
+  auto basename = [](const std::wstring &value) {
+    return std::wstring_view(value).substr(value.find_last_of(L"\\/") + 1);
+  };
+  auto image = basename(actual);
+  if (actual.empty() || shellChrome(name, image) || excludedImage(actual, d.rules))
+    return TRUE;
+  // ApplicationFrameHost can contain the selector. Only inspect the single
+  // visible CoreWindow child. Keep the frame as capture and input target.
+  std::wstring contentPath;
+  if (name == L"applicationframewindow") {
+    auto content = zeph::uia::framedContent(h);
+    if (content.pid && content.pid != s.pid) {
+      contentPath = windowImage(content.pid);
+      if (excludedImage(contentPath, d.rules) || shellChrome(name, basename(contentPath)))
+        return TRUE;
+      if (chooserProcess(basename(contentPath)))
+        image = basename(contentPath);
+    }
+  }
+  const bool picker = !s.menu && systemSelector(name, image, style, extra,
+      s.rect.right - s.rect.left, s.rect.bottom - s.rect.top,
+      IsWindowEnabled(h), front, hiddenOwner);
+  const bool modal = s.owner && !IsWindowEnabled(s.owner) && front;
+  s.systemDialog = picker && (!s.owner || hiddenOwner || chooserProcess(image) ||
+                              shellPicker(name) || modal);
+  if ((d.supplement || desktopOwned || image == L"shellhost.exe") && !s.systemDialog)
+    return TRUE;
+  if (!s.systemDialog && !s.owner && ((extra & WS_EX_TOOLWINDOW) || s.title.empty()))
+    return TRUE;
   s.app = lower(packaged ? appId : path);
   com_ptr<IPropertyStore> properties;
   if (SUCCEEDED(
@@ -530,14 +633,9 @@ static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
   }
   if (blocked(i->second, d.rules))
     return TRUE;
-  wchar_t title[1024]{};
-  GetWindowTextW(h, title, 1024);
-  s.title = title;
-  if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &s.rect,
-                                   sizeof(s.rect))))
-    GetWindowRect(h, &s.rect);
-  if (IsRectEmpty(&s.rect))
-    return TRUE;
+  if (s.title.empty() && s.systemDialog)
+    s.title = image == L"openwith.exe" ? L"打开方式" :
+              i->second.name.empty() ? L"Windows 选择器" : i->second.name;
   s.dpi = GetDpiForWindow(h);
   MONITORINFOEXW mi{};
   mi.cbSize = sizeof(mi);
@@ -550,7 +648,16 @@ std::vector<Source> windows(std::map<std::wstring, App> &apps,
                             const std::set<std::wstring> &rules,
                             AppIcons *icons) {
   Directory d{apps, rules, icons, {}};
+  d.foreground = GetForegroundWindow();
   EnumWindows(includeWindow, reinterpret_cast<LPARAM>(&d));
+  // EnumWindows covers desktop apps only. A foreground CoreWindow may
+  // have no ApplicationFrameWindow at all. Submit it once to all the same
+  // checks and admit only an actual selector, never an arbitrary new app.
+  if (!d.sawForeground && d.foreground && d.foreground == GetForegroundWindow() &&
+      GetAncestor(d.foreground, GA_ROOT) == d.foreground) {
+    d.supplement = true;
+    includeWindow(d.foreground, reinterpret_cast<LPARAM>(&d));
+  }
   // A later window may have identified an excluded image for a shell ID
   // that was also attached to an earlier window in this enumeration.
   if (!rules.empty())
@@ -562,7 +669,10 @@ std::vector<Source> windows(std::map<std::wstring, App> &apps,
   for (auto &s : d.rows)
     allowed.insert(s.window);
   std::erase_if(d.rows, [&](const Source &s) {
-    return s.owner && !allowed.contains(GetAncestor(s.owner, GA_ROOTOWNER));
+    if (!s.owner || allowed.contains(GetAncestor(s.owner, GA_ROOTOWNER)))
+      return false;
+    // A disabled or excluded visible owner is never an orphan exception.
+    return !s.systemDialog || !IsWindow(s.owner) || !invisibleOwner(s.owner);
   });
   return d.rows;
 }

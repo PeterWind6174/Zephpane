@@ -31,7 +31,7 @@ def loopback_forward(exe, origin, turn=None):
     if not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)+(?:service_test|win_workspace_test)\.exe", exe):
         raise ValueError("expected a dedicated Windows fixture")
     info = urllib.parse.urlsplit(origin)
-    if not info.port or origin != f"http://127.0.0.1:{info.port}":
+    if not info.port or origin not in (f"http://127.0.0.1:{info.port}", f"https://127.0.0.1:{info.port}"):
         raise ValueError("loopback test instance required")
     opts = []
     ports = [info.port] if turn is None else [info.port, turn]

@@ -107,7 +107,7 @@ void ViewerTests::accountSessions() {
   QVERIFY(std::getline(std::cin, input));
   auto config = QJsonDocument::fromJson(QByteArray::fromStdString(input)).object();
   const auto origin = config["origin"].toString();
-  QVERIFY(QRegularExpression("^http://127[.]0[.]0[.]1:[0-9]{4,5}$")
+  QVERIFY(QRegularExpression("^https?://127[.]0[.]0[.]1:[0-9]{4,5}$")
               .match(origin).hasMatch());
   const auto host = config["host"].toString();
   const bool viewOnly = config["viewOnly"].toBool();
@@ -120,8 +120,15 @@ void ViewerTests::accountSessions() {
   Viewer v;
   v.setPreference("rememberDevices", true);
   v.setPreference("lanKey", false);
+  const auto imported = v.importServer(config.value("link").toString());
+  if (config.contains("link")) {
+    QCOMPARE(imported["origin"].toString(), origin);
+    QCOMPARE(imported["pin"].toString(), config["pin"].toString());
+    QCOMPARE(imported["mode"].toString(), "auto");
+  }
   v.signIn(origin, config["pin"].toString(), config["login"].toString(),
-           config["password"].toString(), "direct", {}, !viewOnly && !personal);
+           config["password"].toString(), imported.value("mode", "direct").toString(),
+           imported["node"].toString(), !viewOnly && !personal);
   config = {};
   std::fill(input.begin(), input.end(), 0);
   auto state = [&] { return v.accountInfo.value("state").toString(); };
@@ -161,6 +168,8 @@ void ViewerTests::accountSessions() {
                v.service->personal() && !v.newApproval, qPrintable(v.status()));
       QCOMPARE(v.service->ceiling(), ceiling);
       QCOMPARE(v.rights, grant);
+      if (qEnvironmentVariableIntValue("ZP_EXPECT_LOCAL"))
+        QTRY_VERIFY_WITH_TIMEOUT(v.peer && v.peer->localNetwork(), 2500);
       QCOMPARE(v.trustScope, AccountRound::ownerScope(n));
       QCOMPARE(v.personalControl(), !watch);
       QCOMPARE(v.watchOnly, watch);

@@ -7,23 +7,26 @@ Popup {
     id: choice
     required property Design d
     readonly property var s: d.session
-    readonly property var screens: s.monitors.filter(x => x.virtualScreen)
+    readonly property var screens: s.monitors.filter(x => x.virtualScreen && (!x.primary || x.nativeCanvas))
+    readonly property bool nativeOnly: screens.length === 1 && !!screens[0].nativeCanvas
+    property int scaleChoice: 0
     readonly property bool canMove: d.allowed(65536) && !s.layoutLocked && screens.length > 0
     property bool unavailable: false
     anchors.centerIn: Overlay.overlay
-    width: 524
+    width: Math.min(560, Overlay.overlay.width - 36)
     height: Math.min(Overlay.overlay.height - 56, body.contentHeight + 38)
     modal: true; focus: true; padding: 20
     closePolicy: Popup.CloseOnEscape
     background: Rectangle { radius: 18; color: choice.d.panel; border.color: choice.d.line }
     function choose(screen: string) {
-        if (s.chooseFusion(screen)) close()
+        if (s.chooseFusion(screen, scaleChoice)) close()
         else unavailable = true
     }
     Connections {
         target: choice.s
         function onFusionChoiceNeeded(enter: bool) {
             choice.unavailable = false
+            choice.scaleChoice = choice.s.hdScale
             choice.open()
             standard.forceActiveFocus()
         }
@@ -54,7 +57,13 @@ Popup {
         Rectangle { Layout.fillWidth: true; height: 1; color: choice.d.line }
         PanelTitle { d: choice.d; glyph: "pc"; text: d.t("高清融合","高畫質融合","HD Fusion") }
         ZText {
-            d: choice.d; Layout.fillWidth: true; wrap: true
+            d: choice.d; Layout.fillWidth: true; wrap: true; visible: choice.nativeOnly
+            text: d.t("仅有虚拟屏在线。窗口已在该屏幕上，沿用 Windows 的分辨率与缩放。",
+                      "僅有虛擬螢幕上線。視窗已在該螢幕上，沿用 Windows 的解析度與縮放。",
+                      "Only the virtual display is online. Windows stay on it at the current resolution and scale.")
+        }
+        ZText {
+            d: choice.d; Layout.fillWidth: true; wrap: true; visible: !choice.nativeOnly
             text: d.t("适用的应用及关联弹窗会自动移到虚拟屏，离开 Windows 物理屏。主屏会列出已移动的应用。可逐个排除或全部放回，正常断开时自动恢复。","適用的應用程式及關聯對話框會自動移至虛擬螢幕，離開 Windows 實體螢幕。主螢幕會列出移動清單，可逐一排除或全部還原，正常中斷時自動恢復。","Compatible windows and dialogs move off the physical screen to a virtual display. Windows lists them on the main screen. Exclude individual apps or restore all. Disconnecting normally restores the layout.")
         }
         ZText {
@@ -65,15 +74,47 @@ Popup {
               : !d.allowed(65536) ? d.t("下次连接时可在 Windows 勾选「高清融合」。","下次連線時可於 Windows 勾選「高畫質融合」。","Allow HD Fusion in Windows on your next connection.")
               : d.t("没有可用的虚拟显示器。","沒有可用的虛擬顯示器。","No supported virtual display.")
         }
+        RowLayout {
+            visible: choice.canMove && choice.s.personalControl && !choice.nativeOnly
+            Layout.fillWidth: true
+            ZText { d: choice.d; text: d.t("虚拟屏缩放","虛擬螢幕縮放","Display scale"); strong: true }
+            Item { Layout.fillWidth: true }
+            Repeater {
+                model: [0,150,200]
+                ZButton {
+                    required property int modelData
+                    d: choice.d; small: true; selected: choice.scaleChoice === modelData
+                    text: modelData ? modelData + "%" : d.t("自动","自動","Auto")
+                    Accessible.checkable: true; Accessible.checked: selected
+                    onClicked: choice.scaleChoice = modelData
+                }
+            }
+        }
+        ZText {
+            d: choice.d; muted: true; px: 12; wrap: true; Layout.fillWidth: true
+            visible: choice.canMove && choice.s.personalControl && !choice.nativeOnly
+            text: d.t("自动匹配 Mac 的屏幕密度。仅调整所选虚拟副屏，返回标准融合时还原。选择下方显示器以应用。",
+                      "自動符合 Mac 螢幕密度。僅調整所選虛擬副螢幕，返回標準融合時還原。選取下方螢幕以套用。",
+                      "Auto matches Mac pixel density. Only the selected virtual display changes. Standard Fusion restores it. Select a display below to apply.")
+        }
         Repeater {
             model: choice.canMove ? choice.screens : []
-            ZButton {
+            ColumnLayout {
+                id: option
                 required property var modelData
-                d: choice.d; glyph: "expand"; Layout.fillWidth: true
-                enabled: !choice.s.layoutDisplay || choice.s.layoutDisplay === modelData.display
-                selected: choice.s.fusionTarget === modelData.display
-                text: d.t("使用虚拟屏","使用虛擬螢幕","Use display") + "  " + modelData.display.split("DISPLAY").pop() + "   ·   " + modelData.width + " × " + modelData.height + "   /   " + modelData.dpi + " DPI"
-                onClicked: choice.choose(modelData.display)
+                required property int index
+                Layout.fillWidth: true; spacing: 5
+                ZButton {
+                    d: choice.d; glyph: "expand"; Layout.fillWidth: true
+                    enabled: !choice.s.layoutDisplay || choice.s.layoutDisplay === option.modelData.display
+                    selected: choice.s.fusionTarget === option.modelData.display
+                    text: d.t("使用","使用","Use ") + d.screen(option.modelData, option.index)
+                    onClicked: choice.choose(option.modelData.display)
+                }
+                ZText {
+                    d: choice.d; muted: true; wrap: true; px: 12; Layout.fillWidth: true
+                    text: d.screenStats(option.modelData, true)
+                }
             }
         }
     }

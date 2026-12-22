@@ -25,6 +25,19 @@ impl Drop for Node {
 }
 
 impl Node {
+    pub fn diagnostic_port(&self, origin: &str) -> Option<u16> {
+        let server = Url::parse(origin).ok()?;
+        self.urls.iter().find_map(|entry| {
+            let endpoint = entry
+                .strip_prefix("turn:")?
+                .strip_suffix("?transport=udp")?;
+            let relay = Url::parse(&format!("turn://{endpoint}")).ok()?;
+            (relay.host_str() == server.host_str())
+                .then(|| relay.port())
+                .flatten()
+        })
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.id.is_empty()
             || self.id.len() > 32

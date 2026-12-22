@@ -60,6 +60,8 @@ struct FileJob {
   // An intentional copy to Finder may discover item type on the worker.
   // Bound the entire staged item, including nested directories.
   std::shared_ptr<ClipboardBudget> clipboardBudget;
+  // Set only by a real window drop. The remote root is never a peer path.
+  std::string dropTicket;
 };
 struct FileProgress {
   uint64_t id{}, bytes{}, total{}, resumed{}, files{};
@@ -101,6 +103,12 @@ public:
   Exchange(const Exchange &) = delete;
   Exchange &operator=(const Exchange &) = delete;
   uint64_t submit(FileJob job);
+  // A drop is a one-shot create-only destination resolved by the host. A
+  // normal upload, list, writeback or download cannot refer to this grant.
+  bool beginDrop(const std::string &ticket, const std::string &directory,
+                 const std::vector<FileEntry> &items);
+  std::vector<std::string> takeDrop(const std::string &ticket);
+  void cancelDrop();
   // A paste is confined to a fresh host-created subdirectory. Return only
   // direct children that match the complete, authenticated batch.
   bool beginPaste(const std::string &ticket);

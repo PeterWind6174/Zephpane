@@ -17,7 +17,7 @@ PageFlow {
     readonly property string suggestedMac: macAddresses[0] || ""
     property bool followMac: true
     function updateMacAddresses(values: var) {
-        if (s.busy || !listen || address.inputMethodComposing) return
+        if (!canBrowse || !listen || address.inputMethodComposing) return
         if (values.join(",") === macAddresses.join(",")) return
         const replace = followMac && address.text === suggestedMac
         macAddresses = values
@@ -25,7 +25,7 @@ PageFlow {
     }
     Timer {
         interval: 3000; repeat: true
-        running: home.listen && home.manual && !home.useService && !home.s.busy &&
+        running: home.listen && home.manual && home.canBrowse &&
                  home.visible && !!home.Window.window && home.Window.window.visible
         onTriggered: home.updateMacAddresses(home.s.localAddresses())
     }
@@ -62,12 +62,13 @@ PageFlow {
     property string chosenView: ""
     function showAccount(): void {
         s.dismissStartup()
-        s.findHosts(false)
         accountMode = true
         contentY = 0
     }
     property bool accountMode: false
     readonly property bool useService: s.selfHosted || (accountMode && !s.busy)
+    readonly property bool picking: !s.connected && (adding || (!s.devices.length && !serverOnline) ||
+                                          (serverOnline && !s.deviceHome.remote.length && !localDevices.length))
     readonly property bool serverOnline: useService && s.account.state === "online"
     // Preserve the existing header height. Channel selection and connection
     // progress take priority over the one-line first-use advice.
@@ -80,8 +81,10 @@ PageFlow {
             return ui.t("有两个 Zephpane 正在运行。若搜不到设备，请先退出旧版。",
                         "有兩個 Zephpane 正在執行。若找不到裝置，請先結束舊版。",
                         "Two copies of Zephpane are open. Quit the older one if discovery fails.")
+        if (s.account.state === "offline")
+            return ui.t("账号服务暂时离线，仍可连接已配对的附近设备。","帳號服務暫時離線，仍可連線到已配對的附近裝置。","Server offline. Paired devices on this network are still available.")
         if (serverOnline)
-            return ui.t("账号已连接，选择在线的电脑即可开始。","帳號已連線，選擇上線的電腦即可開始。","Signed in. Choose an online PC to begin.")
+            return ui.t("选择电脑即可连接。同一网络优先直连，跨网自动选路。","選擇電腦即可連線。同一網路優先直連，跨網自動選路。","Select a PC. Zephpane tries a local connection first.")
         if (useService)
             return ui.t("两台电脑登录同一个账号，就能在这里找到 Windows。","兩部電腦登入同一個帳號，就能在這裡找到 Windows。","Sign in with the same account on both computers to find your PC here.")
         if (!showPairing) {
@@ -117,8 +120,8 @@ PageFlow {
     readonly property string search: deviceSearch.text.trim()
     readonly property int visibleNearby: localDevices.filter(m => !!m.online).length
     readonly property var localDevices: serverOnline ? s.deviceHome.local : s.devices
-    readonly property bool localList: (!useService || serverOnline) && localDevices.length > 0 && !s.opening
-    readonly property bool canBrowse: !s.busy || (serverOnline && !s.account.submitting)
+    readonly property bool localList: localDevices.length > 0 && !s.opening
+    readonly property bool canBrowse: s.canBrowseLan && !s.connected
     readonly property var filtered: localDevices.filter(m =>
         (!nearbyOnly || m.online) && (ui.match(search, (m.name || "") + " " + (m.group || "")) ||
         (!!search && (m.fingerprint || "").toLowerCase().includes(search.toLowerCase()))))
@@ -137,14 +140,14 @@ PageFlow {
         interval: 1000
         repeat: true; triggeredOnStart: true
         running: home.visible && !!home.Window.window && home.Window.window.visible
-                 && home.canBrowse && (!home.useService || home.serverOnline) && home.s.devices.length > 0
+                 && home.canBrowse && home.s.devices.length > 0
         onTriggered: home.s.observeDevices(true)
         onRunningChanged: if (!running && home.s) home.s.observeDevices(false)
     }
     // Listen once when the nearby picker appears. The viewer enforces
     // the same bounded scan and subnet checks as an explicit refresh.
     readonly property bool showNearby: visible && !!Window.window && Window.window.visible &&
-        showPairing && !manual && !useService && !s.busy && !s.connected
+        picking && !manual && canBrowse
     Timer {
         interval: 120; running: home.showNearby
         onTriggered: if (!home.s.finding && !home.s.failedStartup) home.s.findHosts(true)
@@ -170,7 +173,7 @@ PageFlow {
     signal page(int section)
     signal toast(string message)
     function showDevice(token: string) {
-        if (s.busy || s.connected || !s.devices.some(m => m.key === token)) return
+        if (!canBrowse || !s.devices.some(m => m.key === token)) return
         adding = accountMode = false
         clearSearch()
         revealDevice(token)
@@ -190,7 +193,7 @@ PageFlow {
         })
     }
     function pair() {
-        if (!s.busy && enteredAddress) {
+        if (canBrowse && enteredAddress) {
             lastCard = null
             s.pairDevice((listen ? "listen@" : "") + enteredAddress, watchNew, justOnce)
         }
@@ -200,7 +203,7 @@ PageFlow {
         toast(ui.t("已复制地址","已複製位址","Address copied"))
     }
     function focusAddress() {
-        if (s.busy || s.connected) return
+        if (!canBrowse) return
         s.dismissStartup()
         s.findHosts(false)
         adding = manual = true
@@ -261,12 +264,12 @@ PageFlow {
         }
         ZButton {
             objectName: "togglePairing"; d: home.ui; small: true
-            visible: !home.s.busy && !home.s.connected && home.s.devices.length > 0 && !home.s.selfHosted
-            primary: !home.showPairing
-            glyph: home.showPairing ? "back" : "plus"
-            text: home.showPairing ? d.t("返回设备","返回裝置","Back to devices") : d.t("添加设备","新增裝置","Add device")
+            visible: home.canBrowse && (home.s.devices.length > 0 || home.serverOnline)
+            primary: !home.adding
+            glyph: home.adding ? "back" : "plus"
+            text: home.adding ? d.t("返回设备","返回裝置","Back to devices") : d.t("添加设备","新增裝置","Add device")
             onClicked: {
-                if (home.showPairing) {
+                if (home.adding) {
                     home.s.findHosts(false)
                     home.adding = home.accountMode = false
                     home.resetPairForm()
@@ -280,9 +283,9 @@ PageFlow {
         }
         ZButton {
             d: home.ui; small: true; glyph: "link"; objectName: "openAccount"
-            visible: !home.s.connected && !home.showPairing && !home.missingAddress && !home.noLanResponse
-            text: d.t("自建服务","自建服務","Server")
-            onClicked: home.showAccount()
+            visible: home.canBrowse && !home.s.selfHosted && !home.missingAddress && !home.noLanResponse
+            text: home.accountMode ? d.t("收起账号","收起帳號","Hide account") : d.t("账号与协助","帳號與協助","Account & help")
+            onClicked: { if (home.accountMode) home.accountMode = false; else home.showAccount() }
         }
     }
     ZText {
@@ -405,7 +408,8 @@ PageFlow {
                 : last.identity !== undefined ? d.t("读取配对身份","讀取配對身分","Keychain access")
                 : last.request !== undefined ? d.t("等待设备响应","等候裝置回應","device response")
                 : d.t("准备连接","準備連線","connection setup")
-            text: home.missingAddress ? d.notice : home.keyUnavailable
+            text: home.s.incompatible ? d.t("协议不兼容。请查看两端版本并更新。","協定不相容。請檢查兩端版本並更新。","Incompatible protocol. Check the builds and update.")
+                : home.missingAddress ? d.notice : home.keyUnavailable
                 ? d.t("请先处理钥匙串提示。临时连接需在 Windows 重新确认。","請先處理鑰匙圈提示。暫時連線需在 Windows 重新確認。","Check the Keychain prompt. A one-time connection needs fresh approval on Windows.")
                 : home.noLanResponse
                 ? d.t("Windows 未响应，请检查被控开关和网络，或选择账号连接。","Windows 未回應，請檢查允許控制開關及網路，或選擇帳號連線。","No reply from Windows. Check remote access and the network, or use your account.")
@@ -413,6 +417,11 @@ PageFlow {
                       "連線在「%1」階段結束，耗時 %2 秒。可重試或匯出去識別診斷。",
                       "Connection ended during %1 after %2 s. Retry or export a redacted report.")
                    .arg(step).arg(((last.stopped || 0) / 1000).toFixed(1))
+        }
+        ZButton {
+            d: home.ui; small: true; objectName: "checkAfterFailure"
+            text: d.t("连接体检","連線檢查","Connection check")
+            onClicked: home.s.checkConnection()
         }
         ZButton {
             d: home.ui; small: true; primary: true
@@ -470,24 +479,13 @@ PageFlow {
     Box {
         d: home.ui
         visible: home.showPairing && (!home.s.opening || home.s.awaitingPairCode || home.s.checkCodes || !!home.ui.codes)
-        RowLayout {
-            visible: !home.s.opening
-            PanelTitle { d: home.ui; text: d.t("连接设备","連接裝置","Connect a device") }
-            ZChoice {
-                d: home.ui
-                enabled: !home.s.busy
-                current: home.useService
-                options: [[false, d.t("附近设备","附近裝置","Nearby")], [true, d.t("账号与协助","帳號與協助","Account & help")]]
-                onPicked: value => {
-                    home.s.dismissStartup()
-                    home.accountMode = value
-                    if (value) home.s.findHosts(false)
-                }
-            }
-        }
         AccountPane { d: home.ui; visible: home.useService && !home.s.opening }
+        PanelTitle {
+            d: home.ui; visible: home.picking && home.canBrowse
+            text: d.t("附近设备","附近裝置","Nearby")
+        }
         RowLayout {
-            visible: !home.s.busy && !home.useService && !home.manual
+            visible: home.canBrowse && home.picking && !home.manual
             ZText {
                 d: home.ui; Layout.fillWidth: true; wrap: true; muted: true
                 text: home.s.nearby.length ? d.t("选择要连接的电脑。","選擇要連線的電腦。","Choose a PC to connect.")
@@ -504,7 +502,7 @@ PageFlow {
             }
         }
         RowLayout {
-            visible: !home.s.busy && !home.useService
+            visible: home.canBrowse && home.picking
             ZButton {
                 objectName: "manualPairing"; d: home.ui; quiet: true; small: true
                 text: d.t("手动连接","手動連線","Manual connection")
@@ -528,7 +526,7 @@ PageFlow {
             objectName: "pairJustOnce"
             d: home.ui; Layout.fillWidth: true
             visible: (home.manual || home.justOnce || home.s.nearby.length > 0) &&
-                     !home.s.busy && !home.useService && !!d.pref.lanKey && !!d.pref.rememberDevices
+                     home.canBrowse && home.picking && !!d.pref.lanKey && !!d.pref.rememberDevices
             text: d.t("仅连接这一次","僅連線這一次","Connect just once")
             caption: d.t("这次不记住配对，需要在 Windows 上确认。","本次不記住配對，需要在 Windows 上確認。","Pair without saving this Mac. Confirm on Windows.")
             on: home.justOnce
@@ -538,7 +536,7 @@ PageFlow {
             model: home.s.nearby
             delegate: ZButton {
                 required property string modelData
-                d: home.ui; visible: !home.manual && !home.s.busy && !home.useService
+                d: home.ui; visible: !home.manual && home.canBrowse && home.picking
                 glyph: "pc"; text: modelData + (home.watchNew
                     ? d.t("  ·  仅观看","  ·  僅觀看","  ·  View only")
                     : d.t("  ·  开始配对","  ·  開始配對","  ·  Pair"))
@@ -549,7 +547,7 @@ PageFlow {
             }
         }
         RowLayout {
-            visible: home.manual && !home.s.busy && !home.useService
+            visible: home.manual && home.canBrowse && home.picking
             ZChoice {
                 d: home.ui; current: home.listen
                 options: [[false, d.t("输入地址","輸入位址","Enter address")], [true, d.t("反向连接","反向連線","Reverse")]]
@@ -557,14 +555,14 @@ PageFlow {
             }
         }
         RowLayout {
-            visible: !home.useService && !home.s.opening && (home.manual || home.s.busy)
+            visible: !home.s.opening && ((home.manual && home.picking && home.canBrowse) || (!home.s.selfHosted && home.s.busy))
             spacing: 8
             ZInput {
                 id: address
                 objectName: "pairAddress"; visible: home.manual
                 d: home.ui; glyph: "link"; code: true
                 Layout.fillWidth: true
-                enabled: !home.s.busy
+                enabled: home.canBrowse
                 maximumLength: 128
                 placeholderText: home.listen ? d.t("这台 Mac 的局域网地址","這部 Mac 的區域網路位址","This Mac’s LAN address")
                                              : d.t("Windows 地址，可省略端口","Windows 位址，可省略連接埠","Windows address, port optional")
@@ -589,16 +587,16 @@ PageFlow {
             ZButton {
                 d: home.ui
                 objectName: "connect"
-                enabled: home.s.busy || !!home.enteredAddress
-                text: home.s.busy ? d.stopTitle : home.listen ? d.t("等待连接","等候連線","Listen") : d.t("连接","連線","Connect")
-                glyph: home.s.busy ? "off" : "arrow"
-                primary: !home.s.busy; danger: home.s.busy
-                onClicked: home.s.busy ? home.s.disconnectHost() : home.pair()
+                enabled: !home.canBrowse || !!home.enteredAddress
+                text: !home.canBrowse ? d.stopTitle : home.listen ? d.t("等待连接","等候連線","Listen") : d.t("连接","連線","Connect")
+                glyph: !home.canBrowse ? "off" : "arrow"
+                primary: home.canBrowse; danger: !home.canBrowse
+                onClicked: !home.canBrowse ? home.s.disconnectHost() : home.pair()
             }
         }
         Flow {
             Layout.fillWidth: true; spacing: 5
-            visible: home.manual && home.listen && !home.useService && !home.s.busy && home.macAddresses.length > 1
+            visible: home.manual && home.listen && home.canBrowse && home.picking && home.macAddresses.length > 1
             Repeater {
                 model: home.macAddresses
                 ZButton {
@@ -616,7 +614,7 @@ PageFlow {
         }
         ZText {
             d: home.ui; muted: true; px: 12; wrap: true; Layout.fillWidth: true
-            visible: home.manual && (home.listen || home.invalidAddress) && !home.s.busy && !home.useService
+            visible: home.manual && (home.listen || home.invalidAddress) && home.canBrowse && home.picking
             text: home.invalidAddress
                 ? d.t("请输入局域网地址，可省略默认端口 48730。跨网络请使用账号。","請輸入區域網路位址，可省略預設連接埠 48730。跨網路請使用帳號。","Enter a local IP address. Port 48730 is optional. Use your account across networks.")
                 : d.t("先点「等待连接」。在 Windows 的「允许本机被控」页展开手动连接，选「由 Windows 发起」并输入上方地址。",
@@ -625,7 +623,7 @@ PageFlow {
         }
         DirectAccess {
             objectName: "usePairKey"
-            visible: !home.s.busy && !home.useService && !on
+            visible: home.canBrowse && home.picking && !on
         }
         ZText {
             d: home.ui; strong: true; color: home.s.busy ? d.accent : d.danger
@@ -754,13 +752,13 @@ PageFlow {
                 EntryIcon { d: home.ui; glyph: "pc"; size: 35 }
                 ColumnLayout {
                     spacing: 3
-                    ZText { d: home.ui; text: d.screen(screenRow.modelData, screenRow.index); strong: true }
+                    Layout.fillWidth: true
+                    ZText { d: home.ui; text: d.screen(screenRow.modelData, screenRow.index); strong: true; Layout.fillWidth: true }
                     ZText {
-                        d: home.ui; text: screenRow.modelData.width + " × " + screenRow.modelData.height + "   ·   " + Math.round(screenRow.modelData.dpi / 96 * 100) + "%"
-                        px: 12; muted: true; Layout.fillWidth: true
+                        d: home.ui; text: d.screenStats(screenRow.modelData, false)
+                        px: 12; muted: true; wrap: true; Layout.fillWidth: true
                     }
                 }
-                Item { Layout.fillWidth: true }
                 ZButton {
                     d: home.ui; visible: home.s.fusion && d.allowed(1) && !home.s.inBackground
                     text: d.t("临时查看","暫時檢視","Preview"); small: true
@@ -783,9 +781,25 @@ PageFlow {
             }
             ZButton { d: home.ui; small: true; visible: home.s.preview; text: d.previewTitle; onClicked: home.s.hidePreview() }
             ZButton {
-                d: home.ui; visible: !!home.s.layoutDisplay && d.allowed(65536); small: true; glyph: "back"
-                text: d.t("还原高清窗口","還原高畫質視窗","Restore HD windows"); onClicked: home.s.restoreLayout()
+                d: home.ui; visible: d.allowed(65538) && !home.s.inBackground && !home.s.secureDesktop
+                small: true; glyph: "fusion"; selected: !!home.s.layoutDisplay && home.s.fusion
+                text: d.t("高清融合","高畫質融合","HD Fusion") + (home.s.personalControl ?
+                    "  ·  " + (home.s.hdScale ? home.s.hdScale + "%" : d.t("自动","自動","Auto")) : "")
+                onClicked: home.s.planFusion(!home.s.fusion)
             }
+            ZButton {
+                d: home.ui; visible: !!home.s.layoutDisplay && d.allowed(65536); small: true; glyph: "back"
+                text: home.s.fusion ? d.t("切回标准融合","切回標準融合","Standard Fusion") :
+                                     d.t("还原高清窗口","還原高畫質視窗","Restore HD windows")
+                onClicked: home.s.fusion ? home.s.useStandardFusion() : home.s.restoreLayout()
+            }
+        }
+        ZText {
+            d: home.ui; visible: !!home.s.layoutDisplay && home.s.personalControl && !home.s.hdMatched
+            muted: true; wrap: true; px: 12; Layout.fillWidth: true
+            text: d.t("虚拟屏未能完全匹配所选档位，实际分辨率和缩放见上方。",
+                      "虛擬螢幕未能完全符合所選選項，實際解析度和縮放見上方。",
+                      "The virtual display could not match all settings. Its actual resolution and scale are shown above.")
         }
     }
     RowLayout {

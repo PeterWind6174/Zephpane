@@ -7,11 +7,11 @@
 
 namespace zeph {
 bool audioAllowed(uint32_t rights, bool fusion, bool system, uint64_t source,
-                  bool visible) {
+                  bool visible, bool personalSystem) {
   if (!granted(rights, Audio))
     return false;
   if (system)
-    return !fusion && !source && granted(rights, Desktop);
+    return (!fusion || personalSystem) && !source && granted(rights, Desktop);
   return fusion && source && visible && granted(rights, Fusion);
 }
 namespace {

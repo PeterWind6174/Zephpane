@@ -76,7 +76,8 @@ def archive(target, destination):
                  "deploy/README.md", "deploy/smoke.py", "deploy/nginx.conf.example"]:
         files[name] = (SERVER / name).read_bytes()
     if target == LINUX:
-        for name in ["compose.yaml", "compose.turn.yaml", "Dockerfile", "Dockerfile.dockerignore"]:
+        for name in ["compose.yaml", "compose.turn.yaml", "Dockerfile", "Dockerfile.dockerignore",
+                     "setup.py", "diagnose.py"]:
             files["deploy/" + name] = (SERVER / "deploy" / name).read_bytes()
     count = notices(target, files)
     for name, data in files.items():
@@ -91,7 +92,7 @@ def archive(target, destination):
         with tarfile.open(fileobj=compressed, mode="w") as tar:
             for name, data in sorted(files.items()):
                 entry = tarfile.TarInfo(base + "/" + name)
-                entry.mode = 0o755 if name in ("zephpane-server", "deploy/smoke.py") else 0o644
+                entry.mode = 0o755 if name in ("zephpane-server", "deploy/smoke.py", "deploy/setup.py") else 0o644
                 entry.size = len(data)
                 tar.addfile(entry, io.BytesIO(data))
     with tarfile.open(release) as tar:

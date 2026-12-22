@@ -6,17 +6,17 @@
 
 - 第六轮开发版中，两端和服务端均支持**个人设备**时，用同一账号登录，在 Windows 打开「允许本机被控」，从 Mac「我的设备」连接。Windows 仍核验设备身份和授权。旧授权保留原范围，仅观看不能控制，Agent 独立授权，默认关闭。
 - 用开发版做**附近配对**时，从 Mac 选择附近的 Windows，在 Mac 输入 Windows 显示的六位码，或在 Windows 点「允许」。默认记住这台 Mac，临时使用可取消勾选。启用每次本机确认后须在 Windows 同意。帮他人时使用「临时协助」，按次授权。实现与验证范围见[第六轮记录](docs/20-round6-execution.md)。
-- **当前试用入口**见[仓库首页](README.md#试用版与回退)，保留 `phase1-7fb30e09244c` 回退包。下文长码核对和限期授权适用于早期版本及兼容入口。
+- **当前试用入口**见[仓库首页](README.md#试用版与回退)，保留 `phase1-7fb30e09244c` 和 `phase1-5b274cf47025` 回退包。下文长码核对和限期授权适用于早期版本及兼容入口。
 
 ### 双端出包
 
 确认双端增量构建目录里的 `build-id.txt` 一致。下列命令在全新的发布目录中生成应用和安装包，不会替换既有目录。
 
 - Mac 在当前终端将 `ZP_CODESIGN_IDENTITY` 设为钥匙串中所选代码签名证书的指纹，再运行 `ZP_PACKAGE_DMG=1 scripts/package-mac.sh build/round5-mac`。脚本从内部组件向外签名，验证嵌套助手并只读挂载镜像。未指定签名身份时仅做本机临时签名。Apple Development 试用包未公证。
-- Windows 在项目根目录运行 `.\scripts\package-win.ps1 -BuildDir build/round5-win -ReleaseRoot <独立输出目录> -WithService`。将两个 ZIP 放到 Mac 同一构建号目录的 `windows/` 下。安装版和便携版使用相同的 Host 与 Qt 运行时。安装版增加开机服务、开始菜单入口、仅专用网络本地子网的入站规则。安装和卸载不调整系统 PATH、网络类别或 UAC 策略。
-- 在 Mac 运行 `python3 -B tests/e2e/check_packages.py dist/<构建号> --inspect-release` 核对三份 ZIP 的组件、运行库和版本。Windows 安装前可在已解压目录运行 `.\Setup-ZephpaneService.ps1` 只读核验，无需启动服务。
+- Windows 在项目根目录运行 `pwsh.exe -NoProfile -File .\scripts\package-win.ps1 -BuildDir build/round5-win -ReleaseRoot <独立输出目录> -WithService`。发布时使用 PowerShell 7。测试机上的 Windows PowerShell 5.1 会把 ZIP 内的子目录分隔符写成反斜杠，无法通过 Mac 跨平台验包。将 `ZephpaneSetup-<构建号>.exe` 与 `Zephpane-<构建号>-win-x64.zip` 放到 Mac 同一构建号目录的 `windows/` 下。带服务的中间 ZIP 由 .NET Framework 4.8 的 csc 编入 EXE。安装版与便携版使用相同的 Host 与 Qt 运行时。安装版增加服务、开始菜单和仅本应用在 Private、Public 本地子网的入站规则，完成页默认不勾选接入。安装和卸载不调整系统 PATH、网络类别或 UAC 策略。
+- 在 Mac 运行 `python3 -B tests/e2e/check_packages.py dist/<构建号> --inspect-release` 核对 Mac 归档、便携版和 EXE 内嵌服务包的组件、运行库和版本。Windows 上可在管理员终端用 `ZephpaneSetup-<构建号>.exe --verify` 检查向导页面初始化、默认接入选择和内嵌安装材料，不启动服务。自建服务见 [Linux 部署指南](server/deploy/README.md)。
 
-本轮成品目录附 `SHA256SUMS`。拷贝后，在该目录运行 `shasum -a 256 -c SHA256SUMS`，四份归档应全部显示 `OK`。确认来源时还应核对签名。Windows 试用机的安装目录为 `C:\Program Files\Zephpane`，可在 PowerShell 用 `& "$env:ProgramFiles\Zephpane\Manage-ZephpaneService.ps1" -Action Status` 查看版本和运行状态。工作台 `Ready` 时仍需在 Windows 上确认「允许本机被控」已开启。
+本轮成品目录附 `SHA256SUMS`。拷贝后，在该目录运行 `shasum -a 256 -c SHA256SUMS`，清单内每一项都应显示 `OK`。确认来源时还应核对签名。Windows 试用机的安装目录为 `C:\Program Files\Zephpane`，可在 PowerShell 用 `& "$env:ProgramFiles\Zephpane\Manage-ZephpaneService.ps1" -Action Status` 查看版本和运行状态。工作台 `Ready` 时仍需在 Windows 上确认「允许本机被控」已开启。
 
 ## 按改动快测（L0）
 
@@ -26,6 +26,7 @@
 python3 -B scripts/check-change.py --list
 python3 -B scripts/check-change.py --dry-run lock writeback menu shortcuts
 python3 -B scripts/check-change.py pacing
+python3 -B scripts/check-change.py latency
 python3 -B scripts/check-change.py navigation --case deviceHome
 python3 -B scripts/check-change.py clipboard
 python3 -B scripts/check-change.py lock writeback menu shortcuts
@@ -45,6 +46,8 @@ python -B scripts/check-change.py navigation clipboard
 脚本一次增量构建所选目标及其 CMake 依赖，每个独立测试运行一次，QtTest 函数去重后合并到一个 `viewer_test` 或 `win_workspace_test` 进程。测试进程限时 60 秒，失败即停。请通过脚本执行，子进程会清除真机测试变量，使用离屏 Qt、软件渲染和内存剪贴板。用例只用本机数据或回环连接，不发起局域网发现。
 
 选 `navigation` 验证设备页、配对选项、导航和主题。选 `display` 验证屏幕与融合坐标。选 `clipboard` 时，Mac 在内存中验证图片和访达准备流程，Windows 检查 DIB 格式。要看实际命令，加 `--dry-run` 即可。
+
+选 `latency` 在两个内存端点间用项目锁定的 dcSCTP 库比较默认和直连重传策略。虚拟时钟每 300 ms 发一条有序消息，检查连续丢包后的最大交付间隔、消息顺序、旧接收端兼容性与无损时的多余重传。Mac 还会检查遮挡时的控制心跳、暂停恢复和画质提示。结果不代表实际网络延迟。升级 WebRTC 时须重新检查 `DirectTransportFactory` 使用的版本相关接口，并用 `ZP_TRACE=1 build/round5-mac/peer_test` 确认两端都加载了直连配置。
 
 按[第 22 号计划](docs/22-codex-resume-plan.md)执行时，同一批改动只做相关的 **L1** 双机短测，增量构建受影响的目标。**L2** 留到阶段冻结，核对签名、版本和实际安装状态，整轮仅安排一次真人走查。历史耐久性用例仍保留在文末，未纳入本轮交付验证。
 
@@ -133,10 +136,10 @@ Mac 构建脚本运行 Cargo 测试、CMake 和 CTest。完整测试会短暂显
 $env:CARGO_HOME="$env:USERPROFILE\ZephpanePhase1\tools\cargo-cache"
 & "$env:USERPROFILE\ZephpanePhase1\tools\offline\rust\bin\cargo.exe" fetch --locked
 .\scripts\build-win.cmd
-.\scripts\package-win.ps1
+pwsh.exe -NoProfile -File .\scripts\package-win.ps1
 ```
 
-已准备好依赖的测试机可直接从 `build-win.cmd` 开始。用新目录复测可在构建前设置 `$env:ZP_BUILD_DIR='build/accept-win'`，再运行 `.\scripts\package-win.ps1 -BuildDir build/accept-win`。开箱运行目录在 `%USERPROFILE%\ZephpanePhase1\releases\<构建号>`，旁边有 ZIP。
+已准备好依赖的测试机可直接从 `build-win.cmd` 开始。用新目录复测可在构建前设置 `$env:ZP_BUILD_DIR='build/accept-win'`，再运行 `pwsh.exe -NoProfile -File .\scripts\package-win.ps1 -BuildDir build/accept-win`。开箱运行目录在 `%USERPROFILE%\ZephpanePhase1\releases\<构建号>`，旁边有 ZIP。
 
 构建脚本在两端都执行离线锁定构建。测试机无法访问依赖源时，在联网的工作副本执行 `cargo vendor --locked --versioned-dirs vendor`，将其标准输出中的源替换配置保存到**独立测试副本**的 `.cargo/config.toml`，把 vendor 目录一起复制到该副本根目录。无需修改用户级 Cargo 配置。更新根目录锁文件时从相同的 vendor 目录执行 `python3 scripts/cargo-notices.py vendor` 并复核，带 `--check` 可验证已提交的清单。
 

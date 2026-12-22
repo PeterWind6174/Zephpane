@@ -2,6 +2,7 @@
 #include "AgentBridge.h"
 #include "../../ui/ServiceProfile.h"
 #include "DataControls.h"
+#include "../../ui/ConnectionCheck.h"
 #include "DocumentCenter.h"
 #include "DropCenter.h"
 #include "FrameMemory.h"
@@ -38,6 +39,8 @@ class Viewer : public QObject {
   friend class DropCenter;
   friend class StartMenuBridge;
   Q_OBJECT
+  Q_PROPERTY(QObject *connectionCheck READ connectionCheck CONSTANT)
+  Q_PROPERTY(bool incompatible READ incompatible NOTIFY changed)
   Q_PROPERTY(QVariantMap video READ video NOTIFY videoChanged)
   Q_PROPERTY(QString diagnostics READ diagnostics NOTIFY videoChanged)
   Q_PROPERTY(bool hasLastDiagnostics READ hasLastDiagnostics NOTIFY videoChanged)
@@ -72,12 +75,14 @@ class Viewer : public QObject {
   Q_PROPERTY(QString connectionSummary READ connectionSummary NOTIFY connectionSummaryChanged)
   Q_PROPERTY(bool connected READ connected NOTIFY changed)
   Q_PROPERTY(bool busy READ busy NOTIFY changed)
+  Q_PROPERTY(bool canBrowseLan READ canBrowseLan NOTIFY changed)
   Q_PROPERTY(bool checkCodes READ checkCodes NOTIFY changed)
   Q_PROPERTY(bool awaitingPairCode READ awaitingPairCode NOTIFY changed)
   Q_PROPERTY(bool verifyingSaved READ verifyingSaved NOTIFY changed)
   Q_PROPERTY(bool needsHostApproval READ needsHostApproval NOTIFY changed)
   Q_PROPERTY(QString localKey READ localKey NOTIFY changed)
   Q_PROPERTY(bool trusted READ trusted NOTIFY changed)
+  Q_PROPERTY(bool personalControl READ personalControl NOTIFY changed)
   Q_PROPERTY(bool canSaveDevice READ canSaveDevice NOTIFY changed)
   Q_PROPERTY(QString deviceName READ deviceName NOTIFY changed)
   Q_PROPERTY(QString deviceGroup READ deviceGroup NOTIFY changed)
@@ -93,6 +98,11 @@ class Viewer : public QObject {
   Q_PROPERTY(bool linkPaused READ linkPaused NOTIFY changed)
   Q_PROPERTY(int grants READ grants NOTIFY changed)
   Q_PROPERTY(bool allScreens READ allScreens NOTIFY changed)
+  Q_PROPERTY(bool privacyAvailable READ privacyAvailable NOTIFY changed)
+  Q_PROPERTY(bool privacyOn READ privacyOn NOTIFY changed)
+  Q_PROPERTY(bool desktopMatchAvailable READ desktopMatchAvailable NOTIFY changed)
+  Q_PROPERTY(bool desktopMatched READ desktopMatched NOTIFY changed)
+  Q_PROPERTY(bool desktopRestorePending READ desktopRestorePending NOTIFY changed)
   Q_PROPERTY(QString selectedScreen READ selectedScreen NOTIFY changed)
   Q_PROPERTY(QVariantMap preferences READ preferences NOTIFY changed)
   Q_PROPERTY(QVariantList monitors READ monitors NOTIFY changed)
@@ -107,6 +117,8 @@ class Viewer : public QObject {
   Q_PROPERTY(QString layoutDisplay READ layoutDisplay NOTIFY changed)
   Q_PROPERTY(bool panelExcluded READ panelExcluded NOTIFY changed)
   Q_PROPERTY(QString fusionTarget READ fusionTarget NOTIFY changed)
+  Q_PROPERTY(int hdScale READ hdScale NOTIFY changed)
+  Q_PROPERTY(bool hdMatched READ hdMatched NOTIFY changed)
   Q_PROPERTY(bool layoutLocked READ layoutLocked NOTIFY changed)
   Q_PROPERTY(QStringList activity READ activity NOTIFY changed)
   Q_PROPERTY(QVariantList shortcuts READ shortcuts NOTIFY shortcutsChanged)
@@ -119,8 +131,11 @@ public:
 #endif
   explicit Viewer(const QTemporaryDir &offlineProfile);
   ~Viewer();
-  QObject *sound() { return &soundCenter; }
+  SoundCenter *sound() { return &soundCenter; }
   QVariantMap video() const;
+  QObject *connectionCheck() { return &diagnostic; }
+  Q_INVOKABLE void checkConnection();
+  bool incompatible() const { return peerProtocol == 0; }
   QString diagnostics() const;
   QVariantMap startup() const;
   bool opening() const {
@@ -174,7 +189,7 @@ public:
     if (desktopPause)
       return QStringLiteral("Windows 已切换桌面，共享已暂停");
     if (linkPaused())
-      return QStringLiteral("网络延迟，已暂停远程操作");
+      return QStringLiteral("控制响应超时，已暂停远程操作");
     if (suspended)
       return manualPause ? QStringLiteral("Windows 已暂停远程操作")
                          : QStringLiteral("Windows 本机正在操作");
@@ -189,6 +204,11 @@ public:
   bool connected() const { return epoch != 0; }
   bool busy() const {
     return bool(peer) || loadingKey || service || (recovery && !recovery->issuing);
+  }
+  bool canBrowseLan() const {
+    return !busy() || idleLobby() ||
+           (loginRetry.isActive() && !peer && !service && !loginAttempt && !recovery &&
+            accountInfo.value("state") == "offline");
   }
   bool selfHosted() const { return !accountDomain.isEmpty(); }
   QVariantMap account() const { return accountInfo; }
@@ -235,9 +255,22 @@ public:
     QString id, name;
     bool control{}, desktop{}, bothViews{}, pinned{};
     qint64 last{};
+    bool hd{};
   };
   QList<MenuDevice> menuDevices() const;
   void openMenuDevice(const QString &id, bool watch, bool desktop);
+  struct TrayItem {
+    QString label;
+    QByteArray image;
+    bool fallback{};
+  };
+  bool trayAvailable() const;
+  const QMap<QString, TrayItem> &trayItems() const { return tray; }
+  bool openingTrayItem() const { return !trayRequest.isEmpty(); }
+  bool trayFailed() const { return trayError; }
+  void refreshTray();
+  void openTray(const QString &key);
+  bool canSendSas() const;
   Q_INVOKABLE void editDevice(QString key, QString label, bool pinned);
   Q_INVOKABLE void connectHome(QString binding, QString lanKey, QString route,
                                bool watch, QString view, bool fresh);
@@ -272,12 +305,22 @@ public:
     return suspended && (linkPause || viewerPulse.waiting()) && !manualPause;
   }
   int grants() const { return int(rights); }
+  bool justAdjustedPicture() const { return !pictureChange.hasExpired(); }
   bool canAdjustPicture() const {
     return connected() && supportsMedia && !inBackground() && !secureDesktop() &&
            !agentLink && (rights & (zeph::Desktop | zeph::Fusion));
   }
   void selectPicturePreset(const QString &name);
+  Q_INVOKABLE void requestPictureSetting(QString key, QVariant value);
+  void resolvePictureChoice(qint64 ticket, bool accept);
   bool allScreens() const { return multi; }
+  bool privacyAvailable() const;
+  bool privacyOn() const { return curtainOn; }
+  bool desktopMatchAvailable() const;
+  bool desktopMatched() const { return desktopAdjusted; }
+  bool desktopRestorePending() const { return restoreScreen; }
+  Q_INVOKABLE void setPrivacy(bool on);
+  Q_INVOKABLE void setDesktopMatch(bool on);
   QString selectedScreen() const { return displayedScreen; }
   QVariantMap preferences() const { return prefs; }
   QVariantList monitors() const;
@@ -304,6 +347,8 @@ public:
   Q_INVOKABLE void disableAgent(QString key);
   Q_INVOKABLE void pauseAgents(bool value);
   Q_INVOKABLE void connectHost(QString address);
+  void workspaceWillSleep();
+  void workspaceDidWake();
   Q_INVOKABLE void disconnectHost();
   Q_INVOKABLE void endSession();
   Q_INVOKABLE void resumeDesktop();
@@ -317,7 +362,11 @@ public:
   int desktopSeconds() const { return remainingDesktopSeconds; }
   Q_INVOKABLE void switchMode();
   Q_INVOKABLE void planFusion(bool enter);
-  Q_INVOKABLE bool chooseFusion(QString screen);
+  Q_INVOKABLE bool chooseFusion(QString screen, int scale = -1);
+  Q_INVOKABLE void useStandardFusion();
+  int hdScale() const;
+  bool hdMatched() const { return displayMatched; }
+  void setHdScale(int scale);
   QString fusionTarget() const;
   bool layoutLocked() const { return localRestore; }
   Q_INVOKABLE void selectDisplay(QString display);
@@ -335,11 +384,16 @@ signals:
   void accountChanged();
   void profileChanged();
   void videoChanged();
+  void pictureNoticeChanged(QString detail);
+  void displayNotice(QString reason);
+  void pictureDecisionRequired(qint64 ticket, bool software, QString detail);
   void connectionSummaryChanged();
   void startupChanged();
   void catalogChanged();
   void appIconChanged(const QString &key);
   void devicesChanged();
+  void trayChanged();
+  void trayActivated();
   void connectingToCard(QString key, bool watch, QString view, bool requestApproval);
   void localAddressChanged();
   void homeChanged();
@@ -363,6 +417,7 @@ private:
     };
     std::unique_ptr<QTemporaryDir> staging;
     QProcess signer, process;
+    QDeadlineTimer retirement{0};
     bool starting{};
     QString app;
     zeph::FrameMemory shared;
@@ -388,7 +443,13 @@ private:
 #endif
   QTimer timer;
   std::shared_ptr<void> presentation;
-  std::shared_ptr<std::atomic_bool> mediaNotice;
+  std::shared_ptr<std::atomic_bool> mediaNotice, controlNotice;
+  uint64_t pollStartedMs{}, probeWaitMs{};
+  qint64 probeAtMs{-1};
+  bool needsActivity(bool realtime) const {
+    return realtime || (connected() && viewerPulse.enabled() && !hiddenView &&
+                        !desktopPause && !manualPause);
+  }
   QDeadlineTimer activeMedia{0};
   bool controlWakes{}, ticking{};
   AgentBridge broker;
@@ -432,15 +493,45 @@ private:
   QMap<qint64, DelaySample> delays;
   bool supportsMedia{}, supportsDelay{};
   QElapsedTimer reportTime, controlTime, powerTime, controlAge;
+  std::shared_ptr<std::atomic_int> pendingPower;
+  bool battery{};
+  QJsonObject lastMediaOptions;
+  void refreshPower();
+  bool applyPower();
   QString connectionLine;
   void updateConnectionSummary();
   qint64 lastControlMs{-1}, lastCpu{}, lastHostTime{}, lastReport{};
   double lastHostCpu{-1};
   quint64 controlProbe{};
+  ConnectionCheck diagnostic;
+  QString peerBuild;
+  int peerProtocol{-1};
+  bool healthVersion{}, checkSawHost{};
   QVariantList series, routeHistory;
   QElapsedTimer routeClock;
   void selectedRoute(const QString &value);
   QVariantMap videoView;
+  struct DisplayState { bool metal{}, edr{}; int hz{}; bool edrCapable{}; };
+  struct PictureChoice {
+    qint64 ticket;
+    quint64 epoch;
+    quint32 request;
+    QString key;
+    QVariant value;
+    QString software;
+  };
+  qint64 pictureTicket{};
+  std::optional<PictureChoice> pictureChoice;
+  QVariantMap pictureInfo;
+  void checkPictureSetting(QString key, QVariant value, const QString &accepted = {});
+  void dismissPictureChoice();
+  quint32 pictureRequest{1};
+  QDeadlineTimer pictureChange{0};
+  QSet<QString> shownNotices;
+  void evaluatePicture(const QJsonObject &report, const QVariantMap &stream,
+                       const QString &format);
+  QHash<qint64, DisplayState> displayState;
+  QHash<qint64, unsigned> receivedChroma;
   QElapsedTimer connectionClock;
   RecentPerformance recent;
   qint64 lastRecentReport{};
@@ -456,9 +547,10 @@ private:
   void recordStage(const QString &key);
   QMap<qint64, QVariantMap> previousStats;
   int codecChoice() const;
+  void addVideoChoices(QJsonObject &msg) const;
   void receivedVideo(qint64 track, unsigned backlogMs);
   static int pictureProfile(const QString &name);
-  void configureVideo();
+  void configureVideo(bool refreshOnly = false);
   bool permitsStill(uint64_t, int, int) const;
   void clearVideo(bool all);
   void updateInterest(const QJsonObject &row, int level);
@@ -505,6 +597,12 @@ private:
   QString displayedScreen;
   QString movedDisplay;
   bool privateOverlay{};
+  bool supportsPrivacy{}, curtainOn{}, supportsMatch{}, desktopAdjusted{}, restoreScreen{};
+  quint64 screenRequest{};
+  void requestScreenChange(QJsonObject packet);
+  bool addDesktopTarget(QJsonObject &packet, const QString &target, bool virtualOnly) const;
+  void applyScreenState(const QJsonObject &packet);
+  void confirmScreenChange(const QJsonObject &packet);
   QMap<QString, QJsonObject> displayInfo;
   QSet<QString> parked;
   QString solo;
@@ -536,6 +634,13 @@ private:
   };
   QList<CatalogEntry> rankedEntries() const;
   QMap<QString, QString> icons, keywords;
+  QMap<QString, TrayItem> tray;
+  QString trayRequest;
+  bool mirrorTray{}, trayError{};
+  quint64 trayOperation{};
+  void clearTray();
+  void trayEvent(const QJsonObject &j);
+  void finishTray(bool opened);
   QMap<int, QString> windowKeywords;
   bool catalogDirty = false;
   StartMenuBridge startMenu{*this};
@@ -581,7 +686,7 @@ private:
   bool recordPresence(const QByteArray &data, QHostAddress from,
                       const QList<QNetworkAddressEntry> &local, qint64 now);
   void closeDiscovery();
-  void openDiscovery(bool manual);
+  void openDiscovery(bool manual, quint16 port = 48733);
   QUdpSocket *discovery{};
   bool scanning{};
   int presenceBudget{};
@@ -593,7 +698,8 @@ private:
     std::unique_ptr<zeph::ServiceClient> client;
     QString domain, hint;
     QVariantMap info;
-    bool extended{}, saved{};
+    bool extended{}, saved{}, retry{};
+    explicit operator bool() const { return bool(client) || retry; }
   } lobby;
   bool idleLobby() const;
   void parkLobby();
@@ -637,7 +743,8 @@ private:
   void applyAccess(const QJsonObject &j);
   void applyInputBoundary(bool wasSuspended, uint32_t priorVersion);
   void checkPulse(uint64_t now, uint64_t token = 0, uint64_t confirmed = 0,
-                  unsigned timeoutMs = 0, int transportDown = -1);
+                  unsigned timeoutMs = 0, int transportDown = -1,
+                  uint64_t sendGap = 0, uint64_t arrivalMs = 0);
   quint64 layoutAction(int id, QString screen, bool automatic);
   void autoLayout();
   struct LayoutChoice {
@@ -651,7 +758,10 @@ private:
   QDeadlineTimer layoutDue;
   quint64 layoutOp{}, choiceEpoch{};
   bool localRestore{}, stopLayout{}, enterAfterChoice{}, scheduling{};
-  QString plannedDisplay;
+  QString plannedDisplay, preparedKey;
+  bool displayMatched{};
+  QString hdProfile() const;
+  bool prepareHD();
   QJsonObject agentConfiguration(const QString &app) const;
   void configure(Agent &a);
   unsigned long long epoch = 0, sequence = 0, revision = 0;
@@ -673,11 +783,11 @@ private:
   bool needsSessionPoll() const;
   void observeMedia();
   void tick();
-  void receive(QJsonObject j);
+  void receive(QJsonObject j, uint64_t arrivalMs = 0);
   quint64 send(QJsonObject j);
   void finishConnection();
   void closeSession(bool staySignedIn);
-  // One in-memory retry. Never serialize keys, commands or a session ticket.
+  // In-memory intent only. Never serialize keys, commands or a session ticket.
   struct Reconnect {
     QString record, key, hint, alias, domain, binding, view;
     quint32 scope{}, rights{};
@@ -686,8 +796,15 @@ private:
     bool watch{}, personal{}, attempted{}, issuing{}, afterDesktop{};
     QDeadlineTimer delay{2000}, deadline{35000};
     FusionPlacement::Snapshot origins{};
+    bool afterSleep{};
+    unsigned retries{};
+    QDeadlineTimer unanswered{QDeadlineTimer::Forever};
+    QString hdTarget;
   };
-  std::optional<Reconnect> recovery;
+  std::optional<Reconnect> recovery, sleepIntent;
+  bool sleeping{};
+  bool retryWakeConnection();
+  bool canRestoreLobby(const Reconnect &attempt) const;
   QDeadlineTimer retryCooldown{0};
   bool sameGrant(const Reconnect &pending, bool explicitRequest = false) const;
   struct DesktopPause {
@@ -745,6 +862,10 @@ private:
   bool queueReconnect(Reconnect attempt);
   void reconnectTick();
   void clear();
+  std::vector<std::unique_ptr<Agent>> retiring;
+  QTimer reapTimer;
+  void retireAgent(std::unique_ptr<Agent> a);
+  void reapAgents();
   void requestAgentStop(Agent &a);
   static void finishAgentStop(Agent &a, const QDeadlineTimer &deadline);
   void stopAgent(const QString &key);
