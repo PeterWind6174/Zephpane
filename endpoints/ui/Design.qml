@@ -151,6 +151,7 @@ QtObject {
         case "请校准两端和服务的时钟": return t(s,"請校準兩端和服務時鐘","Check the device and server clocks.")
         case "自建连接失败，请检查配置和权限": return t(s,"連線失敗，請檢查設定與權限","Check your server settings and permissions.")
         case "请求被拒绝。请核对设备状态和权限": return t(s,"要求被拒絕，請檢查裝置狀態與權限","Request denied. Check the device status and permissions.")
+        case "已断开连接": return t(s,"已中斷連線","Disconnected")
         case "授权服务离线": return t(s,"授權服務離線","Authorization server offline.")
         case "请在另一台受信任设备核对本机公钥": return t(s,"在另一部受信任的裝置核對本機公鑰","Verify this key on a trusted device.")
         case "已登录，请选择在线设备": return t(s,"已登入，請選擇線上裝置","Signed in. Select an online device.")

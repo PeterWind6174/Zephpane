@@ -1,4 +1,5 @@
 #include "win-sound.h"
+#include "media-scheduling.h"
 #include <algorithm>
 #include <atomic>
 #include <audioclient.h>
@@ -135,6 +136,7 @@ struct WindowsSound::Impl {
     if (pid)
       target.reset(OpenProcess(SYNCHRONIZE, FALSE, *pid));
     worker = std::jthread([this, exclude](std::stop_token stop) {
+      zeph::MediaThread scheduling(L"Pro Audio");
       try {
         Apartment apt;
         ComPtr<IAudioClient> client;

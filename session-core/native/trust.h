@@ -51,6 +51,13 @@ struct LocalGrant {
   uint32_t options{};
   bool operator==(const LocalGrant &) const = default;
   bool personal() const { return options & Personal; }
+  // A legacy account pairing may be converted only by an explicit decision
+  // on Windows. Keep its original lifetime and all file/Agent restrictions.
+  uint32_t hdUpgradeScope(int64_t now) const {
+    return !options && days == indefinite && valid(now) &&
+                   granted(rights, Input | Fusion)
+               ? rights | Layout : 0u;
+  }
   bool agentEnabled() const { return personal() && (rights & Inspect); }
   static LocalGrant owner(int64_t now) {
     return {personalRights, now, indefinite, defaults};

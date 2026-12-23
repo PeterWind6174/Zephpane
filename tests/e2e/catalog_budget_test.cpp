@@ -2,6 +2,9 @@
 #include <iostream>
 
 int main() {
+  static_assert(zeph::CatalogBudget::initialRows(false, true, 0) == 12);
+  static_assert(zeph::CatalogBudget::initialRows(false, false, 16384) == 0);
+  static_assert(zeph::CatalogBudget::initialRows(true, false, 0) > 36);
   using namespace std::chrono_literals;
   using Time = std::chrono::steady_clock::time_point;
   const auto t = Time{} + 1min;

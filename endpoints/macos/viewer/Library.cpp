@@ -670,6 +670,8 @@ QJsonObject Viewer::sourceForAgent(const QJsonObject &row) {
 void Viewer::saveView() {
   // A watch-only visit must not overwrite a saved control layout.
   if (!connected() || oneTimePair || agentLink || watchOnly || isPreview || hiddenView ||
+      (isFusion && (!hdFallback.isEmpty() ||
+                    (requestedView == "hd" && (plannedDisplay.isEmpty() || plannedDisplay == "standard")))) ||
       !prefs.value("rememberDevices").toBool() || peerKey.isEmpty() ||
       (selfHosted() && (!remembered || trustRecord().isEmpty())))
     return;
@@ -793,10 +795,36 @@ QString Viewer::nativeIcon(const QString &key) const {
   auto raw = apps.value(key)["icon"].toString();
   return raw.startsWith("png:") ? url : raw;
 }
+void Viewer::catalogArtwork(const QJsonObject &image) {
+  const auto id = image.value("app").toString();
+  const auto ticket = image.value("ticket").toInteger();
+  const auto generation = image.value("epoch").toInteger();
+  const auto icon = image.value("icon").toString();
+  if (!connected() || generation < qint64(epoch) || ticket <= 0 || id.isEmpty() ||
+      icon.isEmpty() || icon.size() > zeph::artwork::maxWire)
+    return;
+  // A packet can precede its ordered catalog row or even its view reset.
+  // Only the control channel defines the app, its name and permissions.
+  auto current = apps.value(id);
+  const auto expected = current.value("artwork").toInteger();
+  if (generation == qint64(epoch) && expected == ticket) {
+    current["icon"] = icon;
+    catalogItem(current);
+  } else if (expected < ticket) {
+    pendingArtwork.insert(ticket, image);
+    if (pendingArtwork.size() > 64)
+      pendingArtwork.erase(pendingArtwork.begin());
+  }
+}
 void Viewer::catalogItem(QJsonObject item) {
   auto app = item["app"].toString();
   if (app.isEmpty())
     return;
+  if (auto ticket = item.value("artwork").toInteger(); ticket > 0) {
+    const auto image = pendingArtwork.take(ticket);
+    if (image.value("app") == app && image.value("epoch").toInteger() == qint64(epoch))
+      item["icon"] = image.value("icon");
+  }
   const auto old = apps.value(app);
   const bool added = old.isEmpty();
   const bool renamed = added || old["title"] != item.value("title");

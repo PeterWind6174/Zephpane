@@ -99,6 +99,8 @@ class Viewer : public QObject {
   Q_PROPERTY(int grants READ grants NOTIFY changed)
   Q_PROPERTY(bool allScreens READ allScreens NOTIFY changed)
   Q_PROPERTY(bool privacyAvailable READ privacyAvailable NOTIFY changed)
+  Q_PROPERTY(QString privacyReason READ privacyReason NOTIFY changed)
+  Q_PROPERTY(QString hdIssue READ hdIssue NOTIFY changed)
   Q_PROPERTY(bool privacyOn READ privacyOn NOTIFY changed)
   Q_PROPERTY(bool desktopMatchAvailable READ desktopMatchAvailable NOTIFY changed)
   Q_PROPERTY(bool desktopMatched READ desktopMatched NOTIFY changed)
@@ -315,6 +317,8 @@ public:
   void resolvePictureChoice(qint64 ticket, bool accept);
   bool allScreens() const { return multi; }
   bool privacyAvailable() const;
+  QString privacyReason() const;
+  QString hdIssue() const;
   bool privacyOn() const { return curtainOn; }
   bool desktopMatchAvailable() const;
   bool desktopMatched() const { return desktopAdjusted; }
@@ -599,6 +603,8 @@ private:
   bool privateOverlay{};
   bool supportsPrivacy{}, curtainOn{}, supportsMatch{}, desktopAdjusted{}, restoreScreen{};
   quint64 screenRequest{};
+  QString privacyFailure;
+  void privacyRefused(const QString &reason);
   void requestScreenChange(QJsonObject packet);
   bool addDesktopTarget(QJsonObject &packet, const QString &target, bool virtualOnly) const;
   void applyScreenState(const QJsonObject &packet);
@@ -625,6 +631,8 @@ private:
   void applyAppPreferences(const QString &app, bool updateLayout);
   void remember(QString app);
   void catalogItem(QJsonObject app);
+  void catalogArtwork(const QJsonObject &image);
+  QMap<qint64, QJsonObject> pendingArtwork;
   struct CatalogEntry {
     QJsonObject row;
     QString app, name, uid;
@@ -673,6 +681,10 @@ private:
   QString pairChallenge;
   zeph::PairCode pairCode;
   QString requestedView, hostAddress;
+  quint32 requestedHdUpgrade{};
+  QString hdFallback;
+  void reportHdFallback(const QString &reason);
+  void checkFusionTarget();
   struct LastPresence {
     qint64 stamp{};
     QString address;
@@ -713,7 +725,9 @@ private:
   QString loginRecord;
   QTimer loginRetry;
   quint64 storageGeneration{};
-  int loginFailures{};
+  int loginFailures{}, lobbyFailures{};
+  void returnAccount();
+  void releaseClient();
   bool usingRecord{};
 #ifdef ZP_VIEWER_BINARY
   std::shared_ptr<zeph::DeviceKey> fixtureAccountKey;

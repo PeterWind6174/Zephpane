@@ -781,7 +781,7 @@ PageFlow {
             }
             ZButton { d: home.ui; small: true; visible: home.s.preview; text: d.previewTitle; onClicked: home.s.hidePreview() }
             ZButton {
-                d: home.ui; visible: d.allowed(65538) && !home.s.inBackground && !home.s.secureDesktop
+                d: home.ui; visible: d.allowed(2) && !home.s.inBackground && !home.s.secureDesktop
                 small: true; glyph: "fusion"; selected: !!home.s.layoutDisplay && home.s.fusion
                 text: d.t("高清融合","高畫質融合","HD Fusion") + (home.s.personalControl ?
                     "  ·  " + (home.s.hdScale ? home.s.hdScale + "%" : d.t("自动","自動","Auto")) : "")
@@ -793,6 +793,11 @@ PageFlow {
                                      d.t("还原高清窗口","還原高畫質視窗","Restore HD windows")
                 onClicked: home.s.fusion ? home.s.useStandardFusion() : home.s.restoreLayout()
             }
+        }
+        ZText {
+            d: home.ui; visible: !!home.s.hdIssue
+            color: d.warning; wrap: true; px: 12; Layout.fillWidth: true
+            text: home.s.hdIssue || ""
         }
         ZText {
             d: home.ui; visible: !!home.s.layoutDisplay && home.s.personalControl && !home.s.hdMatched

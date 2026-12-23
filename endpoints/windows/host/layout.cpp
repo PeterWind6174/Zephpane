@@ -243,7 +243,9 @@ bool restored(const Record &r, bool staging = false, Returns *checking = nullptr
                         MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != originalMonitor;
   if (staging && (!crossing || !IsWindowVisible(h) || IsIconic(h)))
     return true;
-  if (!responsive(h) || !matches(r))
+  GUITHREADINFO gui{sizeof(gui)};
+  if ((GetGUIThreadInfo(r.thread, &gui) && gui.hwndMoveSize) ||
+      !responsive(h) || !matches(r))
     return false;
   const bool minimized = IsIconic(h);
   const bool hidden = !IsWindowVisible(h);
@@ -267,8 +269,14 @@ bool restored(const Record &r, bool staging = false, Returns *checking = nullptr
   RECT atStart{};
   const bool alreadyThere = normalWindow && originalMonitor && !crossing && !IsZoomed(h) &&
                             GetWindowRect(h, &atStart) && EqualRect(&atStart, &r.original);
-  if (!alreadyThere && !SetWindowPlacement(h, &placement))
-    return false;
+  if (!alreadyThere) {
+    // Once back on the target, r.original already has the correct physical
+    // units. Replaying a workspace placement here can trigger another DPI
+    // conversion before Explorer finishes processing the earlier move.
+    const bool atDestination = normalWindow && originalMonitor && !crossing && !IsZoomed(h);
+    if (atDestination ? !position(r, r.original) : !SetWindowPlacement(h, &placement))
+      return false;
+  }
   LayoutSettlement settlement;
   for (int i = 0; i < 28; ++i) {
     if (!matches(r))
@@ -481,6 +489,16 @@ bool returnDisplay(Journal &journal) {
   return true;
 }
 
+template <class Restore>
+bool restoreDisplayAndWindows(Journal &journal, Restore restore) {
+  const bool changed = journal.snapshot.has_value();
+  const bool displayOk = returnDisplay(journal);
+  const bool windowsOk = settleDisplayReturn(
+      changed && displayOk, [&] { return interactiveDesktop() && restore(); },
+      [] { return GetTickCount64(); }, [](unsigned ms) { Sleep(ms); });
+  return displayOk && windowsOk;
+}
+
 bool recoverJournal(const fs::path &file, DWORD expected = 0) {
   Journal journal;
   if (!loadJournal(file, journal))
@@ -490,12 +508,14 @@ bool recoverJournal(const fs::path &file, DWORD expected = 0) {
     return true;
   if (!interactiveDesktop())
     return false;
-  returnDisplay(journal);
-  std::reverse(journal.records.begin(), journal.records.end());
-  std::erase_if(journal.records, [&](const Record &r) {
-    return restored(r, false, &journal.checking);
+  restoreDisplayAndWindows(journal, [&] {
+    std::reverse(journal.records.begin(), journal.records.end());
+    std::erase_if(journal.records, [&](const Record &r) {
+      return restored(r, false, &journal.checking);
+    });
+    std::reverse(journal.records.begin(), journal.records.end());
+    return journal.records.empty();
   });
-  std::reverse(journal.records.begin(), journal.records.end());
   finishReturns(journal);
   journal.header.deadline = 0;
   const bool saved = storeJournal(file, journal);
@@ -723,14 +743,8 @@ struct WindowLayout::State {
     return (guard && WaitForSingleObject(guard.get(), 0) == WAIT_TIMEOUT) ||
            startGuard(file, done, guard);
   }
-  bool restore(const std::wstring &app) {
-    if (!interactiveDesktop())
-      return false;
-    if (app.empty())
-      scopes.clear();
-    else
-      scopes.erase(app);
-    bool all = !app.empty() || returnDisplay(journal);
+  bool restoreWindows(const std::wstring &app) {
+    bool all = true;
     auto &v = journal.records;
     // Owned popups must move first, while the owner still exists.
     for (int child = 1; child >= 0; --child) {
@@ -758,6 +772,18 @@ struct WindowLayout::State {
         return true;
       });
     }
+    return all;
+  }
+  bool restore(const std::wstring &app) {
+    if (!interactiveDesktop())
+      return false;
+    if (app.empty())
+      scopes.clear();
+    else
+      scopes.erase(app);
+    const bool all = app.empty()
+        ? restoreDisplayAndWindows(journal, [&] { return restoreWindows(app); })
+        : restoreWindows(app);
     if (entries.empty() && (app.empty() || !journal.snapshot)) {
       display.clear();
       identity.clear();

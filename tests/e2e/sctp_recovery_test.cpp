@@ -87,13 +87,23 @@ int run(DcSctpOptions options, int drops, int delay, bool older = false) {
 }
 } // namespace
 int main() {
-  const auto tuned = zeph::directSctpOptions({});
+  const auto tuned = zeph::interactiveSctpOptions({}, false);
+  const auto service = zeph::interactiveSctpOptions({}, true);
+  if (*service.rto_min != 100 || *service.rto_initial != 320 ||
+      *service.delayed_ack_max_timeout != 20 || service.immediate_sack_under_cwnd_mtus != 16)
+    return 3;
   for (int drop : {0, 1, 2, 3, 4, 5}) {
     const int before = run({}, drop, 3), after = run(tuned, drop, 3);
-    std::cout << "drops=" << drop << " gap=" << before << " -> " << after << " ms\n";
+    const int remote = run(service, drop, 32);
+    const int original = run({}, drop, 32);
+    std::cout << "drops=" << drop << " gap=" << before << " -> " << after
+              << " ms, service 64 ms RTT " << original << " -> " << remote << " ms\n";
+    if (remote > original || (!drop && remote != 300))
+      return 4;
     if (after > before || (!drop && after != 300) || (drop > 0 && after >= 1200))
       return 1;
   }
   for (int delay : {3, 37, 50, 120})
-    if (run(tuned, 0, delay, true) != 300 || run(tuned, 0, delay) != 300) return 2;
+    if (run(tuned, 0, delay, true) != 300 || run(tuned, 0, delay) != 300 ||
+        run(service, 0, delay, true) != 300 || run(service, 0, delay) != 300) return 2;
 }

@@ -599,20 +599,36 @@ int main() {
   static_assert(preferAvc(PreferHardware, 1920, 1080, true, false, 2));
   static_assert(!preferAvc(Automatic, 1920, 1080, true, true, 0));
   static_assert(!preferAvc(Software, 1920, 1080, true, false, 0));
-  static_assert(avcGopFrames(60, 2560, 1440, true, true) == 480);
-  static_assert(avcGopFrames(30, 1440, 2560, true, true) == 240);
-  static_assert(avcGopFrames(60, 2560, 1438, true, true) == 240);
+  static_assert(avcGopFrames(60, 2560, 1440, true, true) == 3600);
+  static_assert(avcGopFrames(30, 1440, 2560, true, true) == 1800);
+  static_assert(avcGopFrames(60, 2560, 1438, true, true) == 3600);
   static_assert(avcGopFrames(60, 2560, 1440, true, false) == 120);
   static_assert(avcGopFrames(15, 2560, 1440, true, true) == 30);
-  static_assert(avcGopFrames(60, 1920, 1080, true, true) == 240);
-  static_assert(avcGopFrames(30, 1080, 1920, true, true) == 120);
+  static_assert(avcGopFrames(60, 1920, 1080, true, true) == 3600);
+  static_assert(avcGopFrames(30, 1080, 1920, true, true) == 1800);
   static_assert(avcGopFrames(60, 3840, 2160, false, true) == 120);
   static_assert(avcGopFrames(60, 1920, 1080, true, false) == 120);
-  static_assert(avcGopFrames(60, 1920, 1078, true, true) == 240);
-  static_assert(avcGopFrames(60, 1298, 1050, true, true) == 240);
-  static_assert(avcGopFrames(60, 640, 480, true, true) == 120);
+  static_assert(avcGopFrames(60, 1920, 1078, true, true) == 3600);
+  static_assert(avcGopFrames(60, 1298, 1050, true, true) == 3600);
+  static_assert(avcGopFrames(60, 640, 480, true, true) == 3600);
   static_assert(avcGopFrames(15, 1920, 1080, true, true) == 30);
-  static_assert(avcGopFrames(120, 1920, 1080, true, true) == 480);
+  static_assert(avcGopFrames(120, 1920, 1080, true, true) == 7200);
+  static_assert(avcGopFrames(60, 128, 96, true, true) == 120);
+  static_assert(videoBufferBits(0, 0) == 64000);
+  static_assert(videoBufferBits(12000000, 60) == 1000000);
+  static_assert(videoBufferBits(UINT32_MAX, 1) == 12000000);
+  {
+    using namespace std::chrono_literals;
+    KeyframeRequests requests;
+    const auto t = KeyframeRequests::Time{} + 1s;
+    requests.delivered(t);
+    if (requests.take(t + 10ms, true) || requests.take(t + 499ms, true) ||
+        !requests.take(t + 500ms, false) || requests.take(t + 501ms, true))
+      return 107;
+    requests.delivered(t + 520ms);
+    if (requests.take(t + 1200ms, false) || !requests.take(t + 1200ms, true))
+      return 108;
+  }
   ControlGate g;
   const auto initialVersion = g.version();
   if (!g.accepts(initialVersion) || g.activity(30, false, 4) ||

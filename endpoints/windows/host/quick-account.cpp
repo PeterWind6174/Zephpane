@@ -65,6 +65,8 @@ void QuickAccount::clear(const QString &problem) {
   pendingDevice.clear();
   request.clear();
   submitted.clear();
+  offeredHd.reset();
+  approvedHd.reset();
   error = problem;
   renew();
 }
@@ -339,10 +341,28 @@ uint32_t QuickAccount::trustedLimit(const QJsonObject &incoming) const {
   return (requested & ~saved) == 0 ? mask : 0;
 }
 
+std::optional<Workspace::HdUpgrade> QuickAccount::hdOffer(const QJsonObject &incoming) const {
+  if (!home.unified || home.folder || incoming["temporary"] != false ||
+      incoming["personal"] != true || incoming["requested"] != incoming["mask"])
+    return {};
+  const auto binding = incoming["binding"].toString().toStdString();
+  const auto requested = uint32_t(incoming["requested"].toInt());
+  std::lock_guard guard(home.trustMutex);
+  const auto trust = loadTrust(home.state, TrustDomain::Account);
+  const auto now = zeph::utcSeconds();
+  if (!requested || !trust.allows(binding, now))
+    return {};
+  const auto &prior = trust.entries.at(binding);
+  if (requested != prior.hdUpgradeScope(now))
+    return {};
+  return Workspace::HdUpgrade{binding, prior};
+}
+
 void QuickAccount::update(const QJsonObject &event) {
   using zeph::fields::token;
   const auto state = event["state"].toString();
   if (state == "action-error") {
+    approvedHd.reset();
     error = "denied";
     submitted.clear();
     checking = false;
@@ -355,6 +375,7 @@ void QuickAccount::update(const QJsonObject &event) {
     return;
   }
   QVariantMap view{{"state", state}};
+  std::optional<Workspace::HdUpgrade> upgrade;
   std::set<std::string> members;
   QString nextRequest, pending;
   if (state != "offline") {
@@ -408,6 +429,8 @@ void QuickAccount::update(const QJsonObject &event) {
         nextRequest = sid;
         view["incomingKey"] = identity;
         view["temporary"] = incoming["temporary"].toBool();
+        if (event["personalDevices"].toBool() && (upgrade = hdOffer(incoming)))
+          view["hdUpgrade"] = true;
         // Mark a viewer's explicit one-time viewing request, never a
         // control request narrowed only by the server. Keep its exact
         // ceiling on the approval ticket if the visible request changes.
@@ -429,6 +452,8 @@ void QuickAccount::update(const QJsonObject &event) {
   // An unrelated node becoming available must not re-enable an approval
   // or change the identity on a pressed confirmation button.
   if (nextRequest == request && pendingDevice == pending &&
+      (!upgrade || (offeredHd && offeredHd->prior == upgrade->prior &&
+                    offeredHd->binding == upgrade->binding)) &&
       (shown == view || (waiting() && !request.isEmpty() &&
                          shown.value("trusted").toBool())))
     return;
@@ -463,6 +488,9 @@ void QuickAccount::update(const QJsonObject &event) {
       view["trusted"] = true;
     }
   }
+  if (state != "bound" && (nextRequest.isEmpty() || nextRequest != request))
+    approvedHd.reset();
+  offeredHd = std::move(upgrade);
   shown = view;
   pendingDevice = pending;
   request = nextRequest;
@@ -482,8 +510,11 @@ QJsonObject QuickAccount::command(const QString &action,
             {"key", shown.value("pendingKey").toString()}};
   if (checking)
     return {};
-  if ((action == "accept" || action == "reject") && !request.isEmpty()) {
-    QJsonObject answer{{"op", action}, {"session", request}};
+  if ((action == "reject" || action == (offeredHd ? "allowHd" : "accept")) &&
+      !request.isEmpty()) {
+    QJsonObject answer{{"op", action == "allowHd" ? "accept" : action}, {"session", request}};
+    if (action == "allowHd")
+      answer["limit"] = int(offeredHd->prior.hdUpgradeScope(zeph::utcSeconds()));
     if (action == "accept" && shown.value("watchOnly").toBool())
       answer["limit"] = shown.value("watchLimit").toInt();
     return answer;
@@ -501,7 +532,8 @@ bool QuickAccount::decide(const QString &action, const QString &ticket) {
     renew();
     return true;
   }
-  if ((action == "accept" || action == "assist") && (!canAccept || !canAccept()))
+  if ((action == "accept" || action == "allowHd" || action == "assist") &&
+      (!canAccept || !canAccept()))
     return false;
   const auto next = command(action, ticket);
   if (next.isEmpty() || !client)
@@ -516,6 +548,7 @@ bool QuickAccount::decide(const QString &action, const QString &ticket) {
     clear("failed");
     return false;
   }
+  approvedHd = action == "allowHd" ? offeredHd : std::nullopt;
   submitted = action;
   checking = false;
   error.clear();
@@ -562,6 +595,13 @@ void QuickAccount::tick() {
         if (!recover())
           clear("busy");
         return;
+      }
+      {
+        std::lock_guard guard(home.trustMutex);
+        home.hdUpgrade = client->personal() && approvedHd &&
+                         approvedHd->binding == client->binding() &&
+                         approvedHd->prior.hdUpgradeScope(zeph::utcSeconds()) == client->ceiling()
+                             ? approvedHd : std::nullopt;
       }
       verifiedClient = std::move(client);
       cancel();

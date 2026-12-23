@@ -16,7 +16,7 @@ ColumnLayout {
     // in-flight press when its route changes or becomes unavailable.
     readonly property string actions: JSON.stringify(devices.map(m => [
         dataView.device, dataView.extended, m.device, m.public_key, m.binding,
-        m.state, m.trusted, m.canInput, m.canPersonal, m.canPairAgain, m.view, m.validUntil, m.extraAccess, m.savedViews,
+        m.state, m.trusted, m.canInput, m.canPersonal, m.canPairAgain, m.canUpgradeHd, m.view, m.validUntil, m.extraAccess, m.savedViews,
         m.lan ? [m.lan.key, m.lan.canInput, m.lan.personal, m.lan.validUntil, m.lan.extraAccess, m.lan.savedViews] : []
     ]))
     property string candidate: ""
@@ -98,7 +98,8 @@ ColumnLayout {
             readonly property bool quickViews: personal && canControl && actionable
             readonly property bool pairAgain: !useLocal && !!modelData.canPairAgain
             readonly property bool personal: useLocal ? !!lan.personal : !!modelData.canPersonal && !pairAgain
-            readonly property bool hdRequested: !personal && preferred === "hd" && (useLocal || !!account.dataView.extended)
+            readonly property bool hdUpgrade: !useLocal && !!modelData.canUpgradeHd && preferred === "hd"
+            readonly property bool hdRequested: !personal && preferred === "hd" && (useLocal || hdUpgrade || !!account.dataView.extended)
             function toggleDetails() {
                 account.details = expanded ? "" : identity
             }
@@ -281,7 +282,11 @@ ColumnLayout {
                 d: account.d; wrap: true; muted: true; px: 12; Layout.fillWidth: true
                 visible: row.expanded && row.actionable && !row.personal &&
                          (row.preferred === "hd" || (row.preferred === "standard" && row.modelData.view === "hd"))
-                text: row.preferred !== "hd" ? d.previousHd : !row.useLocal && !account.dataView.extended
+                text: row.preferred !== "hd" ? d.previousHd : row.hdUpgrade
+                    ? d.t("旧版配对需要在 Windows 确认一次。设为「我的设备」后可直接使用高清融合和隐私屏。仅观看时使用标准融合。",
+                          "舊版配對需要在 Windows 確認一次。設為「我的裝置」後可直接使用高畫質融合與隱私螢幕。僅檢視時使用標準融合。",
+                          "Confirm once on Windows to use HD Fusion and the privacy screen with this older pairing. View only uses standard Fusion.")
+                    : !row.useLocal && !account.dataView.extended
                     ? d.t("当前登录仅允许办公权限，将使用标准融合。需要高清融合时，请重新登录并允许申请扩展权限。",
                           "目前登入僅允許辦公權限，將使用標準融合。需要高畫質融合時，請重新登入並允許申請擴充權限。",
                           "This sign-in allows office access only. Sign in with extended access to request HD fusion.")

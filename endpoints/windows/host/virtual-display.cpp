@@ -7,6 +7,8 @@
 
 namespace {
 using Snapshot = VirtualDisplay::Snapshot;
+using zeph::hd::DisplayStatus;
+static_assert(ERROR_BAD_CONFIGURATION == 1610);
 using zeph::hd::percent;
 using zeph::hd::virtualAdapter;
 struct Endpoint {
@@ -27,20 +29,20 @@ DISPLAY_DEVICEW adapterDevice(const Source &s) {
   }
   return {};
 }
-std::optional<Endpoint> endpoint(const Source &s) {
+std::optional<Endpoint> endpoint(const Source &s, DisplayStatus &status) {
   MONITORINFOEXW info{};
   info.cbSize = sizeof(info);
   if (!s.monitor || s.window || s.display.empty() || !GetMonitorInfoW(s.monitor, &info) ||
       s.display != info.szDevice || bool(info.dwFlags & MONITORINFOF_PRIMARY) != s.primary)
     return {};
   UINT32 count{}, total{};
-  if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &count, &total) != ERROR_SUCCESS ||
+  if (!status.ok(GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &count, &total)) ||
       !count || count > 128 || !total || total > 512)
     return {};
   std::vector<DISPLAYCONFIG_PATH_INFO> paths(count);
   std::vector<DISPLAYCONFIG_MODE_INFO> modes(total);
-  if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &count, paths.data(), &total,
-                         modes.data(), nullptr) != ERROR_SUCCESS)
+  if (!status.ok(QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &count, paths.data(), &total,
+                                    modes.data(), nullptr)))
     return {};
   std::optional<Endpoint> result;
   for (UINT32 i = 0; i < count; ++i) {
@@ -48,7 +50,7 @@ std::optional<Endpoint> endpoint(const Source &s) {
     DISPLAYCONFIG_SOURCE_DEVICE_NAME name{};
     name.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(name),
                    p.sourceInfo.adapterId, p.sourceInfo.id};
-    if (DisplayConfigGetDeviceInfo(&name.header) != ERROR_SUCCESS)
+    if (!status.ok(DisplayConfigGetDeviceInfo(&name.header)))
       return {};
     if (s.display != name.viewGdiDeviceName)
       continue;
@@ -58,7 +60,7 @@ std::optional<Endpoint> endpoint(const Source &s) {
     DISPLAYCONFIG_TARGET_DEVICE_NAME target{};
     target.header = {DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, sizeof(target),
                      p.targetInfo.adapterId, p.targetInfo.id};
-    if (DisplayConfigGetDeviceInfo(&target.header) != ERROR_SUCCESS)
+    if (!status.ok(DisplayConfigGetDeviceInfo(&target.header)))
       return {};
     std::wstring path = target.monitorDevicePath;
     if (path.empty()) {
@@ -78,6 +80,10 @@ std::optional<Endpoint> endpoint(const Source &s) {
   }
   return result;
 }
+std::optional<Endpoint> endpoint(const Source &s) {
+  DisplayStatus status;
+  return endpoint(s, status);
+}
 std::wstring tag(const Endpoint &device) {
   // A stable, non-secret UI key. Keep the full local path in the DPAPI
   // snapshot and compare that path again immediately before each operation.
@@ -90,6 +96,22 @@ bool same(const Endpoint &device, const Snapshot &saved) {
   return device.path == saved.path && device.adapter == saved.adapter &&
          (device.virtualOutput || (saved.desktop && !saved.hasScale)) &&
          device.primary == saved.primary;
+}
+std::optional<Source> locateSnapshot(const Snapshot &saved, DisplayStatus &status) {
+  if (!VirtualDisplay::valid(saved))
+    return {};
+  std::optional<Source> match;
+  for (const auto &s : displays()) {
+    auto e = endpoint(s, status);
+    if (status.configurationError)
+      return {};
+    if (e && same(*e, saved)) {
+      if (match)
+        return {};
+      match = s;
+    }
+  }
+  return match;
 }
 std::wstring displayKey(const Endpoint &device) {
   return (device.primary ? L"main-" : L"desk-") + tag(device);
@@ -128,26 +150,26 @@ struct Scale {
   DISPLAYCONFIG_DEVICE_INFO_HEADER header{};
   INT32 minimum{}, value{}, maximum{};
 };
-std::optional<Scale> readScale(const Endpoint &e, unsigned dpi) {
+std::optional<Scale> readScale(const Endpoint &e, unsigned dpi, DisplayStatus &status) {
   Scale p;
   p.header = {static_cast<DISPLAYCONFIG_DEVICE_INFO_TYPE>(-3), sizeof(p), e.luid, e.source};
-  if (DisplayConfigGetDeviceInfo(&p.header) != ERROR_SUCCESS ||
+  if (!status.ok(DisplayConfigGetDeviceInfo(&p.header)) ||
       p.minimum > 0 || p.maximum < 0 || p.minimum < -11 || p.maximum > 11 ||
       !percent(p.maximum - p.minimum) || p.value < p.minimum || p.value > p.maximum ||
       zeph::hd::scaleIndex(dpi) != p.value - p.minimum)
     return {};
   return p;
 }
-bool setScale(const Snapshot &saved, unsigned dpi, bool restoring) {
+bool setScale(const Snapshot &saved, unsigned dpi, bool restoring, DisplayStatus &status) {
   if (!saved.hasScale)
     return true; // Physical desktop matching never changes Windows' DPI.
-  auto screen = VirtualDisplay::locate(saved);
+  auto screen = locateSnapshot(saved, status);
   if (!screen)
     return false;
-  auto e = endpoint(*screen);
+  auto e = endpoint(*screen, status);
   if (!e || !same(*e, saved))
     return false;
-  auto range = readScale(*e, screen->dpi);
+  auto range = readScale(*e, screen->dpi, status);
   if (screen->dpi == dpi && (!restoring || !saved.hasScale ||
                              (range && range->value == saved.relative)))
     return true;
@@ -162,16 +184,18 @@ bool setScale(const Snapshot &saved, unsigned dpi, bool restoring) {
     INT32 value;
   } request{{static_cast<DISPLAYCONFIG_DEVICE_INFO_TYPE>(-4), sizeof(Change),
              e->luid, e->source}, rel};
-  if (DisplayConfigSetDeviceInfo(&request.header) != ERROR_SUCCESS)
+  if (!status.ok(DisplayConfigSetDeviceInfo(&request.header)))
     return false;
   for (int i = 0; i < 14; ++i) {
     Sleep(24);
-    screen = VirtualDisplay::locate(saved);
+    screen = locateSnapshot(saved, status);
+    if (status.configurationError)
+      return false;
     if (screen && screen->dpi == dpi) {
-      auto latest = endpoint(*screen);
+      auto latest = endpoint(*screen, status);
       if (!latest || !same(*latest, saved))
         return false;
-      auto check = readScale(*latest, dpi);
+      auto check = readScale(*latest, dpi, status);
       if (check && check->value == rel)
         return true;
     }
@@ -196,8 +220,8 @@ bool clearOfOthers(const Source &s, const DEVMODEW &mode, const std::vector<Sour
   }
   return attached;
 }
-bool switchMode(const Snapshot &saved, DEVMODEW mode) {
-  const auto screen = VirtualDisplay::locate(saved);
+bool switchMode(const Snapshot &saved, DEVMODEW mode, DisplayStatus &status) {
+  const auto screen = locateSnapshot(saved, status);
   DEVMODEW old;
   if (!screen || !current(*screen, old))
     return false;
@@ -209,13 +233,15 @@ bool switchMode(const Snapshot &saved, DEVMODEW mode) {
   const auto device = screen->display.c_str();
   if (ChangeDisplaySettingsExW(device, &mode, nullptr, CDS_TEST, nullptr) != DISP_CHANGE_SUCCESSFUL)
     return false;
-  auto e = endpoint(*screen);
+  auto e = endpoint(*screen, status);
   if (!e || !same(*e, saved) ||
       ChangeDisplaySettingsExW(device, &mode, nullptr, 0, nullptr) != DISP_CHANGE_SUCCESSFUL)
     return false;
   for (int i = 0; i < 15; ++i) {
     Sleep(24);
-    auto after = VirtualDisplay::locate(saved);
+    auto after = locateSnapshot(saved, status);
+    if (status.configurationError)
+      return false;
     DEVMODEW actual;
     if (after && current(*after, actual) && equalMode(actual, mode))
       return true;
@@ -284,18 +310,8 @@ bool VirtualDisplay::valid(const Snapshot &s) {
          s.dpi >= 96 && s.dpi <= 960 && s.relative >= -11 && s.relative <= 11;
 }
 std::optional<Source> VirtualDisplay::locate(const Snapshot &saved) {
-  if (!valid(saved))
-    return {};
-  std::optional<Source> match;
-  for (const auto &s : displays()) {
-    auto e = endpoint(s);
-    if (e && same(*e, saved)) {
-      if (match)
-        return {};
-      match = s;
-    }
-  }
-  return match;
+  DisplayStatus status;
+  return locateSnapshot(saved, status);
 }
 
 std::optional<VirtualDisplay::Plan> VirtualDisplay::plan(const Source &screen, const Request &r,
@@ -324,7 +340,8 @@ std::optional<VirtualDisplay::Plan> VirtualDisplay::plan(const Source &screen, c
   s.orientation = old.dmDisplayOrientation;
   s.flags = old.dmDisplayFlags;
   s.dpi = screen.dpi;
-  const auto range = !s.primary && e->virtualOutput ? readScale(*e, s.dpi) : std::nullopt;
+  DisplayStatus status;
+  const auto range = !s.primary && e->virtualOutput ? readScale(*e, s.dpi, status) : std::nullopt;
   if (!valid(s) || (!range && !desktop))
     return {};
   s.hasScale = range.has_value();
@@ -385,18 +402,24 @@ std::optional<VirtualDisplay::Plan> VirtualDisplay::plan(const Source &screen, c
   return p;
 }
 bool VirtualDisplay::apply(const Source &screen, const Plan &p) {
+  DisplayStatus status;
   auto e = endpoint(screen);
   DEVMODEW before;
   if (!valid(p.original) || !e || !same(*e, p.original) || !current(screen, before) ||
-      !equalMode(before, originalMode(p.original)) || !switchMode(p.original, p.mode))
+      !equalMode(before, originalMode(p.original)) || !switchMode(p.original, p.mode, status))
     return false;
-  return setScale(p.original, p.percent * 96 / 100, false);
+  return setScale(p.original, p.percent * 96 / 100, false, status);
 }
 bool VirtualDisplay::restore(const Snapshot &s) {
-  if (!valid(s) || !switchMode(s, originalMode(s)) || !setScale(s, s.dpi, true))
-    return false;
-  auto after = locate(s);
-  DEVMODEW check;
-  return after && (!s.hasScale || after->dpi == s.dpi) && current(*after, check) &&
-         equalMode(check, originalMode(s));
+  return zeph::hd::restoreDisplay([&](DisplayStatus &status) {
+    // Always resolve the unique source and its path again after a topology
+    // transition. Never reuse the previous HMONITOR, adapter ID or DPI range.
+    if (!valid(s) || !switchMode(s, originalMode(s), status) ||
+        !setScale(s, s.dpi, true, status))
+      return false;
+    auto after = locateSnapshot(s, status);
+    DEVMODEW check;
+    return after && (!s.hasScale || after->dpi == s.dpi) && current(*after, check) &&
+           equalMode(check, originalMode(s));
+  }, [](unsigned ms) { Sleep(ms); });
 }

@@ -7,7 +7,8 @@
 namespace zeph {
 // Independent binary SCTP streams. A peer cannot select an endpoint capability
 // by opening an in-band channel. The authorized endpoint enables each worker.
-enum class Stream : uint8_t { Files, Clipboard, Audio, Tunnel, Detail, Count };
+// Append streams to preserve negotiated channel IDs with older clients.
+enum class Stream : uint8_t { Files, Clipboard, Audio, Tunnel, Detail, Artwork, Count };
 enum class Delivery { Queued, Busy, Closed };
 using Bytes = std::vector<uint8_t>;
 class DataPort {

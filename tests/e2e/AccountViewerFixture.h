@@ -414,6 +414,6 @@ void ViewerTests::accountSessions() {
     QVERIFY(!v.opening() && !v.peer);
     QVERIFY(v.removeShortcut(shortcut));
   }
-  v.disconnectHost();
+  v.signOut();
   QVERIFY(!v.busy() && !v.selfHosted() && v.accountInfo.isEmpty());
 }

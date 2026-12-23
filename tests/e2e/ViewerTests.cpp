@@ -134,6 +134,38 @@ private slots:
   void liveNearby();
   void liveDevicePage();
   void accountSessions();
+  void lobbyRecovery() {
+    Viewer v;
+    v.timer.stop();
+    v.accountDomain = "recovery-fixture";
+    v.loginRecord = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    v.usingRecord = true;
+    v.fixtureLogin = "test-only";
+    // No server or time anchor. The first attempt to obtain a fresh
+    // certificate must fail, even if the account worker has already ended.
+    v.service = std::make_unique<zeph::ServiceClient>(
+        false, std::make_unique<zeph::DeviceKey>(), "{}", true, true);
+    v.accountInfo = {{"state", "bound"}, {"submitting", true}};
+    v.expectedBinding = QString(64, 'F');
+    v.rights = zeph::standard;
+    auto *initial = v.service.get();
+    const auto receipt = v.loginRecord;
+    QVERIFY(!v.connected());
+    v.disconnectHost();
+    QVERIFY(v.service.get() == initial && v.selfHosted() && !v.peer && !v.rights);
+    QVERIFY(v.loginRetry.isActive() && v.expectedBinding.isEmpty() && !v.idleLobby());
+    QCOMPARE(v.accountInfo.value("state").toString(), "offline");
+    v.endSession();
+    QCOMPARE(v.lobbyFailures, 1);
+    v.returnAccount();
+    v.returnAccount();
+    QCOMPARE(v.lobbyFailures, 3);
+    QCOMPARE(v.loginRecord, receipt);
+    QVERIFY(v.service.get() == initial && v.loginRetry.isActive());
+    v.signOut();
+    QVERIFY(!v.busy() && !v.hasLogin() && !v.selfHosted() && !v.loginRetry.isActive());
+    QVERIFY(v.fixtureLogin.isEmpty() && v.accountInfo.isEmpty() && !v.lobbyFailures);
+  }
   void savedSignIn() {
     if (qEnvironmentVariable("ZP_ACCOUNT_FIXTURE") != "1")
       QSKIP("Opt in with tests/e2e/check_saved_login.py");
@@ -165,7 +197,16 @@ private slots:
             !visible.contains(cfg["password"].toString().toUtf8()));
     cfg = {};
     std::fill(input.begin(), input.end(), 0);
+    // Cancel while the service is already bound but media has no epoch.
+    v.accountInfo["state"] = "bound";
+    v.expectedBinding = QString(64, 'F');
+    auto *client = v.service.get();
     v.disconnectHost();
+    QVERIFY(v.hasLogin() && v.selfHosted() && v.service.get() == client);
+    QTRY_VERIFY_WITH_TIMEOUT(v.idleLobby(), 5000);
+    QCOMPARE(v.accountInfo.value("device").toString(), original);
+    QVERIFY(!v.peer && !v.rights);
+    v.closeSession(false); // simulate exit, retaining the saved login
     QVERIFY(!v.busy() && v.hasLogin());
     v.savedServer.extended = true;
     QVERIFY(v.resumeLogin());
@@ -239,7 +280,25 @@ private slots:
     request(false, true, false, false, "standard", false, zeph::standard);
     v.accountInfo["personalDevices"] = false;
     request(false, false, false, false, "standard", false, zeph::standard);
+    QCOMPARE(v.hdFallback, "server");
     request(false, false, false, true, "hd", true, zeph::standard | zeph::Layout);
+    v.accountDomain = "saved";
+    v.keyHint = "fixture";
+    const auto record = "serviceReceipts/" + row["binding"].toString();
+    v.settings.setValue(record, QVariantMap{{"publicKey", v.accountKey(key)},
+        {"profile", v.accountDomain}, {"keyHint", v.keyHint}, {"trusted", true},
+        {"trustScope", zeph::standard}, {"trustSince", qint64(zeph::utcSeconds())},
+        {"trustDays", zeph::LocalGrant::indefinite}});
+    v.accountInfo["personalDevices"] = true;
+    v.refreshAccountTrust();
+    QVERIFY(v.accountInfo.value("devices").toList().first().toMap()["canUpgradeHd"].toBool());
+    request(false, false, true, false, "hd", false, zeph::standard | zeph::Layout);
+    QCOMPARE(v.requestedHdUpgrade, uint32_t(zeph::standard | zeph::Layout));
+    QVERIFY(!v.settings.value(record).toMap()["personal"].toBool());
+    request(true, false, false, false, "standard", false, zeph::viewingRights);
+    QVERIFY(!v.requestedHdUpgrade);
+    QCOMPARE(v.hdFallback, "watch");
+    v.settings.remove(record);
   }
   void diagnosticRetention() {
     Viewer v;
@@ -1225,6 +1284,7 @@ private slots:
     QJsonObject access{{"privacyVersion", 1}, {"desktopMatchVersion", 1}};
     v.applyScreenState(access);
     QVERIFY(v.privacyAvailable() && !v.privacyOn() && !v.desktopMatchAvailable());
+    QVERIFY(v.privacyReason().isEmpty());
     v.displayInfo["monitor"] = {{"displayKey", "desk-vd-1234"}};
     QVERIFY(v.desktopMatchAvailable() && !v.desktopMatched());
     QJsonObject target;
@@ -1253,10 +1313,12 @@ private slots:
     v.applyScreenState(access);
     QVERIFY(!v.addDesktopTarget(target, "virtual", true));
     QVERIFY(!v.privacyOn() && !v.privacyAvailable() && !v.desktopMatched());
+    QVERIFY(v.privacyReason().contains("仅观看"));
     v.watchOnly = false;
     v.onSecureDesktop = true;
     v.applyScreenState(access);
     QVERIFY(!v.privacyOn() && !v.desktopMatchAvailable());
+    QVERIFY(v.privacyReason().contains("安全桌面"));
     v.onSecureDesktop = false;
     v.isFusion = true;
     v.applyScreenState(access);
@@ -1277,11 +1339,28 @@ private slots:
     v.setPrivacy(false); // No peer. Off must still try, without losing receipt 41.
     QCOMPARE(notices.size(), 1);
     QCOMPARE(v.screenRequest, quint64(41));
+    QVERIFY(v.privacyReason().contains("确认") && v.privacyOn());
+    access["privacyOn"] = false;
+    v.applyScreenState(access);
+    QVERIFY(v.privacyReason().isEmpty());
+    v.confirmScreenChange({{"op", 41}, {"action", "privacy"}, {"ok", false},
+                           {"reason", "privacy-hotkey"}});
+    QVERIFY(v.privacyAvailable() && !v.privacyOn());
+    QVERIFY(v.privacyReason().contains("Ctrl+Alt+P"));
+    v.applyScreenState(access);
+    QVERIFY(v.privacyReason().contains("Ctrl+Alt+P"));
+    v.screenRequest = 42;
+    v.confirmScreenChange({{"op", 42}, {"action", "privacy"}, {"ok", false},
+                           {"reason", "arbitrary peer text"}});
+    QVERIFY(!v.privacyReason().contains("arbitrary"));
+    v.screenRequest = 43;
+    notices.clear();
     v.disconnectHost();
     QCOMPARE(v.screenRequest, quint64(0));
+    QVERIFY(v.privacyFailure.isEmpty());
     QVERIFY(!v.privacyOn() && !v.desktopMatched() && v.displayInfo.isEmpty());
-    v.confirmScreenChange({{"op", 41}, {"ok", true}, {"action", "matchDesktop"}});
-    QCOMPARE(notices.size(), 1);
+    v.confirmScreenChange({{"op", 43}, {"ok", true}, {"action", "matchDesktop"}});
+    QVERIFY(notices.isEmpty());
   }
   void hdChoice() {
     QTemporaryDir profile;
@@ -1304,12 +1383,14 @@ private slots:
     v.layoutDue = QDeadlineTimer(0);
     QVERIFY(!v.prepareHD());
     QVERIFY(!v.scheduling);
+    QVERIFY(v.hdIssue().contains("标准融合"));
     v.displayInfo["renamed"] = {{"virtualScreen", true}, {"virtualKey", "vd-first"}};
     QCOMPARE(v.fusionTarget(), "renamed");
     v.setHdScale(200);
     QCOMPARE(v.hdScale(), 200);
     v.useStandardFusion();
     QCOMPARE(v.fusionTarget(), "standard");
+    QVERIFY(v.hdIssue().isEmpty());
     v.displays = {"only"};
     v.displayInfo.clear();
     v.displayInfo["only"] = {{"display", "only"}, {"primary", true}, {"virtualScreen", true},
@@ -2007,6 +2088,34 @@ private slots:
     QCOMPARE(seen.size(), 38);
     QVERIFY(start.pendingArt.isEmpty() && start.snapshot()["icons"].toObject().isEmpty());
     v.clear();
+    v.epoch = 0;
+  }
+  void separateArtwork() {
+    Viewer v;
+    v.timer.stop();
+    v.epoch = 7;
+    auto icon = QString::fromLatin1(QByteArray(4096, 'A').toBase64());
+    QJsonObject row{{"app", "test"}, {"title", "Text"}, {"launchable", false},
+                    {"icon", ""}, {"artwork", 2}};
+    QJsonObject image{{"app", "test"}, {"icon", icon}, {"epoch", 7},
+                      {"ticket", 2}, {"launchable", true}};
+    v.catalogArtwork(image);
+    QVERIFY(v.apps.isEmpty());
+    v.catalogItem(row);
+    QCOMPARE(v.apps.value("test")["icon"].toString(), icon);
+    QVERIFY(v.pendingArtwork.isEmpty());
+    image["icon"] = QString::fromLatin1(QByteArray(4096, 'B').toBase64());
+    image["epoch"] = 6;
+    v.catalogArtwork(image);
+    row["artwork"] = 3;
+    v.catalogItem(row);
+    image["epoch"] = 7;
+    v.catalogArtwork(image);
+    QCOMPARE(v.apps.value("test")["icon"].toString(), icon);
+    image["ticket"] = 3;
+    v.catalogArtwork(image);
+    QCOMPARE(v.apps.value("test")["icon"].toString(), image.value("icon").toString());
+    QVERIFY(!v.apps.value("test")["launchable"].toBool());
     v.epoch = 0;
   }
   void lateIcon() {
@@ -3256,7 +3365,7 @@ private slots:
     QVERIFY(v.video().contains("manualControlHolds"));
     QCOMPARE(v.video()["localControlHolds"].toInt(), 0);
     QCOMPARE(v.video()["manualControlHolds"].toInt(), 0);
-    QCOMPARE(v.status(), "已断开");
+    QCOMPARE(v.status(), "已断开连接");
     QVERIFY(!v.paused() && !v.manuallyPaused() && !v.ignoreInputThrough);
   }
   void systemChooserRouting() {

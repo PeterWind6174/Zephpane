@@ -968,9 +968,9 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     return;
   }
   self.layer.backgroundColor = NSColor.clearColor.CGColor;
-  NSString *encoded = self.meta[@"cornerInsets"];
+  NSString *encoded = self.meta[@"frameInsets"] ?: self.meta[@"cornerInsets"];
   if (![encoded isKindOfClass:NSString.class] || !encoded.length ||
-      encoded.length > 128)
+      encoded.length > zeph::WindowCorners::maxLength)
     return;
   const int w = [self.meta[@"width"] intValue],
             h = [self.meta[@"height"] intValue];
@@ -982,7 +982,12 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   const CGFloat sx = CGRectGetWidth(bounds) / w,
                 sy = CGRectGetHeight(bounds) / h;
   CGMutablePathRef path = CGPathCreateMutable();
-  CGPathAddRect(path, nullptr, bounds);
+  // Only mask the texture. Keeping the entire viewport preserves the
+  // captured pixel origin for mouse events and child popup positions.
+  const auto [left, top, right, bottom] = corners.insets();
+  CGPathAddRect(path, nullptr, CGRectMake(left * sx, bottom * sy,
+                                         (w - left - right) * sx,
+                                         (h - top - bottom) * sy));
   corners.visit(w, h, [&](int x, int y, int count) {
     CGPathAddRect(path, nullptr,
                   CGRectMake(x * sx, (h - y - 1) * sy, count * sx, sy));
@@ -1556,8 +1561,11 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     [self clearPointer];
     [self clearInteraction];
   }
-  BOOL shapeChanged = ![(self.meta[@"cornerInsets"]
-                             ?: @"") isEqual:(row[@"cornerInsets"] ?: @"")];
+  BOOL shapeChanged =
+      ![(self.meta[@"frameInsets"] ?: self.meta[@"cornerInsets"] ?: @"")
+          isEqual:(row[@"frameInsets"] ?: row[@"cornerInsets"] ?: @"")] ||
+      ![self.meta[@"width"] isEqual:row[@"width"]] ||
+      ![self.meta[@"height"] isEqual:row[@"height"]];
   self.meta = row;
   if (accessChanged)
     [self.window invalidateCursorRectsForView:self];
@@ -2654,6 +2662,8 @@ static zk::Chord chord(NSEvent *e) {
          !self.localDrag;
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+  if (item.action == @selector(toolsAction:) && item.tag == 27)
+    return [self isDesktop] && [self.config[@"privacyAvailable"] boolValue];
   if (item.action == @selector(localZoomStep:))
     return [self canZoomLocally];
   if (item.action != @selector(desktopKey:))
@@ -3024,12 +3034,21 @@ static zk::Chord chord(NSEvent *e) {
     [button setAccessibilityLabel:label];
   };
   const bool privateScreen = [self.config[@"privacyOn"] boolValue];
-  setup(self.privacyButton, [self.config[@"privacyAvailable"] boolValue], privateScreen,
+  const bool canUsePrivacy = [self.config[@"privacyAvailable"] boolValue];
+  NSString *privacyLabel = tr(@"Windows 隐私屏", @"Windows 隱私螢幕", @"Windows privacy screen");
+  setup(self.privacyButton, true, privateScreen,
         privateScreen ? @"eye.slash.fill" : @"eye.slash",
+        (!canUsePrivacy || (!privateScreen && [self.config[@"privacyReason"] length])) ?
+                        [NSString stringWithFormat:@"%@ · %@", privacyLabel,
+                         self.config[@"privacyReason"] ?: @"—"] :
         privateScreen ? tr(@"关闭隐私屏", @"關閉隱私螢幕", @"Turn off privacy screen")
                       : tr(@"开启隐私屏 · 本机 Ctrl+Alt+P 退出",
                            @"開啟隱私螢幕 · 本機 Ctrl+Alt+P 退出",
                            @"Privacy screen · exit on PC with Ctrl+Alt+P"));
+  self.privacyButton.enabled = canUsePrivacy;
+  self.privacyButton.state = privateScreen ? NSControlStateValueOn : NSControlStateValueOff;
+  [self.privacyButton setAccessibilityLabel:privacyLabel];
+  [self.privacyButton setAccessibilityHelp:self.privacyButton.toolTip];
   const bool matched = [self.config[@"desktopMatched"] boolValue] ||
                        [self.config[@"desktopRestorePending"] boolValue];
   setup(self.aspectButton, [self.config[@"desktopMatchAvailable"] boolValue], matched,
@@ -3132,6 +3151,8 @@ static zk::Chord chord(NSEvent *e) {
              @"viewerGeneration": self.config[@"viewerGeneration"] ?: @0});
 }
 - (void)togglePrivacy:(id)sender {
+  if (![self.config[@"privacyAvailable"] boolValue])
+    return;
   [self sendDisplayControl:@"privacy" enabled:![self.config[@"privacyOn"] boolValue]];
 }
 - (void)toggleAspect:(id)sender {
@@ -3213,11 +3234,11 @@ static zk::Chord chord(NSEvent *e) {
       if (matched)
         menu.itemArray.lastObject.state = NSControlStateValueOn;
     }
-    if ([self.config[@"privacyAvailable"] boolValue]) {
-      item(27, @"Windows 隐私屏", @"Windows 隱私螢幕", @"Windows privacy screen");
-      if ([self.config[@"privacyOn"] boolValue])
-        menu.itemArray.lastObject.state = NSControlStateValueOn;
-    }
+    item(27, @"Windows 隐私屏", @"Windows 隱私螢幕", @"Windows privacy screen");
+    menu.itemArray.lastObject.enabled = [self.config[@"privacyAvailable"] boolValue];
+    menu.itemArray.lastObject.toolTip = self.config[@"privacyReason"];
+    if ([self.config[@"privacyOn"] boolValue])
+      menu.itemArray.lastObject.state = NSControlStateValueOn;
     if ([self.config[@"systemSound"] boolValue]) {
       item(25, @"在 Mac 播放声音", @"在 Mac 播放音訊", @"Play audio on Mac");
       menu.itemArray.lastObject.state = [self.config[@"listening"] boolValue]

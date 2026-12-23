@@ -1,13 +1,113 @@
 #include "Viewer.h"
 #include "policy.h"
+#include "trust.h"
 
 #include <QCursor>
 #include <QGuiApplication>
 #include <QScreen>
 
+namespace {
+QString displayText(const QVariantMap &prefs, const char *zh, const char *tw, const char *en) {
+  const auto language = prefs.value("language").toString();
+  return QString::fromUtf8(language == "en" ? en : language == "zh-Hant" ? tw : zh);
+}
+}
+
 bool Viewer::privacyAvailable() const {
   return personalControl() && supportsPrivacy && !hiddenView && !isPreview &&
          !onSecureDesktop && (rights & zeph::Input) && (curtainOn || !suspended);
+}
+QString Viewer::privacyReason() const {
+  if (privacyAvailable()) {
+    if (privacyFailure == "privacy-hotkey")
+      return displayText(prefs, "Ctrl+Alt+P 已被占用", "Ctrl+Alt+P 已被佔用", "Ctrl+Alt+P is in use");
+    if (privacyFailure == "privacy-no-monitor")
+      return displayText(prefs, "没有可遮挡的物理屏", "沒有可遮蔽的實體螢幕", "No physical display");
+    if (privacyFailure == "privacy-unsupported")
+      return displayText(prefs, "系统不支持隔离采集", "系統不支援隔離擷取", "Capture exclusion unavailable");
+    if (privacyFailure == "privacy-denied")
+      return displayText(prefs, "请在交还操作后重试", "請在交還操作後重試", "Retry after control returns");
+    if (privacyFailure == "display-timeout")
+      return displayText(prefs, "未收到 Windows 确认", "未收到 Windows 確認", "No reply from Windows");
+    if (!privacyFailure.isEmpty())
+      return displayText(prefs, "未能切换，请重试", "未能切換，請重試", "Could not switch. Retry.");
+    return {};
+  }
+  if (!connected())
+    return displayText(prefs, "尚未连接", "尚未連線", "Not connected");
+  if (onSecureDesktop || desktopPause)
+    return displayText(prefs, "安全桌面期间停用", "安全桌面期間停用", "Unavailable on the secure desktop");
+  if (service && service->temporary())
+    return displayText(prefs, "临时协助不可用", "臨時協助不可用", "Not available for assistance");
+  if (watchOnly || !(rights & zeph::Input))
+    return displayText(prefs, "仅观看，无法开启", "僅檢視，無法開啟", "View only");
+  if (hiddenView || agentLink || isPreview)
+    return displayText(prefs, "请返回控制画面", "請返回控制畫面", "Return to the control view");
+  if (suspended)
+    return displayText(prefs, "远程操作已暂停", "遠端操作已暫停", "Control paused");
+  if (service && !accountInfo.value("personalDevices").toBool())
+    return displayText(prefs, "请更新服务并重新登录", "請更新服務並重新登入", "Update server and sign in again");
+  if (selfHosted() && !personalPair && remembered && trustDays == zeph::LocalGrant::indefinite)
+    return displayText(prefs, "请先申请高清融合", "請先申請高畫質融合", "Request HD Fusion to update pairing");
+  if (!personalControl())
+    return displayText(prefs, "仅限控制我的设备", "僅限控制我的裝置", "Requires My Devices control");
+  return displayText(prefs, "请更新 Windows 端", "請更新 Windows 端", "Update the Windows app");
+}
+
+QString Viewer::hdIssue() const {
+  if (hdFallback.isEmpty() || !connected() || onSecureDesktop || hiddenView)
+    return {};
+  const auto mode = !isFusion ? displayText(prefs, "当前为整屏", "目前為整個桌面", "Using desktop")
+      : !movedDisplay.isEmpty() ? displayText(prefs, "高清融合仍在运行", "高畫質融合仍在執行", "HD Fusion still active")
+      : displayText(prefs, "当前为标准融合", "目前為標準融合", "Using standard Fusion");
+  const auto reason = hdFallback == "watch" ? displayText(prefs, "仅观看不能移动窗口", "僅檢視無法移動視窗", "View only cannot move windows")
+      : hdFallback == "assist" ? displayText(prefs, "临时协助未申请高清", "臨時協助未申請高畫質", "HD not requested for assistance")
+      : hdFallback == "server" ? displayText(prefs, "服务未启用我的设备", "服務未啟用我的裝置", "Server lacks My Devices")
+      : hdFallback == "local" ? displayText(prefs, "Windows 已停止迁移", "Windows 已停止移動", "Stopped on Windows")
+      : hdFallback == "missing" ? displayText(prefs, "所选虚拟屏不可用", "所選虛擬螢幕無法使用", "Selected virtual display unavailable")
+      : hdFallback == "choose" ? displayText(prefs, "未选择虚拟屏", "未選取虛擬螢幕", "No virtual display selected")
+      : hdFallback == "prepare" ? displayText(prefs, "Windows 未能准备虚拟屏", "Windows 無法準備虛擬螢幕", "Virtual display setup failed")
+      : hdFallback == "send" ? displayText(prefs, "未能发送高清请求", "無法傳送高畫質要求", "HD request not sent")
+      : hdFallback == "timeout" ? displayText(prefs, "未收到布局回执", "未收到佈局回覆", "Layout not confirmed")
+      : hdFallback == "move" ? displayText(prefs, "部分窗口无法迁移", "部分視窗無法移動", "Some windows could not move")
+      : displayText(prefs, "未获高清融合权限", "未獲高畫質融合權限", "HD Fusion not granted");
+  return mode + " · " + reason;
+}
+void Viewer::reportHdFallback(const QString &reason) {
+  if (hdFallback == reason && !note.isEmpty() && note == hdIssue())
+    return;
+  hdFallback = reason;
+  note = hdIssue();
+  if (!note.isEmpty())
+    emit displayNotice("hd-fallback");
+  emit changed();
+}
+
+void Viewer::checkFusionTarget() {
+  if (hiddenView || onSecureDesktop || agentLink)
+    return;
+  if (!hdFallback.isEmpty()) {
+    reportHdFallback(hdFallback);
+    return;
+  }
+  if (requestedView != "hd")
+    return;
+  if (!(rights & zeph::Fusion) || !(rights & zeph::Layout) || localRestore) {
+    reportHdFallback(localRestore ? "local" : watchOnly ? "watch" : "grant");
+    return;
+  }
+  if (!isFusion || (!plannedDisplay.isEmpty() && plannedDisplay != "standard"))
+    return;
+  // The reset is sent before the display list. Ask for the user's target
+  // once per session, and do not guess a screen from its display number.
+  QTimer::singleShot(350, this, [this, link = keyRequest, generation = epoch] {
+    if (!connected() || link != keyRequest || generation != epoch || !isFusion ||
+        hiddenView || onSecureDesktop || requestedView != "hd" || localRestore ||
+        (!plannedDisplay.isEmpty() && plannedDisplay != "standard"))
+      return;
+    reportHdFallback("choose");
+    planFusion(false);
+  });
 }
 bool Viewer::desktopMatchAvailable() const {
   return personalControl() && supportsMatch && !hiddenView && !isPreview && !isFusion &&
@@ -26,24 +126,44 @@ void Viewer::applyScreenState(const QJsonObject &j) {
                   zeph::granted(rights, zeph::Desktop | zeph::Layout);
   desktopAdjusted = supportsMatch && j["desktopMatched"].toBool();
   restoreScreen = supportsMatch && j["desktopRestorePending"].toBool();
-  if (prior != curtainOn)
+  if (prior != curtainOn) {
+    privacyFailure.clear();
     emit displayNotice(curtainOn ? "privacy-on" : "privacy-off");
+  }
+}
+void Viewer::privacyRefused(const QString &reason) {
+  // Keep actionable feedback next to the switch after the menu bar hint
+  // fades. Never echo arbitrary peer text or change a confirmed state.
+  privacyFailure = reason == "privacy-hotkey" || reason == "privacy-no-monitor" ||
+                   reason == "privacy-unsupported" || reason == "privacy-denied" ||
+                   reason == "display-timeout" ? reason : QStringLiteral("privacy-failed");
+  emit displayNotice(privacyFailure);
+  emit changed();
 }
 void Viewer::requestScreenChange(QJsonObject packet) {
   // Never queue uncovering a PC behind a pending mode-switch receipt.
-  const bool uncover = packet["action"] == "privacy" && packet["enabled"] == false;
+  const bool privacy = packet["action"] == "privacy";
+  const bool uncover = privacy && packet["enabled"] == false;
   if (screenRequest && !uncover)
     return;
   const auto sent = send(std::move(packet));
   if (!sent) {
-    emit displayNotice("display-denied");
+    if (privacy)
+      privacyRefused("display-timeout");
+    else
+      emit displayNotice("display-denied");
     return;
   }
+  if (privacy)
+    privacyFailure.clear();
   screenRequest = sent;
-  QTimer::singleShot(4000, this, [this, command = screenRequest, link = keyRequest] {
+  QTimer::singleShot(4000, this, [this, command = screenRequest, link = keyRequest, privacy] {
     if (command == screenRequest && keyRequest == link) {
       screenRequest = 0;
-      emit displayNotice("display-timeout");
+      if (privacy)
+        privacyRefused("display-timeout");
+      else
+        emit displayNotice("display-timeout");
     }
   });
 }
@@ -82,6 +202,8 @@ void Viewer::confirmScreenChange(const QJsonObject &ack) {
   if (!screenRequest || qint64(screenRequest) != ack["op"].toInteger())
     return;
   screenRequest = 0;
+  if (ack["action"] == "privacy" && !ack["ok"].toBool())
+    return privacyRefused(ack["reason"].toString());
   if (!ack["ok"].toBool())
     emit displayNotice(ack["reason"].toString("display-denied"));
   else if (ack["action"] == "display" && ack.contains("matched"))
@@ -169,6 +291,8 @@ bool Viewer::chooseFusion(QString screen, int scale) {
       setHdScale(scale);
   }
   preparedKey.clear();
+  hdFallback.clear();
+  note = standard ? "标准融合" : "高清融合";
   requestedView = standard ? "standard" : "hd";
   settings.setValue("fusion/" + deviceKey(), screen);
   plannedDisplay = screen;
@@ -229,11 +353,9 @@ bool Viewer::prepareHD() {
   }
   if (!monitor["virtualScreen"].toBool() || monitor["primary"].toBool() ||
       (!expected.isEmpty() && identity != expected)) {
-    if (!displays.isEmpty() && layoutDue.hasExpired()) {
-      note = "已选的虚拟副屏不可用，当前保留标准融合";
-      emit changed();
-    }
     scheduling = false;
+    if (layoutDue.hasExpired())
+      reportHdFallback("missing");
     return false;
   }
   if (identity.isEmpty())
@@ -245,6 +367,7 @@ bool Viewer::prepareHD() {
     screen = QGuiApplication::primaryScreen();
   if (!screen) {
     scheduling = false;
+    reportHdFallback("missing");
     return false;
   }
   const auto size = screen->geometry().size();
@@ -254,10 +377,18 @@ bool Viewer::prepareHD() {
                    {"delay", qBound(0, prefs.value("restoreDelay").toInt(), 120)}});
   if (layoutOp) {
     preparedKey = identity;
+    QTimer::singleShot(6000, this, [this, link = keyRequest, op = layoutOp] {
+      if (keyRequest == link && op == layoutOp && isFusion && !stopLayout) {
+        layoutOp = 0;
+        stopLayout = true;
+        reportHdFallback("timeout");
+      }
+    });
     if (expected.isEmpty())
       settings.setValue(hdProfile() + "key", identity);
   } else {
-    layoutDue = QDeadlineTimer(450);
+    scheduling = false;
+    reportHdFallback("send");
   }
   return false;
 }
@@ -282,5 +413,7 @@ void Viewer::autoLayout() {
   // or the local operator already restored.
   considered.insert(id);
   layoutOp = layoutAction(id, plannedDisplay, true);
+  if (!layoutOp)
+    reportHdFallback("move");
   layoutDue = QDeadlineTimer(220);
 }

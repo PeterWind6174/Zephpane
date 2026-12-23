@@ -16,12 +16,15 @@ int main(int argc, char **argv) try {
     return rejected ? 0 : 1;
   }
   bool host = std::string(argv[1]) == "host";
-  if (argc != 2 || (!host && std::string(argv[1]) != "viewer"))
+  // Forced TURN with loopback enabled deliberately ignores real interfaces.
+  // Keep that isolation for local tests, opt in to production ICE for WAN QA.
+  const bool wan = argc == 3 && std::string_view(argv[2]) == "--public-route";
+  if ((!wan && argc != 2) || (!host && std::string(argv[1]) != "viewer"))
     return 1;
   std::string input;
   if (!std::getline(std::cin, input))
     return 1;
-  ServiceClient service(host, std::make_unique<DeviceKey>(), input, true, true);
+  ServiceClient service(host, std::make_unique<DeviceKey>(), input, !wan, true);
   std::fill(input.begin(), input.end(), 0);
   std::unique_ptr<Peer> peer;
   std::vector<uint8_t> pixels(160 * 90 * 4);

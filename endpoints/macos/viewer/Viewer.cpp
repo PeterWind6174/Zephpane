@@ -280,11 +280,21 @@ void Viewer::clear() {
   catalogDirty = true;
   displays.clear();
 }
-void Viewer::disconnectHost() { closeSession(false); }
-void Viewer::endSession() {
-  closeSession(connected() && service && !service->temporary());
-}
+void Viewer::disconnectHost() { endSession(); }
+void Viewer::endSession() { closeSession(true); }
 void Viewer::closeSession(bool staySignedIn) {
+  // Media may already have lost its epoch by the time the Stop click arrives.
+  // Only the account owner (signOut, invalid login or a fresh login attempt)
+  // releases the client. A second Stop must not tear down a returning lobby.
+  if (staySignedIn && !peer && !connected() && selfHosted() &&
+      (lobbyFailures || loginRetry.isActive()))
+    return;
+  const bool keep = staySignedIn && selfHosted() && !loginAttempt &&
+                    (service || loginRetry.isActive());
+  const bool returnNeeded = keep && service && !lobbyFailures &&
+      (peer || connected() || !expectedBinding.isEmpty() || accountInfo.value("submitting").toBool() ||
+       accountInfo.value("state") == "request" || accountInfo.value("state") == "bound");
+  const bool notifyAccount = returnNeeded || (!keep && !accountInfo.isEmpty());
   diagnostic.retire();
   stopConnection();
   clearVideo(true);
@@ -303,28 +313,11 @@ void Viewer::closeSession(bool staySignedIn) {
   cancelAutomation("disconnected", false);
   automationPaused = false;
   epoch = 0;
+  pendingArtwork.clear();
   clear();
   peer.reset();
-  bool returning = false;
-  if (staySignedIn && service) {
-    try {
-      returning = service->returnToLobby();
-    } catch (...) {
-    }
-  }
-  if (!returning) {
-    loginRetry.stop();
-    loginAttempt.reset();
-    usingRecord = false;
-    service.reset();
-    accountDomain.clear();
-    accountExtended = false;
-    keyHint.clear();
-  }
-  const bool notifyAccount = returning || !accountInfo.isEmpty();
-  accountInfo.clear();
-  if (returning)
-    accountInfo["state"] = "returning";
+  if (!keep)
+    releaseClient();
   ++keyRequest;
   peerKey.clear();
   pairAlias.clear();
@@ -335,11 +328,14 @@ void Viewer::closeSession(bool staySignedIn) {
   pairCode.clear();
   watchOnly = newApproval = retainable = legacyScope = presented = false;
   requestedView.clear();
+  requestedHdUpgrade = 0;
+  hdFallback.clear();
   hostAddress.clear();
   expectedKey.clear();
   expectedBinding.clear();
   comparison.clear();
-  loadingKey = persistentKey = oneTimePair = confirmedPair = quickPair = remembered = false;
+  loadingKey = keep && loginRetry.isActive() && !service;
+  persistentKey = oneTimePair = confirmedPair = quickPair = remembered = false;
   endpoint.clear();
   isFusion = false;
   fileView = supportsFileView = hiddenView = false;
@@ -355,9 +351,12 @@ void Viewer::closeSession(bool staySignedIn) {
   privateOverlay = false;
   supportsPrivacy = curtainOn = supportsMatch = desktopAdjusted = restoreScreen = false;
   screenRequest = 0;
+  privacyFailure.clear();
   stopLayout = localRestore = false;
   path.clear();
-  note = returning ? "本次控制已结束，正在刷新设备" : "已断开";
+  note = "已断开连接";
+  if (returnNeeded)
+    returnAccount();
   if (notifyAccount)
     emit accountChanged();
   emit catalogChanged();
@@ -686,6 +685,7 @@ QJsonObject Viewer::agentConfiguration(const QString &app) const {
   j["pictureMenu"] = app.isEmpty() && canAdjustPicture();
   if (app.isEmpty()) {
     j["privacyAvailable"] = privacyAvailable();
+    j["privacyReason"] = privacyReason();
     j["privacyOn"] = privacyOn();
     j["desktopMatchAvailable"] = desktopMatchAvailable();
     j["desktopMatched"] = desktopMatched();
@@ -947,6 +947,9 @@ void Viewer::applyAccess(const QJsonObject &j) {
   applyScreenState(j);
   if (localRestore)
     stopLayout = true;
+  if (isFusion && requestedView == "hd" && j["type"] == "access" &&
+      (localRestore || !(rights & zeph::Layout)) && hdFallback.isEmpty())
+    reportHdFallback(localRestore ? "local" : "grant");
   // Access may return via a fresh surface list, without a visible pause.
   // A missing hint (including an older peer) cannot clear a pending click.
   if (j["selectionRequired"].toBool() && !hiddenView &&
@@ -2167,7 +2170,7 @@ void Viewer::desktopStartUnavailable() {
   const bool retry = owner && !recovery && !selfHosted() && !service;
   if (owner)
     recordStage("desktopUnavailable");
-  closeSession(owner && selfHosted());
+  endSession();
   if (retry) {
     const auto name = settings.value(saved.record).toMap().value("name", "Windows").toString();
     lockReturn = LockReturn{std::move(saved), name};
@@ -2458,13 +2461,8 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
     configureVideo();
     if (first && !agentLink && prefs.value("rememberDevices").toBool())
       saveDevice({}, {});
-    if (first && wakeDisplay.isEmpty() && requestedView == "hd" && isFusion &&
-        zeph::granted(rights, zeph::Layout) &&
-        (plannedDisplay.isEmpty() || plannedDisplay == "standard"))
-      QTimer::singleShot(0, this, [this, link = keyRequest] {
-        if (connected() && link == keyRequest && isFusion)
-          planFusion(false);
-      });
+    if (isFusion || (first && !(rights & zeph::Fusion)))
+      checkFusionTarget();
     if (!onSecureDesktop && !agentLink && (!first || isFusion || requestedView == "desktop"))
       saveView();
     const bool preferFusion = requestedView.isEmpty()
@@ -2610,8 +2608,13 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
         if (!j["ok"].toBool()) {
           preparedKey.clear();
           stopLayout = true;
+          reportHdFallback("prepare");
+        } else if (!hdFallback.isEmpty()) {
+          hdFallback.clear();
+          note = "高清融合";
         }
-      }
+      } else if (j["action"] == "layout" && !j["ok"].toBool())
+        reportHdFallback("move");
       layoutDue = QDeadlineTimer(220);
       scheduling = true;
     }
@@ -2690,6 +2693,8 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
     // Keep every receipt for diagnostics even when it predates a handover.
     if (action == "activate" && activationOp && op == qint64(activationOp))
       confirmActivation(j);
+    else if (action == "privacy" && !ok && !privacyFailure.isEmpty())
+      note = privacyReason();
     else if (action == "prepareHD" && !ok)
       note = "未能安全调整虚拟屏，已停止迁移。请检查显示器后重新选择高清融合";
     else if ((action == "layout" || action == "restoreAll") && !ok)
@@ -2841,7 +2846,7 @@ void Viewer::tick() {
     timer.setTimerType(idle ? Qt::CoarseTimer : Qt::PreciseTimer);
     timer.setInterval(interval);
   }
-  if (service && !peer)
+  if (service && !peer && !lobbyFailures)
     accountTick();
   if (recovery)
     reconnectTick();
@@ -2874,8 +2879,6 @@ void Viewer::tick() {
       if (!connected() && !peerKey.isEmpty() && error == "peer closed")
         error = "配对已结束，尚未开始共享";
       if (beginReconnect(error))
-        return;
-      if (service && error == "account-closed" && retryLogin("account-closed"))
         return;
       disconnectHost();
       note = error;
@@ -3020,6 +3023,19 @@ void Viewer::tick() {
     return;
   }
   receiveFrames(peer->frames());
+  // Process input, control and video first. The thumbnail stream is optional,
+  // with a bounded amount of image decoding per event-loop turn.
+  if (peer && connected() && !onSecureDesktop && !hiddenView) {
+    auto &art = peer->port(zeph::Stream::Artwork);
+    for (int i = 0; i < 6; ++i) {
+      auto data = art.take();
+      if (data.empty())
+        break;
+      auto json = QByteArray::fromRawData(reinterpret_cast<const char *>(data.data()),
+                                          qsizetype(data.size()));
+      catalogArtwork(QJsonDocument::fromJson(json).object());
+    }
+  }
   if (resume.id && resume.deadline.hasExpired()) {
     // A retired or stalled target cannot leave an indefinite "updating"
     // badge. Keep the regular manual selection requirement in that case.

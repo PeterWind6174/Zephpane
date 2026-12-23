@@ -126,7 +126,7 @@ if(APPLE)
 elseif(WIN32)
   target_sources(transport PRIVATE endpoints/windows/host/mf-encoder.cpp)
   target_compile_definitions(transport PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-  target_link_libraries(transport PUBLIC d3dcompiler ws2_32 advapi32 bcrypt userenv ntdll iphlpapi secur32 winmm dmoguids wmcodecdspuuid msdmo strmiids d3d11 gdi32 dxgi dwmapi shcore mfplat mf mfuuid crypt32 ole32 oleaut32 version kernel32 user32 shell32 uuid synchronization dbghelp setupapi powrprof)
+  target_link_libraries(transport PUBLIC d3dcompiler ws2_32 advapi32 bcrypt userenv ntdll iphlpapi secur32 winmm avrt dmoguids wmcodecdspuuid msdmo strmiids d3d11 gdi32 dxgi dwmapi shcore mfplat mf mfuuid crypt32 ole32 oleaut32 version kernel32 user32 shell32 uuid synchronization dbghelp setupapi powrprof)
 endif()
 add_executable(peer_test tests/e2e/peer_test.cpp tests/e2e/exchange_fixture.cpp tests/e2e/clipboard_fixture.cpp tests/e2e/tcp_fixture.cpp tests/e2e/sound_fixture.cpp tests/e2e/detail_fixture.cpp tests/e2e/motion_fixture.cpp tests/e2e/preview_fixture.cpp)
 target_link_libraries(peer_test PRIVATE transport)
@@ -477,7 +477,7 @@ if(APPLE)
   set_tests_properties(viewer_model_and_signed_agents appkit_shortcuts appkit_surface appkit_dock
       PROPERTIES LABELS interactive)
   add_test(NAME viewer_noninteractive COMMAND viewer_test
-      navigation localStartMenu accountViews diagnosticRetention inputStatusAndPause viewerLinkRecovery smartHandoff cursorOwnership delaySampling lateIcon frameTurns framePipe:pipe clipboardImageCodec
+      navigation localStartMenu accountViews lobbyRecovery diagnosticRetention inputStatusAndPause viewerLinkRecovery smartHandoff cursorOwnership delaySampling lateIcon frameTurns framePipe:pipe clipboardImageCodec
       mcpScopeAndRevocation repeatedWaitAndRealCollision lanPairing retryReceipt
       desktopReturnGuards desktopReconnectGuards desktopReconnectProtocol officeSampleTargets
       discovery savedAccess deviceHome scopedWriteback agentInput displayControls personalScreenControls hdChoice)
@@ -486,7 +486,7 @@ if(APPLE)
   # No visible windows, input synthesis, Finder or system clipboard. These
   # tests exercise the same model and catalog bindings as the live viewer.
   add_test(NAME viewer_catalog_offscreen COMMAND viewer_test
-      catalogReads catalogBatch lateIcon shortcutBackground shortcutStaleJobs)
+      catalogReads catalogBatch lateIcon separateArtwork shortcutBackground shortcutStaleJobs)
   add_test(NAME viewer_performance_offscreen COMMAND viewer_test
       recentIntervals recentReports recentFramePeaks senderTailReports diagnosticSnapshot)
   set_tests_properties(viewer_catalog_offscreen viewer_performance_offscreen PROPERTIES

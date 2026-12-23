@@ -193,6 +193,34 @@
       y += 19;
     }
     [self refreshSummary];
+    if (!v.hdIssue().isEmpty()) {
+      auto warning = caption(root, v.hdIssue().toNSString(), NSMakeRect(margin, y, body, 18));
+      warning.textColor = NSColor.systemOrangeColor;
+      warning.toolTip = warning.stringValue;
+      y += 20;
+    }
+    const bool available = v.privacyAvailable();
+    const auto reason = v.privacyReason();
+    auto privacy = [NSButton checkboxWithTitle:
+        tr(@"Windows 隐私屏", @"Windows 隱私螢幕", @"Windows privacy screen")
+                                         target:self action:@selector(panelAction:)];
+    privacy.tag = TogglePrivacy;
+    privacy.state = v.privacyOn() ? NSControlStateValueOn : NSControlStateValueOff;
+    privacy.enabled = available;
+    privacy.font = [NSFont systemFontOfSize:12];
+    privacy.frame = NSMakeRect(margin, y, 178, 24);
+    privacy.toolTip = reason.isEmpty() ? tr(@"遮挡 Windows 物理屏，断开自动关闭",
+                                     @"遮蔽 Windows 實體螢幕，中斷時關閉",
+                                     @"Cover physical displays until disconnect")
+                                : reason.toNSString();
+    [root addSubview:privacy];
+    auto hint = caption(root, reason.isEmpty() || v.privacyOn() ?
+        tr(@"本机退出  Ctrl+Alt+P", @"本機退出  Ctrl+Alt+P", @"Exit  Ctrl+Alt+P") : privacy.toolTip,
+        NSMakeRect(margin + 181, y + 4, body - 179, 18));
+    hint.toolTip = privacy.toolTip;
+    if (available && !reason.isEmpty() && !v.privacyOn())
+      hint.textColor = NSColor.systemOrangeColor;
+    y += 26;
     if (v.inBackground()) {
       control(tr(@"返回画面", @"返回畫面", @"Return to screen"), @"display", BringBack,
               NSMakeRect(margin - 4, y, body + 8, 32));
@@ -226,22 +254,6 @@
           mute.contentTintColor = NSColor.systemOrangeColor;
           mute.toolTip = tr(@"静音未生效", @"靜音未生效", @"Unable to mute");
         }
-        y += 26;
-      }
-      if (v.privacyAvailable()) {
-        auto privacy = [NSButton checkboxWithTitle:
-            tr(@"Windows 隐私屏", @"Windows 隱私螢幕", @"Windows privacy screen")
-                                             target:self action:@selector(panelAction:)];
-        privacy.tag = TogglePrivacy;
-        privacy.state = v.privacyOn() ? NSControlStateValueOn : NSControlStateValueOff;
-        privacy.font = [NSFont systemFontOfSize:12];
-        privacy.frame = NSMakeRect(margin, y, 178, 24);
-        privacy.toolTip = tr(@"遮挡 Windows 物理屏，断开自动关闭",
-                             @"遮蔽 Windows 實體螢幕，中斷時關閉",
-                             @"Cover physical displays until disconnect");
-        [root addSubview:privacy];
-        caption(root, tr(@"本机退出  Ctrl+Alt+P", @"本機退出  Ctrl+Alt+P", @"Exit  Ctrl+Alt+P"),
-                NSMakeRect(margin + 181, y + 4, body - 179, 18));
         y += 26;
       }
       const auto prefs = v.preferences();

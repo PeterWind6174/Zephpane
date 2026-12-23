@@ -370,6 +370,7 @@ type Message = (u64, Vec<u8>);
 struct Continuation {
     io: Channels,
     fingerprint: [u8; 32],
+    lobby_only: bool,
 }
 struct Channels {
     resume: mpsc::Receiver<Continuation>,
@@ -1218,18 +1219,26 @@ fn start(io: Channels, host: bool, secret: SigningKey, fp: [u8; 32], args: J) ->
                 Ok(()) => actor.online().await,
                 Err(e) => Err(e),
             };
-            // Revocations, credential errors, offline expiry and temporary
-            // assistance never resume. There is no fallback to a LAN peer.
+            // Neither an assistance ticket nor an abandoned invitation can
+            // be resumed. The *viewer* can separately dispose of either and
+            // keep only its own signed login. Never renew a revoked lease.
             let can_return = actor
                 .session
                 .as_ref()
                 .is_some_and(|x| x.signals.is_some() && x.request["code"].is_null())
                 && (result.is_ok() || (result == Err("ended") && actor.io.valid.active()));
+            let can_list = !actor.host
+                && !actor.device.is_null()
+                && !actor.io.forget.load(Ordering::Acquire)
+                && matches!(
+                    result,
+                    Ok(()) | Err("ended" | "gone" | "network" | "service-unavailable")
+                );
             actor.io.valid.close();
             if let Err(e) = result {
                 let _ = actor.io.event(b'E', e.as_bytes());
             }
-            if !can_return {
+            if !can_return && !can_list {
                 break;
             }
             // The *local* owner must tear down its peer and explicitly request
@@ -1237,7 +1246,14 @@ fn start(io: Channels, host: bool, secret: SigningKey, fp: [u8; 32], args: J) ->
             let Ok(next) = actor.io.resume.recv_timeout(Duration::from_secs(12)) else {
                 break;
             };
-            let old = actor.session.take().unwrap();
+            if !(if next.lobby_only {
+                can_list
+            } else {
+                can_return
+            }) {
+                break;
+            }
+            let old_id = actor.session.take().map(|s| s.id);
             actor.io = next.io;
             actor.incoming = J::Null;
             actor.previous = J::Null;
@@ -1248,9 +1264,10 @@ fn start(io: Channels, host: bool, secret: SigningKey, fp: [u8; 32], args: J) ->
                 guard(fp != actor.fingerprint)?;
                 actor.fingerprint = fp;
                 guard(integer(&actor.device["expires"])? > actor.clock()?)?;
+                let Some(id) = old_id else { return Ok(()) };
                 // Only the old session is ended. A new invitation, if one
                 // arrived meanwhile, will be independently checked on poll.
-                match actor.call(json!({"op":"end","session":old.id})).await {
+                match actor.call(json!({"op":"end","session":id})).await {
                     Ok(_) | Err("gone") => Ok(()),
                     Err(e) => Err(e),
                 }
@@ -1308,8 +1325,17 @@ pub unsafe extern "C" fn zp_service_new(
 /// No SDP, session permissions, media certificate or pending command carries over.
 #[unsafe(no_mangle)]
 pub extern "C" fn zp_service_next(broker: &Service, fp: &[u8; 32]) -> *mut Service {
+    fresh_channels(broker, fp, false)
+}
+/// Abandon a viewer request. The actor checks its signed device lease,
+/// forgets the exchange and polls the server afresh before accepting actions.
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_service_lobby(broker: &Service, fp: &[u8; 32]) -> *mut Service {
+    fresh_channels(broker, fp, true)
+}
+fn fresh_channels(broker: &Service, fp: &[u8; 32], lobby_only: bool) -> *mut Service {
     if fp == &[0; 32]
-        || !broker.admitted.load(Ordering::Acquire)
+        || (!lobby_only && !broker.admitted.load(Ordering::Acquire))
         || broker.stop.load(Ordering::Acquire)
     {
         return std::ptr::null_mut();
@@ -1323,6 +1349,7 @@ pub extern "C" fn zp_service_next(broker: &Service, fp: &[u8; 32]) -> *mut Servi
         .try_send(Continuation {
             io,
             fingerprint: *fp,
+            lobby_only,
         })
         .is_err()
     {

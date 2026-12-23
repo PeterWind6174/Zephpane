@@ -4,6 +4,21 @@
 #include "../../endpoints/windows/host/privacy-screen.h"
 #include <cmath>
 #include <iostream>
+static_assert([] {
+  for (auto error : {0, 5, 1610}) {
+    for (bool persists : {false, true}) {
+      int calls = 0;
+      unsigned delayed = 0;
+      const bool restored = zeph::hd::restoreDisplay([&](zeph::hd::DisplayStatus &status) {
+        return status.ok(++calls == 1 || persists ? error : 0);
+      }, [&](unsigned ms) { delayed += ms; });
+      if (calls != (error == 1610 ? 2 : 1) || delayed != (error == 1610 ? 1200u : 0u) ||
+          restored != (error == 0 || (error == 1610 && !persists)))
+        return false;
+    }
+  }
+  return true;
+}());
 static_assert(zeph::hd::validRequest(1512, 982, 200, 0));
 static_assert(!zeph::hd::validRequest(0, 982, 200, 150));
 static_assert(!zeph::hd::validRequest(1512, 982, 200, 123));

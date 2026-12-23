@@ -2,6 +2,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <initializer_list>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -17,6 +18,30 @@ struct LayoutSettlement {
     return exact && dpi && ++consecutive >= 5;
   }
 };
+
+// A display rollback can leave Explorer's UI thread busy before even the
+// first exact sample. Retry only the remaining records, once per batch, on
+// the same desktop. The 200/500 ms post-success checks are independent.
+template <class Attempt, class Now, class Wait>
+bool settleDisplayReturn(bool changed, Attempt attempt, Now now, Wait wait) {
+  const auto start = now();
+  if (attempt())
+    return true;
+  if (!changed)
+    return false;
+  for (const auto due : {200u, 500u}) {
+    const auto elapsed = now() - start;
+    if (elapsed >= 1400)
+      break;
+    if (elapsed < due)
+      wait(static_cast<unsigned>(due - elapsed));
+    if (now() - start >= 1400)
+      break;
+    if (attempt())
+      return true;
+  }
+  return false;
+}
 
 // A dialog's first catalog entry can arrive before its real frame and DPI.
 // Give the same HWND a bounded retry instead of blacklisting it for a session.

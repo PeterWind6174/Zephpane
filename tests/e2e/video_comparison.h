@@ -1,5 +1,9 @@
 #pragma once
 #include "video_transfer.h"
+#ifdef _WIN32
+#include "../../endpoints/windows/host/media-scheduling.h"
+#include <optional>
+#endif
 #include <cstdlib>
 // Included by load_test.cpp to reuse monotonic and per-process counters.
 namespace video_test {
@@ -94,6 +98,9 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
   DeviceKey key;
   Peer p(host, address, key);
   VideoTransfer traffic(host, copy);
+#ifdef _WIN32
+  std::optional<zeph::MediaSession> scheduling;
+#endif
   const uint64_t track = 9603;
   const auto format = hardware ? VideoCodec::HardwareAvc : VideoCodec::VP8;
   auto fail = [](const std::string &s) { throw std::runtime_error(s); };
@@ -259,6 +266,9 @@ int compare(bool host, const std::string &address, bool hardware, bool active,
         traffic.open(p);
       }
       if (e.kind == Event::Open && host) {
+#ifdef _WIN32
+        scheduling.emplace();
+#endif
         if (!p.publish(track, format, active))
           fail("publish");
         opened = true;

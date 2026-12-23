@@ -6,6 +6,26 @@
 #include <string_view>
 
 namespace zeph::hd {
+// CCD reports a Win32 status directly. Never interpret GetLastError() after
+// ChangeDisplaySettingsExW as a CCD status (that API returns DISP_CHANGE_*).
+struct DisplayStatus {
+  bool configurationError{};
+  constexpr bool ok(long status) {
+    configurationError |= status == 1610; // ERROR_BAD_CONFIGURATION
+    return status == 0;
+  }
+};
+template <class Restore, class Wait>
+constexpr bool restoreDisplay(Restore attempt, Wait wait) {
+  DisplayStatus first;
+  if (attempt(first))
+    return true;
+  if (!first.configurationError)
+    return false;
+  wait(1200);
+  DisplayStatus retry;
+  return attempt(retry);
+}
 // Match the display adapter, never a monitor label supplied via EDID. The
 // Windows source must also have a unique, active target (no cloned outputs).
 constexpr bool legacyAdapter(std::wstring_view name) {

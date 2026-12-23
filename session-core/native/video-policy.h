@@ -72,17 +72,37 @@ struct HardwarePool {
     return true;
   }
 };
-// At 1440p a periodic IDR can exceed half a MiB, stalling several input
-// updates in the pacer. Reduce its frequency only when the encoder can
-// still honor immediate recovery requests. The codec counts pictures.
+// VBV size in bits. Keep about five pictures at the initial target rate.
+constexpr unsigned videoBufferBits(unsigned bps, unsigned hz) {
+  return unsigned(std::clamp<uint64_t>(uint64_t(bps) * 5 / std::max(1u, hz),
+                                       64000, 12000000));
+}
+// A large periodic IDR can stall several input updates in the pacer.
+// Only extend the interval for interactive hardware that can respond to PLI.
 constexpr unsigned avcGopFrames(unsigned hz, unsigned width, unsigned height,
                                 bool interactive, bool canRequestKey) {
-  const auto pixels = uint64_t(width) * height;
   if (!interactive || !canRequestKey || hz < 30 || hz > 120 ||
-      pixels < 1280u * 720u)
+      width < 160 || height < 120)
     return hz * 2;
-  return hz * (pixels >= 2560u * 1440u ? 8u : 4u);
+  return hz * 60;
 }
+// Preserve a request that arrives during cooldown, even on a quiet desktop.
+struct KeyframeRequests {
+  using Time = std::chrono::steady_clock::time_point;
+  Time next{};
+  bool pending{};
+  void delivered(Time now) {
+    next = now + std::chrono::milliseconds(500);
+    pending = false;
+  }
+  bool take(Time now, bool wanted) {
+    pending |= wanted;
+    if (!pending || now < next)
+      return false;
+    delivered(now);
+    return true;
+  }
+};
 struct VideoPolicy {
   unsigned hz, kbps, stillDelay, stillKiB;
   bool sharp;

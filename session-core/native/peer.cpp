@@ -5,6 +5,8 @@
 #include "api/audio_codecs/builtin_audio_encoder_factory.h"
 #include "api/create_modular_peer_connection_factory.h"
 #include "api/enable_media.h"
+#include "api/environment/environment_factory.h"
+#include "api/field_trials_view.h"
 #include "api/make_ref_counted.h"
 #include "api/stats/rtc_stats_collector_callback.h"
 #include "api/stats/rtc_stats_report.h"
@@ -67,32 +69,49 @@ namespace zeph {
 namespace w = webrtc;
 using PC = w::PeerConnectionInterface;
 namespace {
-// Keep the pinned WebRTC transport and socket. Its socket factory is the
-// point where dcSCTP accepts per-connection timer settings. Do not change
-// global field trials or tune a possibly relayed route as a local link.
-class DirectSocketFactory final : public dcsctp::DcSctpSocketFactory {
+// Both pinned builds expose FieldTrialsView; the Windows archive omits the
+// non-exported string parser. Keep this immutable list local to our factory.
+class DesktopTrials final : public w::FieldTrialsView {
 public:
+  std::string Lookup(absl::string_view name) const override {
+    if (name == "WebRTC-Pacer-FastRetransmissions" ||
+        name == "WebRTC-Pacer-KeyframeFlushing")
+      return "Enabled";
+    return {};
+  }
+  std::unique_ptr<w::FieldTrialsView> CreateCopy() const override {
+    return std::make_unique<DesktopTrials>();
+  }
+};
+// Inject timing at the socket factory, leaving the pinned WebRTC transport,
+// congestion control and reliable delivery intact on LAN, P2P and TURN.
+class InteractiveSocketFactory final : public dcsctp::DcSctpSocketFactory {
+  bool external;
+public:
+  explicit InteractiveSocketFactory(bool service) : external(service) {}
   std::unique_ptr<dcsctp::DcSctpSocketInterface> Create(
       absl::string_view name, dcsctp::DcSctpSocketCallbacks &callbacks,
       std::unique_ptr<dcsctp::PacketObserver> observer,
       const dcsctp::DcSctpOptions &defaults) override {
-    const auto options = directSctpOptions(defaults);
+    const auto options = interactiveSctpOptions(defaults, external);
     if (std::getenv("ZP_TRACE"))
-      std::cerr << "direct SCTP RTO floor " << *defaults.rto_min << " -> "
+      std::cerr << (external ? "service" : "direct")
+                << " SCTP RTO floor " << *defaults.rto_min << " -> "
                 << *options.rto_min << " ms, ACK " << *defaults.delayed_ack_max_timeout
                 << " -> " << *options.delayed_ack_max_timeout << " ms\n";
     return DcSctpSocketFactory::Create(name, callbacks, std::move(observer), options);
   }
 };
-class DirectTransportFactory final : public w::SctpTransportFactory {
+class InteractiveTransportFactory final : public w::SctpTransportFactory {
   w::Thread *network;
+  bool external;
 public:
-  explicit DirectTransportFactory(w::Thread *thread)
-      : SctpTransportFactory(thread), network(thread) {}
+  InteractiveTransportFactory(w::Thread *thread, bool service)
+      : SctpTransportFactory(thread), network(thread), external(service) {}
   std::unique_ptr<w::SctpTransportInternal> CreateSctpTransport(
       const w::Environment &env, w::DtlsTransportInternal *channel) override {
     return std::make_unique<w::DcSctpTransport>(
-        env, network, channel, std::make_unique<DirectSocketFactory>());
+        env, network, channel, std::make_unique<InteractiveSocketFactory>(external));
   }
 };
 bool readySsl() {
@@ -321,10 +340,12 @@ struct BinaryPort final : DataPort, w::DataChannelObserver {
       init.ordered = false;
       init.maxRetransmits = 0;
       maxBuffered = 12 * 1024;
+    } else if (feature == Stream::Artwork) {
+      maxBuffered = 24 * 1024;
     }
     const auto priority =
         realtime ? w::Priority::kHigh
-        : feature == Stream::Files || feature == Stream::Detail
+        : feature == Stream::Files || feature == Stream::Detail || feature == Stream::Artwork
             ? w::Priority::kVeryLow
             : w::Priority::kLow;
     init.priority = w::PriorityValue(priority);
@@ -602,8 +623,10 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     deps.worker_thread = worker.get();
     deps.signaling_thread = signaling.get();
     deps.socket_factory = network->socketserver();
-    if (!route || route->mode == RouteMode::Direct)
-      deps.sctp_factory = std::make_unique<DirectTransportFactory>(network.get());
+    deps.sctp_factory = std::make_unique<InteractiveTransportFactory>(network.get(), external);
+    // These two pacer trials are registered in both pinned libraries. Limit
+    // them to this factory. Leave FEC negotiation and bandwidth policy alone.
+    deps.env = w::CreateEnvironment(std::make_unique<DesktopTrials>());
     using Vp8Encode = Interactive<w::LibvpxVp8EncoderTemplateAdapter>;
     using Vp8Decode = w::LibvpxVp8DecoderTemplateAdapter;
 #ifdef _WIN32
@@ -919,7 +942,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         // display senders. Apply the LAN start rate only to two host candidates
         // on private addresses. The congestion controller still adapts it.
         w::BitrateSettings settings;
-        settings.start_bitrate_bps = localPair ? 18000000 : 2000000;
+        settings.start_bitrate_bps = localPair ? 18000000 : 4500000;
         settings.min_bitrate_bps = localPair ? 1200000 : 64000;
         settings.max_bitrate_bps = localPair ? 64000000 : 12000000;
         if (!pc->SetBitrate(settings).ok())

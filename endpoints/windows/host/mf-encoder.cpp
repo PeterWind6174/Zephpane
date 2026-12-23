@@ -4,6 +4,7 @@
 #include "peer.h"
 #include "common_video/h264/h264_common.h"
 #include "libyuv.h"
+#include "media-scheduling.h"
 #include "modules/video_coding/include/video_codec_interface.h"
 #include "modules/video_coding/include/video_error_codes.h"
 #include "video-policy.h"
@@ -67,6 +68,7 @@ ComPtr<IMFSample> storage(DWORD size) {
 struct Sample {
   int64_t position, capture, ntp;
   uint32_t rtp;
+  bool forced;
 };
 class HardwareEncoder final : public w::VideoEncoder {
   const bool hevc, ten;
@@ -80,6 +82,9 @@ class HardwareEncoder final : public w::VideoEncoder {
   std::deque<Sample> pending;
   UINT32 width{}, height{}, fps{}, rate{}, inputs{}, outputs{};
   bool com{}, mf{}, paused{}, first{}, recoverKey{}, skipNext{};
+  bool longGop{}, resetGop{};
+  unsigned missedKeys{};
+  KeyframeRequests requests;
   std::atomic_bool accelerated{};
   const char *operation = "start";
   bool set(const GUID &name, uint32_t value, bool boolean = false) {
@@ -133,7 +138,7 @@ class HardwareEncoder final : public w::VideoEncoder {
     }
     return result;
   }
-  void start(IMFActivate *device, bool interactive, bool &extended) {
+  void start(IMFActivate *device, bool interactive, bool &retryDefault) {
     operation = "activate";
     active = device;
     check(active->ActivateObject(IID_PPV_ARGS(&codec)));
@@ -147,19 +152,23 @@ class HardwareEncoder final : public w::VideoEncoder {
     set(CODECAPI_AVEncCommonRealTime, 1, true);
     set(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
     set(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+    const unsigned vbv = videoBufferBits(rate, fps);
+    const bool buffered = interactive && set(CODECAPI_AVEncCommonBufferSize, vbv);
+    const bool fast = interactive && set(CODECAPI_AVEncCommonQualityVsSpeed, 15);
+    retryDefault = buffered || fast;
     const bool forceSupported =
         options &&
         options->IsSupported(&CODECAPI_AVEncVideoForceKeyFrame) == S_OK;
     unsigned gop =
         avcGopFrames(fps, width, height, interactive, forceSupported);
     bool applied = set(CODECAPI_AVEncMPVGOPSize, gop);
-    // Drivers may cap the number of pictures. Try the previous HD
-    // interval before reverting to the conservative default.
+    // Drivers can cap the picture count. Don't go below the short GOP.
     while (!applied && gop > fps * 2) {
-      gop /= 2;
+      gop = std::max(fps * 2, gop / 2);
       applied = set(CODECAPI_AVEncMPVGOPSize, gop);
     }
-    extended = applied && gop > fps * 2;
+    longGop = applied && gop > fps * 2;
+    retryDefault |= longGop;
     operation = "output-type";
     auto out = media(true);
     check(codec->SetOutputType(0, out.Get(), 0));
@@ -171,15 +180,18 @@ class HardwareEncoder final : public w::VideoEncoder {
     check(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
     check(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
     operation = "first-key";
-    if (!requestKey() && extended)
+    if (!requestKey() && longGop)
       throw HRESULT(E_FAIL);
     inputs = outputs = 0;
     first = true;
-    recoverKey = skipNext = false;
+    recoverKey = skipNext = resetGop = false;
+    missedKeys = 0;
+    requests = {};
     accelerated.store(true);
     std::cerr << "mft-encoder hardware=1 size=" << width << "x" << height
               << " fps=" << fps << " gop_requested=" << gop
               << " gop_set=" << applied << " force_supported=" << forceSupported
+              << " vbv_bits=" << (buffered ? vbv : 0) << " fast=" << fast
               << "\n";
   }
   void close() {
@@ -304,6 +316,15 @@ class HardwareEncoder final : public w::VideoEncoder {
       traceVideo("send-rejected", " rtp=", token.rtp);
     } else {
       skipNext = delivered.drop_next_frame;
+      if (idr) {
+        requests.delivered(Clock::now());
+        recoverKey = false;
+        missedKeys = 0;
+        resetGop = false;
+      } else if (longGop && (token.forced || missedKeys) && ++missedKeys >= 3) {
+        // Some MFTs accept ForceKeyFrame but ignore it. Check actual NALs.
+        resetGop = true;
+      }
     }
   }
   void wait(bool wantsInput) {
@@ -370,15 +391,15 @@ public:
     for (UINT32 i = 0; i < devices.count; ++i) {
       bool interactive = cfg->mode == w::VideoCodecMode::kRealtimeVideo;
       for (;;) {
-        bool extended = false;
+        bool retryDefault = false;
         try {
-          start(devices.list[i], interactive, extended);
+          start(devices.list[i], interactive, retryDefault);
           return WEBRTC_VIDEO_CODEC_OK;
         } catch (HRESULT status) {
           std::cerr << "mft skipped stage=" << operation << " status=" << status
-                    << " retry_default=" << extended << "\n";
+                    << " retry_default=" << retryDefault << "\n";
           close();
-          if (!extended)
+          if (!retryDefault || !interactive)
             break;
           // Some drivers accept a longer GOP but reject the media type
           // or cannot request a key once streaming has begun.
@@ -414,6 +435,7 @@ public:
           w::EncodedImageCallback::DropReason::kDroppedByMediaOptimizations);
       return WEBRTC_VIDEO_CODEC_OK;
     }
+    MediaThread scheduling;
     const auto pixels = frame.video_frame_buffer();
     if (!pixels || pixels->width() != width || pixels->height() != height)
       return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
@@ -424,8 +446,24 @@ public:
       output->OnDroppedFrame(w::EncodedImageCallback::DropReason::kDroppedByMediaOptimizations);
       return WEBRTC_VIDEO_CODEC_OK;
     }
-    if (!first && key)
-      recoverKey = !requestKey();
+    bool forced = first;
+    if (!first && !resetGop && requests.take(Clock::now(), key)) {
+      forced = requestKey();
+      resetGop = !forced && longGop;
+      recoverKey = !forced;
+    }
+    if (resetGop) {
+      // Restart once with conservative settings. Restore a decodable
+      // reference immediately instead of waiting up to a minute.
+      auto device = active;
+      for (size_t i = 0; i < pending.size(); ++i)
+        output->OnDroppedFrame(w::EncodedImageCallback::DropReason::kDroppedByEncoder);
+      close();
+      bool retry = false;
+      start(device.Get(), false, retry);
+      wait(true);
+      forced = true;
+    }
     operation = "sample";
     DWORD bytes = width * height * 3 / (ten ? 1 : 2);
     auto sample = storage(bytes);
@@ -469,7 +507,7 @@ public:
     check(codec->ProcessInput(0, sample.Get(), 0));
     inputs--;
     pending.push_back({timestamp, frame.timestamp_us() / 1000,
-                       frame.ntp_time_ms(), frame.rtp_timestamp()});
+                       frame.ntp_time_ms(), frame.rtp_timestamp(), forced});
     wait(false);
     traceVideo("return", " rtp=", frame.rtp_timestamp(),
                " pending=", pending.size());

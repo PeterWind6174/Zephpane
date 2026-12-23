@@ -434,13 +434,13 @@ bool localPressure() {
     CapturePacing local;
     local.sender(47, t, true);
     if (local.limit(60, t) != 60)
-      return 131;
+      return false;
     local.sender(54, t + 200ms, true);
     if (local.limit(60, t + 200ms) != 30 || local.limit(15, t + 200ms) != 15)
-      return 132;
+      return false;
     local.sender(8, t + 400ms, true);
     if (local.limit(60, t + 400ms) != 60)
-      return 133;
+      return false;
   }
   pace.sender(packets.observe(3642, 26478), t);
   if (pace.limit(60, t) != 60)

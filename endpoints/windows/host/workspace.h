@@ -114,6 +114,18 @@ struct Workspace {
   bool protocolRejected{}; // Worker result, consumed once after task.get().
   std::mutex trustMutex;
   std::string grantPeer; // guarded by trustMutex
+  // One locally confirmed conversion of an existing account grant. Nothing
+  // is written until the media worker authenticates this exact peer.
+  struct HdUpgrade {
+    std::string binding;
+    zeph::LocalGrant prior;
+    bool matches(const zeph::LocalTrust &trust, const std::string &id,
+                 uint32_t requested, int64_t now) const {
+      return binding == id && requested && requested == prior.hdUpgradeScope(now) &&
+             trust.allows(id, now) && trust.entries.at(id) == prior;
+    }
+  };
+  std::optional<HdUpgrade> hdUpgrade; // guarded by trustMutex
   zeph::AgentInvitation agentInvite; // guarded by trustMutex, never persisted
   std::atomic<bool> grantRevoked{}, grantChanged{}, agentSharing{};
   // A local user may admit one new device without dropping the trusted

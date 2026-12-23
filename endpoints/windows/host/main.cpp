@@ -19,6 +19,7 @@
 #include "input-pulse.h"
 #include "key-input.h"
 #include "layout.h"
+#include "media-scheduling.h"
 #include "mouse-input.h"
 #include "pair-code.h"
 #include "peer.h"
@@ -300,6 +301,8 @@ class Host {
   Clock::time_point trayUntil{}, trayCheck{};
 #endif
   zeph::CatalogBudget iconBudget;
+  bool separateArtwork{};
+  uint64_t artworkTicket{};
   std::set<std::wstring> rules;
   std::set<std::wstring> agentAllow, agentDeny, agentCapture;
   Automation automation;
@@ -1254,7 +1257,7 @@ class Host {
       row.Insert(L"fallback", JsonValue::CreateBooleanValue(icon.fallback));
       rows.Append(row);
       tray.published[id] = icon;
-      if (++icons == 2)
+      if (++icons == (peer.localNetwork() ? 2 : 1))
         break;
     }
     if (rows.Size()) {
@@ -1714,6 +1717,8 @@ class Host {
     const auto queued = peer.controlBuffered();
     iconBudget.begin(artTime, peer.localNetwork(), peer.streamRelay(), queued,
                      gate.waitingForLink());
+    auto newRows = zeph::CatalogBudget::initialRows(peer.localNetwork(),
+                                                   peer.streamRelay(), queued);
     unsigned sentApps{}, sentIcons{};
     std::set<std::wstring> running;
     for (const auto &[_, l] : live)
@@ -1722,6 +1727,14 @@ class Host {
     auto publishApp = [&](const std::wstring &id, const App &a, bool open) {
       if (blocked(a, rules) || !options.allowsView(a))
         return;
+      auto key = L"a" + id;
+      // Stage the cold catalog across refreshes. Running windows and changes
+      // to any previously published grant always go out on this refresh.
+      if (!open && !cache.contains(key)) {
+        if (!newRows)
+          return;
+        --newRows;
+      }
       auto j = message(L"app");
       str(j, L"app", id);
       str(j, L"title", a.name);
@@ -1741,14 +1754,41 @@ class Host {
       j.Insert(L"documents", JsonValue::CreateBooleanValue(
                                  allowDocuments && options.allowsLaunch(a) &&
                                  supportsDocument(a)));
-      auto key = L"a" + id;
       seen.insert(key);
       auto value = std::wstring(j.Stringify());
       auto &previous = cache[key];
       if (value == previous)
         return;
+      bool inlineIcon = false;
       if (!a.icon.empty()) {
-        if (iconBudget.take(artTime, open)) {
+        bool available = iconBudget.take(artTime, open);
+        if (available && separateArtwork) {
+          J image;
+          num(image, L"epoch", epoch);
+          num(image, L"ticket", ++artworkTicket);
+          str(image, L"app", id);
+          str(image, L"icon", a.icon);
+          const auto data = to_string(image.Stringify());
+          auto result = peer.port(zeph::Stream::Artwork).send(
+              {reinterpret_cast<const uint8_t *>(data.data()), data.size()});
+          if (result == zeph::Delivery::Queued) {
+            str(j, L"icon", L"");
+            num(j, L"artwork", artworkTicket);
+          } else if (result == zeph::Delivery::Busy)
+            available = false;
+          else
+            separateArtwork = false;
+        }
+        if (available && !separateArtwork) {
+          // Legacy peers: never concatenate several icons into a large
+          // ordered control message in front of a heartbeat.
+          available = peer.controlBuffered() < (peer.localNetwork() ? 64u : 12u) * 1024;
+          if (available) {
+            flush();
+            inlineIcon = true;
+          }
+        }
+        if (available) {
           ++sentIcons;
         } else {
           // Re-evaluate against the current allowlist at the next refresh.
@@ -1762,7 +1802,7 @@ class Host {
       batch.Append(j);
       previous = std::move(value);
       ++sentApps;
-      if (batch.Size() >= 12)
+      if (inlineIcon || batch.Size() >= 12)
         flush();
     };
     if (fusion && !background) {
@@ -1877,7 +1917,8 @@ class Host {
       str(j, L"app", s.app);
       str(j, L"title", s.title);
       if (!l.cornerInsets.empty())
-        str(j, L"cornerInsets", to_hstring(l.cornerInsets));
+        str(j, l.cornerInsets.front() == '!' ? L"frameInsets" : L"cornerInsets",
+            to_hstring(l.cornerInsets));
       str(j, L"display", s.display);
       num(j, L"x", s.rect.left);
       num(j, L"y", s.rect.top);
@@ -3763,9 +3804,13 @@ class Host {
           ++l.captures;
           zeph::traceVideo("capture", " track=", l.track, " n=", l.captures);
           const bool high = l.format == Capture::Format::PQ10;
-          if (!high && l.source.window)
-            l.cornerInsets =
-                zeph::WindowCorners::measure(pixels, width, height, stride);
+          if (!high && l.source.window) {
+            auto shape = zeph::WindowCorners::measure(pixels, width, height, stride);
+            if (l.cornerInsets != shape) {
+              l.cornerInsets = std::move(shape);
+              scan = {}; // Publish the first flyout mask before the next catalog tick.
+            }
+          }
           const bool changed = high || !detailEnabled || !detail ||
               detail->observe(l.track, width, height, pixels, stride, &resumed);
           const bool waitingDuplicate =
@@ -4607,8 +4652,8 @@ public:
       HWINEVENTHOOK h;
       ~Hook() { UnhookWinEvent(h); }
     } guard{hook};
-    // High resolution, process-local wait during active use. This does not
-    // change the system clock period or rely on another active app's timer.
+    // Standby and consent never acquire an active session timing lease.
+    std::optional<zeph::MediaSession> mediaSession;
     winrt::handle pace{CreateWaitableTimerExW(
         nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
         TIMER_MODIFY_STATE | SYNCHRONIZE)};
@@ -4618,7 +4663,9 @@ public:
     std::string pairBinding;
     bool canOfferNearby = false, pendingCode = false;
     bool localOnly = false, enrollOwner = false;
+    std::optional<Workspace::HdUpgrade> confirmedHd;
     bool confirmed = false, rememberMac = false, supportsPulse = false;
+    bool artworkRequested = false;
     bool supportsConsentResult = false;
     uint32_t desktopWaitProtocol = 0;
     bool offerLockReturn = false, followDesktop = false;
@@ -5546,6 +5593,7 @@ public:
           focusProtocol = number(confirm, L"focusVersion") == 1;
           separatePointer = number(confirm, L"pointerVersion") == 1;
           supportsPulse = number(confirm, L"inputHeartbeat") == 1;
+          artworkRequested = number(confirm, L"artworkVersion") == 1;
           supportsConsentResult = number(confirm, L"consentResult") == 1;
           followDesktop = number(confirm, L"desktopFollow") == 1;
           const auto waitVersion = number(confirm, L"desktopWait");
@@ -5627,12 +5675,23 @@ public:
             auto trust = loadTrust(workspace->state, domain);
             const auto now = zeph::utcSeconds();
             auto result = trust.personalOffer(trustId(), now);
+            // Only a live signed request matching the exact Windows prompt
+            // may upgrade a legacy grant. Recheck it again before saving.
+            const auto upgrade = std::exchange(workspace->hdUpgrade, std::nullopt);
+            if (upgrade) {
+              if (watch || initialView != L"hd" ||
+                  !upgrade->matches(trust, trustId(), account->ceiling(), now))
+                return 1;
+              confirmedHd = upgrade;
+              result = {account->ceiling(), upgrade->prior.since,
+                        zeph::LocalGrant::indefinite, zeph::LocalGrant::Personal};
+            }
             if (!result.rights || (account->ceiling() & ~result.rights) ||
                 (watch && (account->ceiling() & ~zeph::viewingRights))) {
               peer.finish(R"({"type":"pairRequired"})");
               return 0;
             }
-            enrollOwner = !trust.entries.contains(trustId());
+            enrollOwner = confirmedHd || !trust.entries.contains(trustId());
             linkedGrant = result;
           }
           if (agentMask) {
@@ -5740,9 +5799,11 @@ public:
               std::lock_guard lock(workspace->trustMutex);
               auto trust = loadTrust(workspace->state, domain);
               const auto now = zeph::utcSeconds();
-              if (!account || !account->personal() || workspace->cancel ||
-                  trust.entries.contains(trustId()) ||
-                  trust.personalOffer(trustId(), now).rights != linkedGrant.rights ||
+              const bool current = confirmedHd
+                  ? confirmedHd->matches(trust, trustId(), linkedGrant.rights, now)
+                  : !trust.entries.contains(trustId()) &&
+                    trust.personalOffer(trustId(), now).rights == linkedGrant.rights;
+              if (!account || !account->personal() || workspace->cancel || !current ||
                   !trust.rememberPersonal(trustId(), linkedGrant, now) ||
                   !saveTrust(workspace->state, trust, domain))
                 return 1;
@@ -5836,6 +5897,8 @@ public:
           if ((desktopWaitProtocol && (fastEntry || followDesktop)) ||
               (linked && linkedGrant.personal() && !watch && !agentSession))
             desktopSession.observe(panel.clipboardOwner());
+          separateArtwork = artworkRequested && (rights & zeph::Fusion) &&
+                            peer.port(zeph::Stream::Artwork).begin();
           beginData(std::move(targets));
           approved = true;
           peer.startup().mark(acceptedAt);
@@ -5887,6 +5950,10 @@ public:
       }
       // After crossing the drag threshold the active drop and its feedback
       // must remain visible. Discovery is still deferred until release.
+      if (!approved || (background && voices.empty()))
+        mediaSession.reset();
+      else if (!mediaSession)
+        mediaSession.emplace();
       if (approved && (!selection.waiting() || selection.staged())) {
         feedVideo();
         sendPointer();

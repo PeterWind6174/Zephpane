@@ -113,6 +113,10 @@ Popup {
                     text: {
                         if (panel.info.trusted && panel.server.waiting)
                             return d.t("正在验证受信任的 Mac…","正在驗證受信任的 Mac…","Verifying the trusted Mac…")
+                        if (panel.incoming && panel.info.hdUpgrade)
+                            return d.t("这台已配对的 Mac 申请设为「我的设备」。允许后可使用高清融合和隐私屏，长期有效。原有文件和 Agent 权限不变。请核对下方设备公钥。",
+                                       "這部已配對的 Mac 申請設為「我的裝置」。允許後可使用高畫質融合和隱私螢幕，長期有效。原有檔案和 Agent 權限不變。請核對下方裝置公鑰。",
+                                       "Add this paired Mac to My Devices for ongoing access to HD Fusion and the privacy screen. File and Agent permissions stay unchanged. Check the device key below.")
                         if (panel.incoming && panel.info.watchOnly)
                             return d.t("对方仅申请观看本次画面。接受后仍需核对代码。对方不能操作键鼠、传输文件或使用 Agent。",
                                        "對方只申請觀看本次畫面。接受後仍需核對代碼。對方無法操作鍵盤滑鼠、傳輸檔案或使用 Agent。",
@@ -230,8 +234,10 @@ Popup {
                 text: d.t("拒绝","拒絕","Deny")
             }
             Decision {
-                visible: panel.incoming; operation: "accept"; objectName: "acceptConnection"; primary: true
-                text: panel.info.watchOnly ? d.t("允许观看","允許觀看","Allow viewing")
+                visible: panel.incoming; operation: panel.info.hdUpgrade ? "allowHd" : "accept"
+                objectName: "acceptConnection"; primary: true
+                text: panel.info.hdUpgrade ? d.t("允许并设为我的设备","允許並設為我的裝置","Allow and add to My Devices")
+                    : panel.info.watchOnly ? d.t("允许观看","允許觀看","Allow viewing")
                                            : d.t("接受连接","接受連線","Accept")
             }
             Decision {

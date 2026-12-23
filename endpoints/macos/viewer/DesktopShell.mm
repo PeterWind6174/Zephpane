@@ -178,10 +178,6 @@ bool systemShortcutAvailable(UInt32 code, UInt32 mods) {
              ToggleWindowsMute, v.sound()->listening());
         menu.itemArray.lastObject.state = v.sound()->muteWindows() ? NSControlStateValueOn : NSControlStateValueOff;
       }
-      if (v.privacyAvailable()) {
-        item(tr(@"Windows 隐私屏", @"Windows 隱私螢幕", @"Windows privacy screen"), TogglePrivacy);
-        menu.itemArray.lastObject.state = v.privacyOn() ? NSControlStateValueOn : NSControlStateValueOff;
-      }
       if (v.canAdjustPicture())
         zeph::addPictureMenu(menu, lang.toNSString(),
                              v.preferences().value("quality").toString().toNSString(),
@@ -190,6 +186,10 @@ bool systemShortcutAvailable(UInt32 code, UInt32 mods) {
         item(tr(@"放回所有窗口", @"放回所有視窗", @"Restore window layout"),
              Restore);
     }
+    item(tr(@"Windows 隐私屏", @"Windows 隱私螢幕", @"Windows privacy screen"),
+         TogglePrivacy, v.privacyAvailable());
+    menu.itemArray.lastObject.state = v.privacyOn() ? NSControlStateValueOn : NSControlStateValueOff;
+    menu.itemArray.lastObject.toolTip = v.privacyReason().toNSString();
     item(tr(@"文件", @"檔案", @"Files"), Transfer);
     const auto clip = qobject_cast<DataControls *>(v.sharing())->clip();
     const auto offer = clip.value("finderOffer").toString();
@@ -547,12 +547,14 @@ void DesktopShell::attach(QWindow *window) {
       return language == "en" ? en : language == "zh-Hant" ? tw : zh;
     };
     NSString *text =
+        reason == "hd-fallback" ? model.hdIssue().toNSString() :
         reason == "privacy-on" ? tr(@"隐私屏已开启", @"隱私螢幕已開啟", @"Privacy on") :
         reason == "privacy-off" ? tr(@"隐私屏已关闭", @"隱私螢幕已關閉", @"Privacy off") :
         reason == "privacy-hotkey" ? tr(@"Ctrl+Alt+P 已占用，无法开启", @"Ctrl+Alt+P 已使用，無法開啟", @"Ctrl+Alt+P is in use") :
         reason == "privacy-no-monitor" ? tr(@"没有物理屏可遮挡", @"沒有實體螢幕可遮蔽", @"No physical display") :
         reason == "privacy-unsupported" ? tr(@"当前系统不支持隐私屏", @"目前系統不支援隱私螢幕", @"Privacy screen unavailable") :
-        reason.startsWith("privacy-") ? tr(@"隐私屏未开启", @"隱私螢幕未開啟", @"Privacy not enabled") :
+        reason == "privacy-denied" ? tr(@"请在交还操作后重试", @"請在交還操作後重試", @"Retry after control returns") :
+        reason.startsWith("privacy-") ? tr(@"隐私屏切换失败", @"隱私螢幕切換失敗", @"Privacy switch failed") :
         reason == "display-matched" ? tr(@"已匹配 Mac 比例", @"已符合 Mac 比例", @"Matched to Mac") :
         reason == "display-restored" ? tr(@"已还原分辨率", @"已還原解析度", @"Resolution restored") :
         reason == "display-restore" ? tr(@"等待还原显示器", @"等待還原顯示器", @"Display restore pending") :

@@ -9,6 +9,7 @@ struct Service;
 Service *zp_service_new(bool, const uint8_t *, const uint8_t *, const uint8_t *,
                         size_t);
 Service *zp_service_next(const Service *, const uint8_t *);
+Service *zp_service_lobby(const Service *, const uint8_t *);
 void zp_service_free(Service *);
 void zp_service_forget_login(const Service *);
 bool zp_service_command(const Service *, bool, const uint8_t *, size_t);
@@ -162,7 +163,7 @@ public:
     attached = true;
     std::fill(route.password.begin(), route.password.end(), '\0');
     route.username.clear();
-    if (!canReturn || temp)
+    if (!canReturn || (host && temp))
       key.reset();
     return p;
   }
@@ -172,22 +173,32 @@ public:
   bool returnToLobby() {
     if (!attached || temp || !canReturn || !key || pairBinding.empty())
       return false;
+    return refresh(!host);
+  }
+  // Called after the viewer destroys its peer. Also handles cancellation
+  // before attach and discards every permission from temporary assistance.
+  bool refreshViewerLogin() {
+    return !host && canReturn && key && refresh(true);
+  }
+private:
+  bool refresh(bool lobbyOnly) {
     ServiceRoute nextRoute;
     nextRoute.allowLoopback = route.allowLoopback;
-    auto *nextHandle =
-        zp_service_next(handle.get(), nextRoute.local.fingerprint().data());
+    auto *nextHandle = (lobbyOnly ? zp_service_lobby : zp_service_next)(
+        handle.get(), nextRoute.local.fingerprint().data());
     if (!nextHandle)
       return false;
     handle.reset(nextHandle);
     route = std::move(nextRoute);
     std::fill(bytes.begin(), bytes.end(), 0);
     reason.clear();
-    owner = false;
+    owner = temp = false;
     pairBinding.clear();
     rights = 0;
     attached = allowed = false;
     return true;
   }
+public:
   std::vector<Event> pump(Peer &peer) {
     auto fail = [this]() {
       reason = "account-closed";

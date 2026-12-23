@@ -71,7 +71,9 @@ Popup {
             color: d.warning; wrap: true; Layout.fillWidth: true
             text: choice.unavailable ? d.t("设备或布局已变化，请重新选择。","裝置或佈局已變更，請重新選取。","The device or layout changed. Choose again.")
               : choice.s.layoutLocked ? d.t("Windows 已在本次会话中停止移动。","Windows 已於本次連線中停止移動。","Windows stopped layout changes for this session.")
-              : !d.allowed(65536) ? d.t("下次连接时可在 Windows 勾选「高清融合」。","下次連線時可於 Windows 勾選「高畫質融合」。","Allow HD Fusion in Windows on your next connection.")
+              : !d.allowed(65536) ? choice.s.hdIssue || d.t("本次没有窗口布局权限。请在设备页选择高清融合并重新连接。",
+                                                         "本次沒有視窗佈局權限。請在裝置頁選取高畫質融合並重新連線。",
+                                                         "No layout permission. Select HD Fusion in Devices and reconnect.")
               : d.t("没有可用的虚拟显示器。","沒有可用的虛擬顯示器。","No supported virtual display.")
         }
         RowLayout {

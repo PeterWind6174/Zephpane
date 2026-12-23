@@ -1893,6 +1893,25 @@ private Q_SLOTS:
       owner["personal"] = true;
       owner["requested"] = owner["mask"] = int(personalRights | interactiveAgent);
       QCOMPARE(serviceModel->trustedLimit(owner), 0u); // limited legacy device
+      auto hd = owner;
+      hd["requested"] = hd["mask"] = int(standard | Layout);
+      QVERIFY(!serviceModel->hdOffer(hd)); // time-limited grants stay limited
+      LocalTrust old;
+      QVERIFY(old.remember(key, standard, now, LocalGrant::indefinite));
+      QVERIFY(saveTrust(home.state, old, hosted));
+      QCOMPARE(serviceModel->trustedLimit(hd), 0u); // explicit Windows consent
+      auto offer = serviceModel->hdOffer(hd);
+      QVERIFY(offer && offer->matches(old, key, standard | Layout, now));
+      QVERIFY(!serviceModel->hdOffer(owner));
+      QVERIFY(!offer->matches(old, key, personalRights, now));
+      old.entries[key].since -= 1;
+      QVERIFY(!offer->matches(old, key, standard | Layout, now));
+      hd["temporary"] = true;
+      QVERIFY(!serviceModel->hdOffer(hd));
+      hd["temporary"] = false;
+      hd["mask"] = int(standard);
+      QVERIFY(!serviceModel->hdOffer(hd));
+      QVERIFY(saveTrust(home.state, saved, hosted));
       owner["binding"] = QString(64, 'C');
       QCOMPARE(serviceModel->trustedLimit(owner), personalRights);
       owner["temporary"] = true;

@@ -1,5 +1,6 @@
 #include "privacy-screen.h"
 #include "virtual-display.h"
+#include <algorithm>
 #include <dwmapi.h>
 #include <future>
 #include <utility>
@@ -50,9 +51,13 @@ bool supported() {
 struct Curtains {
   std::vector<HWND> windows;
   bool registered{};
+  static bool excluded(HWND h) {
+    DWORD affinity{};
+    return GetWindowDisplayAffinity(h, &affinity) && affinity == WDA_EXCLUDEFROMCAPTURE;
+  }
   ~Curtains() {
-    for (auto h : windows)
-      DestroyWindow(h);
+    for (auto it = windows.rbegin(); it != windows.rend(); ++it)
+      DestroyWindow(*it);
     if (registered)
       UnregisterHotKey(nullptr, exitKey);
   }
@@ -84,11 +89,18 @@ struct Curtains {
       if (!h)
         return Result::Failed;
       windows.push_back(h);
-      DWORD affinity{};
-      if (!SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA) ||
-          !SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE) ||
-          !GetWindowDisplayAffinity(h, &affinity) || affinity != WDA_EXCLUDEFROMCAPTURE)
-        return Result::Unsupported;
+      // Give the compositor a real surface before reading its affinity.
+      // It stays completely transparent while we check every output.
+      if (!SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA) ||
+          !SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE |
+                        SWP_NOSIZE | SWP_SHOWWINDOW) || !IsWindowVisible(h))
+        return Result::Failed;
+      if (!SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE) || !excluded(h)) {
+        // A fresh layered window may not be composed until the next refresh.
+        if (!interactiveDesktop() || FAILED(DwmFlush()) ||
+            !SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE) || !excluded(h))
+          return Result::Unsupported;
+      }
     }
     if (windows.empty())
       return Result::NoScreen;
@@ -96,18 +108,36 @@ struct Curtains {
     if (!interactiveDesktop())
       return Result::Failed;
     for (auto h : windows) {
-      if (!SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE |
-                        SWP_NOSIZE | SWP_SHOWWINDOW) || !IsWindowVisible(h))
+      if (!interactiveDesktop() || !SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA) ||
+          !IsWindowVisible(h) || !excluded(h))
         return Result::Failed;
       UpdateWindow(h);
     }
     return Result::Started;
   }
   void run(HANDLE stop, const std::atomic<uint64_t> &renewed) {
+    auto nextCheck = GetTickCount64() + 350;
     for (;;) {
       const auto last = renewed.load();
-      if (!PrivacyScreen::validLease(interactiveDesktop(), last, GetTickCount64()))
+      const auto now = GetTickCount64();
+      if (!PrivacyScreen::validLease(interactiveDesktop(), last, now))
         return;
+      if (now >= nextCheck) {
+        nextCheck = now + 350;
+        // Leave the z-order alone while only other curtains are above us.
+        // Newly opened topmost windows must not expose local content.
+        for (auto h : windows) {
+          if (!IsWindowVisible(h) || !excluded(h))
+            return;
+          auto above = GetWindow(h, GW_HWNDPREV);
+          for (size_t i = 0; above && i < windows.size() &&
+               std::find(windows.begin(), windows.end(), above) != windows.end(); ++i)
+            above = GetWindow(above, GW_HWNDPREV);
+          if (above && !SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0,
+                                      SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE))
+            return;
+        }
+      }
       auto wait = MsgWaitForMultipleObjectsEx(1, &stop, 40, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
       if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED)
         return;

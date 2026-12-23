@@ -19,6 +19,26 @@ int main() {
   child.failed(1200);
   if (child.allowed(30000))
     return 16;
+  // The first 200% -> 100% return can be short by one DPI conversion.
+  // No successful settlement was available to arm the usual late check.
+  static_assert(layoutScaleDrift(511, 413, 1035, 833, 192, 96));
+  uint64_t elapsed = 0;
+  auto now = [&] { return elapsed; };
+  auto wait = [&](unsigned ms) { elapsed += ms; };
+  int rounds = 0;
+  auto pending = [&] {
+    ++rounds;
+    return elapsed >= 500;
+  };
+  if (!settleDisplayReturn(true, pending, now, wait) || rounds != 3 || elapsed != 500)
+    return 19;
+  elapsed = 0;
+  if (settleDisplayReturn(false, [] { return false; }, now, wait) || elapsed ||
+      !settleDisplayReturn(true, [] { return true; }, now, wait) || elapsed)
+    return 20;
+  auto hung = [&] { elapsed += 1500; return false; };
+  if (settleDisplayReturn(true, hung, now, wait) || elapsed != 1500)
+    return 21;
   // Two correct reads at the old DPI, then the app's 200% -> 100%
   // suggested half-size. Do not retire the placement journal at either.
   LayoutSettlement restored;

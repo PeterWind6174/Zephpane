@@ -166,7 +166,7 @@ void Viewer::loadConnection(QString a, QString expected, bool watch,
 }
 
 void Viewer::identityTimeout(quint64 ticket) {
-  if (ticket != keyRequest || !loadingKey || service || peer)
+  if (ticket != keyRequest || !loadingKey || (service && !lobbyFailures) || peer)
     return;
   const bool login = selfHosted() && loginAttempt;
   if (!login && (!opening() || selfHosted() || !milestones.contains("identity") ||
@@ -235,6 +235,15 @@ QVariantMap Viewer::accountReceipt(const QString &binding, const QString &key) c
   return stored;
 }
 
+static uint32_t legacyHdScope(const QVariantMap &receipt) {
+  if (receipt.value("personal").toBool() || !receipt.value("trusted").toBool())
+    return 0;
+  const zeph::LocalGrant grant{receipt.value("trustScope").toUInt(),
+                               receipt.value("trustSince").toLongLong(),
+                               receipt.value("trustDays").toInt()};
+  return grant.hdUpgradeScope(zeph::utcSeconds());
+}
+
 bool Viewer::acceptKey(QString code) {
   auto key = QString::fromStdString(peer->remoteKey());
   if (!zeph::deviceId(key.toStdString()) || !peerKey.isEmpty() ||
@@ -271,9 +280,13 @@ bool Viewer::acceptKey(QString code) {
     return false;
   }
   const bool ownerTicket = selfHosted() && service && service->personal();
+  const bool approvedHd = requestedHdUpgrade && ownerTicket && known &&
+      requestedView == "hd" && !watchOnly && !recovery &&
+      requestedHdUpgrade == service->ceiling() && legacyHdScope(stored) == requestedHdUpgrade;
   if ((recovery && selfHosted() && recovery->personal != ownerTicket) ||
+      (requestedHdUpgrade && !approvedHd) ||
       (ownerTicket && (!persistentKey || newApproval || agentLink ||
-                       expectedKey != key || (known && !stored.value("personal").toBool())))) {
+                       expectedKey != key || (known && !stored.value("personal").toBool() && !approvedHd)))) {
     disconnectHost();
     note = "设备身份与本次连接不一致";
     emit changed();
@@ -342,6 +355,11 @@ void Viewer::confirmPeer() {
   }
   // Older entrances accept at most 512 bytes. The full picture preferences
   // also follow in the first media message, after the permission decision.
+  if (peer->port(zeph::Stream::Artwork).begin()) {
+    confirm["artworkVersion"] = 1;
+    if (QJsonDocument(confirm).toJson(QJsonDocument::Compact).size() > 512)
+      confirm.remove("artworkVersion");
+  }
   auto extendedConfirm = confirm;
   addVideoChoices(extendedConfirm);
   if (QJsonDocument(extendedConfirm).toJson(QJsonDocument::Compact).size() <= 512)
@@ -437,6 +455,9 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
          service->binding() != expectedBinding.toStdString()))))
     return false;
   const bool personal = reset.value("personal").toBool();
+  if (requestedHdUpgrade && (!personal || !quick || !saved ||
+      reset["trustScope"].toInteger() != requestedHdUpgrade || granted != requestedHdUpgrade))
+    return false;
   if (nearbyPair) {
     if (awaitingReceipt || (pairChallenge.isEmpty() && !localConfirmation) || quick || retained ||
         selfHosted() || agentLink || (granted & ~zeph::personalRights) ||
@@ -482,6 +503,7 @@ bool Viewer::bindDevice(const QJsonObject &reset) {
   if (!pairAlias.isEmpty())
     return remembered == saved;
   pairAlias = alias;
+  requestedHdUpgrade = 0;
   remembered = saved;
   if (offeredDesktopFollow && personal && saved && !retained &&
       zeph::desktopWaitVersion(trustScope, true) == zeph::reconnectControl)
@@ -825,9 +847,26 @@ void Viewer::loadServiceProfile() {
     loginRecord = id;
   loginRetry.setSingleShot(true);
   connect(&loginRetry, &QTimer::timeout, this, [this] {
+    if (lobbyFailures) {
+      if (service && !peer && selfHosted()) {
+        if (lobbyFailures >= 3 && usingRecord && savedServer.retry &&
+            hasLogin() && savedServer.valid()) {
+          // Keep the retired handle quarantined until openLogin constructs
+          // its replacement from the verified Keychain profile.
+          loginAttempt = std::make_shared<zeph::ServiceLogin>();
+          loginAttempt->profile = savedServer;
+          openLogin({}, true);
+        } else {
+          returnAccount();
+        }
+        emit accountChanged();
+        emit changed();
+      }
+      return;
+    }
     loadingKey = false;
     if (!resumeLogin())
-      disconnectHost();
+      closeSession(false);
   });
   if (hasLogin() && savedServer.automatic) {
     QTimer::singleShot(0, this, [this, id] {
@@ -994,6 +1033,7 @@ void Viewer::openLogin(QString password, bool restoring) {
 #endif
       service = std::make_unique<zeph::ServiceClient>(
           false, std::move(result->key), json, loopback, true);
+      lobbyFailures = 0;
       note = "正在验证自建服务";
     } catch (...) {
       accountError("profile");
@@ -1039,7 +1079,7 @@ void Viewer::signOut() {
   if (service)
     service->forgetLogin();
   eraseLogin(false);
-  disconnectHost();
+  closeSession(false);
   note = "已退出自建账号";
   emit changed();
 }
@@ -1099,15 +1139,61 @@ void Viewer::saveLogin(const QJsonObject &status) {
 #endif
 }
 
+void Viewer::releaseClient() {
+  loginRetry.stop();
+  lobbyFailures = 0;
+  loginAttempt.reset();
+  usingRecord = false;
+  service.reset();
+  accountInfo.clear();
+  accountExpiry = 0;
+  accountDomain.clear();
+  accountExtended = false;
+  keyHint.clear();
+}
+
+void Viewer::returnAccount() {
+  // A fresh inbox and media certificate, never a re-dial. Keep the old
+  // client quarantined while retrying so a late ticket cannot attach.
+  bool returned = false;
+  try {
+    returned = service->returnToLobby() || service->refreshViewerLogin();
+  } catch (...) {
+    // Certificate creation may fail before the old handle is transferred.
+  }
+  accountExpiry = 0;
+  accountInfo.remove("submitting");
+  accountInfo.remove("devices");
+  accountInfo.remove("incoming");
+  if (returned) {
+    lobbyFailures = 0;
+    loginRetry.stop();
+    accountInfo["state"] = "returning";
+    accountInfo.remove("retrySeconds");
+    note = "已断开连接";
+    return;
+  }
+  lobbyFailures = std::min(7, lobbyFailures + 1);
+  const int delay = lobbyFailures >= 7 ? 30000 : std::min(4000, 250 << (lobbyFailures - 1));
+  accountInfo["state"] = "offline";
+  accountInfo["retrySeconds"] = (delay + 999) / 1000;
+  note = "服务暂时离线，正在重连";
+  loginRetry.start(delay);
+}
+
 bool Viewer::retryLogin(const std::string &reason) {
   if (!usingRecord || !savedServer.retry || !hasLogin() ||
       (reason != "network" && reason != "service-unavailable" &&
        reason != "unauthorized" && reason != "limited" &&
-       reason != "ended" && reason != "account-closed"))
+       reason != "ended" && reason != "account-closed" &&
+       reason != "closed" && reason != "gone"))
     return false;
   // Restore only the lobby. New control always requires an explicit action.
   auto domain = accountDomain;
-  disconnectHost();
+  if (!peer && !connected() && !opening())
+    releaseClient();
+  else
+    closeSession(false);
   accountDomain = domain;
   const int delay = std::min(60, 1 << std::min(loginFailures, 6));
   ++loginFailures;
@@ -1127,7 +1213,7 @@ void Viewer::accountError(const std::string &reason) {
     return;
   if (reason == "login-expired")
     eraseLogin(false);
-  disconnectHost();
+  closeSession(false);
   if (reason == "keychain")
     note = "自建账号需要钥匙串中的设备密钥。请允许 Zephpane 读取后再登录。";
   else if (reason == "pin" || reason == "address" || reason == "invalid-proof")
@@ -1236,6 +1322,9 @@ bool Viewer::prepareAccountConnection(QVariantMap &args) {
                         accountExtended && !temporary;
   const bool requestControl = args.take("requestControl").toBool() && !watchOnly;
   requestedView = args.value("view").toString();
+  requestedHdUpgrade = 0;
+  hdFallback.clear();
+  const bool hdSelected = requestedView == "hd";
   bool hd = requestedView == "hd" && !watchOnly && accountExtended && !temporary;
   newApproval = extended || hd;
   args.remove("watch");
@@ -1286,7 +1375,16 @@ bool Viewer::prepareAccountConnection(QVariantMap &args) {
     // Explicitly requesting control on a view-only pairing must prompt
     // the host, even on a standard login. Never request all extended
     // rights just to move a window to the HD display.
-    if (pairAgain) {
+    if (hdSelected && !watchOnly && !extended && !pairAgain && !agentLink && !recovery &&
+        accountInfo.value("personalDevices").toBool() && !askForInput)
+      requestedHdUpgrade = legacyHdScope(receipt);
+    if (requestedHdUpgrade) {
+      // A signed, narrow request. The old receipt remains usable after denial.
+      args["personal"] = true;
+      args["limit"] = requestedHdUpgrade;
+      hd = true;
+      newApproval = false;
+    } else if (pairAgain) {
       // Use the original two-code path even on an extended login. Only
       // Windows can decide to remember the newly approved ordinary grant.
       newApproval = true;
@@ -1335,6 +1433,9 @@ bool Viewer::prepareAccountConnection(QVariantMap &args) {
     }
     args["limit"] = recovery->rights;
   }
+  if (requestedView == "hd" && !hd)
+    hdFallback = watchOnly ? "watch" : temporary ? "assist" :
+                 !accountInfo.value("personalDevices").toBool() ? "server" : "grant";
   if (requestedView != "desktop" && !hd)
     requestedView = "standard";
   sequence = revision = 0;
@@ -1378,6 +1479,8 @@ void Viewer::refreshAccountTrust() {
     row["canPairAgain"] = row.value("canPersonal").toBool() && receipt.isEmpty() &&
                           previousAccountPair(settings, binding, key, accountDomain, keyHint);
     row["trusted"] = expiry != 0;
+    row["canUpgradeHd"] = accountInfo.value("personalDevices").toBool() &&
+                           legacyHdScope(receipt) != 0;
     if (expiry && row.value("online").toBool() && row.value("state") == "active") {
       const auto storage = "serviceCards/" + row.value("binding").toString();
       auto card = settings.value(storage).toMap();
@@ -1510,7 +1613,7 @@ void Viewer::workspaceWillSleep() {
   // End even temporary and unremembered sessions. Use the normal goodbye
   // so the host releases its speaker lease and restores the layout.
   if (connected() || peer || recovery || opening())
-    closeSession(service && !service->temporary());
+    endSession();
   sleepIntent = std::move(intent);
 }
 void Viewer::workspaceDidWake() {

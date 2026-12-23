@@ -917,6 +917,26 @@ void ViewerTests::liveNearby() {
   QTRY_VERIFY_WITH_TIMEOUT(displayed(), 15000);
   qInfo("Nearby initial grant and first picture verified");
   QVERIFY(!v.dataControls.isolatedBoard() && !v.dataControls.clipboardStatus().mode);
+  // Explicit opt-in on the attended disposable profile only. Use the same
+  // request and access acknowledgement as the Mac panel. Never infer privacy
+  // from the click or keep the screen covered after the test session.
+  const bool checkPrivacy = qEnvironmentVariable("ZP_TEST_QA_PRIVACY") == "1";
+  bool privacyStarted = false;
+  if (checkPrivacy) {
+    QVERIFY(!qEnvironmentVariableIsSet("ZP_TEST_PERSONAL_RETURN") &&
+            !qEnvironmentVariableIsSet("ZP_TEST_QA_FILES"));
+    QSignalSpy notices(&v, &Viewer::displayNotice);
+    if (QTest::qWaitFor([&] { return v.privacyAvailable(); }, 3200)) {
+      v.setPrivacy(true);
+      const bool replied = QTest::qWaitFor(
+          [&] { return !notices.empty() || !v.connected(); }, 4500);
+      if (replied && v.privacyOn())
+        QTest::qWait(450); // allow one z-order check before disconnect
+      privacyStarted = replied && v.privacyOn() && v.connected() && displayed();
+    }
+    qInfo() << "Privacy acknowledged before disconnect" << privacyStarted
+            << (notices.empty() ? v.privacyReason() : notices.last().first().toString());
+  }
   if (qEnvironmentVariableIsSet("ZP_TEST_QA_FILES")) {
     checkNearbyFiles(v);
     if (QTest::currentTestFailed())
@@ -949,6 +969,8 @@ void ViewerTests::liveNearby() {
     QCOMPARE(v.isFusion, fusion);
     QCOMPARE(v.routeKind(), QString("host/udp"));
     QTRY_VERIFY_WITH_TIMEOUT(displayed(), 15000);
+    if (checkPrivacy)
+      QVERIFY(!v.privacyOn());
     qInfo() << "nearby pinned reconnect" << (watch ? "desktop-watch" :
              fusion ? "standard-control" : "desktop-control")
             << "first frame received" << v.routeKind();
@@ -992,6 +1014,7 @@ void ViewerTests::liveNearby() {
     qInfo() << "personal-return" << mode << "fresh-frame-ms" << clock.elapsed()
             << "identity=ok selection=required";
   }
+  QVERIFY2(!checkPrivacy || privacyStarted, "Host did not acknowledge the curtain");
   const auto sample = qEnvironmentVariable("ZP_TEST_MENU_SAMPLE");
   if (sample.isEmpty())
     return;

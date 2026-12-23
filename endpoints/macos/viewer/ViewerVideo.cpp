@@ -156,10 +156,7 @@ void Viewer::cancelOpening() {
     emit changed();
     return;
   }
-  const bool resume = usingRecord && hasLogin() && !peer;
-  closeSession(service && peer && !service->temporary());
-  if (!busy() && resume)
-    resumeLogin();
+  endSession();
 }
 void Viewer::recordStage(const QString &key) {
   if (!connectionClock.isValid() || milestones.contains(key))

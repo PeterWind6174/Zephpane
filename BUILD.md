@@ -201,6 +201,7 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software ZP_TEST_MEMORY_BOARD=1 \
   build/round5-mac/viewer_test liveNearby
 ```
 
+- 可选隐私屏复验。仅在现场明确允许这台 Mac 与独立 Windows 配置配对且有人观察实体屏时，加 `ZP_TEST_QA_PRIVACY=1`，不要同时启用文件或桌面切换测试。首帧后客户端申请开启隐私屏，检查主机回执和断开重连后的关闭状态。另请现场核对遮挡、远端画面及本机 `Ctrl+Alt+P` 退出。回执不能证明显示器已遮挡。
 - 可选文件回环。Windows 在本次试验的 `Exchange` 中独占新建 `Zephpane-QA-<串>`，其中的 `ready.bin` 是一次性 32 位小写十六进制随机串的 ASCII 原文，无换行。Mac 增加 `ZP_TEST_QA_FILES=<串>`。测试仅读取标记、新建 inbox、上传并取回 probe.bin。Windows 另行核对 probe.bin 等于标记重复 2048 次后追加十六进制 00 0a ff，再移除本次已核对的两个文件和空目录。目录有链接、其他内容或文件不匹配则停止清理。
 - 可选双屏。Windows 将本次 `office_sample.exe` 复制到独立目录，命名为 `ZephpaneSample-<样本>.exe`，在本用户开始菜单创建 `Zephpane Sample <样本>` 快捷方式，参数为 `<样本> --layout-catalog`，工作目录为该独立目录。样本为 6 至 10 位小写十六进制串。需主屏及一个 144 DPI 虚拟扩展屏。Mac 增加 `ZP_TEST_START_MENU=1 ZP_TEST_MENU_SAMPLE=<样本> ZP_TEST_MENU_LAYOUT=1`。仅通过本地菜单处理程序启动该样本，验证首帧、弹窗跟随、还原与副屏另一窗口不变。测试后删除专用快捷方式，在独立目录写入 `stop-<样本>.txt` 并确认样本进程退出。真实 Dock 鼠标操作另验。
 

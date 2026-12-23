@@ -63,6 +63,43 @@ int main() {
   if (!WindowCorners::decode(std::string(132, '1'), w, h).empty() ||
       !WindowCorners::decode("W000", 8, 8).empty())
     return 6;
+  // XAML flyouts have a faint shadow and may sit flush with their top
+  // edge. Deliberately make both the menu and the outside pixels black.
+  for (int top : {0, 3}) {
+    constexpr int left = 12, right = 10, bottom = 16;
+    for (int a : {0, 39}) {
+      std::fill(bgra.begin(), bgra.end(), 0);
+      for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+          int dx = std::min(x - left, w - right - 1 - x);
+          int dy = std::min(y - top, h - bottom - 1 - y);
+          bgra[y * pitch + x * 4 + 3] =
+              dx >= 0 && dy >= 0 && dx + dy >= 6 ? 255 : uint8_t(a);
+        }
+      auto encoded = measure();
+      auto frame = WindowCorners::decode(encoded, w, h);
+      if (frame.empty() || frame.insets() != std::array{left, top, right, bottom})
+        return 7;
+      int count = 0;
+      bool inside = true;
+      frame.visit(w, h, [&](int x, int y, int n) {
+        inside &= x >= left && x + n <= w - right && y >= top && y < h - bottom;
+        if (inside)
+          for (int i = x; i < x + n; ++i)
+            inside &= bgra[y * pitch + i * 4 + 3] == a;
+        count += n;
+      });
+      if (!inside || count != 4 * 21)
+        return 8;
+      bgra[10 * pitch + 5 * 4 + 3] = 255;
+      if (!WindowCorners::decode(measure(), w, h).empty())
+        return 9;
+    }
+  }
+  for (auto bad : {"!0C0", "!0G000000", "!FF000000", "!0C000A10W000",
+                   "!0C000A1010002000", "!00000000?"})
+    if (!WindowCorners::decode(bad, w, h).empty())
+      return 10;
   std::cout << "Transparent source runs 1..32, asymmetric corners, alpha, "
-               "stride and invalid metadata OK\n";
+               "shadow insets, stride and invalid metadata OK\n";
 }

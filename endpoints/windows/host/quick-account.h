@@ -92,6 +92,8 @@ private:
   std::set<std::string> roster;
   QVariantMap shown;
   QString error, revision, submitted, pendingDevice, request;
+  std::optional<Workspace::HdUpgrade> offeredHd, approvedHd;
+  std::optional<Workspace::HdUpgrade> hdOffer(const QJsonObject &incoming) const;
   bool editing{}, checking{};
   void renew();
   void clear(const QString &problem);
