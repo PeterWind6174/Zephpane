@@ -1,20 +1,43 @@
 # 第一阶段构建与运行
 
-使用已登录、已解锁的 Windows 11 x64 主机和 Apple Silicon Mac 控制端。连接前用 `--version` 核对两端构建号，保持一致。
+使用已登录、已解锁的 Windows 11 x64 主机和 Apple Silicon Mac 控制端。交付联测用 `--version` 核对双端同版。单独检查 Mac 换版授权可连接协议兼容的现有 Windows 主机，记录两端各自的构建号。
 
 ## 开发版与试用版
 
 - 第六轮开发版中，两端和服务端均支持**个人设备**时，用同一账号登录，在 Windows 打开「允许本机被控」，从 Mac「我的设备」连接。Windows 仍核验设备身份和授权。旧授权保留原范围，仅观看不能控制，Agent 独立授权，默认关闭。
 - 用开发版做**附近配对**时，从 Mac 选择附近的 Windows，在 Mac 输入 Windows 显示的六位码，或在 Windows 点「允许」。默认记住这台 Mac，临时使用可取消勾选。启用每次本机确认后须在 Windows 同意。帮他人时使用「临时协助」，按次授权。实现与验证范围见[第六轮记录](docs/20-round6-execution.md)。
-- **当前试用入口**见[仓库首页](README.md#试用版与回退)，保留 `phase1-7fb30e09244c` 和 `phase1-5b274cf47025` 回退包。下文长码核对和限期授权适用于早期版本及兼容入口。
+- **当前试用入口**见[仓库首页](README.md#试用版与回退)。本机可回退到 `phase1-c522f4855c1f`，另保留 `phase1-f4da4653b514` 独立发行包。下文长码核对和限期授权适用于早期版本及兼容入口。
+
+### Mac 固定开发应用与回退
+
+日常联测只打开 `~/Applications/Zephpane.app`。按[固定应用与授权流程](docs/10-computer-use.md)先核对现版，再从仓库根目录准备候选。平常增量编译和离屏检查用下文的 L0 入口，准备在机器上换版时才归档。
+
+```sh
+python3 scripts/develop-mac.py status
+python3 scripts/develop-mac.py prepare
+candidate=$(cat build/round5-mac/build-id.txt)
+python3 scripts/develop-mac.py status
+printf '候选构建 %s\n' "$candidate"
+```
+
+准备成功后核对候选和当前版均有归档。保存工作、断开会话并按 `⌘Q` 退出后，在同一个终端执行换版。
+
+```sh
+python3 scripts/develop-mac.py switch "$candidate"
+python3 scripts/develop-mac.py status
+```
+
+`switch` 只替换应用。随后从固定路径重新打开，重新取得 Computer Use 对象。回退时将 `"$candidate"` 换成先前记录的旧构建号。脚本先校验 ZIP 的 SHA-256、嵌套代码签名、固定证书和版本，再原子交换新旧应用。正在运行、当前版没有归档或验签失败时会停止。安装后复核失败会换回原包。回退仅涉及 Mac 应用，不会还原账号、偏好或 Windows 主机。涉及协议变化时另用同版 Windows 包。
+
+本机专用的 `rollback/` 不入 Git，清理构建缓存时保留。每个构建目录存放已签名的完整 ZIP 和 `SHA256SUMS`。根目录的 `identity` 保存 Apple Development 证书指纹，私钥留在钥匙串。`agents.json` 记录每个设备和应用组合的摘要、显示名与是否使用辅助窗口。局域网配对和自建服务可能对应不同标识。换设备、换证书、新增应用或更换信任身份时可能需另行授权。发布包不携带这份本机清单。
 
 ### 双端出包
 
 确认双端增量构建目录里的 `build-id.txt` 一致。下列命令在全新的发布目录中生成应用和安装包，不会替换既有目录。
 
 - Mac 在当前终端将 `ZP_CODESIGN_IDENTITY` 设为钥匙串中所选代码签名证书的指纹，再运行 `ZP_PACKAGE_DMG=1 scripts/package-mac.sh build/round5-mac`。脚本从内部组件向外签名，验证嵌套助手并只读挂载镜像。未指定签名身份时仅做本机临时签名。Apple Development 试用包未公证。
-- Windows 在项目根目录运行 `pwsh.exe -NoProfile -File .\scripts\package-win.ps1 -BuildDir build/round5-win -ReleaseRoot <独立输出目录> -WithService`。发布时使用 PowerShell 7。测试机上的 Windows PowerShell 5.1 会把 ZIP 内的子目录分隔符写成反斜杠，无法通过 Mac 跨平台验包。将 `ZephpaneSetup-<构建号>.exe` 与 `Zephpane-<构建号>-win-x64.zip` 放到 Mac 同一构建号目录的 `windows/` 下。带服务的中间 ZIP 由 .NET Framework 4.8 的 csc 编入 EXE。安装版与便携版使用相同的 Host 与 Qt 运行时。安装版增加服务、开始菜单和仅本应用在 Private、Public 本地子网的入站规则，完成页默认不勾选接入。安装和卸载不调整系统 PATH、网络类别或 UAC 策略。
-- 在 Mac 运行 `python3 -B tests/e2e/check_packages.py dist/<构建号> --inspect-release` 核对 Mac 归档、便携版和 EXE 内嵌服务包的组件、运行库和版本。Windows 上可在管理员终端用 `ZephpaneSetup-<构建号>.exe --verify` 检查向导页面初始化、默认接入选择和内嵌安装材料，不启动服务。自建服务见 [Linux 部署指南](server/deploy/README.md)。
+- Windows 在项目根目录运行 `pwsh.exe -NoProfile -File .\scripts\package-win.ps1 -BuildDir build/round5-win -ReleaseRoot <独立输出目录> -WithService`。发布时使用 PowerShell 7。测试机上的 Windows PowerShell 5.1 会把 ZIP 内的子目录分隔符写成反斜杠，无法通过 Mac 跨平台验包。将 `ZephpaneSetup-<构建号>.exe`、`ZephpaneUninstall-<构建号>.exe` 和 `Zephpane-<构建号>-win-x64.zip` 放到 Mac 同一构建号目录的 `windows/` 下。带服务的中间 ZIP 由 .NET Framework 4.8 的 csc 编入 EXE。安装版与便携版使用相同的 Host 与 Qt 运行时。安装版增加服务、开始菜单和仅本应用在 Private、Public 本地子网的入站规则，完成页默认不勾选接入。安装和卸载不调整系统 PATH、网络类别或 UAC 策略。
+- 在 Mac 运行 `python3 -B tests/e2e/check_packages.py dist/<构建号> --inspect-release` 核对 Mac 归档、便携版和 EXE 内嵌服务包的组件、运行库和版本。Windows 上可在管理员终端用 `ZephpaneSetup-<构建号>.exe --verify` 检查向导页面初始化、默认接入选择和内嵌安装材料，不启动服务。独立卸载程序只嵌入管理脚本，运行 `ZephpaneUninstall-<构建号>.exe --verify` 自检页面及脚本校验，不执行卸载。两份 EXE 均须返回 0。自建服务见 [Linux 部署指南](server/deploy/README.md)。
 
 本轮成品目录附 `SHA256SUMS`。拷贝后，在该目录运行 `shasum -a 256 -c SHA256SUMS`，清单内每一项都应显示 `OK`。确认来源时还应核对签名。Windows 试用机的安装目录为 `C:\Program Files\Zephpane`，可在 PowerShell 用 `& "$env:ProgramFiles\Zephpane\Manage-ZephpaneService.ps1" -Action Status` 查看版本和运行状态。工作台 `Ready` 时仍需在 Windows 上确认「允许本机被控」已开启。
 
@@ -45,6 +68,8 @@ python -B scripts/check-change.py navigation clipboard
 
 脚本一次增量构建所选目标及其 CMake 依赖，每个独立测试运行一次，QtTest 函数去重后合并到一个 `viewer_test` 或 `win_workspace_test` 进程。测试进程限时 60 秒，失败即停。请通过脚本执行，子进程会清除真机测试变量，使用离屏 Qt、软件渲染和内存剪贴板。用例只用本机数据或回环连接，不发起局域网发现。
 
+部分 Windows 环境下，Ninja 无法识别本地化的 MSVC `/showIncludes` 前缀。CMake 会按项目内的直接和间接引用确定部分测试与媒体头文件的重编译范围。遇到无法解析的项目引用时，仍按原模块范围重编译。
+
 选 `navigation` 验证设备页、配对选项、导航和主题。选 `display` 验证屏幕与融合坐标。选 `clipboard` 时，Mac 在内存中验证图片和访达准备流程，Windows 检查 DIB 格式。要看实际命令，加 `--dry-run` 即可。
 
 选 `latency` 在两个内存端点间用项目锁定的 dcSCTP 库比较默认和直连重传策略。虚拟时钟每 300 ms 发一条有序消息，检查连续丢包后的最大交付间隔、消息顺序、旧接收端兼容性与无损时的多余重传。Mac 还会检查遮挡时的控制心跳、暂停恢复和画质提示。结果不代表实际网络延迟。升级 WebRTC 时须重新检查 `DirectTransportFactory` 使用的版本相关接口，并用 `ZP_TRACE=1 build/round5-mac/peer_test` 确认两端都加载了直连配置。
@@ -70,7 +95,7 @@ python -B scripts/check-change.py navigation clipboard
 
 正式安装前从托盘退出便携版，用已登录的本人管理员账号双击包内 `Install-ZephpaneService.cmd`，按 Windows 提示确认。该入口安装自动启动的 Zephpane 服务。请在任务栏托盘打开应用，核对「允许本机被控」和受信任的设备。受执行策略限制时请停止并检查来源，不要降低安全策略。新版全新安装会登记到 Windows「设置 → 应用 → 已安装的应用」，可选择 Zephpane 并点击「卸载」，也可双击安装目录 `%ProgramFiles%\Zephpane\Uninstall-ZephpaneService.cmd`。这两种入口都要求原安装账号确认。更新已有安装请用管理脚本的 `Upgrade`。下面的隔离试验不能双击正式安装入口。
 
-本次 Windows 开发机另备了 [返回 09244c 便携版](scripts/Return-to-09244c.cmd) 入口，实际位置为 `%USERPROFILE%\ZephpanePhase1\round5\releases\Return-to-09244c.cmd`。附加 `--check` 只检查旧主程序摘要与 Qt 文件。普通用户双击后必须手动确认卸载，完成后启动同目录下 `phase1-7fb30e09244c` 中的便携版。请先保存工作并退出两端，Mac 配合使用旧包。安装器的 `Rollback` 仅切回上一个已安装版本。
+开发机使用[安装版回退流程](docs/25-release-tryout.md#回退)，先核对 `Previous`。历史脚本 [Return-to-09244c.cmd](scripts/Return-to-09244c.cmd) 依赖已清理的旧便携包，当前环境不要使用。
 
 ### 独立测试实例
 
