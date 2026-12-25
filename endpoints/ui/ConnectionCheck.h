@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QElapsedTimer>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantMap>
 #include <functional>
 
@@ -19,6 +20,9 @@ public:
                 bool remote = false, std::function<bool()> discovered = {});
   void answer(quint64 ticket, quint64 bits);
   void retire() { awaiting = 0; }
+  Q_INVOKABLE QString previewReport();
+  Q_INVOKABLE QUrl saveReport();
+  Q_INVOKABLE void clearPreview() { reviewed.clear(); }
 
 Q_SIGNALS:
   void changed();
@@ -26,6 +30,7 @@ Q_SIGNALS:
 
 private:
   QVariantMap view;
+  QByteArray reviewed;
   QElapsedTimer elapsed;
   QTimer timer;
   quint32 awaiting{};

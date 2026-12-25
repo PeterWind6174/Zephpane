@@ -216,6 +216,18 @@ def setup_payload(exe, build):
     raise ValueError("missing embedded installer archive")
 
 
+def inspect_uninstaller(path, manager, build):
+    require(0 < path.stat().st_size < 16 * 1024**2, "uninstaller size")
+    image = path.read_bytes()
+    require(image.startswith(b"MZ") and b"manager.ps1" in image and b"payload.zip" not in image,
+            "uninstaller executable")
+    require(build.encode("utf-16le") in image, "uninstaller build")
+    expected = hashlib.sha256(manager).hexdigest().upper().encode("utf-16le")
+    resource = len(manager).to_bytes(4, "little") + manager
+    require(resource in image and expected in image, "uninstaller differs from the installation helper")
+    print(path.name, "standalone uninstaller version, manager and digest verified")
+
+
 def inspect_release(root):
     build = root.name
     require(re.fullmatch(r"phase1-[a-f0-9]{12}", build), "release folder")
@@ -227,6 +239,11 @@ def inspect_release(root):
     if exe.exists():
         with setup_payload(exe, build) as archive:
             inspect_setup(archive, win, build)
+            # Earlier releases shipped only the setup wizard.
+            remove = root / f"windows/ZephpaneUninstall-{build}.exe"
+            if remove.exists():
+                with zipfile.ZipFile(archive) as z:
+                    inspect_uninstaller(remove, z.read("Manage-ZephpaneService.ps1"), build)
     else:
         inspect_setup(legacy, win, build)
 

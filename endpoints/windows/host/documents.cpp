@@ -92,6 +92,12 @@ struct CheckedDocument {
   }
 };
 
+bool notepadText(const std::filesystem::path &name) {
+  static const std::set<std::wstring> text{
+      L".txt", L".log", L".md", L".csv", L".tsv", L".json", L".xml"};
+  return text.contains(lower(name.extension().wstring())) && permitted(name);
+}
+
 bool supportsDocument(const App &app) {
   return !app.launch.empty() && (package(app) || executable(app.exe));
 }
@@ -130,8 +136,8 @@ DocumentLock verifyDocument(const fs::path &root, const std::string &name,
     return {};
   }
 }
-static bool activateDocument(const App &app, const DocumentLock &doc,
-                             const std::function<bool()> &authorize) {
+bool activateDocument(const App &app, const DocumentLock &doc,
+                      const std::function<bool()> &authorize) {
   if (!doc || !supportsDocument(app))
     return false;
   com_ptr<IShellItem> item;

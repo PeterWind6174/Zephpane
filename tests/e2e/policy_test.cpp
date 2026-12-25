@@ -3,6 +3,7 @@
 #include "desktop-return.h"
 #include "input-pulse.h"
 #include "policy.h"
+#include "reception.h"
 #include "route-selection.h"
 #include "video-policy.h"
 #include "vp8-workers.h"
@@ -663,6 +664,32 @@ int main() {
       ViewerPulse v;
       ControlGate gate;
       p.begin(lan, start);
+      const auto delayed = start + 4 * step;
+      auto send = [&](uint64_t now) {
+        auto token = p.poll(gate, now);
+        if (token)
+          v.observe(now, token, p.confirmed(), p.timeoutMs());
+        return token;
+      };
+      if (!p.echo(gate, send(start), start + 10) ||
+          !p.echo(gate, send(start + step), start + step + 10) ||
+          !p.echo(gate, send(delayed), delayed + 10))
+        return 140;
+      const auto fast = delayed + step / 4;
+      if (send(fast - 1) || !send(fast) || p.confirmed() != 3 ||
+          v.overdue(start + 6 * step) || send(fast + step - 1))
+        return 141;
+      // Withhold the reverse path. Both leases must still expire from the
+      // last confirmed probe, not the accelerated but unconfirmed one.
+      if (!send(fast + step) || !v.overdue(delayed + 5 * step) ||
+          !send(delayed + 5 * step) || !gate.waitingForLink() || !v.waiting())
+        return 142;
+    }
+    {
+      InputPulse p;
+      ViewerPulse v;
+      ControlGate gate;
+      p.begin(lan, start);
       const auto old = gate.version();
       const auto a = p.poll(gate, start);
       v.observe(start, a, 0, p.timeoutMs());
@@ -680,19 +707,79 @@ int main() {
           !p.echo(gate, b, start + 580) || gate.accepts(old) ||
           !gate.accepts(gate.version()))
         return 123;
-      v.observe(start + 600 + step, p.poll(gate, start + 600 + step),
-                p.confirmed(), p.timeoutMs());
-      if (v.waiting() || v.stats().recovered != 1)
+      const auto follow = start + 550 + step / 4;
+      if (p.poll(gate, follow - 1) || !v.waiting()) return 143;
+      const auto proof = p.poll(gate, follow);
+      v.observe(follow + 5, proof, p.confirmed(), p.timeoutMs());
+      if (v.waiting() || v.stats().recovered != 1 || v.stats().interruptions != 1 ||
+          !p.echo(gate, proof, follow + 10) || p.poll(gate, follow + step - 1) ||
+          !p.poll(gate, follow + step) || gate.accepts(old))
         return 124;
+      {
+        using R = zeph::Reception;
+        R activity;
+        activity.note(R::Packet, 1001);
+        activity.note(R::Packet, 2940);
+        if (activity.during(1000, 3000, 3001) != 0 ||
+            activity.during(1000, 1800, 3001) ||
+            activity.during(1000, 3000, 2999)) return 146;
+        activity.note(R::Packet, 1560);
+        if (activity.during(1000, 3000, 3001) != R::Packet) return 147;
+        activity.note(R::Picture, 1561);
+        if (activity.during(1000, 3000, 3001) != (R::Packet | R::Picture)) return 148;
+        activity.note(R::Picture, 9561);
+        activity.note(R::Packet, 1562);
+        if (activity.during(1000, 3000, 11000) ||
+            activity.during(9000, 11000, 11000) != R::Picture) return 149;
+      }
       ViewerPulse measured;
       measured.observe(1000, 1, 0, 1500, 0, 996);
       measured.observe(2651, 2, 1, 1500, 301, 1300);
       measured.observe(2700, 3, 2, 1500, 302, 1597);
       const auto &gaps = measured.stats();
       if (gaps.maxGapMs != 1651 || gaps.sendGapMs != 301 ||
-          gaps.arrivalGapMs != 304 || gaps.dispatchMs != 1351 || gaps.timeouts != 1)
+          gaps.arrivalGapMs != 304 || gaps.dispatchMs != 1351 || gaps.timeouts != 1 ||
+          gaps.quietProbes != 1 || gaps.quietAcks || gaps.bunchedProbes)
         return 176;
+      ViewerPulse backlog;
+      backlog.observe(1000, 1, 0, 1500, 0, 995);
+      backlog.observe(2800, 2, 1, 1500, 303, 2790);
+      backlog.observe(2801, 3, 1, 1500, 304, 2790);
+      backlog.observe(2876, 4, 1, 1500, 301, 2871);
+      backlog.observe(2889, 5, 1, 1500, 75, 2885);
+      if (backlog.stats().bunchedProbes != 2) return 144;
+      backlog.observe(5100, 6, 1, 1500, 2211, 5099);
+      if (backlog.stats().bunchedProbes) return 145;
+      ViewerPulse oneWay;
+      for (unsigned n = 0; n <= 5; ++n)
+        oneWay.observe(start + n * step, n + 1, 0, p.timeoutMs());
+      const auto cutoff = start + 5 * step + 8000;
+      if (!oneWay.waiting() || oneWay.stats().quietAcks != 1 ||
+          oneWay.stats().quietProbes || oneWay.silent(cutoff - 1))
+        return 193;
+      for (unsigned n = 6; start + n * step <= cutoff; ++n)
+        oneWay.observe(start + n * step, n + 1, 0, p.timeoutMs());
+      if (!oneWay.silent(cutoff) || !oneWay.waiting())
+        return 194;
       ViewerPulse watch;
+      ViewerPulse silent;
+      silent.observe(1000, 1, 0, 1500);
+      silent.poll(2500);
+      if (silent.silent(10499) || !silent.silent(10500))
+        return 188;
+      silent.observe(10501, 2, 1, 1500);
+      if (silent.silent(10501) || !silent.waiting())
+        return 189;
+      silent.transport(true, 11000);
+      if (silent.silent(22000))
+        return 190;
+      silent.transport(false, 22000);
+      if (silent.silent(22001) || !silent.silent(30000))
+        return 191;
+      silent.observe(30001, 3, 0, 1500);
+      silent.observe(30301, 4, 3, 1500);
+      if (silent.waiting() || silent.silent(43000))
+        return 192;
       watch.transport(true, start);
       if (!watch.waiting())
         return 125;

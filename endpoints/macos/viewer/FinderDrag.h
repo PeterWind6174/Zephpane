@@ -2,6 +2,7 @@
 #include <QList>
 #include <QString>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -18,8 +19,11 @@ struct Promise {
   bool folder{};
   Session session;
   std::function<void(Ready)> request;
+  std::function<void(bool saved, bool copy)> published{};
 };
 bool begin(QWindow *window, QList<Promise> items);
+void reveal(const QString &path);
+bool choose(QWindow *window, std::function<void(QList<QUrl>)> picked);
 
 #ifdef ZP_VIEWER_BINARY
 // Exercise the real NSFilePromiseProvider delegate with an isolated receiver.

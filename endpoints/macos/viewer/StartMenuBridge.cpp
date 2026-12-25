@@ -11,6 +11,13 @@
 
 bool yieldToAgent(int pid);
 
+static QJsonObject startAppearance(const QVariantMap &prefs) {
+  QJsonObject result;
+  for (auto key : {"theme", "language", "reduceMotion", "contrast", "opaque", "useSystemAccent", "accent"})
+    result.insert(key, QJsonValue::fromVariant(prefs.value(key)));
+  return result;
+}
+
 StartMenuBridge::StartMenuBridge(Viewer &owner) : viewer(owner) {
   refresh.setSingleShot(true);
   connect(&refresh, &QTimer::timeout, this, &StartMenuBridge::sync);
@@ -26,8 +33,7 @@ StartMenuBridge::StartMenuBridge(Viewer &owner) : viewer(owner) {
       if (process || refresh.isActive())
         close();
     } else if (!process || generation != viewer.epoch ||
-               language != viewer.prefs.value("language").toString() ||
-               theme != viewer.prefs.value("theme").toString() ||
+               appearance != startAppearance(viewer.prefs) ||
                preview != viewer.isPreview || paused != viewer.suspended ||
                launch != bool(viewer.rights & zeph::Launch) || allowPin != canPin() ||
                desktop != bool(viewer.rights & zeph::Desktop)) {
@@ -186,8 +192,7 @@ void StartMenuBridge::start() {
 QJsonObject StartMenuBridge::snapshot() {
   if (!eligible() || generation != viewer.epoch)
     return {};
-  language = viewer.prefs.value("language").toString();
-  theme = viewer.prefs.value("theme").toString();
+  appearance = startAppearance(viewer.prefs);
   desktop = viewer.rights & zeph::Desktop;
   launch = viewer.rights & zeph::Launch;
   allowPin = canPin();
@@ -219,6 +224,16 @@ QJsonObject StartMenuBridge::snapshot() {
     int recent = int(item.recent);
     QJsonObject row{{"key", key}, {"title", title}, {"open", item.open},
                     {"words", viewer.keywords.value(app).left(1600)}};
+    if (item.open && !viewer.isPreview && !viewer.onSecureDesktop &&
+        !item.row["menu"].toBool() && viewer.visibleSource(item.row)) {
+      const auto actor = viewer.agents.find(app);
+      if (actor != viewer.agents.end() && !actor->second->starting &&
+          actor->second->process.state() == QProcess::Running) {
+        row.insert("active", true);
+        row.insert("solo", viewer.solo == app);
+        row.insert("canClose", viewer.canControlSource(item.row) && !viewer.watchOnly);
+      }
+    }
     if (viewer.personalControl() && (viewer.rights & zeph::Launch) &&
         metadata.value("launchable").toBool()) {
       const int fixed = metadata.value("startPin").toInt();
@@ -250,7 +265,8 @@ QJsonObject StartMenuBridge::snapshot() {
   art.swap(newArt);
   targets.swap(current);
   needCatalog = false;
-  return {{"language", language}, {"theme", theme}, {"apps", rows},
+  return {{"language", appearance["language"]}, {"theme", appearance["theme"]},
+          {"appearance", appearance}, {"apps", rows},
           {"icons", iconUpdates(priority)}, {"desktop", desktop}, {"preview", preview},
           {"paused", paused}, {"launch", launch}, {"canPin", allowPin}};
 }
@@ -305,11 +321,44 @@ bool StartMenuBridge::accept(const QJsonObject &request) {
     const auto saved = viewer.settings.value(viewer.appKey(app) + "/pin").toBool();
     if (saved != (action == "pin"))
       viewer.pinApp(app);
-  } else if (action == "open") {
+  } else if (action == "isolate" || action == "showAll" ||
+             action == "quitLocal" || action == "quitWindows") {
+    // Limit the shortcut to the live proxy shown in this menu. A launch
+    // entry or a reused window after a track change must not close an app.
+    const auto target = currentTarget(request.value("key").toString());
+    const auto id = target.value("id").toInt();
+    const auto app = target.value("app").toString();
+    const auto row = viewer.sources.value(id);
+    const auto actor = viewer.agents.find(app);
+    if (!id || app.isEmpty() || viewer.onSecureDesktop || viewer.isPreview ||
+        !viewer.visibleSource(row) || row["menu"].toBool() ||
+        actor == viewer.agents.end() || actor->second->starting ||
+        actor->second->process.state() != QProcess::Running)
+      return false;
+    if (action == "isolate" || action == "showAll") {
+      if ((action == "showAll") != (viewer.solo == app))
+        return false;
+      viewer.focusApp(action == "showAll" ? QString{} : app);
+      return true;
+    }
+    if (action == "quitWindows" && (!viewer.canControlSource(row) || viewer.watchOnly))
+      return false;
+    // Run the ordinary application menu path, including its modal and
+    // unsaved-document handling. Never force a Windows process to exit.
+    const QJsonObject command{{"type", "applicationMenu"}, {"action", action},
+                              {"id", id}, {"epoch", row["epoch"]}, {"track", row["track"]},
+                              {"inputVersion", qint64(viewer.inputVersion)}};
+    viewer.write(*actor->second, QJsonDocument(command).toJson(QJsonDocument::Compact));
+  } else if (action == "open" || action == "preferences") {
     const auto entry = currentTarget(request.value("key").toString());
     if (entry.isEmpty())
       return false;
-    viewer.selectEntry(entry);
+    if (action == "preferences") {
+      emit viewer.showWorkspace(1);
+      emit viewer.windowPreferencesRequested(entry.value("uid").toString());
+    } else {
+      viewer.selectEntry(entry);
+    }
   } else {
     return false;
   }

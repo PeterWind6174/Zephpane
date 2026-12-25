@@ -5,6 +5,11 @@ Rectangle {
     id: card
     required property Design d
     property bool offerCheck: false
+    // Messages are already translated when they are posted.
+    Connections {
+        target: card.d
+        function onLangChanged() { timer.stop() }
+    }
     function showMessage(message: string, diagnose = false) {
         offerCheck = !!diagnose
         notification.text = message

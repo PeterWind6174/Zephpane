@@ -1,5 +1,29 @@
 // All visible copy is local. The only persisted browser preference is the language.
 const words = {
+  dashboard: ['Self-hosted console', '自建服务控制台', '自建服務控制台'],
+  instance: ['Instance', '实例信息', '執行個體資訊'],
+  member: ['Member', '普通成员', '一般成員'],
+  copy: ['Copy', '复制', '複製'],
+  copied: ['Copied', '已复制', '已複製'],
+  selectCopy: ['Select and copy this value.', '请选中下方内容复制。', '請選取下方內容複製。'],
+  shareProfile: ['Share configuration', '分享配置', '分享設定'],
+  importLink: ['Import link', '导入链接', '匯入連結'],
+  linkHelp: ['Paste into the server address field in Zephpane. This link contains the public address and instance key only. Check both before signing in.',
+    '将链接粘贴到 Zephpane 的服务地址栏。链接只分享服务地址、实例公钥和选路设置，登录前请核对。',
+    '將連結貼到 Zephpane 的服務位址欄。連結只分享服務位址、執行個體公開金鑰和路由設定，登入前請核對。'],
+  backupTitle: ['Database snapshots', '数据备份', '資料備份'],
+  lastSaved: ['Saved this session', '本次登录已备份', '本次登入已備份'],
+  all: ['All', '全部', '全部'],
+  stale: ['Showing previous results', '正在显示上次结果', '正在顯示上次結果'],
+  searchTable: ['Filter this list', '搜索列表', '搜尋清單'],
+  noMatch: ['No matching items', '没有匹配的项目', '沒有符合的項目'],
+  hidePassword: ['Hide password', '隐藏密码', '隱藏密碼'],
+  showPassword: ['Show password', '显示密码', '顯示密碼'],
+  refreshFailed: ['Saved. Refresh to see the latest status.', '操作已保存，请刷新查看最新状态。', '操作已儲存，請重新整理以查看最新狀態。'],
+  relayUsage: ['Daily transfer', '今日用量', '今日用量'],
+  relayLimits: ['Relay policy', '节点策略', '節點原則'],
+  unlimited: ['Unlimited', '不限', '不限'],
+  retryAdmin: ['Reload console', '重新载入控制台', '重新載入控制台'],
   edition: ['Self-hosted', '自建服务', '自建服務'],
   admin: ['Administrator', '管理员', '管理員'],
   account: ['Account', '账号', '帳號'],
@@ -199,7 +223,11 @@ try {
 locale.value = languages[lang];
 const tr = (key) => words[key]?.[lang] ?? words.network[lang];
 const time = (seconds) => new Date(seconds * 1000).toLocaleString(languages[lang]);
-let info, account, data, view = 'overview', step = 'login', waiting = false, logoutTimer, noticeTimer;
+let info, account, data, snapshotAt, view = 'overview', step = 'login', waiting = false, logoutTimer, noticeTimer;
+
+// Never persist account names, device names or search terms across logins.
+const filters = new Map();
+let stale = false;
 
 function el(tag, css, ...children) {
   const item = document.createElement(tag);
@@ -234,13 +262,17 @@ function present(label, ...items) {
   dialog.replaceChildren(el('div', 'stack', heading, ...items));
   if (!dialog.open) dialog.showModal();
 }
-dialog.addEventListener('close', () => dialog.replaceChildren());
+// Native dialogs dispatch close asynchronously. A new invite or a backup
+// result may already have replaced the confirmation by the time it fires.
+dialog.addEventListener('close', () => { if (!dialog.open) dialog.replaceChildren(); });
 const close = () => dialog.close();
 
 function clearAccount() {
   clearTimeout(logoutTimer);
   close();
-  account = data = undefined;
+  account = data = snapshotAt = undefined;
+  filters.clear();
+  stale = false;
   step = 'login';
   view = 'overview';
 }
@@ -284,6 +316,7 @@ function field(caption, type = 'text', config = {}) {
   const input = el('input');
   Object.assign(input, {type, required: true, ...config});
   const label = el('label', '', tr(caption), input);
+  input.setAttribute('aria-label', tr(caption));
   if (type === 'checkbox') label.prepend(input);
   return {label, input};
 }
@@ -298,24 +331,75 @@ function form(buttonLabel, action, ...fields) {
   return form;
 }
 const details = (...fields) => el('dl', '', ...fields.flatMap(([key, value]) => [el('dt', '', tr(key)), el('dd', '', value)]));
-const address = () => details(['address', el('code', '', info.origin)],
-  ['tls', tr(info.origin.startsWith('https:') ? 'https' : 'local')],
-  ['oidc', tr(info.oidc ? 'configured' : 'disabled')], ['key', el('code', '', info.public_key)]);
+function copyButton(label, value, input) {
+  const copy = button(tr('copy'), async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      copy.textContent = tr('copied');
+      setTimeout(() => { copy.textContent = tr('copy'); }, 1600);
+    } catch {
+      if (input) {
+        input.focus();
+        input.select();
+      } else {
+        const box = field(label, 'text', {value, readOnly: true, autocomplete: 'off'});
+        present(tr('copy'), el('p', '', tr('selectCopy')), box.label, primary('done', close));
+        box.input.focus();
+        box.input.select();
+      }
+    }
+  }, 'action');
+  copy.setAttribute('aria-label', tr('copy') + ' · ' + tr(label));
+  return copy;
+}
+function profileLink() {
+  // Match ServiceFields.h. This is a bootstrap URL, never a login ticket.
+  const origin = info.origin;
+  if (!origin || origin.length > 240 || !/^[A-Za-z0-9_-]{43}$/.test(info.public_key)) return '';
+  if (!/^https:\/\/[^/?#@]+$|^http:\/\/(127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin)) return '';
+  return 'zephpane://server?v=1&origin=' + encodeURIComponent(origin) + '&pin=' + info.public_key + '&mode=auto&node=';
+}
+function profileDialog() {
+  const value = profileLink();
+  if (!value) { message(tr('network'), true); return; }
+  const link = field('importLink', 'text', {value, readOnly: true, autocomplete: 'off'});
+  link.input.addEventListener('focus', () => link.input.select());
+  present(tr('shareProfile'), el('p', '', tr('linkHelp')), link.label,
+    row(copyButton('importLink', value, link.input), primary('done', close)));
+}
+const copyValue = (key, value) => el('div', 'copy-value', el('code', '', value), copyButton(key, value));
+const address = () => details(['address', copyValue('address', info.origin)],
+  ['key', copyValue('key', info.public_key)], ['tls', tr(info.origin.startsWith('https:') ? 'https' : 'local')],
+  ['oidc', tr(info.oidc ? 'configured' : 'disabled')]);
 
 function wizard() {
   const card = el('section', 'wizard stack panel');
+  const brand = byId('edition').parentNode?.querySelector('svg');
+  if (brand) {
+    const mark = brand.cloneNode(true);
+    for (const id of ['a', 'b']) {
+      mark.querySelector('#' + id).id = 'wizard-' + id;
+      mark.querySelector('[fill="url(#' + id + ')"]').setAttribute('fill', 'url(#wizard-' + id + ')');
+    }
+    card.append(mark);
+  }
   const change = (page) => { step = page; render(); byId('main').focus(); };
   if (!info) {
     card.append(el('h1', '', tr('network')), primary('refresh', boot));
   } else if (account) {
-    card.append(el('h1', '', tr('registered')), el('p', '', tr('signedIn')), address());
+    if (account.admin) {
+      card.append(el('h1', '', tr('dashboard')), el('p', '', tr('network')), primary('retryAdmin', () => run(refresh)));
+    } else {
+      card.append(el('h1', '', account.login), pill('member', 'good'), el('p', '', tr('signedIn')),
+        address(), button(tr('shareProfile'), profileDialog, 'primary'));
+    }
   } else if (step === 'welcome') {
     card.append(el('span', 'eyebrow', tr('step1')), el('h1', '', tr('welcome')),
       el('p', '', tr('guide')), address(), primary('start', () => change('setup')));
   } else {
     const creating = step !== 'login';
     if (step === 'setup') card.append(el('span', 'eyebrow', tr('step2')));
-    card.append(el('h1', '', tr(step)));
+    card.append(el('h1', '', tr(step === 'login' ? 'dashboard' : step)));
     const intro = {setup: 'keyHint', login: 'localHint', reset: 'recoveryHint'}[step];
     if (intro) card.append(el('p', '', tr(intro)));
     const code = field('code', 'password', {autocomplete: 'one-time-code', maxLength: 128});
@@ -323,7 +407,13 @@ function wizard() {
       minLength: 3, pattern: '[a-zA-Z0-9._\\-]{3,48}', autocapitalize: 'off'});
     const pass = field('password', 'password', {autocomplete: creating ? 'new-password' : 'current-password',
       minLength: 12, maxLength: 256});
-    const fields = [user.label, pass.label];
+    const reveal = button(tr('showPassword'), () => {
+      pass.input.type = pass.input.type === 'password' ? 'text' : 'password';
+      reveal.textContent = tr(pass.input.type === 'password' ? 'showPassword' : 'hidePassword');
+      reveal.setAttribute('aria-pressed', String(pass.input.type !== 'password'));
+    }, 'reveal quiet');
+    reveal.setAttribute('aria-pressed', 'false');
+    const fields = [user.label, el('div', 'password', pass.label, reveal)];
     if (creating) fields.unshift(el('small', '', tr('naming')), code.label);
     card.append(form(step, async () => {
       const request = {login: user.input.value.trim(), password: pass.input.value};
@@ -341,7 +431,7 @@ function wizard() {
   return card;
 }
 
-function table(label, columns, rows, empty = 'empty') {
+function table(label, columns, rows, empty = 'empty', states = []) {
   if (!rows.length) return el('p', 'empty', tr(empty));
   const heads = columns.map((key) => el('th', '', tr(key)));
   heads.forEach((th) => { th.scope = 'col'; });
@@ -352,7 +442,54 @@ function table(label, columns, rows, empty = 'empty') {
   scroller.tabIndex = 0;
   scroller.setAttribute('role', 'region');
   scroller.setAttribute('aria-label', tr(label));
-  return scroller;
+  const filter = filters.get(label) || {q: '', state: 'all'};
+  const choices = [...new Set(['all', ...states, filter.state])];
+  const useStates = choices.length > 2 || filter.state !== 'all';
+  const useSearch = rows.length >= 6 || filter.q;
+  if (!useSearch && !useStates) return scroller;
+  filters.set(label, filter);
+  const search = el('input', 'filter');
+  search.type = 'search';
+  search.autocomplete = 'off';
+  search.value = filter.q;
+  search.placeholder = tr('searchTable');
+  search.setAttribute('aria-label', tr('searchTable') + ' · ' + tr(label));
+  const emptyResult = el('p', 'empty', tr('noMatch'));
+  const options = row();
+  options.setAttribute('role', 'group');
+  options.setAttribute('aria-label', tr(label) + ' · ' + tr('status'));
+  const buttons = new Map();
+  const apply = () => {
+    const q = filter.q.trim().toLocaleLowerCase();
+    let matches = 0;
+    list.forEach((entry, index) => {
+      entry.hidden = (filter.state !== 'all' && states[index] !== filter.state) ||
+        (q !== '' && !entry.textContent.toLocaleLowerCase().includes(q));
+      if (!entry.hidden) matches++;
+    });
+    for (const [key, item] of buttons)
+      item.setAttribute('aria-pressed', String(key === filter.state));
+    emptyResult.hidden = matches !== 0;
+    scroller.hidden = !matches;
+  };
+  if (useStates) {
+    for (const key of choices) {
+      const count = key === 'all' ? rows.length : states.filter((s) => s === key).length;
+      const item = button(tr(key) + ' ' + count, () => {
+        filter.state = key;
+        apply();
+      }, 'action facet');
+      buttons.set(key, item);
+      options.append(item);
+    }
+  }
+  search.addEventListener('input', () => {
+    filter.q = search.value;
+    apply();
+  });
+  apply();
+  return el('div', 'stack results', row(...(useSearch ? [search] : []),
+    ...(useStates ? [options] : [])), scroller, emptyResult);
 }
 const nameOf = (uid) => data.users.find((u) => u.id === uid)?.login || '—';
 const idTag = (id) => el('small', '', id.slice(0, 10));
@@ -360,16 +497,20 @@ function codeDialog(result) {
   const key = field('code', 'text', {value: result.code, readOnly: true, autocomplete: 'off'});
   key.input.addEventListener('focus', () => key.input.select());
   present(tr('code'), el('p', '', tr('oneTime')), key.label,
-    el('small', '', tr('expires') + ' ' + time(result.expires)), primary('done', close));
+    el('small', '', tr('expires') + ' ' + time(result.expires)),
+    row(copyButton('code', result.code, key.input), primary('done', close)));
 }
 async function change(op, args) {
   const result = await admin(op, args);
   close();
   if (result.code) codeDialog(result);
   else if (result.file) {
+    snapshotAt = time(Math.floor(Date.now()/1000));
     present(tr('backupDone'), el('code', 'info', result.file), el('p', '', tr('backupHelp')), primary('done', close));
   } else message(tr('updated'));
-  await refresh();
+  // Never discard a one-time code because a later overview fetch failed.
+  try { await refresh(); }
+  catch { if (account) message(tr('refreshFailed'), true); }
 }
 function confirmAction(label, summary, op, args, help = '') {
   const action = button(tr(label), () => {
@@ -384,21 +525,30 @@ function navigate(key) {
   render();
   byId('main').focus();
 }
+const deviceState = (d) => d.state !== 'active' ? d.state :
+    d.paused ? 'paused' : d.online ? 'online' : 'offline';
+
 function overview() {
   const metrics = el('div', 'metrics');
   for (const [key, value, page] of [
     ['users', data.users.length, 'users'],
-    ['onlineDevices', data.devices.filter((d) => d.online).length, 'devices'],
+    ['onlineDevices', data.devices.filter((d) => deviceState(d) === 'online').length, 'devices'],
     ['sessions', data.sessions.length, 'sessions'],
     ['nodes', data.nodes.length, 'nodes'],
   ]) {
-    const item = button(tr(key), () => navigate(page), 'metric');
+    const item = button(tr(key), () => {
+      // A count on the overview always opens the exact set it counted.
+      filters.set(page, {q: '', state: key === 'onlineDevices' ? 'online' : 'all'});
+      navigate(page);
+    }, 'metric');
     item.append(el('strong', '', String(value)));
     metrics.append(item);
   }
-  return [metrics, section(title('address', pill('connected', 'good')), address(),
+  return [metrics, section(title('instance', button(tr('shareProfile'), profileDialog, 'action')), address(),
     details(['admin', data.login], ['version', data.version])),
-    section(title('backup', primary('backup', () => run(() => change('backup')))), el('p', '', tr('backupHelp')))];
+    section(title('backupTitle', primary('backup', () => run(() => change('backup')))),
+      ...(snapshotAt ? [el('p', 'saved', tr('lastSaved') + ' · ' + snapshotAt)] : []),
+      el('p', '', tr('backupHelp')))];
 }
 function users() {
   const rows = data.users.map((user) => {
@@ -414,16 +564,18 @@ function users() {
   const invites = data.invites.map((i) => [idTag(i.id), i.account ? nameOf(i.account) : tr('register'),
     time(i.expires), confirmAction('cancelInvite', i.id.slice(0, 10), 'cancel_invite', {id: i.id})]);
   return [section(title('users', primary('invite', () => run(() => change('invite')))),
-    table('users', ['username', 'account', 'status', 'operations'], rows)),
+    table('users', ['username', 'account', 'status', 'operations'], rows, 'empty',
+      data.users.map((u) => u.disabled ? 'disabled' : 'enabled'))),
     section(title('invites'), table('invites', ['tag', 'account', 'expires', 'operations'], invites))];
 }
 function devices() {
   const rows = data.devices.map((d) => {
-    const state = d.state !== 'active' ? d.state : d.paused ? 'paused' : d.online ? 'online' : 'offline';
+    const state = deviceState(d);
     return [el('div', '', d.name, idTag(d.id)), nameOf(d.user), pill(state, state === 'online' ? 'good' : 'dim'),
       d.state === 'revoked' ? '—' : confirmAction('revoke', d.name + ' · ' + d.id.slice(0, 10), 'revoke', {device: d.id}, 'warning')];
   });
-  return [section(title('devices'), table('devices', ['device', 'account', 'status', 'operations'], rows))];
+  return [section(title('devices'), table('devices', ['device', 'account', 'status', 'operations'], rows,
+    'empty', data.devices.map(deviceState)))];
 }
 function sessions() {
   const deviceName = (id) => data.devices.find((d) => d.id === id)?.name || id.slice(0, 10);
@@ -433,7 +585,8 @@ function sessions() {
       pill(s.active ? 'active' : 'pending', s.active ? 'good' : ''), time(s.opened),
       confirmAction('end', pair + ' · ' + s.id.slice(0, 10), 'end', {session: s.id}, 'endHelp')];
   });
-  return [section(title('sessions'), table('sessions', ['path', 'account', 'status', 'opened', 'operations'], rows, 'noSessions'))];
+  return [section(title('sessions'), table('sessions', ['path', 'account', 'status', 'opened', 'operations'], rows, 'noSessions',
+    data.sessions.map((s) => s.active ? 'active' : 'pending')))];
 }
 function editNode(n) {
   const enabled = field('enabled', 'checkbox', {checked: n.limits.enabled, required: false});
@@ -447,14 +600,23 @@ function editNode(n) {
     }}), enabled.label, sessions.label, kbps.label, quota.label), button(tr('cancel'), close));
 }
 function nodes() {
-  const rows = data.nodes.map((n) => [n.id,
-    pill(!n.limits.enabled ? 'disabled' : n.available ? 'available' : 'limited', n.available ? 'good' : 'dim'),
-    n.reserved + ' / ' + n.limits.sessions,
-    n.bytes === null ? '—' : n.bytes.toLocaleString(languages[lang]) + ' B',
-    n.load === null ? '—' : n.load.toLocaleString(languages[lang]) + ' kbit/s',
-    button(tr('policy'), () => editNode(n), 'action')]);
-  return [section(title('nodes'), el('p', '', tr('relayHelp')),
-    table('nodes', ['tag', 'status', 'reserved', 'usage', 'load', 'operations'], rows, 'noNodes'))];
+  const number = (v, units) => v == null ? '—' : v.toLocaleString(languages[lang]) + units;
+  const cap = (n, units) => n ? number(n, units) : tr('unlimited');
+  const metric = (key, value) => el('div', 'reading', el('small', '', tr(key)), el('strong', '', value));
+  const cards = data.nodes.map((n) => {
+    const ready = n.limits.enabled && n.available;
+    const status = pill(!n.limits.enabled ? 'disabled' : ready ? 'available' : 'limited', ready ? 'good' : 'dim');
+    return section(el('div', 'heading', row(el('h2', '', n.id), status),
+        button(tr('policy'), () => editNode(n), 'action')),
+      el('div', 'node-values',
+        metric('reserved', n.reserved + ' / ' + n.limits.sessions),
+        metric('relayUsage', number(n.bytes, ' B')),
+        metric('load', number(n.load, ' kbit/s'))),
+      el('div', 'balance', el('strong', '', tr('relayLimits')), el('p', '', n.reporting
+        ? cap(n.limits.kbps, ' kbit/s') + '  ·  ' + cap(n.limits.quota, ' B')
+        : tr('unmetered'))));
+  });
+  return [el('p', '', tr('relayHelp')), ...(cards.length ? cards : [section(el('p', 'empty', tr('noNodes')))])];
 }
 function audit() {
   const rows = data.audit.map((a) => [time(a.at), actions[a.action]?.[lang] || '—', a.object ? idTag(a.object) : '—']);
@@ -463,29 +625,62 @@ function audit() {
 }
 const pages = {overview, users, devices, sessions, nodes, audit};
 
+function navIcon(key) {
+  const paths = {
+    overview: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+    users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0a4 4 0 1 1 8 0 M17 3a4 4 0 0 1 0 8 M22 21v-2a4 4 0 0 0-3-4',
+    devices: 'M10 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v2 M6 21h5M9 17v4 M16 10h4a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1',
+    sessions: 'M5 7h15l-4-4m4 4-4 4 M19 17H4l4-4m-4 4 4 4',
+    nodes: 'M9 3h6v6H9z M3 16h6v5H3z M15 16h6v5h-6z M12 9v3M6 16v-4h12v4',
+    audit: 'M4 11a8.5 8.5 0 1 1 2 7M4 5v6h6M12 7v5l4 2',
+  };
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', paths[key]);
+  svg.append(path);
+  return svg;
+}
 function render() {
   document.documentElement.lang = languages[lang];
   document.title = 'Zephpane · ' + tr('edition');
   byId('edition').textContent = tr('edition');
+  const identity = byId('identity');
+  identity.hidden = !account;
+  identity.textContent = account?.login || '';
   byId('logout').hidden = !account;
   byId('logout').textContent = tr('logout');
   if (!data) { main.replaceChildren(wizard()); return; }
   const nav = el('nav');
+  nav.setAttribute('aria-label', tr('dashboard'));
   for (const key of Object.keys(pages)) {
     const tab = button(tr(key), () => navigate(key));
+    tab.setAttribute('data-page', key);
+    tab.append(navIcon(key));
     if (key === view) tab.setAttribute('aria-current', 'page');
     nav.append(tab);
   }
-  const meta = row(el('small', '', tr('current') + ' ' + time(data.server_time)),
+  const meta = row(stale ? pill('stale', 'stale') : pill('connected', 'good'),
+    el('small', '', tr('current') + ' ' + time(data.server_time)),
     button(tr('refresh'), () => run(refresh)));
-  main.replaceChildren(nav, el('div', 'heading', el('h1', '', tr(view)), meta), ...pages[view]());
+  main.replaceChildren(nav, el('div', 'heading page-head', el('h1', '', tr(view)), meta), ...pages[view]());
 }
 async function refresh() {
   const current = account;
-  const snapshot = await admin('overview');
-  if (current && account === current) {
-    data = snapshot;
-    render();
+  try {
+    const snapshot = await admin('overview');
+    if (current && account === current) {
+      stale = false;
+      data = snapshot;
+      render();
+    }
+  } catch (error) {
+    if (current && account === current && data) {
+      stale = true;
+      render();
+    }
+    throw error;
   }
 }
 byId('logout').addEventListener('click', () => run(async () => {

@@ -43,6 +43,7 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(bool busy READ busy NOTIFY activityChanged)
   Q_PROPERTY(bool announcing READ announcing NOTIFY activityChanged)
   Q_PROPERTY(QString build READ build CONSTANT)
+  Q_PROPERTY(QString localName READ localName CONSTANT)
   Q_PROPERTY(QString cleanupStatus READ cleanupStatus NOTIFY cleanupChanged)
   Q_PROPERTY(QObject *connectionCheck READ connectionCheck CONSTANT)
   Q_PROPERTY(bool contrast READ contrast CONSTANT)
@@ -119,11 +120,12 @@ public:
   Q_INVOKABLE bool editApps();
   QString phase() const;
   QString build() const;
+  QString localName() const;
   QString cleanupStatus() const { return cleanup; }
   Q_INVOKABLE void cleanOldVersions();
   QObject *connectionCheck() { return &diagnostic; }
   Q_INVOKABLE void checkConnection();
-  Q_INVOKABLE void showServices();
+  Q_INVOKABLE bool showServices();
   bool contrast() const;
   bool reduceMotion() const;
   bool busy() const { return task.valid() || retrying(); }
@@ -134,6 +136,8 @@ public:
   Q_INVOKABLE bool revokeTrust(const QString &ticket);
   Q_INVOKABLE bool grantAgent(const QString &ticket, bool enabled);
   Q_INVOKABLE bool limitDevice(const QString &ticket, unsigned rights, unsigned options);
+  Q_INVOKABLE bool saveDevicePolicy(const QString &ticket, unsigned rights, unsigned options,
+                                    bool agent);
   Q_INVOKABLE bool pairNearby();
   Q_INVOKABLE bool share(bool listen, const QString &address);
   Q_INVOKABLE void openLocal(const QString &which);

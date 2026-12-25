@@ -3,25 +3,32 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-Popup {
+ZPopup {
     id: limits
     required property Design d
     signal manageApps()
+    signal back(var item, var draft)
+    property bool agent: false
+    readonly property bool effectiveAgent: agent && (scope & 6) === 6
     property var device: ({})
     property int scope: 0
     property int flags: 1
-    readonly property int personal: 130575
+    readonly property int personal: d.personalRights
     readonly property bool controls: !!(scope & 4)
     readonly property bool launches: (scope & 14) === 14
     readonly property bool files: (scope & 12288) === 12288
     readonly property bool changed: scope !== (Number(device.grants || 0) & personal)
                                     || flags !== Number(device.options || 0)
+                                    || effectiveAgent !== !!device.agentAllowed
     readonly property bool valid: !!device.ticket && !!device.personal && !!(scope & 3)
-    function review(item: var) {
+    function review(item: var, draft: var) {
         if (!item.personal || !item.ticket || !d.session.canReview) return
         device = item
-        scope = Number(item.grants) & personal
-        flags = Number(item.options)
+        const fallbackScope = Number(item.grants) & personal
+        const fallbackFlags = Number(item.options)
+        scope = draft && draft.scope !== undefined ? draft.scope : fallbackScope
+        flags = draft && draft.flags !== undefined ? draft.flags : fallbackFlags
+        agent = draft && draft.agent !== undefined ? !!draft.agent : !!item.agentAllowed
         scroll.contentY = 0
         open()
     }
@@ -45,7 +52,8 @@ Popup {
         required property int bit
         property bool inverted: false
         d: limits.d; Layout.fillWidth: true
-        on: inverted !== !!(limits.flags & bit)
+        on: inverted ? limits.effectiveAgent && !(limits.flags & bit) : !!(limits.flags & bit)
+        enabled: !inverted || limits.effectiveAgent
         onUpdateValue: value => {
             if (value !== inverted) limits.flags |= bit
             else limits.flags &= ~bit
@@ -59,10 +67,11 @@ Popup {
     closePolicy: Popup.CloseOnEscape
     onOpened: cancel.forceActiveFocus()
     onClosed: device = ({})
-    background: Rectangle { radius: 16; color: limits.d.panel; border.color: limits.d.line }
+    popupDesign: limits.d
     contentItem: ColumnLayout {
         spacing: 12
         PanelTitle {
+            framed: true
             d: limits.d; glyph: "devices"
             text: d.t("高级限制","進階限制","Advanced limits")
         }
@@ -149,7 +158,7 @@ Popup {
             ZButton {
                 d: limits.d; objectName: "limitsReset"
                 text: d.t("恢复默认","恢復預設","Reset")
-                onClicked: { limits.scope = limits.personal; limits.flags = 15 }
+                onClicked: { limits.scope = limits.personal; limits.flags = 15; limits.agent = false }
             }
             ZButton {
                 d: limits.d; enabled: !limits.changed && !d.session.busy
@@ -157,6 +166,17 @@ Popup {
                 onClicked: { limits.close(); limits.manageApps() }
             }
             Item { Layout.fillWidth: true }
+            ZButton {
+                d: limits.d; objectName: "limitsBack"; quiet: true
+                text: d.t("返回设备权限","返回裝置權限","Back to device")
+                enabled: limits.valid && d.session.canReview
+                onClicked: {
+                    const item = limits.device
+                    const draft = { scope: limits.scope, flags: limits.flags, agent: limits.effectiveAgent }
+                    limits.close()
+                    limits.back(item, draft)
+                }
+            }
             ZButton {
                 id: cancel; d: limits.d; objectName: "limitsCancel"
                 text: d.t("取消","取消","Cancel")
@@ -167,7 +187,7 @@ Popup {
                 text: d.t("保存","儲存","Save")
                 enabled: limits.changed && limits.valid && d.session.canReview
                 onClicked: {
-                    if (limits.d.session.limitDevice(limits.device.ticket, limits.scope, limits.flags))
+                    if (limits.d.session.saveDevicePolicy(limits.device.ticket, limits.scope, limits.flags, limits.effectiveAgent))
                         limits.close()
                 }
             }

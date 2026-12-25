@@ -8,10 +8,19 @@ Item {
     objectName: "appLibraryRoot"
     required property Design d
     signal page(int section)
+    signal shortcuts(string key)
+    readonly property bool inScope: filter === "scope"
+    readonly property var query: header.field
     signal toast(string message)
     readonly property var s: d.session
     property string filter: "all"
     property bool reviewingShortcut: false
+    function saveShortcut(row) {
+        if (!row || s.creatingShortcut) return
+        reviewingShortcut = false
+        const key = s.createShortcut(row.app)
+        if (!s.creatingShortcut && !reviewingShortcut) shortcutResult(!!key)
+    }
     function shortcutResult(saved: bool) {
         toast(saved ? d.t("已保存至 ~/Applications/Zephpane，可在顶部管理。","已存至 ~/Applications/Zephpane，可於頂部管理。","Saved in ~/Applications/Zephpane. Manage from the toolbar.")
                     : d.t("未保存快捷应用，请检查连接和应用目录。","未儲存捷徑，請檢查連線和應用程式目錄。","Shortcut not saved. Check the connection and Applications folder."))
@@ -19,13 +28,36 @@ Item {
     Connections {
         target: apps.s
         function onShortcutFinished(saved: bool) { apps.shortcutResult(saved) }
+        function onLibraryUnavailable() {
+            apps.toast(apps.d.t("这次未能打开应用。请检查当前设备、应用列表与权限。","這次未能開啟應用程式。請檢查目前裝置、應用程式清單與權限。","Could not open this app. Check the device, app list and permissions."))
+        }
+        function onWindowPreferencesRequested(uid: string) {
+            const row = apps.d.appCatalog.rows.find(x => x.uid === uid)
+            if (row && apps.ready) apps.options(row)
+            else apps.toast(apps.d.t("窗口已变化，请重新选择。","視窗已變更，請重新選取。","Window changed. Select it again."))
+        }
         function onShortcutRequested(key: string) { apps.reviewingShortcut = !!key }
     }
     property string selectionKey: ""
     property string editingKey: ""
     readonly property bool ready: s.fusion && !s.inBackground
     readonly property bool viewOnly: ready && !d.allowed(4)
-    readonly property var items: d.appCatalog.matches(query.text, filter)
+    // Browsing shows one tile per app. Search preserves individual documents
+    // and the separate launch verb so a match never opens a different window.
+    readonly property bool tiles: filter !== "open" && !query.text.trim()
+    readonly property var items: {
+        if (!ready || inScope) return []
+        const matches = d.appCatalog.matches(query.text, filter)
+        if (!tiles) return matches
+        const picked = new Map()
+        for (const row of matches) {
+            const key = row.app || row.uid
+            const first = picked.get(key)
+            if (!first || (row.open && (!first.open || (first.owner && !row.owner))))
+                picked.set(key, row)
+        }
+        return Array.from(picked.values())
+    }
     // The automatic first result is already highlighted. One Down goes to
     // the next result. A vanished explicit choice never opens its neighbor.
     readonly property int active: selectionKey ? items.findIndex(x => x.uid === selectionKey)
@@ -45,12 +77,19 @@ Item {
             function onAppIconChanged(key) { if (key === image.appKey) image.refresh() }
         }
     }
+    function openCatalog(device: string): void {
+        filter = "all"
+        query.clear()
+        selectionKey = ""
+        saved.selected = device
+        saved.reload()
+    }
     function focusQuery() { query.forceActiveFocus(); query.selectAll() }
     function step(by: int) {
         if (!items.length) return
         const n = Math.min(items.length - 1, Math.max(0, active + by))
         selectionKey = items[n].uid
-        results.positionViewAtIndex(n, ListView.Contain)
+        results.positionViewAtIndex(n, GridView.Contain)
     }
     function showItem(row) {
         if (!ready || s.paused || !row || !items.some(x => x.uid === row.uid)) return
@@ -73,11 +112,47 @@ Item {
     ColumnLayout {
         id: column
         anchors.fill: parent
-        anchors.leftMargin: apps.width < 680 ? 18 : 29
+        anchors.leftMargin: apps.d.gutter(apps.width)
         anchors.rightMargin: anchors.leftMargin
-        spacing: 12
+        spacing: 14
+        AppToolbar {
+            id: header; d: apps.d; category: apps.filter
+            windows: apps.ready ? apps.d.appCatalog.rows.filter(x => x.open).length : -1
+            device: apps.s.connected ? apps.s.deviceName : saved.device?.name || d.t("我的设备","我的裝置","My devices")
+            ready: apps.ready; preview: apps.s.preview
+            context: apps.ready ? (apps.viewOnly ? d.t("仅观看","僅觀看","View only") : apps.s.connectionSummary)
+                                : apps.s.opening ? d.t("正在连接…","正在連線…","Connecting…")
+                    : saved.catalog.length ? d.t("上次应用 · 选择后自动连接","上次的應用程式 · 選取後自動連線","Previous apps · Select to connect")
+                    : d.t("连接后显示远程应用","連線後顯示遠端應用程式","Connect to view remote apps")
+            showDesktop: apps.ready && d.allowed(1)
+            onDevices: saved.showingApps ? saved.switchDevice() : apps.page(0)
+            onStart: {
+                if (!apps.ready) {
+                    if (saved.device) saved.connectTo("@start")
+                    else if (apps.s.connected && d.allowed(2)) apps.s.switchMode()
+                    else apps.page(0)
+                } else if (!apps.s.showWindowsStart()) {
+                    apps.toast(d.t("请检查启动应用权限和当前连接。","請檢查啟動應用程式權限和目前的連線。","Check your connection and app launch permission."))
+                }
+            }
+            onDesktop: apps.s.preview ? apps.s.hidePreview() : apps.s.showDesktop("", true, false)
+            onPick: value => {
+                apps.filter = value
+                apps.selectionKey = ""
+                results.positionViewAtBeginning()
+            }
+            onStep: by => apps.inScope ? localScope.step(by) : saved.visible ? saved.step(by) : apps.step(by)
+            onSubmit: apps.inScope ? localScope.submit() : saved.visible ? saved.submit() : apps.showItem(apps.current)
+            Connections {
+                target: header.field
+                function onTextChanged() {
+                    apps.selectionKey = ""
+                    results.positionViewAtBeginning()
+                }
+            }
+        }
         Box {
-            d: apps.d; visible: !apps.ready
+            d: apps.d; visible: !apps.ready && !apps.inScope && !saved.device && !apps.s.opening
             Layout.alignment: Qt.AlignTop
             PanelTitle { d: apps.d; glyph: "fusion"; text: d.t("把 Windows 应用带到 Mac","將 Windows 應用程式帶到 Mac","Bring your apps to the Mac") }
             ZText {
@@ -94,54 +169,39 @@ Item {
                 onClicked: apps.s.inBackground ? apps.s.setBackground(false) : d.allowed(2) ? apps.s.switchMode() : apps.page(0)
             }
         }
-        RowLayout {
-            visible: apps.ready
-            spacing: 9
-            ZInput {
-                id: query
-                objectName: "appSearch"
-                d: apps.d; glyph: "search"
+        Box {
+            d: apps.d; visible: !apps.inScope && (!!saved.pending || (apps.s.opening && !apps.s.connected))
+            RowLayout {
                 Layout.fillWidth: true
-                placeholderText: d.t("搜索名称、窗口或拼音","搜尋名稱、視窗或拼音","App, window or Pinyin")
-                onTextChanged: {
-                    apps.selectionKey = ""
-                    results.positionViewAtBeginning()
-                }
-                // Leave candidate navigation to the input method while composing.
-                Keys.onDownPressed: event => {
-                    if (inputMethodComposing) event.accepted = false
-                    else apps.step(1)
-                }
-                Keys.onUpPressed: event => {
-                    if (inputMethodComposing) event.accepted = false
-                    else apps.step(-1)
-                }
-                Keys.onEscapePressed: event => {
-                    if (inputMethodComposing) event.accepted = false
-                    else clear()
-                }
-                onAccepted: if (!inputMethodComposing) apps.showItem(apps.current)
-            }
-            ZButton {
-                d: apps.d; glyph: "pc"; visible: d.allowed(1); selected: apps.s.preview; text: d.previewTitle
-                primary: d.focusHelp && !apps.s.preview
-                onClicked: apps.s.preview ? apps.s.hidePreview() : apps.s.showDesktop("", true, false)
+                Glyph { name: "link"; ink: apps.d.accent }
+                ZText { d: apps.d; Layout.fillWidth: true; wrap: true
+                    text: saved.pending ? d.t("正在连接并打开 %1…","正在連線並開啟 %1…","Connecting to open %1…").arg(saved.pending)
+                                        : d.t("正在连接设备…","正在連線裝置…","Connecting…") }
+                ZButton { d: apps.d; small: true; text: d.t("取消","取消","Cancel")
+                    onClicked: { apps.s.cancelLibraryLaunch(); if (!apps.s.connected) apps.s.cancelOpening() } }
             }
         }
-        RowLayout {
-            visible: apps.ready
-            ZChoice {
-                d: apps.d; current: apps.filter
-                options: [["all",d.t("全部","全部","All")],["pin",d.t("固定","釘選","Pinned")],
-                    ["recent",d.t("最近","最近","Recent")],["open",d.t("窗口","視窗","Windows")],["launch",d.t("已安装","已安裝","Installed")]]
-                onPicked: value => { apps.filter = value; apps.selectionKey = ""; results.positionViewAtBeginning() }
-            }
-            Item { Layout.fillWidth: true }
-            ZText { d: apps.d; text: apps.items.length + ""; muted: true }
+        ApplicationScope {
+            id: localScope; objectName: "localAppBrowser"
+            searching: header.field.activeFocus
+            d: apps.d; query: apps.query.text
+            visible: apps.inScope
+            Layout.bottomMargin: 18
         }
+        SavedApps {
+            id: saved; d: apps.d
+            showingApps: apps.visible && !apps.inScope && !apps.s.connected
+            visible: showingApps && !apps.ready
+            query: apps.query.text; category: apps.filter
+            onDevices: apps.page(0)
+            onShortcuts: key => apps.shortcuts(key)
+            onToast: text => apps.toast(text)
+            onAll: { apps.filter = "all"; apps.query.clear() }
+        }
+        Item { Layout.fillHeight: true; visible: !apps.inScope && !apps.ready && !saved.visible }
         Box {
             d: apps.d; inset: 13
-            visible: apps.ready && !apps.s.paused && (apps.viewOnly || d.pref.firstLaunch)
+            visible: apps.ready && !apps.inScope && !apps.s.paused && (apps.viewOnly || d.pref.firstLaunch)
             RowLayout {
                 Glyph { name: "info"; ink: apps.d.accent }
                 ZText {
@@ -154,38 +214,90 @@ Item {
                 ZButton { d: apps.d; visible: !apps.viewOnly; glyph: "close"; small: true; quiet: true; hint: d.t("知道了","知道了","Got it"); onClicked: apps.s.setPreference("firstLaunch", false) }
             }
         }
-        ZText {
-            objectName: "appNotice"
-            d: apps.d; Layout.fillWidth: true; text: d.focusAdvice(true); visible: apps.ready && !!text
-            color: d.warning; wrap: true; px: 12
+        PendingDialogRow {
+            d: apps.d; library: true; available: apps.ready && !apps.inScope
+            onToast: message => apps.toast(message)
         }
         ZText {
             objectName: "emptyApps"
-            d: apps.d; visible: apps.ready && !apps.items.length
+            d: apps.d; visible: apps.ready && !apps.inScope && !apps.items.length
             text: apps.filter === "launch" && !d.allowed(8)
                 ? d.t("Windows 未授权启动应用。请在「窗口」中查看已打开的窗口。","Windows 未允許啟動應用程式。請在「視窗」中檢視已開啟的視窗。","App launches are disabled for this session. Choose “Windows” to see open windows.")
                 : d.t("没有匹配的应用或窗口","沒有相符的應用程式或視窗","No matching apps or windows")
             muted: true; wrap: true; horizontalAlignment: Text.AlignHCenter
             Layout.fillWidth: true; Layout.topMargin: 34
         }
-        ListView {
+        GridView {
             id: results
             objectName: "libraryResults"
             Layout.fillHeight: true; Layout.fillWidth: true; Layout.bottomMargin: 16
-            clip: true; spacing: 6
-            model: apps.ready ? apps.items : []
+            readonly property int columns: apps.tiles ? Math.max(1, Math.floor(width / 168)) : 1
+            cellWidth: Math.max(1, Math.floor(width / columns))
+            cellHeight: apps.tiles ? 145 : 72
+            clip: true
+            visible: apps.ready && !apps.inScope
+            model: apps.items
             currentIndex: -1
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
-            onCountChanged: if (apps.selectionKey && apps.active >= 0) positionViewAtIndex(apps.active, ListView.Contain)
-            delegate: Rectangle {
+            onCountChanged: if (apps.selectionKey && apps.active >= 0) positionViewAtIndex(apps.active, GridView.Contain)
+            delegate: apps.tiles ? card : windowRow
+        }
+        Component {
+            id: card
+            AppTile {
+                id: tile
+                required property var modelData
+                required property int index
+                d: apps.d; itemKey: String(index)
+                title: modelData.name || modelData.title
+                running: !!modelData.running
+                subtitle: modelData.restricted ? d.t("仅查看","僅查看","View only")
+                        : modelData.parked && running ? d.t("已收起","已收起","Hidden")
+                        : running ? d.t("运行中","執行中","Running")
+                        : d.t("已安装","已安裝","Installed")
+                width: results.cellWidth; height: results.cellHeight
+                action: d.openAction(modelData)
+                canOpen: !apps.s.paused
+                canPin: true; pinned: modelData.pinned; menuAvailable: true
+                current: index === apps.active && (!!apps.selectionKey || apps.query.activeFocus)
+                function loadArt() { artwork = apps.s.appIcon(modelData.app) }
+                Component.onCompleted: loadArt()
+                onModelDataChanged: if (modelData) loadArt()
+                Connections {
+                    target: apps.s
+                    function onAppIconChanged(key) { if (key === tile.modelData.app) tile.loadArt() }
+                }
+                onLaunch: apps.showItem(modelData)
+                onPin: { apps.selectionKey = modelData.uid; apps.s.pinApp(modelData.app) }
+                onFocusItem: {
+                    apps.selectionKey = modelData.uid
+                    results.positionViewAtIndex(index, GridView.Contain)
+                }
+                onMore: location => {
+                    apps.selectionKey = modelData.uid
+                    context.openAt(modelData.uid, mapToItem(apps, location))
+                }
+            }
+        }
+        Component {
+            id: windowRow
+            Rectangle {
                 id: row
                 required property var modelData
                 required property int index
                 readonly property string scope: modelData.restricted ? apps.d.t("仅查看","僅檢視","View only") : ""
-                readonly property bool highlighted: index === apps.active && (!!apps.selectionKey || query.activeFocus)
-                width: results.width - 12; height: 66; radius: 11
-                color: highlighted ? apps.d.active : apps.d.panel
+                readonly property bool highlighted: index === apps.active && (!!apps.selectionKey || apps.query.activeFocus)
+                width: results.cellWidth - 12; height: 66; radius: 11
+                HoverHandler { id: hover; blocking: false }
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: (eventPoint, button) => {
+                        apps.selectionKey = row.modelData.uid
+                        context.openAt(row.modelData.uid, row.mapToItem(apps, eventPoint.position))
+                    }
+                }
+                color: highlighted ? apps.d.active : hover.hovered ? apps.d.faint : apps.d.panel
                 border.color: highlighted ? apps.d.accent : apps.d.line
                 RowLayout {
                     anchors.fill: parent; anchors.leftMargin: 13; anchors.rightMargin: 10; spacing: 7
@@ -197,7 +309,7 @@ Item {
                         Accessible.name: apps.d.openAction(row.modelData) + " " + row.modelData.title
                         Accessible.description: row.modelData.name + (row.scope ? " · " + row.scope : "")
                         onClicked: apps.showItem(row.modelData)
-                        onVisualFocusChanged: if (visualFocus) { apps.selectionKey = row.modelData.uid; results.positionViewAtIndex(row.index, ListView.Contain) }
+                        onVisualFocusChanged: if (visualFocus) { apps.selectionKey = row.modelData.uid; results.positionViewAtIndex(row.index, GridView.Contain) }
                         Keys.onReturnPressed: click()
                         Keys.onDownPressed: { apps.selectionKey = row.modelData.uid; apps.step(1); apps.focusQuery() }
                         Keys.onUpPressed: { apps.selectionKey = row.modelData.uid; apps.step(-1); apps.focusQuery() }
@@ -231,24 +343,112 @@ Item {
                         hint: selected ? d.t("取消固定","取消釘選","Unpin") : d.t("固定到启动器","釘選到啟動器","Pin to launcher")
                         onClicked: { apps.selectionKey = row.modelData.uid; apps.s.pinApp(row.modelData.app) }
                     }
-                    ZButton { d: apps.d; small: true; quiet: true; glyph: "prefs"; hint: d.t("应用与高清设置","應用程式與高畫質設定","App & HD settings"); onClicked: apps.options(row.modelData) }
-                    ZButton { d: apps.d; small: true; enabled: !apps.s.paused; text: d.openAction(row.modelData); onClicked: apps.showItem(row.modelData) }
+                    ZButton { d: apps.d; small: true; quiet: true; glyph: "prefs"; text: row.modelData.open && results.width >= 635 ? d.t("窗口设置","視窗設定","Window settings") : ""; hint: d.t("应用与高清设置","應用程式與高畫質設定","App & HD settings"); onClicked: apps.options(row.modelData) }
+                    ZButton {
+                        d: apps.d; small: true; quiet: true; glyph: "more"
+                        hint: d.t("更多操作","更多操作","More actions")
+                        onClicked: context.openAt(row.modelData.uid, mapToItem(apps, 0, height))
+                    }
+                }
+            }
+        }
+        ZButton {
+            d: apps.d; quiet: true; start: true; glyph: "grid"; trailingGlyph: "chevron"
+            Layout.fillWidth: true; Layout.bottomMargin: 13
+            visible: !apps.inScope && !apps.viewOnly && (apps.ready || saved.catalog.length > 0) && apps.height > 470
+            text: d.t("Mac 快捷应用","Mac 快捷應用程式","Mac shortcuts")
+            detail: d.t("从启动台或 Dock 打开 Windows 应用","從啟動台或 Dock 開啟 Windows 應用程式","Launch Windows apps from the Dock")
+            onClicked: apps.shortcuts("")
+        }
+    }
+
+    ZPopup {
+        id: context
+        objectName: "appContextMenu"
+        modal: false; focus: true; width: 230; padding: 6
+        property string uid: ""
+        property string sessionId: ""
+        readonly property var entry: apps.d.appCatalog.rows.find(row => row.uid === uid && row.session === sessionId)
+        readonly property bool manyWindows: apps.tiles && !!entry?.open && apps.d.appCatalog.rows.some(
+            row => row.open && row.app === entry.app && row.id !== entry.id)
+        onEntryChanged: if (visible && !entry) close()
+        function openAt(token, pos) {
+            const target = apps.d.appCatalog.rows.find(row => row.uid === token)
+            if (!target) return
+            sessionId = target.session
+            uid = token
+            if (!entry) return
+            x = Math.max(3, Math.min(pos.x, apps.width - width - 3))
+            y = Math.max(3, Math.min(pos.y, apps.height - implicitHeight - 3))
+            open()
+        }
+        popupDesign: apps.d; menuSurface: true
+        component Command: ZButton {
+            d: apps.d; Layout.fillWidth: true; start: true; menuRow: true; quiet: true; small: true
+            enabled: !!context.entry
+        }
+        contentItem: ColumnLayout {
+            spacing: 3
+            Command {
+                glyph: "star"; objectName: "appContextPin"
+                text: context.entry?.pinned ? d.t("取消固定","取消釘選","Unpin") : d.t("固定","釘選","Pin")
+                onClicked: { const row = context.entry; context.close(); if (row) apps.s.pinApp(row.app) }
+            }
+            Command {
+                glyph: "grid"; text: context.entry ? d.openAction(context.entry) : ""
+                enabled: !!context.entry && !apps.s.paused
+                onClicked: { const row = context.entry; context.close(); apps.showItem(row) }
+            }
+            Command {
+                objectName: "appContextOptions"
+                glyph: "prefs"; text: context.entry?.open && !apps.tiles ? d.t("窗口设置","視窗設定","Window settings") : d.t("应用设置","應用程式設定","App settings")
+                onClicked: { const row = context.entry; context.close(); if (row) apps.options(row) }
+            }
+            Command {
+                objectName: "appCreateShortcut"
+                glyph: "pin"; text: d.t("创建快捷应用","建立捷徑","Create shortcut")
+                enabled: !!context.entry && !apps.s.creatingShortcut && !apps.s.paused
+                onClicked: { const row = context.entry; context.close(); apps.saveShortcut(row) }
+            }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: apps.d.line }
+            Command {
+                glyph: "shield"; text: d.t("以管理员身份运行","以系統管理員身分執行","Run as administrator")
+                onClicked: { context.close(); d.unavailable(text) }
+            }
+            Command {
+                objectName: "appContextClose"
+                visible: !!context.entry?.open
+                enabled: visible && !apps.s.paused && (context.manyWindows || (!apps.viewOnly && !context.entry.restricted && !context.entry.parked))
+                glyph: context.manyWindows ? "grid" : "close"
+                text: context.manyWindows ? d.t("选择窗口…","選擇視窗…","Choose window…") : d.t("关闭窗口","關閉視窗","Close window")
+                danger: !context.manyWindows
+                onClicked: {
+                    const row = context.entry, choose = context.manyWindows
+                    context.close()
+                    if (!row) return
+                    if (choose) {
+                        apps.filter = "open"
+                        apps.query.text = row.name
+                    } else if (!apps.s.closeEntry(row)) {
+                        apps.toast(d.t("无法关闭此窗口，请检查连接和控制权限。","無法關閉此視窗，請檢查連線和控制權限。","Cannot close this window. Check your connection and control access."))
+                    }
                 }
             }
         }
     }
 
-    Popup {
+    ZSheet {
         id: preferences
+        objectName: "appPreferencesSheet"
+        d: apps.d; glyph: "prefs"; preferredWidth: 552
+        title: row?.open && !apps.tiles ? d.t("窗口设置","視窗設定","Window settings") : d.t("应用设置","應用程式設定","App settings")
         property var values: ({})
         property bool savedLayout: false
+        property bool showKeys: false
         property var row: apps.editing
-        anchors.centerIn: Overlay.overlay
-        width: Math.min(apps.width, 500)
-        height: Math.min(apps.height, form.contentHeight + 38)
-        padding: 20
-        modal: true; focus: true
         onAboutToShow: {
+            showKeys = false
+            appKeys.custom = false
             appKeys.clearDraft()
             savedLayout = !!row && apps.s.hasSavedWindowLayout(row.app)
             if (row) values = apps.s.appPreferences(row.app)
@@ -258,14 +458,68 @@ Item {
             apps.s.appPreference(row.app, key, value)
             if (row) values = apps.s.appPreferences(row.app)
         }
-        background: Rectangle { radius: 17; color: apps.d.panel; border.color: apps.d.line }
-        contentItem: PageFlow {
-            id: form
-            d: apps.d; inset: 0
+        actions: [
+            ZButton {
+                d: apps.d; small: true; text: d.t("恢复应用默认值","還原應用程式預設值","Use global defaults")
+                onClicked: {
+                    if (!preferences.row) return
+                    appKeys.clearDraft()
+                    appKeys.custom = false
+                    const app = preferences.row.app
+                    apps.s.restoreAppDefaults(app)
+                    preferences.values = apps.s.appPreferences(app)
+                }
+            },
+            ZButton {
+                d: apps.d; small: true; visible: preferences.savedLayout
+                text: d.t("忘记窗口布局","忘記視窗佈局","Forget layout")
+                hint: d.t("下次连接时自动摆放这个应用的窗口。","下次連線時自動排列這個應用程式的視窗。","Use automatic placement for this app next time.")
+                onClicked: {
+                    if (preferences.row && apps.s.forgetWindowLayout(preferences.row.app)) {
+                        preferences.savedLayout = false
+                        apps.toast(d.t("已忘记布局，当前窗口保持原位。","已忘記佈局，目前視窗保留原位。","Layout forgotten. Current windows stay in place."))
+                    }
+                }
+            },
+            Item { Layout.fillWidth: true },
+            ZButton { d: apps.d; text: d.t("完成","完成","Done"); primary: true; onClicked: preferences.close() }
+        ]
+        ColumnLayout {
+            Layout.fillWidth: true; spacing: 13
             RowLayout {
-                LiveIcon { appKey: preferences.row?.app || "" }
-                ZText { d: apps.d; text: preferences.row?.name || ""; strong: true; px: 16; Layout.fillWidth: true }
-                ZButton { d: apps.d; glyph: "close"; hint: d.t("关闭","關閉","Close"); quiet: true; onClicked: preferences.close() }
+                spacing: 12
+                LiveIcon { appKey: preferences.row?.app || ""; size: 42 }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    ZText { d: apps.d; text: preferences.row?.name || ""; strong: true; px: 16; Layout.fillWidth: true }
+                    ZText {
+                        d: apps.d; Layout.fillWidth: true; px: 12; muted: true
+                        text: preferences.row?.open && preferences.row.title !== preferences.row.name
+                              ? preferences.row.title : apps.s.deviceName || d.t("远程应用","遠端應用程式","Remote app")
+                    }
+                }
+                ZButton {
+                    d: apps.d; glyph: "pin"; small: true
+                    enabled: !apps.s.creatingShortcut
+                    text: apps.s.creatingShortcut ? d.t("正在创建…","正在建立…","Creating…")
+                                                  : d.t("创建快捷应用","建立 Mac 快捷應用程式","Create shortcut")
+                    hint: "~/Applications/Zephpane"
+                    onClicked: {
+                        const row = preferences.row
+                        preferences.close()
+                        apps.saveShortcut(row)
+                    }
+                }
+                ZButton {
+                    d: apps.d; small: true
+                    text: preferences.row ? d.openAction(preferences.row) : ""
+                    enabled: !!preferences.row && !apps.s.paused
+                    onClicked: {
+                        const target = preferences.row
+                        preferences.close()
+                        if (target) apps.s.selectEntry(target)
+                    }
+                }
             }
             RowLayout {
                 visible: !!preferences.row?.open
@@ -278,49 +532,26 @@ Item {
                 d: apps.d; Layout.fillWidth: true; text: d.t("高清融合时留在原屏","高畫質融合時留在原螢幕","Keep on original display in HD Fusion")
                 on: !!preferences.values.skipHD; onUpdateValue: v => preferences.update("skipHD", v)
             }
+            ZButton {
+                objectName: "appKeyDetails"
+                d: apps.d; glyph: "keyboard"; start: true; quiet: true
+                Layout.fillWidth: true
+                text: d.t("快捷键映射","快速鍵對應","Shortcut mapping")
+                detail: preferences.values.usesGlobalKeys ? d.t("沿用全局映射","使用全域對應","Use global shortcuts")
+                      : (preferences.values.keyProfile === "terminal" ? d.t("终端","終端機","Terminal")
+                        : preferences.values.keyProfile === "developer" ? d.t("开发","開發","Developer")
+                        : d.t("办公","辦公","Office")) +
+                        (Object.keys(appKeys.bindings).length ? d.t(" · 含自定义"," · 含自訂"," · Custom") : "")
+                trailingGlyph: preferences.showKeys ? "down" : "chevron"
+                onClicked: preferences.showKeys = !preferences.showKeys
+            }
             KeyBindings {
                 id: appKeys; d: apps.d; values: preferences.values; perApp: true
+                visible: preferences.showKeys
                 onEdit: (key, value) => preferences.update(key,value)
             }
             ZToggle { d: apps.d; Layout.fillWidth: true; text: d.t("原样发送按键","原樣傳送按鍵","Raw keys"); on: !!preferences.values.rawKeys; onUpdateValue: v => preferences.update("rawKeys", v) }
             ZToggle { d: apps.d; Layout.fillWidth: true; text: d.t("显示 Dock 角标","顯示 Dock 角標","Dock badge"); on: !!preferences.values.badge; onUpdateValue: v => preferences.update("badge", v) }
-            RowLayout {
-                ZButton {
-                    d: apps.d; small: true; text: d.t("恢复应用默认值","還原應用程式預設值","Use global defaults")
-                    onClicked: {
-                        if (!preferences.row) return
-                        appKeys.clearDraft()
-                        const app = preferences.row.app
-                        apps.s.restoreAppDefaults(app)
-                        preferences.values = apps.s.appPreferences(app)
-                    }
-                }
-                ZButton {
-                    d: apps.d; small: true; visible: preferences.savedLayout
-                    text: d.t("忘记窗口布局","忘記視窗佈局","Forget layout")
-                    hint: d.t("下次连接时自动摆放这个应用的窗口。","下次連線時自動排列這個應用程式的視窗。","Use automatic placement for this app next time.")
-                    onClicked: {
-                        if (preferences.row && apps.s.forgetWindowLayout(preferences.row.app)) {
-                            preferences.savedLayout = false
-                            apps.toast(d.t("已忘记布局，当前窗口保持原位。","已忘記佈局，目前視窗保留原位。","Layout forgotten. Current windows stay in place."))
-                        }
-                    }
-                }
-            }
-            ZButton {
-                d: apps.d; glyph: "pin"; small: true
-                enabled: !apps.s.creatingShortcut
-                text: apps.s.creatingShortcut ? d.t("正在创建…","正在建立…","Creating…")
-                                              : d.t("创建 Mac 快捷应用","建立 Mac 快捷應用程式","Create Mac shortcut")
-                hint: "~/Applications/Zephpane"
-                onClicked: {
-                    if (!preferences.row) return
-                    apps.reviewingShortcut = false
-                    const key = apps.s.createShortcut(preferences.row.app)
-                    preferences.close()
-                    if (!apps.s.creatingShortcut && !apps.reviewingShortcut) apps.shortcutResult(!!key)
-                }
-            }
             PanelTitle { d: apps.d; visible: !!preferences.row?.open; text: d.t("高清融合","高畫質融合","HD Fusion"); glyph: "pc" }
             ZText {
                 d: apps.d; visible: !!preferences.row?.open; wrap: true; muted: true; px: 12; Layout.fillWidth: true

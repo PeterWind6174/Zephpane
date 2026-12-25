@@ -137,6 +137,37 @@ static bool zoomedInputMapping() {
 }
 
 int main() {
+  zeph::FusionSize transition;
+  transition.remember(1028, 829, 1., true);
+  if (transition.scale(1028, 829, 1512, 950, 1.1, true) != 1. ||
+      transition.scale(2056, 1658, 1512, 950, 1.7, true) != .5 ||
+      transition.scale(2056, 1658, 1512, 950, 1.8, false) ||
+      transition.scale(2056, 1658, 1512, 950, 3., true))
+    return 110;
+  transition.begin(771, 622);
+  transition.remember(771, 622, 3., true);
+  const auto scaleHD = transition.scale(2056, 1658, 1512, 950, 3.5, true);
+  if (round(2056 * scaleHD) != 771 || round(1658 * scaleHD) != 622)
+    return 111;
+  // The first frame read during restore was 511 x 413. The actual host
+  // return happened a minute later and must use the user's original size.
+  transition.begin(1035, 833);
+  transition.remember(1031, 831, 10., true);
+  const auto actualScale = transition.scale(2062, 1662, 1512, 950, 10.5, true);
+  if (zeph::restoredWindow(2062, 1662, actualScale, 1035, 833, 1512, 950) !=
+          std::pair{1035.,833.} ||
+      zeph::restoredWindow(2062, 1662, actualScale, 1035, 833, 1034, 950).first > 1034 ||
+      zeph::restoredWindow(2062, 1662, .5, 1035, 833, 1512, 950).first != 1031)
+    return 114;
+  transition.cancel(true);
+  transition.remember(511, 413, 85., false);
+  if (transition.scale(1035, 833, 1512, 950, 85.2, false) != 1. || transition.homeWidth)
+    return 112;
+  transition.begin(882, 581);
+  transition.remember(882, 581, 90., true);
+  transition.remember(1290, 790, 91., false);
+  if (transition.scale(1764, 1162, 1512, 950, 91.2, false) != .5)
+    return 113;
   using namespace zeph;
   HoverPacing mouse;
   if (mouse.offer(1.) != 0 || mouse.offer(1.004) <= 0)
@@ -209,7 +240,14 @@ int main() {
   ++swapped.track;
   if (!canHoldTrack(source, swapped) || canHoldTrack(swapped, source))
     return 60;
-  for (auto field : {&SurfaceVersion::id, &SurfaceVersion::epoch, &SurfaceVersion::geometry,
+  auto movedSwap = swapped;
+  ++movedSwap.geometry;
+  if (!canHoldTrack(source, movedSwap))
+    return 62;
+  movedSwap.geometry = source.geometry - 1;
+  if (canHoldTrack(source, movedSwap))
+    return 63;
+  for (auto field : {&SurfaceVersion::id, &SurfaceVersion::epoch,
                      &SurfaceVersion::width, &SurfaceVersion::height, &SurfaceVersion::dpi}) {
     auto changed = swapped;
     ++(changed.*field);
@@ -285,6 +323,17 @@ int main() {
   }
   const auto odd = alignedViewport(contain(955, 815, 478, 408), 2., 955, 815);
   const auto doubled = alignedViewport(contain(640, 480, 640, 480), 2., 640, 480);
+  const Viewport dialog{5, 10, 500, 360};
+  for (int factor : {1, 2}) {
+    auto title = [&](double x, double y, int height = 26) {
+      return inDialogTitle(dialog, x, y, 500 * factor, 360 * factor,
+                           96 * factor, height * factor);
+    };
+    if (!title(205, 357) || title(205, 343) || title(205, 371) ||
+        title(25, 357) || title(365, 357) || title(205, 357, 0) ||
+        title(205, 357, 80))
+      return 40;
+  }
   if (!crispPixels(odd, 2., 955, 815) || !crispPixels(doubled, 2., 640, 480) ||
       crispPixels(odd, 2., 600, 400) || crispPixels({}, 2., 0, 0) ||
       !odd.inside(477.25, 407.25) || odd.inside(477.5, 407.5))

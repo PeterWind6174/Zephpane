@@ -1114,10 +1114,10 @@ void ViewerTests::compareOffice(Viewer &v, const QString &token, int rounds,
       const auto controlBack = [&] {
         return !gap() && !v.suspended && v.inputVersion > startingVersion;
       };
-      QTest::qWaitFor([&] {
+      const bool observed = QTest::qWaitFor([&] {
         return !stillHere() || (controlBack() && v.shown.value(track) > before);
       }, 7500);
-      qInfo() << "failure-observation" << mode << "elapsed-ms" << elapsed.elapsed()
+      qInfo() << "failure-observation" << mode << "observed" << observed << "elapsed-ms" << elapsed.elapsed()
               << "same-session-target" << stillHere()
               << "control-returned" << (stillHere() && controlBack())
               << "new-layer" << (stillHere() && v.shown.value(track) > before)

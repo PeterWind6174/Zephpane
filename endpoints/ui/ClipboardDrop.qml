@@ -3,18 +3,17 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-Popup {
+ZPopup {
     id: dialog
     required property Design d
     readonly property var api: d.session.drops
     readonly property var item: api.offer
-    readonly property bool image: !!item.thumbnail
     signal toast(string message)
     objectName: "clipboardDrop"
     parent: Overlay.overlay; anchors.centerIn: Overlay.overlay
     width: 465; padding: 20; modal: true; focus: true
     closePolicy: Popup.CloseOnEscape
-    background: Rectangle { radius: 16; color: dialog.d.panel; border.color: dialog.d.line }
+    popupDesign: dialog.d
     Connections {
         target: dialog.api
         function onChanged() {
@@ -29,18 +28,7 @@ Popup {
             text: d.t("替换 Windows 剪贴板？","取代 Windows 剪貼簿？","Replace the Windows clipboard?") }
         ZText { d: dialog.d; Layout.fillWidth: true; strong: true
             text: (dialog.item.device ?? "") + (dialog.item.application ? "   ·   " + dialog.item.application : "") }
-        Rectangle {
-            Layout.fillWidth: true; implicitHeight: dialog.image ? 148 : sample.implicitHeight + 22
-            radius: 9; color: dialog.d.faint
-            Image { visible: dialog.image; anchors.centerIn: parent; width: 300; height: 124
-                cache: false; source: dialog.item.thumbnail ?? ""; fillMode: Image.PreserveAspectFit }
-            ZText { id: sample; d: dialog.d; visible: !dialog.image; anchors.centerIn: parent
-                width: parent.width - 24; maximumLineCount: 4; wrap: true; elide: Text.ElideRight
-                text: (dialog.item.sample ?? "") + (dialog.item.more ? "…" : "") }
-        }
-        ZText { d: dialog.d; Layout.fillWidth: true; muted: true; px: 12
-            text: dialog.image ? (dialog.item.width + " × " + dialog.item.height + " px")
-                  : d.t("纯文字","純文字","Plain text") + "   ·   " + (dialog.item.bytes ?? 0) + " B" }
+        ClipboardSample { d: dialog.d; item: dialog.item }
         ZText { d: dialog.d; Layout.fillWidth: true; wrap: true
             text: d.t("确认后发送到 Windows 剪贴板。请回到目标应用，核对位置后粘贴。30 秒内有效。",
                       "確認後傳送到 Windows 剪貼簿。請回到目標應用程式，確認位置後貼上。30 秒內有效。",

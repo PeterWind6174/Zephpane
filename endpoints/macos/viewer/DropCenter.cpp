@@ -4,10 +4,14 @@
 #include "transfer.h"
 #include <QBuffer>
 #include <QDir>
+#include <QTime>
 #include <QDrag>
 #include <QDropEvent>
 #include <QFileInfo>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLocale>
 #include <QMimeData>
 #include <QSet>
 #include <QUuid>
@@ -58,6 +62,30 @@ QImage imageOf(const Clip &clip) {
   return QImage(clip.bgra.data(), int(clip.width), int(clip.height),
                 QImage::Format_ARGB32);
 }
+// Only a bounded plain-text sample or a PNG thumbnail is presented to QML.
+// Never interpret rich text or carry links from the clipboard into the UI.
+QVariantMap clipboardSample(const Clip &data) {
+  QVariantMap preview;
+  if (data.right() == ClipText) {
+    const auto content = QString::fromStdString(data.text);
+    preview["sample"] = content.left(content.size() > 180 && content[179].isHighSurrogate() ? 179 : 180);
+    preview["more"] = content.size() > 180;
+    preview["bytes"] = qint64(data.text.size());
+  } else {
+    QBuffer image;
+    if (!image.open(QIODevice::WriteOnly) ||
+        !imageOf(data)
+             .scaled(300, 124, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+             .save(&image, "PNG")) {
+      return {};
+    }
+    preview["thumbnail"] = "data:image/png;base64," +
+                           QString::fromLatin1(image.buffer().toBase64());
+    preview["width"] = data.width;
+    preview["height"] = data.height;
+  }
+  return preview;
+}
 } // namespace
 DropCenter::DropCenter(Viewer &viewer) : v(viewer) {
   connect(&v.dataControls, &DataControls::clipboardChanged, this,
@@ -68,18 +96,90 @@ DropCenter::DropCenter(Viewer &viewer) : v(viewer) {
     if (r.job.op != FileOp::Download || !r.job.selection || !downloads.contains(r.id))
       return;
     auto item = downloads.take(r.id);
+    v.fileCenter.waitForDelivery(r.id, item.token);
+    if (auto it = exports.find(item.token); it != exports.end())
+      it->bytes = r.progress.bytes;
     const auto path = QDir(item.root->path()).canonicalPath() + "/" + item.name;
     const QFileInfo info(path);
     if (r.status || r.conflict || !fileActive() || fileEpoch != v.epoch || !fileSession || !*fileSession ||
         r.actual != item.name.toStdString() || info.isSymLink() || info.isBundle() ||
-        info.canonicalFilePath() != path || (item.folder ? !info.isDir() : !info.isFile()))
+        info.canonicalFilePath() != path || (item.folder ? !info.isDir() : !info.isFile())) {
+      v.fileCenter.finishDelivery(item.token, false);
       item.ready({});
-    else
+    } else
       item.ready(std::move(item.root));
   });
 }
 DropCenter::~DropCenter() { cancelDownloads(); }
+void DropCenter::clearReceipts() {
+  if (recent.isEmpty())
+    return;
+  recent.clear();
+  emit receiptsChanged();
+}
+// Keep a bounded local receipt even if Finder covered the target when a
+// drop finished. Never persist names, paths, server text or drag tickets.
+void DropCenter::receipt(int source, bool toMac, const QString &status,
+                         const QString &destination, int count, quint64 bytes) {
+  struct Hint { const char *zh, *tw, *en; };
+  static const QHash<QString, Hint> labels{
+      {"delivered", {"文件已送达", "檔案已送達", "Files delivered"}},
+      {"copy", {"保留了同名文件，已另存副本", "保留了同名檔案，已另存副本", "Saved a copy beside the existing file"}},
+      {"folder", {"请在资源管理器中打开本地文件夹后重试", "請在檔案總管開啟本機資料夾後重試", "Open a local folder in Explorer and try again"}},
+      {"miss", {"无法定位落点，请拖到文件列表内", "找不到放置位置，請拖至檔案清單內", "Drop inside the file list in Explorer"}},
+      {"write", {"无法写入此目录，请检查文件夹权限", "無法寫入此目錄，請檢查資料夾權限", "Check write access to this folder"}},
+      {"target", {"窗口无法接收文件，请确认它可操作后重试", "視窗無法接收檔案，請確認它可操作後再試", "Activate the destination window and try again"}},
+      {"openPermission", {"请在 Windows 设备权限中允许打开文档和启动应用", "請在 Windows 裝置權限允許開啟文件和啟動程式", "Allow documents and app launches on Windows"}},
+      {"changed", {"窗口或控制权限已变化，请重新拖放", "視窗或控制權限已變更，請重新拖放", "The window or access changed. Drag again."}},
+      {"textOnly", {"请一次拖入一个文本文件，如 .txt、.log 或 .md", "請一次拖入一個文字檔，如 .txt、.log 或 .md", "Drop one text file, e.g. .txt, .log or .md"}},
+      {"document", {"记事本未能打开文本，请检查文件大小和权限", "記事本未能開啟文字檔，請檢查檔案大小和權限", "Notepad could not open this file. Check its size and permissions."}},
+      {"delivery", {"目标应用未确认接收文件，请检查窗口", "目標程式未確認接收檔案，請查看視窗", "Check the destination app. Delivery was not confirmed."}},
+      {"timeout", {"Windows 响应超时，请先检查文件是否已送达", "Windows 回應逾時，請先查看檔案是否已送達", "Windows timed out. Check the destination before retrying."}},
+      {"busy", {"正在处理上一次拖放，请稍候", "上次拖放仍在進行，請稍候", "Wait for the previous drop to finish"}},
+      {"source", {"请检查本地文件、文件名和读取权限", "請檢查本機檔案、檔名和讀取權限", "Check the local files, names and read access"}},
+      {"selection", {"请选中本地文件，拖出后再松开", "請選取本機檔案，拖出後再放開", "Select local files and drag outside before releasing"}},
+      {"scope", {"文件不在允许读取的目录内，请检查 Windows 文件权限", "檔案不在允許讀取的目錄內，請檢查 Windows 檔案權限", "Check which Windows folders are shared for reading"}},
+      {"preparing", {"资源管理器仍在读取所选项目，请稍后重新拖出", "檔案總管仍在讀取所選項目，請稍後再拖出", "Explorer was still reading the selection. Drag again in a moment."}},
+      {"wait", {"尚未取得文件，请等到显示文件图标后再松开", "尚未取得檔案，請等到出現檔案圖示再放開", "Wait for the file icon before releasing"}},
+      {"save", {"访达未能保存，请检查目录权限和同名文件", "Finder 未能儲存，請檢查目錄權限和同名檔案", "Finder could not save. Check folder permissions and existing names."}},
+      {"read", {"无法读取 Windows 文件，请检查权限和连接", "無法讀取 Windows 檔案，請檢查權限和連線", "Check access to the Windows files and the connection"}},
+      {"partial", {"部分文件已传输，请先检查目标位置", "部分檔案已傳送，請先檢查目標位置", "Some files transferred. Check the destination before retrying."}},
+      {"interrupted", {"传输中断，请检查连接和可用空间", "傳送中斷，請檢查連線和可用空間", "Transfer interrupted. Check the connection and free space."}}};
+  // Success is issued only by the local completion paths, never by a
+  // free-form error string returned in a peer's negative acknowledgement.
+  const auto hint = labels.value(status, labels.value("interrupted"));
+  const auto lang = v.prefs.value("language");
+  auto msg = QString::fromUtf8(lang == "en" ? hint.en : lang == "zh-Hant" ? hint.tw : hint.zh);
+  const bool ok = status == "delivered" || status == "copy";
+  // Describe the resolved drop target. Never echo a remote filename or path.
+  if (ok && !toMac) {
+    if (destination == "child")
+      msg += lang == "en" ? " · Subfolder" : lang == "zh-Hant" ? " · 子資料夾" : " · 子文件夹";
+    if (destination == "current")
+      msg += lang == "en" ? " · Current folder" : lang == "zh-Hant" ? " · 目前資料夾" : " · 当前文件夹";
+  }
+  if (ok && count > 0) {
+    if (count > 1)
+      msg += QStringLiteral(" · %1").arg(count) + (lang == "en" ? " items" : lang == "zh-Hant" ? " 項" : " 项");
+    msg += " · " + QLocale().formattedDataSize(qint64(bytes), 1);
+  }
+  recent.prepend(QVariantMap{{"time", QTime::currentTime().toString("HH:mm:ss")},
+                              {"toMac", toMac}, {"ok", ok}, {"message", msg}});
+  while (recent.size() > 6)
+    recent.removeLast();
+  emit receiptsChanged();
+  if (source)
+    v.surfaceNotice(source, msg);
+}
 void DropCenter::cancelDownloads() {
+  auto &files = v.fileCenter;
+  // Each Finder item may have a pending save. Do not cancel an unrelated
+  // Windows drop, even if that was the most recent transfer.
+  QStringList saving;
+  for (auto it = files.confirming.cbegin(); it != files.confirming.cend(); ++it)
+    if (it->value("promise").toBool())
+      saving.append(it.key());
+  exports.clear();
   if (fileSession)
     *fileSession = false;
   fileSession.reset();
@@ -89,6 +189,8 @@ void DropCenter::cancelDownloads() {
       v.fileCenter.exchange->cancel(it.key());
     it->ready({});
   }
+  for (const auto &token : saving)
+    files.finishDelivery(token, false);
 }
 void DropCenter::attach(QWindow *view) {
   if (window)
@@ -163,25 +265,12 @@ bool DropCenter::review(Clip data, QString app) {
              {"device", v.deviceName()},
              {"application",
               v.apps.value(app)["title"].toString().simplified().left(80)}};
-  if (data.right() == ClipText) {
-    const auto content = QString::fromStdString(data.text);
-    preview["sample"] = content.left(180);
-    preview["more"] = content.size() > 180;
-    preview["bytes"] = qint64(data.text.size());
-  } else {
-    QBuffer image;
-    if (!image.open(QIODevice::WriteOnly) ||
-        !imageOf(data)
-             .scaled(300, 124, Qt::KeepAspectRatio, Qt::SmoothTransformation)
-             .save(&image, "PNG")) {
-      preview.clear();
-      return false;
-    }
-    preview["thumbnail"] = "data:image/png;base64," +
-                           QString::fromLatin1(image.buffer().toBase64());
-    preview["width"] = data.width;
-    preview["height"] = data.height;
+  const auto sample = clipboardSample(data);
+  if (sample.isEmpty()) {
+    preview.clear();
+    return false;
   }
+  preview.insert(sample);
   item = std::move(data);
   QTimer::singleShot(30000, this, [this, ticket] {
     if (preview.value("token") == ticket)
@@ -328,6 +417,35 @@ bool DropCenter::sendToSystem(std::unique_ptr<QMimeData> data) {
   return true;
 }
 bool DropCenter::dragReceived() { return sendToSystem(received()); }
+QVariantMap DropCenter::previewReceived(const QString &receipt) const {
+  if (!active() || receipt.isEmpty() || v.dataControls.clip().value("receipt") != receipt)
+    return {};
+  auto content = v.dataControls.dragDelivery();
+  if (!content || !(content->right() & v.rights))
+    return {};
+  return clipboardSample(*content);
+}
+bool DropCenter::chooseDocuments() {
+  if (!window || !active() || !fileActive() || !(v.fileCenter.allowed & FileReceive))
+    return false;
+  return finder::choose(window, [self = QPointer<DropCenter>(this), epoch = v.epoch,
+                                  generation = v.viewerGeneration](QList<QUrl> urls) {
+    if (self && self->active() && self->fileActive() && self->v.epoch == epoch &&
+        self->v.viewerGeneration == generation && (self->v.fileCenter.allowed & FileReceive))
+      self->v.documentCenter.preview(std::move(urls));
+  });
+}
+bool DropCenter::revealFile(QString item) {
+  const auto data = files({std::move(item)});
+  if (!data || data->urls().size() != 1)
+    return false;
+  finder::reveal(data->urls().front().toLocalFile());
+  return true;
+}
+bool DropCenter::reviewFile(QString item) {
+  auto data = files({std::move(item)});
+  return data && (v.fileCenter.allowed & FileReceive) && v.documentCenter.preview(data->urls());
+}
 bool DropCenter::dragFiles(QStringList items) {
   return sendToSystem(files(std::move(items)));
 }
@@ -355,24 +473,159 @@ QList<finder::Promise> DropCenter::remoteFiles(QStringList paths) {
     if (name.isEmpty() || name.startsWith('.') || name.contains('/') ||
         name != path.section('/', -1) || !zp_file_valid(name.toUtf8().constData()))
       return {};
-    auto start = [guard = QPointer<DropCenter>(this), grant = fileSession, row,
+    const auto token = QUuid::createUuid().toString(QUuid::Id128);
+    auto start = [guard = QPointer<DropCenter>(this), grant = fileSession, row, token,
                   epoch = v.epoch, until = QDeadlineTimer(90000),
                   claimed = std::make_shared<std::atomic_bool>(false)](finder::Ready ready) {
       if (claimed->exchange(true) || !guard || !*grant || until.hasExpired() ||
           guard->fileSession != grant || guard->v.epoch != epoch)
         return ready({});
-      guard->stageFile(row, std::move(ready));
+      guard->stageFile(row, std::move(ready), token);
     };
-    offers.push_back({name, row.value("folder").toBool(), fileSession, std::move(start)});
+    auto published = [guard = QPointer<DropCenter>(this), grant = fileSession, token](bool ok, bool copy) {
+      if (guard && *grant && guard->fileSession == grant)
+        guard->v.fileCenter.finishDelivery(token, ok, copy);
+    };
+    offers.push_back({name, row.value("folder").toBool(), fileSession, std::move(start),
+                      std::move(published)});
   }
   return offers;
 }
 
-void DropCenter::stageFile(QVariantMap row, finder::Ready ready) {
+bool DropCenter::canExport(int id, const QString &app) const {
+  const auto row = v.sources.value(id);
+  return !app.isEmpty() && fileActive() && v.personalControl() && v.isFusion && !v.isPreview &&
+         !v.onSecureDesktop && !v.hiddenView && !v.desktopPause && row["app"] == app &&
+         row["finderDrag"].toBool() && v.canControlSource(row) &&
+         granted(v.rights, FileSend | Input | Fusion);
+}
+QJsonObject DropCenter::explorerOffer(const QJsonObject &j) {
+  const int id = j["id"].toInt();
+  const auto row = v.sources.value(id);
+  const QString app = row["app"].toString();
+  const auto items = j["items"].toArray();
+  if (!canExport(id, app) || items.size() > 32 ||
+      j["gesture"].toInteger() <= 0 || row["track"] != j["track"] ||
+      row["geometry"] != j["geometry"] || j["epoch"].toInteger() != qint64(v.epoch) ||
+      j["inputVersion"].toInteger(-1) != v.inputVersion)
+    return {};
+  if (items.isEmpty()) {
+    if (j["problem"] != "scope" && j["problem"] != "selection" && j["problem"] != "preparing")
+      return {};
+    return {{"type", "finderOffer"}, {"id", id}, {"gesture", j["gesture"]},
+            {"problem", j["problem"]}, {"epoch", row["epoch"]}, {"track", row["track"]},
+            {"geometry", row["geometry"]}, {"inputVersion", qint64(v.inputVersion)},
+            {"viewerGeneration", v.viewerGeneration}};
+  }
+  // The agent sees just the promised name and a single-use, local ticket.
+  // Neither the remote relative path nor Finder's destination goes over this pipe.
+  exports.removeIf([](const auto &it) {
+    return !it.value().claimed && it.value().expiry.hasExpired();
+  });
+  if (exports.size() + items.size() > 128)
+    return {};
+  QJsonArray offered;
+  QHash<QString, Export> batch;
+  QSet<QString> unique;
+  for (const auto &value : items) {
+    auto item = value.toObject();
+    const auto path = item["path"].toString();
+    const auto name = path.section('/', -1);
+    if (!item["folder"].isBool() || name.isEmpty() || name.startsWith('.') ||
+        unique.contains(name.toCaseFolded()) || path.size() > 4096 || path.contains(QChar::Null) ||
+        !zp_file_valid(path.toUtf8().constData()) ||
+        (path.startsWith('@') && !v.fileCenter.places.contains(path.section('/', 0, 0))))
+      return {};
+    unique.insert(name.toCaseFolded());
+    const auto token = QUuid::createUuid().toString(QUuid::Id128);
+    const bool folder = item["folder"].toBool();
+    batch.insert(token, Export{id, app, v.epoch, v.viewerGeneration, v.inputVersion,
+        {{"name", name}, {"path", path}, {"folder", folder}}, QDeadlineTimer(90000), false, {}});
+    offered.append(QJsonObject{{"token", token}, {"name", name}, {"folder", folder}});
+  }
+  exports.insert(batch);
+  return {{"type", "finderOffer"}, {"id", id}, {"gesture", j["gesture"]}, {"items", offered},
+          {"epoch", row["epoch"]}, {"track", row["track"]}, {"geometry", row["geometry"]},
+          {"inputVersion", qint64(v.inputVersion)}, {"viewerGeneration", v.viewerGeneration}};
+}
+void DropCenter::exportRequest(const QString &app, const QJsonObject &j, bool fresh) {
+  const auto token = j["token"].toString();
+  const int id = j["id"].toInt();
+  if (j["type"] == "finderDone") {
+    auto it = exports.find(token);
+    if (it != exports.end() && it->app == app && it->source == id && it->root) {
+      const bool current = fresh && it->epoch == v.epoch && it->generation == v.viewerGeneration &&
+                           it->input == v.inputVersion && canExport(id, app);
+      const auto bytes = it->bytes;
+      exports.erase(it);
+      const bool saved = current && j["saved"].toBool();
+      const bool copy = saved && j["savedCopy"].toBool();
+      v.fileCenter.finishDelivery(token, saved, copy);
+      if (current)
+        receipt(id, true, !saved ? "save" : copy ? "copy" : "delivered", {}, 1, bytes);
+    }
+    return;
+  }
+  // AppKit is waiting for a completion even on expiration or session changes.
+  // Send a path only for a successful claim by the original surface.
+  auto reply = [this, app, id, token](finder::Staging root) {
+    const auto agent = v.agents.find(app);
+    if (agent == v.agents.end())
+      return;
+    QJsonObject notice{{"type", "finderReady"}, {"token", token}, {"id", id}};
+    if (root)
+      notice["directory"] = QDir(root->path()).canonicalPath();
+    v.write(*agent->second, QJsonDocument(notice).toJson(QJsonDocument::Compact));
+    if (!root && canExport(id, app))
+      receipt(id, true, "read");
+  };
+  if (!fresh)
+    return reply({});
+  resolveExport(app, id, token, std::move(reply));
+}
+
+void DropCenter::resolveExport(const QString &app, int id, const QString &token,
+                               finder::Ready reply) {
+  auto it = exports.find(token);
+  if (it == exports.end() || it->app != app || it->source != id || it->claimed)
+    return reply({});
+  it->claimed = true;
+  const Export offer = *it;
+  auto finish = [this, token, offer, reply = std::move(reply)](finder::Staging root) {
+    auto pending = exports.find(token);
+    if (pending == exports.end() || !root || v.epoch != offer.epoch ||
+        v.viewerGeneration != offer.generation ||
+        v.inputVersion != offer.input || !canExport(offer.source, offer.app)) {
+      if (pending != exports.end())
+        exports.erase(pending);
+      v.fileCenter.finishDelivery(token, false);
+      return reply({});
+    }
+    pending->root = root;
+    // Normally released immediately after Finder publishes the item.
+    QTimer::singleShot(300000, this, [this, token] {
+      if (exports.remove(token))
+        v.fileCenter.finishDelivery(token, false);
+    });
+    reply(std::move(root));
+  };
+  if (offer.expiry.hasExpired() || !canExport(id, app) || offer.epoch != v.epoch ||
+      offer.generation != v.viewerGeneration || offer.input != v.inputVersion ||
+      !v.fileCenter.start())
+    return finish({});
+  if (!fileSession || fileEpoch != v.epoch) {
+    fileSession = std::make_shared<std::atomic_bool>(true);
+    fileEpoch = v.epoch;
+  }
+  stageFile(offer.item, std::move(finish), token, true);
+}
+
+void DropCenter::stageFile(QVariantMap row, finder::Ready ready,
+                           const QString &token, bool explorer) {
   auto &x = v.fileCenter;
-  if (!fileActive() || !x.exchange || !(x.allowed & FileSend) || x.panes[1].request ||
+  if (!fileActive() || !x.exchange || !(x.allowed & FileSend) ||
       x.syncId || x.mutationId || !x.pastePending.isEmpty() ||
-      downloads.size() >= 32 || !x.remote().contains(row))
+      downloads.size() >= 32 || (!explorer && (x.panes[1].request || !x.remote().contains(row))))
     return ready({});
   auto root = std::make_shared<QTemporaryDir>();
   if (!root->isValid())
@@ -393,7 +646,7 @@ void DropCenter::stageFile(QVariantMap row, finder::Ready ready) {
   const auto id = x.exchange->submit(std::move(job));
   if (!id)
     return ready({});
-  downloads.insert(id, Pending{name, folder, std::move(root), std::move(ready)});
+  downloads.insert(id, Pending{name, folder, std::move(root), std::move(ready), token});
 }
 
 bool DropCenter::dragRemoteFiles(QStringList items) {

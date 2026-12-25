@@ -6,6 +6,15 @@ kit=${QT_KIT:-"$HOME/Qt/6.11.1/macos"}
 id=$(cat "$build_dir/build-id.txt")
 printf '%s\n' "$id" | grep -Eq '^phase1-[0-9a-f]{12}$'
 out="dist/$id/mac"
+mode=${2:-}
+if [ "$mode" = --development ]; then
+    test -n "${ZP_CODESIGN_IDENTITY:-}" && test "$ZP_CODESIGN_IDENTITY" != "-" || exit 2
+    export ZP_DEVELOPMENT_BUILD="$id"
+    out="build/fixed/$id"
+elif [ -n "$mode" ]; then
+    echo "Unknown package mode: $mode" >&2
+    exit 2
+fi
 for file in "$out/Zephpane.app" "$out/Zephpane-mac-arm64.zip"; do
     if [ -e "$file" ] || [ -L "$file" ]; then
         echo "Refusing to merge with an existing package: $file" >&2
@@ -14,6 +23,7 @@ for file in "$out/Zephpane.app" "$out/Zephpane-mac-arm64.zip"; do
 done
 mkdir -p "$out"
 stage=$(mktemp -d "$PWD/build/package.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
 app="$stage/Zephpane.app"
 ditto "$build_dir/Zephpane.app" "$app"
 notices="$app/Contents/Resources/Notices"
@@ -30,7 +40,7 @@ else
     rust_docs="$(rustc --print sysroot)/share/doc/rust"
 fi
 cp "$rust_docs/COPYRIGHT-library.html" "$notices/Rust-library.html"
-python3 scripts/deploy-qt.py "$app" "$kit"
+python3 scripts/deploy-qt.py "$app" "$kit" ${mode:+"$mode"}
 # Validate the deployed bundle, including builds made outside the usual tree.
 usage=$(plutil -extract NSLocalNetworkUsageDescription raw "$app/Contents/Info.plist")
 test -n "$usage"
@@ -49,6 +59,10 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1 \
     "$app/Contents/MacOS/Zephpane" --smoke
 "$app/Contents/MacOS/Zephpane" --version
 ditto -c -k --keepParent "$app" "$stage/Zephpane-mac-arm64.zip"
+if [ "$mode" = --development ]; then
+    mv "$stage/Zephpane-mac-arm64.zip" "$out/"
+    exit 0
+fi
 mv "$app" "$out/Zephpane.app"
 mv "$stage/Zephpane-mac-arm64.zip" "$out/"
 rmdir "$stage"

@@ -3,6 +3,7 @@
 #include "peer.h"
 #include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 #include <QVariantMap>
 
@@ -11,10 +12,13 @@ class TransferCenter final : public QObject {
   friend class DocumentCenter;
   friend class DataControls;
   friend class DropCenter;
+  friend class Viewer;
+  friend class ViewerTests;
   Q_PROPERTY(QVariantMap state READ state NOTIFY changed)
   Q_PROPERTY(QVariantList local READ local NOTIFY listsChanged)
   Q_PROPERTY(QVariantList remote READ remote NOTIFY listsChanged)
   Q_PROPERTY(QVariantList history READ history NOTIFY listsChanged)
+  Q_PROPERTY(int waitingCopies READ waitingCopies NOTIFY listsChanged)
   Q_PROPERTY(QVariantMap syncState READ syncState NOTIFY syncChanged)
 public:
   TransferCenter();
@@ -26,9 +30,11 @@ public:
   Q_INVOKABLE bool validFolderName(bool remote, QString parent,
                                    QString name) const;
   QVariantMap state() const { return info; }
+  QString menuProgress(const QString &language, bool compact) const;
   QVariantList local() const { return panes[0].entries; }
   QVariantList remote() const { return panes[1].entries; }
-  QVariantList history() const { return recent; }
+  QVariantList history() const { return waiting.isEmpty() ? recent : waiting + recent; }
+  int waitingCopies() const { return static_cast<int>(waiting.size()); }
   QVariantMap syncState() const { return review; }
   Q_INVOKABLE bool compareFolders();
   Q_INVOKABLE bool selectAdditions(QString token, int direction);
@@ -45,7 +51,9 @@ public:
   Q_INVOKABLE bool confirmRecycle(QString token);
   Q_INVOKABLE void dismissRecycle();
   Q_INVOKABLE bool writeBack(QString path);
-  Q_INVOKABLE bool restore(QString ticket);
+  Q_INVOKABLE bool restore(QString ticket, bool asCopy = false);
+  Q_INVOKABLE bool retry(QString ticket);
+  Q_INVOKABLE bool dismissInterrupted(QString ticket);
   Q_INVOKABLE void pause(bool value);
   Q_INVOKABLE void cancel();
   Q_INVOKABLE void limit(int kib);
@@ -58,6 +66,13 @@ signals:
   void completed(const zeph::FileResult &result);
 
 private:
+  struct Rate {
+    uint64_t id{}, bytes{}, lastBytes{};
+    qint64 sampled{}, advanced{};
+    double perSecond{};
+    bool waiting{};
+    void observe(const zeph::FileProgress &progress, qint64 nowMs);
+  } rate;
   struct Pane {
     uint64_t request{};
     QString directory;
@@ -70,14 +85,34 @@ private:
   uint64_t submitWriteBack(const QString &path);
   zeph::Peer *connection = nullptr;
   uint32_t allowed{};
-  bool supportsNewFolder{};
+  bool supportsNewFolder{}, supportsCopyRestore{};
   bool canEdit{}, canCompare{}, canRestore{}, selectedFolder{}, canRecycle{};
   uint64_t previewId{}, mutationId{};
   zeph::FileJob preview;
   QVariantMap removal;
   bool idle() const;
   void forgetTicket(const QString &ticket);
-  QHash<QString, zeph::FileJob> backups;
+  QHash<QString, zeph::FileJob> backups, retries;
+  QHash<quint64, zeph::FileJob> copies;
+  // Includes folders for display only. They are never resumable jobs.
+  QSet<quint64> paneCopies;
+  int submitCopies(bool fromHost, const QStringList &paths, bool explicitCopy);
+  struct Interrupted {
+    struct Item {
+      zeph::FileJob job;
+      quint64 bytes{}, total{};
+      bool committing{};
+    };
+    QString root;
+    QStringList locations;
+    uint32_t grant{};
+    int rate{};
+    QList<Item> items;
+  };
+  Interrupted interrupted() const;
+  void offerInterrupted(Interrupted saved);
+  Interrupted retired;
+  QHash<quint64, QString> restoringTickets;
   // Local-only display paths. Never attach them to a wire request.
   QHash<quint64, QString> documentRoots;
   FolderDiff diff;
@@ -90,12 +125,22 @@ private:
   void syncResult(const zeph::FileResult &result);
   void nextSync();
   int cap = 0, lastError = 0;
+  quint64 finishSeq = 0;
+  QVariantMap lastFinished;
+  // Native recipients can finish after the last byte. Never expose the
+  // delivery ticket to QML or let a late reply complete a different item.
+  QHash<QString, QVariantMap> confirming;
+  // One Finder selection goes to a single Windows destination. The first
+  // job identifies the card for the entire gesture, including final delivery.
+  QList<quint64> windowBatch;
+  void waitForDelivery(quint64 id, const QString &token, int count = 1, quint64 total = 0);
+  void finishDelivery(const QString &token, bool saved, bool savedCopy = false);
   QTimer tick;
   std::unique_ptr<zeph::Exchange> exchange;
   QString folder;
   QStringList places;
   QVariantMap info;
-  QVariantList recent;
+  QVariantList recent, waiting;
   QStringList pastePending;
   bool pasteFromHost = false;
   void update();

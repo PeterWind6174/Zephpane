@@ -5,7 +5,9 @@
 #include "layout-recovery.h"
 #include "session-folder.h"
 #include "uia/frame.h"
+#include <algorithm>
 #include <atomic>
+#include <vector>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -47,9 +49,14 @@ void mirrorMachineState(std::wstring_view fileName, std::string_view data);
 struct HostOptions {
   Language tr;
   unsigned delay = 3000;
-  std::wstring theme = L"system";
-  bool compact{}, dense{}, confirmEach{}, nearby{};
-  bool muteRemote{true};
+  std::wstring theme = L"system", accent = L"#1465e5";
+  bool systemAccent{}, contrast{}, reducedMotion{}, opaque{};
+  static bool validAccent(std::wstring_view value) {
+    return value == L"#1465e5" || value == L"#007d7b" || value == L"#4e50ba" ||
+           value == L"#b44532" || value == L"#af5a23";
+  }
+  bool compact{}, dense{}, confirmEach{}, nearby{}, deviceGrid{};
+  bool muteRemote{true}, allowPrivacy{true};
   bool standby{}, closeToTray{true}, hideOnShare{true}, recoverCrash{};
   std::wstring mac;
   std::set<std::wstring> hide, noLaunch, agentAllow, agentDeny, agentCapture;
@@ -106,6 +113,24 @@ struct Workspace {
   LayoutRecovery layoutRecovery;
   std::atomic<ShareAccess> access{ShareAccess::Idle};
   std::atomic<bool> savedPair{};
+  // Local UI history covers successful launches through this running
+  // workspace only. Store app labels, never document titles or user files.
+  struct RecentApp {
+    std::wstring key, label;
+  };
+  std::mutex libraryMutex;
+  std::atomic<bool> libraryDirty{};
+  std::vector<RecentApp> openedApps;
+  void openedApp(const std::wstring &key, const std::wstring &label) {
+    if (key.empty())
+      return;
+    std::scoped_lock lock(libraryMutex);
+    std::erase_if(openedApps, [&](const auto &row) { return row.key == key; });
+    openedApps.insert(openedApps.begin(), RecentApp{key, label});
+    if (openedApps.size() > 16)
+      openedApps.pop_back();
+    libraryDirty = true;
+  }
   // The UI can revoke a grant while the session worker is running. A
   // single read/modify/write must never copy a revoked sibling back.
   std::mutex versionMutex;
@@ -154,6 +179,7 @@ struct Workspace {
   HostOptions prefs;
   std::atomic<bool> localApproval{};
   std::atomic<bool> muteRemote{true};
+  std::atomic<bool> allowPrivacy{true};
   std::wstring savedMac;
   unsigned savedDelay{};
   int savedLanguage{};
@@ -162,6 +188,7 @@ struct Workspace {
     savedDelay = prefs.delay;
     localApproval = prefs.confirmEach;
     muteRemote = prefs.muteRemote;
+    allowPrivacy = prefs.allowPrivacy;
     savedLanguage = prefs.tr.value;
   }
   bool reloadIfChanged();

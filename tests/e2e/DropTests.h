@@ -78,6 +78,8 @@ void ViewerTests::checkDrops(Viewer &v, QQuickWindow *w, QString root,
   QVERIFY(!group[0].folder && group[2].folder);
   QVERIFY(!x.hasWork()); // drag start alone never fetches bytes
   exportTo(group[1], "Notes.txt", true);
+  QTRY_VERIFY(!x.lastFinished.value("delivering").toBool());
+  QVERIFY(!x.lastFinished.value("savedCopy").toBool());
   exportTo(group[0], "Sample.txt", true);
   exportTo(group[2], "Empty", true);
   QVERIFY(check(base + "Notes.txt", "Mac side"));
@@ -95,9 +97,14 @@ void ViewerTests::checkDrops(Viewer &v, QQuickWindow *w, QString root,
   QCOMPARE(kept.write("existing"), 8);
   kept.close();
   exportTo(single(), "Sample 2.txt", false); // no overwrite
+  QTRY_VERIFY(x.lastFinished.value("unconfirmed").toBool());
+  QVERIFY(!x.lastFinished.value("savedCopy").toBool());
   QVERIFY(check(base + "Sample 2.txt", "existing"));
   exportTo(single(), "Sample 3.txt", true); // system disambiguation
   QVERIFY(check(base + "Sample 3.txt", "another version"));
+  QTRY_VERIFY(x.lastFinished.value("savedCopy").toBool());
+  QCOMPARE(x.lastFinished.value("name").toString(), "Sample.txt");
+  QVERIFY(!QJsonDocument::fromVariant(x.lastFinished).toJson().contains("Sample 3.txt"));
   exportTo(single(), "Sample 5.txt", false, true); // cancelled drag
   QVERIFY(!QFileInfo::exists(base + "Sample 5.txt"));
   if (qEnvironmentVariable("ZP_TEST_FINDER") == "1") {
@@ -205,6 +212,12 @@ void ViewerTests::checkDrops(Viewer &v, QQuickWindow *w, QString root,
                     "{\\rtf1\\b from Windows}"};
   ++board.number;
   QTRY_VERIFY(data.clip()["canDrag"].toBool());
+  const auto textTicket = data.clip().value("receipt").toString();
+  QVERIFY(!textTicket.isEmpty() && drop.previewReceived("retired").isEmpty());
+  QCOMPARE(drop.previewReceived(textTicket).value("sample").toString(), "from Windows");
+  auto *preview = w->findChild<QObject *>("previewReceived");
+  QVERIFY(preview && preview->property("visible").toBool());
+  QVERIFY(QMetaObject::invokeMethod(preview, "click"));
   auto received = drop.received();
   QVERIFY(received && received->hasText() &&
           received->text() == "from Windows");
@@ -217,6 +230,7 @@ void ViewerTests::checkDrops(Viewer &v, QQuickWindow *w, QString root,
   QTRY_VERIFY(data.clip()["canDrag"].toBool());
   received = drop.received();
   QVERIFY(received && received->text() == "Office text");
+  QVERIFY(drop.previewReceived(textTicket).isEmpty());
   QCOMPARE(received->html(), QString::fromStdString(board.item.html));
   QCOMPARE(received->data("text/rtf"), QByteArray::fromStdString(board.item.rtf));
   auto previous = data.clip()["received"].toInt();
@@ -225,10 +239,15 @@ void ViewerTests::checkDrops(Viewer &v, QQuickWindow *w, QString root,
   QTRY_VERIFY(data.clip()["received"].toInt() > previous);
   received = drop.received();
   QVERIFY(received && received->hasImage());
+  const auto imageTicket = data.clip().value("receipt").toString();
+  auto thumb = drop.previewReceived(imageTicket);
+  QCOMPARE(thumb["width"].toInt(), swatch.width());
+  QVERIFY(thumb["thumbnail"].toString().startsWith("data:image/png;base64,"));
   QVERIFY(qvariant_cast<QImage>(received->imageData()) == swatch);
   QVERIFY(!failed);
   QVERIFY(data.synchronize(ToHost, ClipText, false));
   QTRY_COMPARE(drop.formats(), uint32_t(ClipText));
+  QVERIFY(drop.previewReceived(imageTicket).isEmpty());
   QVERIFY(!drop.received() && !submit(image));
   QVERIFY(submit(text));
   old = token();

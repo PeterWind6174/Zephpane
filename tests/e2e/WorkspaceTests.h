@@ -82,8 +82,14 @@ void ViewerTests::workspace() {
       QTRY_VERIFY(go->mapToScene(QPointF(0, 0)).x() >
                   end->mapToScene(QPointF(end->width(), 0)).x());
     }
-    v.dismissDesktop();
+    QVERIFY(sheet->close());
+    QVERIFY(v.desktopState().isEmpty());
     QCOMPARE(v.desktopSeconds(), 0);
+    QTRY_VERIFY(!sheet->isVisible());
+    v.desktopNotice = true;
+    emit v.changed();
+    QTRY_VERIFY(sheet->isVisible());
+    QVERIFY(sheet->close());
     QTRY_VERIFY(!sheet->isVisible());
     // The offscreen shell has no Cocoa attachment. Mirror the explicit
     // workspace activation that DesktopShell::show performs on a real Mac.
@@ -117,6 +123,21 @@ void ViewerTests::workspace() {
   QVERIFY(page);
   QTRY_VERIFY(!page->property("showPairing").toBool());
   capture("trusted-list");
+  {
+    auto *heading = findItem(findItem, page, "lanDevice0Heading");
+    QVERIFY(heading && heading->isVisible());
+    QTest::mouseClick(w, Qt::RightButton, {}, heading->mapToScene(heading->boundingRect().center()).toPoint());
+    auto action = [&](const QString &suffix) { return findItem(findItem, w->contentItem(), "lanMore0" + suffix); };
+    QTRY_VERIFY(action("Rename") && action("Rename")->isVisible());
+    capture("device-actions");
+    QVERIFY(QMetaObject::invokeMethod(action("Rename"), "click"));
+    QTRY_VERIFY(action("Name") && action("Name")->hasActiveFocus());
+    QCOMPARE(action("Name")->property("text").toString(), card.value("name").toString());
+    action("Name")->setProperty("text", "temporary edit");
+    QTest::keyClick(w, Qt::Key_Escape);
+    QTRY_VERIFY(!action("Name") || !action("Name")->isVisible());
+    QCOMPARE(v.settings.value(record).toMap().value("name"), card.value("name"));
+  }
   // A verified device may come online as the user clicks its card. Updating
   // the status label must not cancel a click or move focus to a different PC.
   {
@@ -160,12 +181,31 @@ void ViewerTests::workspace() {
   }
   capture("trusted-details");
   {
+    auto *request = findItem(findItem, page, "requestExtras");
+    QVERIFY(request && request->isVisible());
+    QVERIFY(QMetaObject::invokeMethod(request, "click"));
+    auto bit = [&](uint mask) { return findItem(findItem, w->contentItem(), "oncePermission" + QString::number(mask)); };
+    QTRY_VERIFY(bit(zeph::ClipFile) && bit(zeph::ClipFile)->isVisible());
+    QVERIFY(QMetaObject::invokeMethod(bit(zeph::ClipFile), "click"));
+    QVERIFY(bit(zeph::FileSend)->property("on").toBool() && bit(zeph::FileReceive)->property("on").toBool());
+    QVERIFY(QMetaObject::invokeMethod(bit(zeph::FileReceive), "click"));
+    QVERIFY(!bit(zeph::ClipFile)->property("on").toBool());
+    capture("request-once");
+    QTest::keyClick(w, Qt::Key_Escape);
+    QTRY_VERIFY(!bit(zeph::ClipFile) || !bit(zeph::ClipFile)->isVisible());
+    QVERIFY(!v.busy());
+    QCOMPARE(v.settings.value(record).toMap(), card);
+  }
+  {
     auto soon = card;
     const qint64 deadline = zeph::utcSeconds() + 2;
     soon["trustSince"] = deadline - 30 * 86400;
     soon["trustScope"] = int(zeph::standard | zeph::Audio | zeph::ClipText);
     v.settings.setValue(record, soon);
     emit v.devicesChanged();
+    auto *permissions = findItem(findItem, page, "devicePermissions");
+    QVERIFY(permissions && permissions->isVisible());
+    QVERIFY(QMetaObject::invokeMethod(permissions, "click"));
     auto label = [&]() {
       auto *info = findItem(findItem, page, "deviceTrustLimit");
       return info ? info->property("text").toString() : QString();
@@ -196,9 +236,15 @@ void ViewerTests::workspace() {
   v.settings.setValue(record, card);
   emit v.devicesChanged();
   capture("last-hd");
-  page->setProperty("chosenView", "desktop");
+  auto *views = findItem(findItem, page, "deviceViews");
+  QVERIFY(views && QMetaObject::invokeMethod(views, "picked", Q_ARG(QVariant, QVariant("desktop"))));
+  QCOMPARE(views->property("current").toString(), "desktop");
   capture("last-hd-override");
-  page->setProperty("chosenView", "");
+  auto *details = findItem(findItem, page, "deviceDetails");
+  QVERIFY(details && QMetaObject::invokeMethod(details, "click"));
+  QVERIFY(!views->isVisible());
+  QVERIFY(QMetaObject::invokeMethod(details, "click"));
+  QCOMPARE(views->property("current").toString(), "desktop");
   card["view"] = "desktop";
   v.settings.setValue(record, card);
   emit v.devicesChanged();
@@ -233,7 +279,7 @@ void ViewerTests::workspace() {
   QVERIFY(dashboard);
   auto origin = w->findChild<QQuickItem *>("serverUrl");
   QVERIFY(origin);
-  dashboard->setProperty("accountMode", true);
+  QVERIFY(QMetaObject::invokeMethod(dashboard, "showAccount"));
   QTRY_VERIFY(origin->isVisible() && !address->isVisible());
   capture("server-start");
   v.accountDomain = "test-only";
@@ -244,16 +290,25 @@ void ViewerTests::workspace() {
   v.accountDomain.clear();
   v.note.clear();
   emit v.changed();
-  dashboard->setProperty("accountMode", false);
+  w->setProperty("section", 0);
+  QVERIFY(QMetaObject::invokeMethod(dashboard, "addDevice"));
   auto *manual = w->findChild<QQuickItem *>("manualPairing");
   QVERIFY(manual);
   QTRY_VERIFY(manual->isVisible() && manual->isEnabled());
   QVERIFY(!address->isVisible() && !origin->isVisible());
-  QVERIFY(QMetaObject::invokeMethod(manual, "click"));
+  auto *manualAccess = QAccessible::queryAccessibleInterface(manual);
+  QVERIFY(manualAccess && manualAccess->actionInterface());
+  QSignalSpy manualDown(manual, SIGNAL(pressed()));
+  QSignalSpy manualClick(manual, SIGNAL(clicked()));
+  manualAccess->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
   QTRY_VERIFY(address->isVisible() && !origin->isVisible());
+  QCOMPARE(manualDown.size(), 1);
+  QCOMPARE(manualClick.size(), 1);
   address->forceActiveFocus();
   QTest::keyClick(w, Qt::Key_Tab);
   QVERIFY(w->activeFocusItem() && w->activeFocusItem() != address);
+  QTest::keyClick(w, Qt::Key_Escape);
+  QTRY_VERIFY(!address->isVisible());
   shell.show(10);
   auto *search = w->findChild<QQuickItem *>("paletteQuery");
   QVERIFY(search);
@@ -345,9 +400,15 @@ void ViewerTests::workspace() {
   QVERIFY(QMetaObject::invokeMethod(standard, "click"));
   QTRY_COMPARE(v.fusionTarget(), "standard");
   QVERIFY(!v.chooseFusion("HD"));
+  const auto originalSection = w->property("section");
   v.planFusion(false);
-  QVERIFY(v.chooseFusion("HD"));
-  QTest::keyClick(w, Qt::Key_Escape);
+  auto *applyHd = w->findChild<QQuickItem *>("applyHdFusion");
+  QTRY_VERIFY(applyHd && applyHd->isVisible() && applyHd->isEnabled());
+  QCOMPARE(w->property("section"), originalSection);
+  QCOMPARE(v.fusionTarget(), "standard");
+  QVERIFY(QMetaObject::invokeMethod(applyHd, "click"));
+  QTRY_COMPARE(v.fusionTarget(), "HD");
+  QVERIFY(!applyHd->isVisible());
   v.isFusion = true;
   QCOMPARE(v.fusionTarget(), "HD");
   QCOMPARE(v.nextMovable("HP"), 0);
@@ -456,7 +517,15 @@ void ViewerTests::workspace() {
   QCOMPARE(v.appPreferences("A")["zoom"].toDouble(), 1.);
   shell.show(3);
   auto *preferences = w->findChild<QQuickItem *>("preferencesPage");
-  QVERIFY(preferences && preferences->setProperty("tab", "keyboard"));
+  QVERIFY(preferences);
+  emit v.desktopDestination("display");
+  QCOMPARE(preferences->property("tab").toString(), "display");
+  emit v.desktopDestination("sound");
+  auto *audioPage = w->findChild<QQuickItem *>("dataPage");
+  QVERIFY(audioPage && audioPage->isVisible());
+  QCOMPARE(audioPage->property("tab").toInt(), 4);
+  emit v.desktopDestination("keyboard");
+  QCOMPARE(preferences->property("tab").toString(), "keyboard");
   auto *editor = w->findChild<QQuickItem *>("globalKeys");
   auto *source = w->findChild<QQuickItem *>("macKey");
   auto *targetKey = w->findChild<QQuickItem *>("winKey");
@@ -485,16 +554,88 @@ void ViewerTests::workspace() {
   v.appPreference("A", "keyProfile", "terminal");
   v.appPreference("A", "keyBindings", QVariantMap{});
   QCOMPARE(v.appPreferences("A")["keyProfile"].toString(), "terminal");
+  QVERIFY(!v.appPreferences("A")["usesGlobalKeys"].toBool());
   QVERIFY(v.appPreferences("A")["keyBindings"].toMap().isEmpty());
   QCOMPARE(v.appPreferences("B")["keyProfile"].toString(), "office");
   v.appPreference("A", "keyProfile", "unknown");
   QCOMPARE(v.appPreferences("A")["keyProfile"].toString(), "terminal");
   v.appPreference("A", "keyProfile", QVariant());
   v.appPreference("A", "keyBindings", QVariant());
+  QVERIFY(v.appPreferences("A")["usesGlobalKeys"].toBool());
   QCOMPARE(v.appPreferences("A")["keyProfile"].toString(), "office");
   QCOMPARE(v.appPreferences("A")["keyBindings"].toMap(), bindings);
   targetKey->forceActiveFocus();
   capture("key-bindings");
+  if (!directory.isEmpty()) {
+    preferences->setProperty("tab", "appearance");
+    QTest::qWait(25);
+    capture("theme");
+    preferences->setProperty("tab", "keyboard");
+  }
+  {
+    const auto original = v.videoView;
+    QVariantMap track{{"track", 42}, {"interest", 2}, {"codec", "H.264"}, {"label", "Editor"},
+                            {"sourceW", 2560}, {"sourceH", 1440}, {"encoderKbps", 2400}, {"limited", "bandwidth"},
+                            {"width", 1920}, {"height", 1080}, {"bytesRate", 160000},
+                            {"receivedRate", 57.6}, {"shownRate", 56.4}, {"bufferMs", 11.8},
+                            {"rtt", 13.5}, {"lost", 0.005}, {"encodeMs", 3.2}, {"decodeMs", 2.8}};
+    v.videoView = {{"fps", 60}, {"fusion", true}, {"controlMs", 17},
+                   {"peakShownRate", 56.4}, {"rows", QVariantList{track}},
+                   {"series", QVariantList{QVariantMap{{"controlMs", 15}}, QVariantMap{{"controlMs", 22}},
+                                           QVariantMap{{"controlMs", 17}}}}};
+    emit v.videoChanged();
+    QVERIFY(QMetaObject::invokeMethod(preferences, "diagnostics", Q_ARG(int, 0)));
+    auto *details = w->findChild<QObject *>("sessionDetails");
+    QTRY_VERIFY(details && details->property("visible").toBool());
+    if (!directory.isEmpty())
+      capture("overview");
+    details->setProperty("page", 1);
+    auto expand = [&] { return findItem(findItem, w->contentItem(), "inspectTrack0"); };
+    QTRY_VERIFY(expand() && expand()->isVisible());
+    QPointer<QQuickItem> button = expand();
+    QVERIFY(QMetaObject::invokeMethod(button, "click"));
+    QCOMPARE(details->property("expandedTrack").toString(), "42");
+    auto *streams = findItem(findItem, w->contentItem(), "diagnosticStreams");
+    auto *card = findItem(findItem, w->contentItem(), "streamCard0");
+    QVERIFY(streams && card);
+    auto *sizes = findItem(findItem, card, "streamSize0");
+    auto *targetRate = findItem(findItem, card, "encoderTarget0");
+    QVERIFY(sizes && targetRate);
+    QCOMPARE(sizes->property("value").toString(), "2560 × 1440 → 1920 × 1080");
+    QVERIFY(targetRate->property("value").toString().startsWith("2400 kbps"));
+    QVERIFY(!targetRate->property("reason").toString().isEmpty());
+    QTRY_VERIFY(card->mapToItem(streams, QPointF{}).y() + qMin(card->height(), streams->height()) <=
+                streams->height() + 1);
+    v.videoView["fps"] = 30;
+    emit v.videoChanged();
+    QVERIFY(button && button == expand());
+    QVERIFY(details->property("expandedTrack").toString() == "42");
+    if (!directory.isEmpty())
+      capture("stream-details");
+    track["fixed"] = true;
+    track["exact"] = 5;
+    track["stillRetries"] = 1;
+    v.videoView["rows"] = QVariantList{track};
+    emit v.videoChanged();
+    QTRY_COMPARE(sizes->property("value").toString(), "2560 × 1440");
+    QVERIFY(!targetRate->isVisible());
+    auto *receipts = findItem(findItem, card, "stillReceipts0");
+    QVERIFY(button && button->isVisible() && receipts && receipts->isVisible());
+    QCOMPARE(receipts->property("value").toString(), "5 / 1");
+    track["fixed"] = false;
+    track["width"] = 2560;
+    track["height"] = 1440;
+    track["limited"] = "none";
+    v.videoView["rows"] = QVariantList{track};
+    emit v.videoChanged();
+    QTRY_COMPARE(targetRate->property("value").toString(), "2400 kbps");
+    QVERIFY(targetRate->isVisible() && button == expand());
+    QCOMPARE(sizes->property("value").toString(), "2560 × 1440");
+    v.videoView = original;
+    emit v.videoChanged();
+    QTRY_VERIFY(details->property("expandedTrack").toString().isEmpty());
+    QVERIFY(QMetaObject::invokeMethod(details, "close"));
+  }
   v.setPreference("keyBindings", QVariantMap{});
   editor->setProperty("expanded", false);
   const auto catalog = v.entries();
@@ -506,6 +647,7 @@ void ViewerTests::workspace() {
   QVERIFY(catalog[1].toMap()["uid"] != first["uid"]);
   v.sources[1]["track"] = 999;
   v.selectEntry(first);
+  QVERIFY(!v.closeEntry(first));
   QVERIFY(v.agents.empty());
   v.sources[1]["track"] = 101;
   // Stale, pre-existing and other-app results must never activate a window.
@@ -536,11 +678,48 @@ void ViewerTests::workspace() {
   result(3, 21, 2);
   QCOMPARE(v.launchOp, 0u);
   v.note = "融合视图";
+  // Suggested launches use app catalog names, never the window caption.
+  v.remembered = v.personalPair = true;
+  const int priorPage = w->property("section").toInt();
+  shell.show(0);
+  auto *privacySwitch = w->findChild<QQuickItem *>("sessionPrivacy");
+  const auto previousPrivacy = v.supportsPrivacy;
+  v.supportsPrivacy = true;
+  emit v.changed();
+  QTRY_VERIFY(privacySwitch && privacySwitch->isVisible() && privacySwitch->isEnabled());
+  QVERIFY(!page->property("localList").toBool());
+  v.supportsPrivacy = false;
+  emit v.changed();
+  QTRY_VERIFY(privacySwitch->isVisible() && !privacySwitch->isEnabled());
+  QVERIFY(!privacySwitch->property("caption").toString().isEmpty());
+  v.supportsPrivacy = previousPrivacy;
+  shell.show(priorPage);
+  v.rememberLibrary();
+  const auto libraryHistory = v.libraryCache.value(v.deviceKey());
+  QVERIFY(!libraryHistory.isEmpty());
+  for (const auto &row : libraryHistory)
+    QVERIFY(row.toMap()["title"] != "Example" && !row.toMap().contains("app"));
+  QSignalSpy unlisted(&v, &Viewer::libraryUnavailable);
+  const auto prior = libraryHistory.first().toMap();
+  v.libraryRequest = {"unrelated", prior["key"].toString(), prior["title"].toString(), QDeadlineTimer(1200)};
+  v.activateLibraryRequest();
+  QVERIFY(v.requestedApp().isEmpty() && !v.launchOp && unlisted.count() == 1);
+  v.remembered = v.personalPair = false;
   const auto key = v.enableAgent("Fixture", true, false, {1});
   QVERIFY(!key.isEmpty());
   QVERIFY(!v.enableAgent("All", false, false, {}).isEmpty());
   emit v.catalogChanged();
   emit v.changed();
+  shell.show(2);
+  auto *agentSheet = w->findChild<QObject *>("clientConfigSheet");
+  auto *agentPage = w->findChild<QQuickItem *>("agentPage");
+  QVERIFY(agentSheet && agentPage);
+  QVERIFY(QMetaObject::invokeMethod(agentPage, "showConfig", Q_ARG(QString, key)));
+  QTRY_VERIFY(agentSheet->property("visible").toBool());
+  QVERIFY(shell.copyAgentConfig(key));
+  capture("client-config");
+  QVERIFY(QMetaObject::invokeMethod(agentSheet, "close"));
+  QTRY_VERIFY(!agentSheet->property("visible").toBool());
   shell.show(1);
   auto *query = w->findChild<QQuickItem *>("appSearch");
   auto *list = w->findChild<QQuickItem *>("libraryResults");
@@ -550,17 +729,34 @@ void ViewerTests::workspace() {
   auto *guide = w->findChild<QQuickItem *>("fusionGuide");
   auto *emptyApps = w->findChild<QQuickItem *>("emptyApps");
   QVERIFY(library && guide && emptyApps);
+  auto *reveal = w->findChild<QQuickItem *>("appRevealDialog");
+  QVERIFY(reveal && !reveal->isVisible());
+  const auto queryY = query->mapToScene({0, 0}).y();
+  v.sources[78] = {{"app", ":Zephpane:WindowsChooser"}, {"systemDialog", true},
+                   {"epoch", qint64(v.epoch)}, {"track", 778}, {"dialogForeground", true}};
+  QVERIFY(v.hasPendingDialog());
+  emit v.catalogChanged();
+  QTRY_VERIFY(reveal->isVisible());
+  QCOMPARE(query->mapToScene({0, 0}).y(), queryY);
+  capture("library-dialog");
+  v.sources.remove(78);
+  QVERIFY(!v.hasPendingDialog());
+  emit v.catalogChanged();
+  QTRY_VERIFY(!reveal->isVisible());
   // A background icon may arrive between mouse down and mouse up.
   // Replacing the delegate at that point drops the user's one click.
   {
     auto find = [&](const QString &name) { return findItem(findItem, list, name); };
     QTRY_VERIFY(find("launcherPin0") && find("launcherArtwork0"));
+    capture("library-cards");
     QPointer<QQuickItem> pin = find("launcherPin0");
     QPointer<QQuickItem> icon = find("launcherArtwork0");
     QVERIFY(pin->property("selected").toBool());
     const auto point = pin->mapToScene(pin->boundingRect().center()).toPoint();
     QTest::mousePress(w, Qt::LeftButton, {}, point);
-    QVERIFY(pin && pin->property("pressed").toBool());
+    QVERIFY2(pin && pin->property("pressed").toBool(),
+             qPrintable(QString("pin press at %1, %2 in %3×%4 grid")
+               .arg(point.x()).arg(point.y()).arg(list->width()).arg(list->height())));
     auto app = v.apps.value(first["app"].toString());
     app["icon"] = QString::fromLatin1(QByteArray(4096, char(127)).toBase64());
     v.catalogDirty = false;
@@ -577,6 +773,20 @@ void ViewerTests::workspace() {
     v.pinApp(first["app"].toString());
     QTRY_VERIFY(find("launcherArtwork0"));
     QVERIFY(find("launcherArtwork0")->property("sourceUrl").toString().startsWith("data:image/png;base64,"));
+    QTest::mouseClick(w, Qt::RightButton, {}, find("launcherArtwork0")->mapToScene({18, 18}).toPoint());
+    auto *contextMenu = w->findChild<QObject *>("appContextMenu");
+    QVERIFY(contextMenu);
+    QTRY_VERIFY(contextMenu->property("visible").toBool());
+    capture("library-actions");
+    auto *options = w->findChild<QQuickItem *>("appContextOptions");
+    auto *appSheet = w->findChild<QObject *>("appPreferencesSheet");
+    QVERIFY(options && appSheet);
+    QTest::mouseClick(w, Qt::LeftButton, {}, options->mapToScene(options->boundingRect().center()).toPoint());
+    QTRY_VERIFY(!contextMenu->property("visible").toBool());
+    QTRY_VERIFY(appSheet->property("visible").toBool());
+    capture("app-options");
+    QTest::keyClick(w, Qt::Key_Escape);
+    QTRY_VERIFY(!appSheet->property("visible").toBool());
     query->forceActiveFocus();
   }
   const auto originalRights = v.rights;
@@ -594,6 +804,8 @@ void ViewerTests::workspace() {
     QTRY_VERIFY(guide->isVisible());
     auto hint = guide->property("text").toString();
     QVERIFY(hint.contains("Mac") && !hint.contains("⌘W"));
+    QTRY_COMPARE(list->property("count").toInt(), 2);
+    library->setProperty("filter", "open");
     QTRY_COMPARE(list->property("count").toInt(), 7);
     library->setProperty("filter", "launch");
     QTRY_COMPARE(list->property("count").toInt(), 0);
@@ -613,7 +825,7 @@ void ViewerTests::workspace() {
   }
   v.setPreference("language", originalLang);
   v.setPreference("firstLaunch", firstLaunch);
-  QTRY_COMPARE(list->property("count").toInt(), 10);
+  QTRY_COMPARE(list->property("count").toInt(), 3);
   query->forceActiveFocus();
   // A pinned partial hit can't obscure an exact pinyin alias. Select the
   // second result with a single Down, then remove an explicit choice.
@@ -666,7 +878,7 @@ void ViewerTests::workspace() {
   QTest::keyClick(w, Qt::Key_Down);
   QTest::keyClick(w, Qt::Key_Down);
   query->setProperty("text", "");
-  QTRY_COMPARE(list->property("count").toInt(), 10);
+  QTRY_COMPARE(list->property("count").toInt(), 3);
   for (auto lang : {"zh-Hans", "zh-Hant", "en"}) {
     v.setPreference("language", lang);
     for (int width : {812, 1036}) {
@@ -698,6 +910,8 @@ void ViewerTests::workspace() {
              {"mode", "desktop"},
              {"rights", int(v.rights)}});
   QCOMPARE(v.clients().size(), 1);
+  QVERIFY(!shell.copyAgentConfig(key));
+  QCOMPARE(agentPage->property("expired").toString(), QString("view"));
   QCOMPARE(v.clients().first().toMap()["label"].toString(), "All");
   v.applyAccess({{"rights", int(zeph::standard)}});
   QVERIFY(v.clients().isEmpty());
@@ -705,6 +919,57 @@ void ViewerTests::workspace() {
   const auto device = v.devices().first().toMap();
   QVERIFY(!device.contains("endpoint"));
   v.forget(device["key"].toString());
+  QVERIFY(v.devices().isEmpty());
+  // Stay on Apps during disconnect. Allow the LAN card to settle before
+  // another home notification, just as a returning lobby can do.
+  v.setPreference("lanKey", true);
+  card["personal"] = true;
+  card["trustScope"] = int(zeph::personalRights);
+  card["trustDays"] = zeph::LocalGrant::indefinite;
+  card["view"] = "standard";
+  v.settings.setValue(record, card);
+  v.epoch = 39;
+  v.peerKey = mock;
+  v.rights = zeph::personalRights;
+  v.isFusion = v.personalPair = v.remembered = true;
+  v.catalogItem({{"app", "A"}, {"title", "Calculator"}, {"launchable", true}});
+  v.remember("A");
+  emit v.changed();
+  emit v.catalogChanged();
+  shell.show(1);
+  auto *savedList = w->findChild<QQuickItem *>("savedAppList");
+  QVERIFY(savedList);
+  QTRY_VERIFY(!savedList->isVisible());
+  v.disconnectHost();
+  QTRY_VERIFY(savedList->isVisible());
+  QTRY_COMPARE(savedList->property("count").toInt(), 1);
+  capture("library-after-close");
+  // A change of saved access must also hide the previous launch catalog.
+  auto choices = v.libraryDevices();
+  QVERIFY(!choices.isEmpty());
+  const auto oldCard = choices.first().toMap();
+  QCOMPARE(v.libraryDevices(true).size(), 1);
+  v.presence[labKey] = {1, "192.0.2.1:48730", QDeadlineTimer(10000)};
+  emit v.devicesChanged();
+  shell.show(0);
+  auto *recentStrip = w->findChild<QQuickItem *>("recentApplications");
+  QVERIFY(recentStrip);
+  QTRY_VERIFY(recentStrip->isVisible());
+  auto *homePage = w->findChild<QQuickItem *>("dashboard");
+  QVERIFY(homePage);
+  homePage->setProperty("contentY", homePage->property("contentHeight").toInt() - homePage->height());
+  capture("device-recent-apps");
+  v.presence.remove(labKey);
+  emit v.devicesChanged();
+  QTRY_VERIFY(!recentStrip->isVisible());
+  shell.show(1);
+  card["trustScope"] = int(zeph::Fusion | zeph::Input);
+  v.settings.setValue(record, card);
+  emit v.devicesChanged();
+  QTRY_COMPARE(savedList->property("count").toInt(), 0);
+  QVERIFY(v.libraryDevices(true).isEmpty());
+  QVERIFY(!v.connectLibrary(oldCard["id"].toString(), "@start"));
+  v.forget(labKey);
   QVERIFY(v.devices().isEmpty());
   QTest::qWait(20);
   QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));

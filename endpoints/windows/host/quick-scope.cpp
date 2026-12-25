@@ -1,5 +1,8 @@
 #include "quick-scope.h"
+#include "../../ui/CatalogArtwork.h"
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QUuid>
 #include <chrono>
 #include <utility>
@@ -14,11 +17,145 @@ QString token() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 
 QuickScope::QuickScope(Workspace &workspace, Scan provider)
     : home(workspace), scan(std::move(provider)) {
+  // Pins are local display preferences, independent of the permissions
+  // transaction. Reading the list cannot restore or create any grants.
+  try {
+    const auto raw = home.state.empty() ? std::string{} : readPrivate(home.state / L"app-pins.dat");
+    const auto saved = QJsonDocument::fromJson(QByteArray::fromStdString(raw)).array();
+    for (const auto &entry : saved) {
+      const auto key = entry.toString();
+      if (!key.isEmpty() && key.size() <= 512 && !pins.contains(key))
+        pins.append(key);
+      if (pins.size() == 128)
+        break;
+    }
+  } catch (...) {
+    pins.clear();
+  }
   // Test and smoke runs can never inspect a real desktop.
-  if (!scan && QGuiApplication::platformName() == "windows")
+  shellIcons = !scan && QGuiApplication::platformName() == "windows";
+  if (shellIcons)
     scan = scopeApplications;
+  // Reuse the session catalog's asynchronous extractor. Deliver just the
+  // artwork, never replace a card under a pressed pointer or edit a grant.
+  artworkTimer.setInterval(125);
+  connect(&artworkTimer, &QTimer::timeout, this, [this] {
+    if (!images || browsing.valid() || ++polls > 80) {
+      artworkTimer.stop();
+      return;
+    }
+    images->icons.collect(images->apps);
+    bool changed = false;
+    for (auto &[key, app] : images->apps) {
+      if (app.icon.empty())
+        continue;
+      const auto url = zeph::artwork::dataUrl(QString::fromStdWString(app.icon));
+      app.icon.clear();
+      if (!url.isEmpty()) {
+        artwork.insert(QString::fromStdWString(key), url);
+        changed = true;
+      }
+    }
+    if (changed)
+      Q_EMIT artworkChanged();
+  });
   timer.setInterval(40);
   connect(&timer, &QTimer::timeout, this, &QuickScope::complete);
+  browser.setInterval(80);
+  connect(&browser, &QTimer::timeout, this, [this] {
+    if (!browsing.valid() || browsing.wait_for(0s) != std::future_status::ready)
+      return;
+    browser.stop();
+    libraryRows.clear();
+    try {
+      const auto applications = browsing.get();
+      artwork.clear();
+      for (const auto &app : applications) {
+        const auto access = app.access(home.prefs);
+        libraryRows << QVariantMap{{"label", QString::fromStdWString(app.label)},
+             {"iconKey", QString::fromStdWString(app.key)},
+             {"live", app.live}, {"installed", app.installed}, {"configured", app.configured},
+             {"hidden", access.flags[ScopeApplication::Hidden].checked},
+             {"noLaunch", access.flags[ScopeApplication::NoLaunch].checked},
+             {"inspect", access.flags[ScopeApplication::Inspect].checked},
+             {"capture", access.flags[ScopeApplication::Capture].checked}};
+      }
+      if (images) {
+        polls = 0;
+        artworkTimer.start();
+      }
+    } catch (...) {
+      libraryRows.clear();
+    }
+    Q_EMIT libraryChanged();
+  });
+}
+QStringList QuickScope::recent() const {
+  std::scoped_lock lock(home.libraryMutex);
+  QStringList result;
+  for (const auto &app : home.openedApps)
+    result.append(QString::fromStdWString(app.key));
+  return result;
+}
+QVariantList QuickScope::recentApps() const {
+  std::scoped_lock lock(home.libraryMutex);
+  QVariantList rows;
+  for (const auto &app : home.openedApps) {
+    if (app.label.empty())
+      continue;
+    const auto key = QString::fromStdWString(app.key);
+    rows << QVariantMap{{"key", key}, {"title", QString::fromStdWString(app.label)},
+                        {"icon", libraryIcon(key)}};
+    if (rows.size() == 6)
+      break;
+  }
+  return rows;
+}
+void QuickScope::publishRecent() {
+  if (home.libraryDirty.exchange(false))
+    Q_EMIT recentChanged();
+}
+bool QuickScope::togglePin(const QString &key) {
+  if (home.state.empty() || key.isEmpty() || key.size() > 512 ||
+      std::none_of(libraryRows.cbegin(), libraryRows.cend(), [&](const QVariant &item) {
+        return item.toMap().value("iconKey") == key;
+      }))
+    return false;
+  auto next = pins;
+  if (!next.removeAll(key)) {
+    if (next.size() == 128)
+      return false;
+    next.prepend(key);
+  }
+  const QJsonDocument doc(QJsonArray::fromStringList(next));
+  if (!writePrivate(home.state / L"app-pins.dat", doc.toJson(QJsonDocument::Compact).toStdString()))
+    return false;
+  pins = std::move(next);
+  Q_EMIT pinsChanged();
+  return true;
+}
+void QuickScope::browse() {
+  if (scanning() || editing || !scan)
+    return;
+  try {
+    artworkTimer.stop();
+    auto previous = std::move(images);
+    if (shellIcons)
+      images = std::make_shared<ScopeArtwork>();
+    browsing = std::async(std::launch::async,
+        [read = scan, options = home.prefs, next = images, old = std::move(previous)]() mutable {
+      winrt::init_apartment(winrt::apartment_type::multi_threaded);
+      struct Apartment {
+        ~Apartment() { winrt::uninit_apartment(); }
+      } apartment;
+      old.reset();
+      return next ? scopeLibrary(options, next.get()) : read(options);
+    });
+    browser.start();
+  } catch (...) {
+    libraryRows.clear();
+  }
+  Q_EMIT libraryChanged();
 }
 bool QuickScope::begin() {
   if (editing || !scan)

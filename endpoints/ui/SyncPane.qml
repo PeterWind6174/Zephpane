@@ -13,7 +13,7 @@ ColumnLayout {
     readonly property string phase: plan.phase ?? ""
     readonly property bool ready: phase === "ready"
     readonly property bool busy: phase === "applying" || phase === "scanning"
-    readonly property bool idle: !info.active && !info.loading && !info.paused && !info.pending
+    readonly property bool idle: !info.loading && !info.paused && !center.queueBusy
     readonly property string summary: "→ Windows  " + (plan.up ?? 0) + "     → Mac  " + (plan.down ?? 0) + "    ·    " + center.bytes(plan.bytes ?? 0)
     spacing: 11
     function error(): void { center.toast(d.t("请等待队列完成后重新比较","請等候佇列完成後重新比較","Wait for the queue and compare again")) }
@@ -75,11 +75,11 @@ ColumnLayout {
     Rectangle {
         radius: 14; color: panel.d.panel; border.color: panel.d.line
         Layout.fillWidth: true; Layout.fillHeight: true
-        Popup {
+        ZPopup {
             id: confirm
             property string token: ""
             parent: Overlay.overlay; anchors.centerIn: Overlay.overlay; modal: true; width: 448; padding: 21
-            background: Rectangle { color: panel.d.panel; radius: 16; border.color: panel.d.line }
+            popupDesign: panel.d
             contentItem: ColumnLayout {
                 spacing: 13
                 ZText { d: panel.d; px: 16; strong: true; text: d.t("同步所选项目？","同步所選項目？","Sync selected items?") }

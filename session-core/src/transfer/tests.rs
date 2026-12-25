@@ -206,6 +206,27 @@ fn recycle_is_scoped_to_one_identity_and_never_replaces_an_existing_file() {
 }
 
 #[test]
+fn recycle_copy_keeps_current_file_and_other_copies() {
+    let dir = Sandbox::new();
+    fs::create_dir(dir.0.join("工作")).unwrap();
+    let grant = dir.grant(READ | CREATE | RECYCLE);
+    let path = "工作/记录.txt";
+    dir.put(path, b"old");
+    let mut receipt = recycle::Receipt::prepare(grant, path).unwrap();
+    assert_eq!(receipt.recover_copy(), Err(Error::State));
+    receipt.apply(false).unwrap();
+    dir.put(path, b"current");
+    dir.put("工作/记录 (copy 1).txt", b"other");
+    receipt.recover_copy().unwrap();
+    let actual = receipt.restored_copy.as_ref().unwrap().to_str().unwrap();
+    assert_eq!(actual, "工作/记录 (copy 2).txt");
+    assert_eq!(dir.file(actual), b"old");
+    assert_eq!(dir.file(path), b"current");
+    assert_eq!(dir.file("工作/记录 (copy 1).txt"), b"other");
+    assert_eq!(receipt.recover_copy(), Err(Error::State));
+}
+
+#[test]
 fn recycle_rejects_locked_and_linked_files_and_keeps_recovery_after_revoke() {
     use super::recycle::Receipt;
     let dir = Sandbox::new();

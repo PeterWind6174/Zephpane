@@ -37,8 +37,10 @@ public:
   void reset();
   void finish(const zeph::FileResult &result);
   void reply(const QJsonObject &ack);
-  bool supportsOpen{}, supportsPaste{}, supportsDrop{};
+  bool supportsOpen{}, supportsPaste{}, supportsDrop{}, supportsSendHere{};
   bool acceptsWindowDrop() const;
+  void previewDrop(const QJsonObject &source, const QJsonObject &location, qint64 serial);
+  QJsonObject dropHint(const QJsonObject &source, const QJsonObject &reply);
   bool dropOnWindow(const QList<QUrl> &urls, const QJsonObject &source, const QJsonObject &location);
   bool droppingFiles() const { return !windowDrop.ticket.isEmpty(); }
   bool acceptsPaste() const;
@@ -56,15 +58,23 @@ private:
   Viewer &v;
   uint64_t directWrite{};
   bool personalEdit() const;
+  struct Preview {
+    quint64 op{}, epoch{};
+    qint64 generation{}, serial{};
+    quint32 input{};
+    int id{};
+  } pendingDropHint;
   struct WindowDrop {
     QString ticket;
+    int source{};
     uint64_t epoch{}, op{};
     QList<zeph::FileJob> uploads;
     QSet<uint64_t> jobs;
+    quint64 bytes{};
+    int count{};
     bool committing{}, conflict{};
-    int lastPercent{-1};
   } windowDrop;
-  void abortDrop();
+  void abortDrop(const QString &reason = {});
   void dropReply(const QJsonObject &ack);
   void waitForDrop();
   struct Paste {

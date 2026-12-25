@@ -218,6 +218,117 @@ void checkPriority() {
   std::cout << "priority=3 pending=4 obsolete=2 commit=2\n";
 }
 
+void checkMissingReceipt() {
+  StillPipe pipe;
+  StillPublisher host(pipe);
+  StillReceiver viewer(pipe);
+  constexpr Image page{109, 63, 42};
+  auto data = page.make();
+  const auto permit = [](auto id, int w, int h) {
+    return id == 1 && w == page.w && h == page.h;
+  };
+  auto offer = [&] {
+    return host.observe(1, page.w, page.h, data.data(), page.stride());
+  };
+  using Clock = std::chrono::steady_clock;
+  auto now = Clock::now() + 1s;
+  auto receive = [&] {
+    StillId receipt{};
+    const auto until = Clock::now() + 1s;
+    while (!receipt.track) {
+      require(Clock::now() < until, "unchanged foreground never recovered");
+      require(host.tick([](auto) {}, 1, now) &&
+                  viewer.tick(permit, [&](auto key) { receipt = key; }),
+              "receipt channel");
+      now += 1ms;
+      std::this_thread::sleep_for(1ms);
+    }
+    return receipt;
+  };
+  require(offer() && !host.uncover({1, 0}), "uncover before first still");
+  auto first = receive();
+  now += 6s;
+  require(!host.confirm(first, now) && !offer(), "expired receipt or duplicate");
+  require(host.tick([](auto) {}, 0, now) && host.stats(1).retries == 0,
+          "background retry");
+  auto retry = receive();
+  require(host.stats(1).retries == 1 && retry.revision > first.revision &&
+              !host.confirm(first, now) &&
+              host.confirm(retry, now) && page.matches(viewer.commit(retry, permit)),
+          "confirmation did not match the fresh image");
+  require(host.uncover(retry) && host.stats(1).held && !offer(),
+          "uncover replaced an exact still with video");
+  require(!host.uncover(first) && !host.stats(1).held && !offer(),
+          "old receipt kept video paused or discarded WGC pixels");
+  auto renewed = receive();
+  require(renewed.revision > retry.revision && host.confirm(renewed, now) &&
+              page.matches(viewer.commit(renewed, permit)),
+          "no new capture should be needed when uncovered");
+  data[0] ^= 1;
+  require(offer(), "new pixels should resume video");
+  receive();
+  now += 6s;
+  auto last = receive();
+  now += 6s;
+  const auto sent = host.stats(1).bytes;
+  for (int i = 0; i < 5; ++i) {
+    require(host.tick([](auto) {}, 1, now), "after retry");
+    std::this_thread::sleep_for(1ms);
+  }
+  require(!host.confirm(last, now) && !host.stats(1).held &&
+              host.stats(1).retries == 2 && host.stats(1).bytes == sent,
+          "retry loop");
+  host.forget(1);
+  require(!host.uncover(last) && !host.stats(1).bytes, "revived hidden track");
+  std::cout << "late_receipt=expired fresh_exact=1 retry_limit=1\n";
+}
+
+void checkForegroundBudget() {
+  StillPipe pipe;
+  constexpr Image page{109, 63, 42};
+  auto bytes = page.make();
+  StillPublisher host(pipe, size_t(page.w) * page.h * 4);
+  StillReceiver viewer(pipe);
+  host.profile(100, 8192);
+  const auto permit = [](auto id, int w, int h) {
+    return id == 1 && w == page.w && h == page.h;
+  };
+  auto observe = [&](uint64_t id, bool front, bool *resume = nullptr) {
+    return host.observe(id, page.w, page.h, bytes.data(), page.stride(), resume,
+                        front);
+  };
+  require(observe(1, false), "initial resident");
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  StillId receipt{};
+  while (!receipt.track) {
+    require(std::chrono::steady_clock::now() < deadline, "resident verification");
+    require(host.tick([](auto) {}) &&
+                viewer.tick(permit, [&](auto id) { receipt = id; }),
+            "resident publication");
+    std::this_thread::sleep_for(1ms);
+  }
+  require(host.confirm(receipt) && page.matches(viewer.commit(receipt, permit)),
+          "verify resident");
+  require(observe(2, false) && host.stats(2).changes == 0 && !observe(1, false),
+          "background takeover");
+  require(observe(2, true) && !observe(2, true) && host.stats(1).held,
+          "foreground could not use the budget");
+  int releases = 0;
+  auto release = [&](StillId id) {
+    require(id == receipt, "released wrong still");
+    viewer.resume(id);
+    ++releases;
+  };
+  require(host.tick(release) && !releases, "premature release");
+  bool resumed = false;
+  bytes[0] ^= 1;
+  require(observe(1, false, &resumed) && resumed && host.tick(release) &&
+              !host.confirm(receipt) && host.tick(release) && releases == 1 &&
+              host.stats(2).changes == 1, "evicted page did not resume once");
+  host.forget(2);
+  require(observe(1, false) && !observe(1, false), "lost capacity on release");
+}
+
 void checkYield() {
   StillPipe pipe;
   StillPublisher host(pipe);
@@ -350,6 +461,8 @@ void checkPendingLimit() {
 int detailFixture(std::string address, const std::string &role) try {
   checkLimits();
   checkPriority();
+  checkMissingReceipt();
+  checkForegroundBudget();
   checkYield();
   checkInterleaved();
   checkPendingLimit();

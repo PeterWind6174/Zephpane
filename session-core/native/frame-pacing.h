@@ -183,9 +183,44 @@ public:
 // Give the active window a head start, then stagger background windows even
 // when only two windows are visible. A focused popup bypasses the wait.
 constexpr bool paceBackground(bool streamRelay, unsigned visible, bool front,
-                              unsigned interest) {
-  return !front && interest < 3 && visible > (streamRelay ? 1u : 4u);
+                              unsigned interest, bool transient = false) {
+  return !front && !transient && interest < 3 && visible > (streamRelay ? 1u : 4u);
 }
+
+// Each Fusion window has its own sender. Sixteen identical 600 kbit/s
+// minimums would reserve 9.6 Mbit/s before focusing a single editor. Leave
+// the maximum untouched so unused capacity still benefits background video.
+constexpr int senderMinimum(bool lan, unsigned kbps, bool background) {
+  const int floor = background ? (lan ? 120000 : 60000) : (lan ? 600000 : 120000);
+  return std::min(floor, int(kbps * 500));
+}
+
+// WGC opens asynchronously, but creating a WebRTC transceiver can still
+// hold up commands. Bound both cold starts and cross-DPI replacements.
+class WindowStarts {
+  unsigned count{};
+  FrameClock::time_point first{};
+public:
+  bool admit(bool urgent, FrameClock::time_point now, bool controlPending = false) {
+    if (urgent)
+      return true;
+    if (!count)
+      first = now;
+    if ((count && controlPending) || count >= 3 ||
+        now - first >= std::chrono::milliseconds(24))
+      return false;
+    ++count;
+    return true;
+  }
+  enum class Action { Start, Defer, KeepPicture };
+  Action schedule(bool urgent, bool published, bool sameTarget, bool controlPending,
+                  FrameClock::time_point now) {
+    // A replacement HWND must never inherit someone else's held picture.
+    if ((published && !sameTarget) || admit(urgent, now, controlPending))
+      return Action::Start;
+    return published ? Action::KeepPicture : Action::Defer;
+  }
+};
 
 // Two to four visible surfaces are the common office case. Only let a
 // large AVC keyframe reserve the next capture turn. A menu, transient
@@ -281,6 +316,28 @@ void captureFirst(Iterator begin, Iterator end, Iterator preferred,
   for (auto it = begin; it != end; ++it)
     if (it != preferred)
       publish(*it);
+}
+
+// Keep the lead track first. A slow GPU readback, an IPC burst or incoming
+// input may end the background turn. Remember an ID, never a map iterator:
+// discovery can retire the last window between two turns.
+template <typename Map, typename Publish, typename Yield>
+void captureTurn(Map &tracks, typename Map::iterator preferred, uint64_t &cursor,
+                 Publish publish, Yield yield) {
+  if (preferred != tracks.end())
+    publish(*preferred);
+  auto it = tracks.upper_bound(cursor);
+  for (auto left = tracks.size(); left; --left) {
+    if (it == tracks.end())
+      it = tracks.begin();
+    auto current = it++;
+    if (current == preferred)
+      continue;
+    cursor = current->first;
+    publish(*current);
+    if (yield())
+      return;
+  }
 }
 
 // Anchor consecutive captures to their deadlines, not to the time a busy
@@ -453,6 +510,13 @@ public:
            : now < moderate ? std::min(planned, 15u)
            : now < mild     ? std::min(planned, 24u)
                             : planned;
+  }
+  // Apply a foreground queue signal to competing windows on the same
+  // transport. Don't let background animation outpace a delayed editor.
+  // Zero means no additional limit. Reuse the same short recovery ramp.
+  unsigned competingHz(FrameClock::time_point now) const {
+    const auto lead = limit(60, now);
+    return lead <= 8 ? 2 : lead <= 15 ? 3 : lead <= 24 ? 5 : lead <= 30 ? 8 : 0;
   }
 };
 } // namespace zeph

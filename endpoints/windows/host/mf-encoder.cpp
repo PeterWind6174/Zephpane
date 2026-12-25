@@ -152,9 +152,12 @@ class HardwareEncoder final : public w::VideoEncoder {
     set(CODECAPI_AVEncCommonRealTime, 1, true);
     set(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
     set(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-    const unsigned vbv = videoBufferBits(rate, fps);
-    const bool buffered = interactive && set(CODECAPI_AVEncCommonBufferSize, vbv);
-    const bool fast = interactive && set(CODECAPI_AVEncCommonQualityVsSpeed, 15);
+    // CODECAPI_AVEncCommonBufferSize is in bytes. Keep ~5 frames of headroom
+    // with a 256 KiB floor so low initial BWE never crushes desktop text QP.
+    const unsigned vbvBytes = unsigned(std::clamp<uint64_t>(
+        uint64_t(videoBufferBits(rate, fps)) / 8, 262144u, 2097152u));
+    const bool buffered = interactive && set(CODECAPI_AVEncCommonBufferSize, vbvBytes);
+    const bool fast = interactive && set(CODECAPI_AVEncCommonQualityVsSpeed, 50);
     retryDefault = buffered || fast;
     const bool forceSupported =
         options &&
@@ -191,7 +194,7 @@ class HardwareEncoder final : public w::VideoEncoder {
     std::cerr << "mft-encoder hardware=1 size=" << width << "x" << height
               << " fps=" << fps << " gop_requested=" << gop
               << " gop_set=" << applied << " force_supported=" << forceSupported
-              << " vbv_bits=" << (buffered ? vbv : 0) << " fast=" << fast
+              << " vbv_bytes=" << (buffered ? vbvBytes : 0) << " fast=" << fast
               << "\n";
   }
   void close() {
@@ -524,8 +527,12 @@ public:
     paused = !next;
     if (!paused && next != rate) {
       const bool applied = set(CODECAPI_AVEncCommonMeanBitRate, next);
-      if (applied)
+      if (applied) {
         rate = next;
+        const unsigned vbvBytes = unsigned(std::clamp<uint64_t>(
+            uint64_t(videoBufferBits(rate, fps)) / 8, 262144u, 2097152u));
+        set(CODECAPI_AVEncCommonBufferSize, vbvBytes);
+      }
       traceVideo("rate", " requested=", next, " applied=", applied,
                  " bps=", rate, " fps_request=", p.framerate_fps);
     }

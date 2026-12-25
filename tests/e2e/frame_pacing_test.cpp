@@ -3,6 +3,7 @@
 #include <deque>
 #include <iostream>
 #include <limits>
+#include <map>
 
 namespace {
 bool packetSendDelay() {
@@ -65,6 +66,37 @@ bool controlWake() {
   return true;
 }
 bool captureOrder() {
+  using namespace std::chrono_literals;
+  const auto start = zeph::FrameClock::time_point{} + 1s;
+  zeph::WindowStarts warm;
+  if (!warm.admit(false, start) || !warm.admit(false, start + 1ms) ||
+      !warm.admit(false, start + 2ms) || warm.admit(false, start + 3ms) ||
+      !warm.admit(true, start + 5ms))
+    return false;
+  warm = {};
+  if (!warm.admit(false, start) || warm.admit(false, start + 25ms) ||
+      zeph::paceBackground(true, 16, false, 2, true))
+    return false;
+  using Start = zeph::WindowStarts::Action;
+  zeph::WindowStarts replacing;
+  if (replacing.schedule(false, true, true, true, start) != Start::Start ||
+      replacing.schedule(false, true, true, true, start + 1ms) != Start::KeepPicture ||
+      replacing.schedule(false, false, false, true, start + 2ms) != Start::Defer ||
+      replacing.schedule(true, true, true, true, start + 27ms) != Start::Start ||
+      replacing.schedule(false, true, false, true, start + 28ms) != Start::Start)
+    return false;
+  std::map<uint64_t, int> rows{{1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 0}};
+  uint64_t cursor{};
+  std::deque<uint64_t> seen;
+  for (int i = 0; i < 4; ++i) {
+    zeph::captureTurn(rows, rows.find(3), cursor,
+                      [&](auto &item) { seen.push_back(item.first); },
+                      [] { return true; });
+    if (i == 0)
+      rows.erase(1);
+  }
+  if (seen != std::deque<uint64_t>{3, 1, 3, 2, 3, 4, 3, 5})
+    return false;
   for (int size = 0; size <= 32; ++size) {
     std::deque<int> tracks;
     for (int i = 0; i < size; i++)
@@ -631,6 +663,10 @@ int main() {
   static_assert(!paceBackground(true, 1, false, 2));
   static_assert(!paceBackground(true, 4, true, 2));
   static_assert(!paceBackground(true, 4, false, 3));
+  static_assert(senderMinimum(true, 12500, false) == 600000);
+  static_assert(senderMinimum(true, 12500, true) == 120000);
+  static_assert(senderMinimum(false, 4500, true) == 60000);
+  static_assert(senderMinimum(false, 128, false) <= 128000);
   static_assert(relayStartDelay(128u * 128u) == 120ms);
   static_assert(relayStartDelay(1366u * 768u) == 260ms);
   static_assert(relayStartDelay(2560u * 1440u) == 400ms);
@@ -704,10 +740,12 @@ int main() {
     return 7;
   CapturePacing pace;
   pace.feedback(9000, start);
-  if (pace.limit(60, start) != 60)
+  if (pace.limit(60, start) != 60 || pace.competingHz(start))
     return 8;
   pace.feedback(400, start);
-  if (pace.limit(60, start) != 8 || pace.limit(60, start + 500ms) != 15 ||
+  if (pace.competingHz(start) != 2 || pace.competingHz(start + 500ms) != 3 ||
+      pace.competingHz(start + 900ms) != 5 || pace.competingHz(start + 1s) ||
+      pace.limit(60, start) != 8 || pace.limit(60, start + 500ms) != 15 ||
       pace.limit(60, start + 900ms) != 24 || pace.limit(60, start + 1s) != 60)
     return 9;
   for (unsigned i = 0; i < 240; ++i)

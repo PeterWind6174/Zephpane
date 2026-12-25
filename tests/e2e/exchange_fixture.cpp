@@ -234,11 +234,15 @@ struct Fixture {
         require(compare && copy && state.pending == 4 &&
                     state.queuedTransfers == 2 && state.hasWork(),
                 "paused jobs not retained");
+        const auto queued = local->interruptedCopies();
+        require(queued.size() == 1 && queued.front().id == copy,
+                "listing or comparison leak");
         for (const auto id : {left, right, compare, copy})
           local->cancel(id);
         state = local->progress();
         require(!state.pending && state.hasWork() && state.awaitingResult,
                 "uncollected results not retained");
+        require(local->interruptedCopies().empty(), "cancelled copy offered");
         const auto cancelled = local->results();
         require(cancelled.size() == 4 &&
                     std::ranges::all_of(cancelled,
@@ -262,6 +266,28 @@ struct Fixture {
         }
         current = local->submit({FileOp::Download, "sample.bin", "sample.bin"});
         require(current, "download submit");
+        if (!pass) {
+          host->noteInteraction();
+          require(host->port(Stream::Files).fileBurst().blocks < DataPort::Burst{}.blocks,
+                  "input did not shorten file bursts");
+          require(host->port(Stream::Audio).fileBurst().blocks == DataPort::Burst{}.blocks,
+                  "file pacing leaked to audio");
+          host->noteDelayedControl();
+          const auto slow = host->port(Stream::Files).fileBurst();
+          require(slow.blocks < DataPort::inputBurst(false).blocks &&
+                      host->port(Stream::Audio).fileBurst().packet == DataPort::maxPacket,
+                  "delayed control pacing");
+          FileWindow credit(7ms);
+          credit.confirmed(8, 182ms);
+          require(credit.limit({}) < 8 && credit.limit(slow) <= slow.blocks,
+                  "slow acknowledgement did not reduce the next burst");
+          for (unsigned i = 0; i < 10; ++i)
+            credit.confirmed(credit.limit({}), 17ms);
+          require(credit.limit({}) == DataPort::Burst{}.blocks, "no recovery");
+          FileWindow abroad(110ms);
+          abroad.confirmed(8, 160ms);
+          require(abroad.limit({}) >= 8, "healthy wide area path penalized");
+        }
       }
       if (local && !closing) {
         auto status = local->progress();
@@ -282,6 +308,11 @@ struct Fixture {
             status.bytes >= (size == GiB ? 4 * 1024 * 1024 : 256 * 1024)) {
           if (!paused) {
             local->pause(true);
+            const auto interrupted = local->interruptedCopies();
+            require(interrupted.size() == 1 && interrupted.front().id == status.id &&
+                        interrupted.front().bytes >= status.bytes &&
+                        interrupted.front().digest.size() == 64,
+                    "missing interrupted copy digest");
             pausedAt = now;
             paused = true;
           } else if (now > pausedAt + 250ms && frames && !times.empty()) {

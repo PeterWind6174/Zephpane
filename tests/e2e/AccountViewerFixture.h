@@ -76,14 +76,18 @@ void ViewerTests::checkDualCard(Viewer &v, const QString &binding,
     while (card && !card->property("path").isValid())
       card = card->parentItem();
     QVERIFY(card && card->property("path").toString() == "auto");
-    QVERIFY(card->setProperty("path", "lan"));
+    // The selected path now comes from the same per-device picker as the UI.
+    auto *route = card->findChild<QQuickItem *>(
+        "accountRoute" + card->property("index").toString());
+    QVERIFY(route);
+    QVERIFY(QMetaObject::invokeMethod(route, "picked", Q_ARG(QVariant, QVariant("lan"))));
     QTRY_VERIFY(localRoute());
     QCOMPARE(card->property("canControl").toBool(), viewOnly);
     v.presence[id].expires = QDeadlineTimer(0);
     Q_EMIT v.devicesChanged();
     QTRY_VERIFY(button && !button->isEnabled());
     QVERIFY(card->property("path").toString() == "lan");
-    QVERIFY(card->setProperty("path", "auto"));
+    QVERIFY(QMetaObject::invokeMethod(route, "picked", Q_ARG(QVariant, QVariant("auto"))));
     QTRY_VERIFY(button && button->isEnabled() && !localRoute());
     QCOMPARE(card->property("canControl").toBool(), !viewOnly);
     QVERIFY(v.idleLobby() && !v.opening());
@@ -328,7 +332,8 @@ void ViewerTests::accountSessions() {
     QCOMPARE(v.isFusion, QString(view) != "desktop");
     if (!viewOnly && n == 2) {
       const auto stored = v.settings.value(record).toMap();
-      QCOMPARE(stored.value("view").toString(), "desktop");
+      QCOMPARE(v.requestedView, "desktop");
+      QCOMPARE(stored.value("view").toString(), "standard");
       QCOMPARE(stored.value("trustScope").toUInt(), uint32_t(zeph::standard));
       QVERIFY(!(v.rights & zeph::Input));
     }
@@ -384,9 +389,10 @@ void ViewerTests::accountSessions() {
         QVERIFY(!QFileInfo::exists(agent.path) && v.clients().isEmpty());
         agent.close();
       } else if (n == count - 1) {
-        v.setPreference("recoverLink", false);
+        const QString recoverySetting = v.personalPair ? "recoverPersonal" : "recoverLink";
+        v.setPreference(recoverySetting, false);
         QVERIFY(!v.beginReconnect("ICE disconnected"));
-        v.setPreference("recoverLink", true);
+        v.setPreference(recoverySetting, true);
         QVERIFY(!v.beginReconnect("peer closed"));
         QVERIFY(!v.beginReconnect("account-closed"));
         v.manualPause = true;

@@ -62,6 +62,12 @@ constexpr uint32_t sanitize(uint32_t bits) {
     bits &= ~ClipFile;
   return bits;
 }
+// User-selected ceilings can only reduce an attended human session. Agent
+// permissions are negotiated independently and cannot be requested here.
+constexpr bool validOneUse(uint64_t scope) {
+  return (scope & standard) == standard && !(scope & ~uint64_t(standard | dataRights | Layout)) &&
+         sanitize(uint32_t(scope)) == scope;
+}
 constexpr bool granted(uint32_t have, uint32_t need) {
   return need && (sanitize(have) & need) == need;
 }

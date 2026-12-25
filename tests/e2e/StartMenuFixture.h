@@ -98,6 +98,13 @@ static int testStartMenu() {
   [menu receive:@{@"show":@YES}];
   CHECK(menu.panel.visible && menu.search.currentEditor &&
         !menu.search.stringValue.length && sent.count == 1);
+  StartButton *tile = (StartButton *)menu.fixedTiles.subviews.firstObject;
+  CHECK(tile && !tile.menu && [tile accessibilityPerformShowMenu]);
+  auto popup = [ZPCommandPopup inside:menu.panel.contentView];
+  CHECK(popup && popup.rows.count >= 3 && popup.anchor == tile);
+  capture(@"app-commands.png");
+  [popup dismiss];
+  CHECK(menu.search.currentEditor && menu.panel.firstResponder == menu.search.currentEditor);
   [menu chooseGroup:menu.fixedHeading];
   CHECK(menu.results.count == 7 && command(@selector(cancelOperation:)));
   CHECK(menu.results.count == titles.count && menu.backButton.hidden);
@@ -161,6 +168,23 @@ static int testStartMenu() {
   CHECK(!menu.results.count && menu.scroll.hidden && !menu.empty.hidden);
   [menu dispatch:@"open" key:@"0"];
   CHECK(sent.count == 6);
+  NSMutableDictionary *active = [apps.firstObject mutableCopy];
+  active[@"active"] = @YES;
+  active[@"canClose"] = @YES;
+  [menu apply:@{@"apps":@[active], @"language":@"en"}];
+  NSMenu *live = [menu menuForEntry:menu.byKey[@"0"]];
+  CHECK([live itemWithTitle:@"Hide other remote apps"] && [live itemWithTitle:@"Quit local proxy"]);
+  NSMenuItem *close = [live itemWithTitle:@"Request quit on Windows"];
+  CHECK(close);
+  active[@"canClose"] = @NO;
+  active[@"solo"] = @YES;
+  [menu apply:@{@"apps":@[active], @"language":@"en"}];
+  NSMenu *view = [menu menuForEntry:menu.byKey[@"0"]];
+  CHECK([view itemWithTitle:@"Show all remote apps"] && ![view itemWithTitle:@"Request quit on Windows"]);
+  [menu applicationAction:close];
+  CHECK(sent.count == 6);
+  [menu applicationAction:[view itemWithTitle:@"Show all remote apps"]];
+  CHECK([sent.lastObject[@"action"] isEqual:@"showAll"] && [sent.lastObject[@"key"] isEqual:@"0"]);
   for (int i = 0; i < 1000; ++i)
     [apps addObject:@{@"title":[NSString stringWithFormat:@"App %04d", i],
                       @"key":@(i + 50).stringValue}];

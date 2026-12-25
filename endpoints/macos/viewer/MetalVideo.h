@@ -10,10 +10,10 @@
 @interface ZPVideoPlanes : NSObject
 @property(nonatomic, strong) id<MTLBuffer> bytes;
 @property(nonatomic, strong) NSData *backup;
-@property(nonatomic) BOOL pq;
+@property(nonatomic) BOOL pq, bgra;
 @property(nonatomic) int width, height;
 + (instancetype)copyFrom:(const uint8_t *)p length:(size_t)n width:(int)w
-                   height:(int)h pq:(BOOL)high;
+                   height:(int)h pq:(BOOL)high bgra:(BOOL)packed;
 - (NSData *)sdr;
 @end
 static id<MTLDevice> metalDevice() {
@@ -37,12 +37,14 @@ static NSCache<NSNumber *, id<MTLBuffer>> *videoStorage() {
     [videoStorage() setObject:_bytes forKey:@(_bytes.length) cost:_bytes.length];
 }
 + (instancetype)copyFrom:(const uint8_t *)p length:(size_t)n width:(int)w
-                   height:(int)h pq:(BOOL)high {
-  if (!p || w < 2 || h < 2 || ((w | h) & 1) ||
-      n != size_t(w) * h * 3 / (high ? 1 : 2))
+                   height:(int)h pq:(BOOL)high bgra:(BOOL)packed {
+  if (!p || w < 1 || h < 1 ||
+      (packed ? (high || n != size_t(w) * h * 4)
+              : (((w | h) & 1) || n != size_t(w) * h * 3 / (high ? 1 : 2))))
     return nil;
   auto frame = [ZPVideoPlanes new];
   frame.pq = high;
+  frame.bgra = packed;
   frame.width = w;
   frame.height = h;
   auto storage = [videoStorage() objectForKey:@(n)];
@@ -59,6 +61,8 @@ static NSCache<NSNumber *, id<MTLBuffer>> *videoStorage() {
 }
 // Used for resize previews and if Metal or a drawable isn't available.
 - (NSData *)sdr {
+  if (self.bgra)
+    return self.backup ?: [NSData dataWithBytes:self.bytes.contents length:self.bytes.length];
   const int w = self.width, h = self.height;
   auto result = [NSMutableData dataWithLength:size_t(w) * h * 4];
   const auto *p = static_cast<const uint8_t *>(self.bytes ? self.bytes.contents : self.backup.bytes);
@@ -129,6 +133,11 @@ fragment half4 displayImage(float4 pos [[position]], const device uchar *p [[buf
                             constant uint4 &size [[buffer(1)]]) {
   uint x=uint(pos.x), y=uint(pos.y), w=size.x;
   uint i=y*w+x, k=w*size.y+(y/2)*w+(x & ~1u);
+  // Full-resolution detail and live YUV frames share one drawable chain.
+  if (size.z == 2u) {
+    uint j = 4u*i;
+    return half4(p[j+2], p[j+1], p[j], 255) / 255.0h;
+  }
   float3 v;
   if (size.z != 0) {
     const device ushort *u = reinterpret_cast<const device ushort *>(p);
@@ -169,7 +178,7 @@ inline id<MTLRenderPipelineState> pipeline(MTLPixelFormat format) {
   return state;
 }
 inline bool display(CAMetalLayer *layer, ZPVideoPlanes *image, bool edr,
-                    int sourceWidth, int sourceHeight) {
+                    int sourceWidth, int sourceHeight, bool firstPicture) {
   if (!image.bytes || !layer)
     return false;
   const auto format = edr ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
@@ -177,7 +186,8 @@ inline bool display(CAMetalLayer *layer, ZPVideoPlanes *image, bool edr,
   static id<MTLCommandQueue> commands = [metalDevice() newCommandQueue];
   if (!commands || !state)
     return false;
-  if (!layer.device || layer.pixelFormat != format) {
+  const bool configure = !layer.device || layer.pixelFormat != format;
+  if (configure) {
     layer.device = metalDevice();
     layer.pixelFormat = format;
     layer.wantsExtendedDynamicRangeContent = edr;
@@ -195,8 +205,15 @@ inline bool display(CAMetalLayer *layer, ZPVideoPlanes *image, bool edr,
   const int w = image.width - int(sourceWidth > 0 && sourceWidth == image.width - 1);
   const int h = image.height - int(sourceHeight > 0 && sourceHeight == image.height - 1);
   auto size = CGSizeMake(w, h);
-  if (!CGSizeEqualToSize(layer.drawableSize, size))
+  const bool resized = !CGSizeEqualToSize(layer.drawableSize, size);
+  if (resized)
     layer.drawableSize = size;
+  // On a transition, present the replacement pixels together with the
+  // parent layer, its clip and the removal of the previous preview.
+  // Ordinary video has no UI changes to wait for.
+  const bool together = firstPicture || configure || resized;
+  if (layer.presentsWithTransaction != together)
+    layer.presentsWithTransaction = together;
   auto target = [layer nextDrawable];
   auto buffer = [commands commandBuffer];
   if (!target || !buffer || target.texture.width != NSUInteger(w) ||
@@ -209,7 +226,7 @@ inline bool display(CAMetalLayer *layer, ZPVideoPlanes *image, bool edr,
   auto encoder = [buffer renderCommandEncoderWithDescriptor:pass];
   if (!encoder)
     return false;
-  uint32_t dims[] = {uint32_t(image.width), uint32_t(image.height), uint32_t(image.pq), uint32_t(edr)};
+  uint32_t dims[] = {uint32_t(image.width), uint32_t(image.height), image.bgra ? 2u : uint32_t(image.pq), uint32_t(edr)};
   [encoder setRenderPipelineState:state];
   [encoder setFragmentBuffer:image.bytes offset:0 atIndex:0];
   [encoder setFragmentBytes:dims length:sizeof(dims) atIndex:1];
@@ -219,8 +236,16 @@ inline bool display(CAMetalLayer *layer, ZPVideoPlanes *image, bool edr,
   // alive until Metal has finished reading, even if a new frame replaces
   // this one on the main thread before it reaches the display.
   [buffer addCompletedHandler:^(id<MTLCommandBuffer>) { (void)image.bytes; }];
-  [buffer presentDrawable:target];
-  [buffer commit];
+  if (together) {
+    [buffer commit];
+    [buffer waitUntilScheduled];
+    if (buffer.status == MTLCommandBufferStatusError)
+      return false;
+    [target present];
+  } else {
+    [buffer presentDrawable:target];
+    [buffer commit];
+  }
   return true;
 }
 } // namespace zeph::metal

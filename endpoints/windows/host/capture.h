@@ -6,7 +6,11 @@
 class Capture {
   struct Device;
   struct State;
-  std::unique_ptr<State> s;
+  struct Pending;
+  std::unique_ptr<State> direct;
+  Pending *pending{};
+  State *s{};
+  Capture();
 
 public:
   // Owned by one host session and used only by its capture thread. Keep the
@@ -36,6 +40,12 @@ public:
   Capture(HWND window, HMONITOR monitor, bool cursor = true,
           Context *context = nullptr, WindowRef previous = {},
           Format format = Format::SDR, float white = 1.f);
+  // Live sharing never waits for the Windows capture service to open or
+  // close an item. One-off callers retain synchronous construction.
+  static std::unique_ptr<Capture> start(HWND window, HMONITOR monitor, bool cursor,
+                                        Context &context, WindowRef previous = {},
+                                        Format format = Format::SDR, float white = 1.f);
+  bool ready();
   ~Capture();
   WindowRef windowRef() const;
   // Hold at most one frame on its capture thread until the next scheduled

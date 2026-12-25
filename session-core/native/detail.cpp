@@ -8,6 +8,7 @@
 #include <future>
 #include <map>
 #include <stdexcept>
+#include <tuple>
 
 namespace zeph {
 namespace {
@@ -52,26 +53,27 @@ Image unpack(Image image) {
 struct Record {
   std::shared_ptr<Bytes> pixels;
   int w{}, h{};
-  uint64_t revision{};
+  uint64_t revision{}, lastFocused{};
   Clock::time_point due = Clock::time_point::max();
   Clock::time_point awaiting{};
-  bool deferred{};
+  bool deferred{}, retried{};
   StillStats stats;
 };
 } // namespace
 
 struct StillPublisher::Impl {
   DataPort &port;
+  const size_t budget;
   std::map<uint64_t, Record> entries;
   size_t retained{}, offset{};
-  uint64_t nextRevision{};
+  uint64_t nextRevision{}, turn{};
   std::future<Bytes> compressing;
   Image active;
   std::vector<StillId> invalid;
   std::chrono::milliseconds settle{550};
   unsigned kib = 1536;
   Clock::time_point schedule{};
-  explicit Impl(DataPort &port) : port(port) {
+  Impl(DataPort &port, size_t limit) : port(port), budget(std::min(limit, maxRetained)) {
     if (!port.begin())
       throw std::runtime_error("still channel unavailable");
   }
@@ -82,6 +84,7 @@ struct StillPublisher::Impl {
     r.stats.held = false;
     r.awaiting = {};
     r.deferred = false;
+    r.retried = false;
     r.revision = ++nextRevision;
     r.due = Clock::now() + settle;
     if (active.key.track == track) {
@@ -89,13 +92,13 @@ struct StillPublisher::Impl {
       offset = 0;
     }
   }
-  bool tick(const std::function<void(StillId)> &notify, uint64_t preferred) {
+  bool tick(const std::function<void(StillId)> &notify, uint64_t preferred,
+            Clock::time_point now) {
     for (auto key : invalid)
       notify(key);
     invalid.clear();
     if (!port.online())
       return false;
-    auto now = Clock::now();
     if (compressing.valid()) {
       if (compressing.wait_for(0ms) != std::future_status::ready)
         return true;
@@ -107,6 +110,20 @@ struct StillPublisher::Impl {
         active = {};
     }
     auto front = entries.find(preferred);
+    // WGC may never produce another dirty frame for this page. If its
+    // receipt was lost or expired, use one idle turn for a fresh offer.
+    // Never displace work in progress, retry a background page or accept
+    // the original receipt. A change or retirement cancels the attempt.
+    if (!active.key.track && front != entries.end()) {
+      auto &r = front->second;
+      if (r.pixels && !r.retried && r.awaiting != Clock::time_point{} &&
+          r.awaiting <= now) {
+        r.awaiting = {};
+        r.retried = true;
+        ++r.stats.retries;
+        r.due = now;
+      }
+    }
     const bool ready = front != entries.end() && front->second.due <= now;
     if (ready && active.key.track && active.key.track != preferred) {
       // The ordered stream accepts one partial image. A new offset-zero
@@ -185,33 +202,62 @@ struct StillPublisher::Impl {
     return true;
   }
 };
-StillPublisher::StillPublisher(DataPort &port)
-    : p(std::make_unique<Impl>(port)) {}
+StillPublisher::StillPublisher(DataPort &port, size_t limit)
+    : p(std::make_unique<Impl>(port, limit)) {}
 StillPublisher::~StillPublisher() = default;
 void StillPublisher::profile(unsigned ms, unsigned speed) {
   p->settle = std::chrono::milliseconds(std::clamp(ms, 100u, 4000u));
   p->kib = std::clamp(speed, 64u, 8192u);
 }
 bool StillPublisher::observe(uint64_t id, int w, int h, const uint8_t *bgra,
-                             int stride, bool *resumed) {
+                             int stride, bool *resumed, bool preferred) {
   if (resumed)
     *resumed = false;
   if (!id || !bgra || !valid(w, h) || stride < w * 4)
     return true;
   auto n = size_t(w) * h * 4;
-  if (p->entries.contains(id) &&
-      (p->entries.at(id).w != w || p->entries.at(id).h != h))
-    forget(id);
   auto it = p->entries.find(id);
+  if (it != p->entries.end() &&
+      (it->second.w != w || it->second.h != h || !it->second.pixels)) {
+    if (resumed)
+      *resumed = it->second.stats.held;
+    forget(id);
+    it = p->entries.end();
+  }
   if (it == p->entries.end()) {
-    if (p->retained + n > maxRetained || p->entries.size() >= maxTracks)
+    if (n > p->budget)
       return true;
+    while (p->retained + n > p->budget || p->entries.size() >= maxTracks) {
+      if (!preferred)
+        return true;
+      const bool needSlot = p->entries.size() >= maxTracks;
+      auto rank = [&](const auto &entry) {
+        const auto &[key, r] = entry;
+        return std::tuple(!needSlot && !r.pixels, key == p->active.key.track,
+                          r.lastFocused, needSlot ? r.stats.held : !r.stats.held);
+      };
+      auto victim = std::min_element(p->entries.begin(), p->entries.end(),
+          [&](const auto &a, const auto &b) { return rank(a) < rank(b); });
+      if (victim == p->entries.end())
+        return true;
+      auto &r = victim->second;
+      if (!needSlot && r.stats.held && r.pixels) {
+        // A verified, unchanged frame is already on the viewer. Keep only
+        // its receipt so the next capture or revocation resumes video once.
+        p->retained -= r.pixels->size();
+        r.pixels.reset();
+      } else {
+        forget(victim->first);
+      }
+    }
     it = p->entries.try_emplace(id).first;
     it->second.w = w;
     it->second.h = h;
     p->retained += n;
   }
   auto &r = it->second;
+  if (preferred)
+    r.lastFocused = ++p->turn;
   const auto rowBytes = size_t(w) * 4;
   size_t first = 0;
   if (r.pixels) {
@@ -225,7 +271,7 @@ bool StillPublisher::observe(uint64_t id, int w, int h, const uint8_t *bgra,
     }
   }
   if (resumed)
-    *resumed = r.stats.held;
+    *resumed |= r.stats.held;
   p->invalidate(id, r);
   // An encoder can still hold the old picture. Only reuse the verified
   // prefix when updating our own buffer in place.
@@ -245,26 +291,45 @@ bool StillPublisher::observe(uint64_t id, int w, int h, const uint8_t *bgra,
 }
 void StillPublisher::refresh(uint64_t id) {
   auto it = p->entries.find(id);
-  if (it != p->entries.end())
+  if (it == p->entries.end())
+    return;
+  if (it->second.pixels)
     p->invalidate(id, it->second);
+  else
+    forget(id);
+}
+bool StillPublisher::uncover(StillId displayed) {
+  const auto it = p->entries.find(displayed.track);
+  if (it == p->entries.end())
+    return false;
+  const auto &r = it->second;
+  if (r.stats.held && displayed.revision == r.revision)
+    return true;
+  // WGC can remain idle indefinitely. Do not discard a pending picture
+  // or reset its settle timer. An older viewer may have dropped a partial
+  // or verified picture, in which case it will need a new revision.
+  if (r.due == Clock::time_point::max())
+    refresh(displayed.track);
+  return false;
 }
 void StillPublisher::forget(uint64_t id) {
   auto it = p->entries.find(id);
   if (it == p->entries.end())
     return;
   p->invalidate(id, it->second);
-  p->retained -= it->second.pixels->size();
+  if (it->second.pixels)
+    p->retained -= it->second.pixels->size();
   p->entries.erase(it);
 }
 bool StillPublisher::tick(const std::function<void(StillId)> &fn,
-                          uint64_t preferred) {
-  return p->tick(fn, preferred);
+                          uint64_t preferred, Clock::time_point now) {
+  return p->tick(fn, preferred, now);
 }
-bool StillPublisher::confirm(StillId key) {
+bool StillPublisher::confirm(StillId key, Clock::time_point now) {
   auto it = p->entries.find(key.track);
   if (it == p->entries.end() || it->second.revision != key.revision ||
       it->second.awaiting == Clock::time_point{} ||
-      it->second.awaiting <= Clock::now())
+      it->second.awaiting <= now)
     return false;
   auto &r = it->second;
   r.awaiting = {};

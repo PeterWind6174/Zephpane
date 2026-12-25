@@ -1,4 +1,5 @@
 #include "win-clipboard.h"
+#include "file-location.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -135,7 +136,6 @@ class Board final : public ClipboardDevice {
     if (!count || count > 256)
       return {};
     Clip item;
-    auto prefix = root.wstring() + L"\\";
     for (UINT i = 0; i < count; ++i) {
       auto n = DragQueryFileW(handle, i, nullptr, 0);
       if (!n || n > 32766)
@@ -144,29 +144,10 @@ class Board final : public ClipboardDevice {
       if (n != DragQueryFileW(handle, i, path.data(), n + 1))
         return {};
       path.resize(n);
-      auto relativeTo = [&](const std::wstring &dir) {
-        return path.size() > dir.size() &&
-            CompareStringOrdinal(path.c_str(), int(dir.size()), dir.c_str(),
-                                 int(dir.size()), TRUE) == CSTR_EQUAL;
-      };
-      size_t matched = relativeTo(prefix) ? prefix.size() : 0;
-      std::wstring alias;
-      if (!matched) {
-        for (const auto &[key, remote] : locations) {
-          std::wstring dir(winrt::to_hstring(remote));
-          if (!dir.ends_with(L'\\'))
-            dir.push_back(L'\\');
-          if (dir.size() > matched && relativeTo(dir)) {
-            matched = dir.size();
-            alias = std::wstring(winrt::to_hstring(key)) + L"/";
-          }
-        }
-      }
-      if (!matched)
+      auto relative = grantedFileName(root, locations, path);
+      if (relative.empty())
         return {};
-      auto relative = alias + path.substr(matched);
-      std::replace(relative.begin(), relative.end(), L'\\', L'/');
-      item.files.push_back(winrt::to_string(relative));
+      item.files.push_back(std::move(relative));
     }
     if (!item.valid())
       return {};

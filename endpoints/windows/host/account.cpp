@@ -40,6 +40,22 @@ std::wstring profile(std::wstring pin, std::wstring login) {
   auto hex = zeph::hex(digest.data(), digest.size());
   return {hex.begin(), hex.end()};
 }
+std::wstring hostComputerName() {
+  DWORD size = 0;
+  GetComputerNameExW(ComputerNamePhysicalDnsHostname, nullptr, &size);
+  if (size > 1 && size <= 128) {
+    std::wstring name(size, L'\0');
+    if (GetComputerNameExW(ComputerNamePhysicalDnsHostname, name.data(), &size) && size > 0) {
+      name.resize(size);
+      return name;
+    }
+  }
+  wchar_t fallback[MAX_COMPUTERNAME_LENGTH + 1]{};
+  DWORD len = MAX_COMPUTERNAME_LENGTH + 1;
+  if (GetComputerNameW(fallback, &len) && len > 0)
+    return {fallback, len};
+  return L"Windows";
+}
 template <typename Text> struct Wipe {
   Text &text;
   ~Wipe() {
@@ -64,6 +80,7 @@ signInHost(const Workspace &ws, std::wstring_view origin,
   put(cfg, L"login", login);
   if (resumeDevice.empty()) {
     put(cfg, L"password", password);
+    put(cfg, L"device_name", hostComputerName());
     if (!receipt.empty())
       put(cfg, L"remember", receipt);
   } else {

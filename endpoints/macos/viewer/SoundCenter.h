@@ -24,7 +24,8 @@ public:
   ~SoundCenter();
   std::function<quint64(QJsonObject)> command;
   void bind(zeph::Peer *, uint32_t rights, quint64 epoch, bool fusion,
-            bool suspended, bool owner = false, const QJsonObject &status = {});
+            bool suspended, bool owner = false, const QJsonObject &status = {},
+            bool playOnConnect = true);
   void catalog(const QMap<int, QJsonObject> &sources,
                const QMap<QString, QJsonObject> &apps);
   void close();
@@ -52,7 +53,7 @@ private:
   zeph::Peer *connection{};
   uint32_t scope{};
   quint64 epoch{};
-  bool fusion{}, enabled{}, systemOwner{}, systemWanted{true};
+  bool fusion{}, enabled{}, systemOwner{}, systemWanted{true}, appliedDefault{};
   bool mute{true}, muted{}, failedMute{};
   unsigned lastControls{};
   void outputState(const QJsonObject &status);

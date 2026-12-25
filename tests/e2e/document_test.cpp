@@ -1,4 +1,5 @@
 #include "../../endpoints/windows/host/documents.h"
+#include "../../endpoints/windows/host/file-drop.h"
 #include "transfer.h"
 #include <algorithm>
 #include <chrono>
@@ -122,6 +123,28 @@ int main(int argc, char **argv) {
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
     std::string id = "ZP-Doc-" + std::to_string(std::random_device{}()) + "-" +
                      std::to_string(std::random_device{}());
+    require(notepadText(L"sample.TXT") && notepadText(L"笔记.md") &&
+            notepadText(L"debug.LoG") && notepadText(L"config.json") &&
+            !notepadText(L"note.txt.exe") && !notepadText(L"photo.png") &&
+            !notepadText(L"data") && !notepadText(L"link.lnk"), "notepad drop type");
+    windowdrop::RowHit hit{{-100, 60}};
+    hit.consider({-200, 20, 0, 60}, L"Previous");
+    hit.consider({-200, 60, 0, 100}, L"..\\elsewhere");
+    require(hit.label.empty() && !windowdrop::RowHit::valid(L"..") &&
+                !windowdrop::RowHit::valid(L"C:") &&
+                !windowdrop::RowHit::valid(std::wstring(L"bad\0name", 8)), "reject paths and misses");
+    hit.consider({-200, 60, 0, 100}, L"目标文件夹");
+    const windowdrop::Target marked{L"C:\\Downloads\\Notes", true, nullptr, true, hit.area};
+    require(hit.label == L"目标文件夹" && marked.contains({-3, 62}) &&
+            !marked.contains({-3, 100}), "child at release on secondary display");
+    hit.consider({-200, 60, 0, 100}, L"Other");
+    require(hit.ambiguous && hit.label.empty(), "overlapping items");
+    const windowdrop::Target child{L"C:\\Downloads\\Notes", true, nullptr, true};
+    require(child.sameFolder(child) &&
+            !child.sameFolder({L"C:\\Downloads", true}) &&
+            !child.sameFolder({child.directory, true}) &&
+            !child.sameFolder({child.directory, true, L"changed", true}) &&
+            !child.sameFolder({}), "do not redirect a previewed folder after a tab or row change");
     Fixture temp(id);
     auto file = id + ".bmp";
     makeBitmap(temp.root / file);

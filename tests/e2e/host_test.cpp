@@ -1,4 +1,5 @@
 #include "../../endpoints/windows/host/catalog.h"
+#include "../../endpoints/windows/host/capture-lifetime.h"
 #include "../../endpoints/windows/host/input-follow.h"
 #include "../../endpoints/windows/host/key-input.h"
 #include "../../endpoints/windows/host/mouse-input.h"
@@ -11,6 +12,14 @@
 #include <winrt/base.h>
 static bool menuPlan() {
   using namespace zeph;
+  const RECT dialog{-604, -250, -104, 110};
+  if (nativeDialogTitle(L"#32770", WS_CAPTION, 96, -224, dialog) != 26 ||
+      nativeDialogTitle(L"#32770", WS_CAPTION, 192, -198, dialog) != 52 ||
+      nativeDialogTitle(L"#32770", WS_BORDER, 96, -224, dialog) ||
+      nativeDialogTitle(L"#32770", WS_CAPTION | WS_MAXIMIZE, 96, -224, dialog) ||
+      nativeDialogTitle(L"#32770", WS_CAPTION, 96, -250, dialog) ||
+      nativeDialogTitle(L"other", WS_CAPTION, 96, -224, dialog))
+    return false;
   if (!ribbonPopupStyle(WS_POPUP, WS_EX_TOOLWINDOW) ||
       ribbonPopupStyle(WS_POPUP | WS_CHILD, 0) ||
       ribbonPopupStyle(WS_POPUP | WS_CAPTION, 0) ||
@@ -32,7 +41,7 @@ static bool menuPlan() {
   PointerPresses pressed;
   const PointerEdge edge{3, 0, 6};
   pressed.press(edge);
-  ReleaseReceipt receipt{owner, 55, pressed, false};
+  ReleaseReceipt receipt{owner, 55, pressed};
   for (auto field :
        {&InputSurface::epoch, &InputSurface::source, &InputSurface::track,
         &InputSurface::geometry, &InputSurface::version}) {
@@ -41,30 +50,57 @@ static bool menuPlan() {
     ++(after.*field);
     if (permit.follows(before, child, 130) ||
         permit.follows(owner, after, 130) ||
-        receipt.take(before, 56, edge, false))
+        receipt.take(before, 56, edge))
       return false;
   }
-  if (receipt.take(owner, 54, edge, false) ||
-      receipt.take(owner, 1056, edge, false) ||
-      receipt.take(owner, 56, {4, 0, 6}, false) ||
-      receipt.take(owner, 56, {3, 1, 6}, false) ||
-      receipt.take(owner, 56, {3, 0, 7}, false) ||
-      receipt.take(owner, 56, {3, 0, 0}, false) ||
-      receipt.take(owner, 56, {}, true) ||
-      !receipt.take(owner, 56, edge, false) ||
-      receipt.take(owner, 56, edge, false))
+  if (receipt.take(owner, 54, edge) ||
+      receipt.take(owner, 1056, edge) ||
+      receipt.take(owner, 56, {4, 0, 6}) ||
+      receipt.take(owner, 56, {3, 1, 6}) ||
+      receipt.take(owner, 56, {3, 0, 7}) ||
+      receipt.take(owner, 56, {3, 0, 0}) ||
+      receipt.takeKey(owner, 56, 27) ||
+      !receipt.take(owner, 56, edge) ||
+      receipt.take(owner, 56, edge))
     return false;
-  ReleaseReceipt esc{child, 90, {}, true};
+  ReleaseReceipt esc{child, 90, {}};
+  esc.keys.set(27);
   PointerPresses local;
   local.press(edge, true);
-  ReleaseReceipt caption{owner, 90, local, false};
+  ReleaseReceipt caption{owner, 90, local};
   pressed.press({3, 1, 7});
-  ReleaseReceipt multi{owner, 90, pressed, false};
-  if (caption.take(owner, 92, edge, false) ||
-      multi.take(owner, 92, edge, false))
+  ReleaseReceipt multi{owner, 90, pressed};
+  if (caption.take(owner, 92, edge) ||
+      multi.take(owner, 92, edge))
     return false;
-  return !esc.take(owner, 92, {}, true) && !esc.take(child, 92, edge, false) &&
-         esc.take(child, 92, {}, true) && !esc.take(child, 92, {}, true);
+  if (esc.takeKey(owner, 92, 27) || esc.take(child, 92, edge) ||
+      !esc.takeKey(child, 92, 27) || esc.takeKey(child, 92, 27))
+    return false;
+  // Escape was pressed in the parent while the non-activating menu owned
+  // the gesture. Retiring that menu accounts only for the parent's key-up.
+  const MenuDismissal menu{owner, child};
+  if (!menu.matches(child) || menu.matches(owner) || MenuDismissal{}.matches(child))
+    return false;
+  for (auto field : {&InputSurface::epoch, &InputSurface::source, &InputSurface::track,
+                     &InputSurface::geometry, &InputSurface::version}) {
+    auto changed = child;
+    ++(changed.*field);
+    if (menu.matches(changed))
+      return false;
+  }
+  auto stale = menu;
+  ++stale.keyboard.version;
+  ReleaseReceipt closed{menu.keyboard, 110, {}};
+  closed.keys.set(VK_ESCAPE);
+  if (stale.matches(child) || closed.takeKey(child, 111, VK_ESCAPE) ||
+      !closed.takeKey(owner, 112, VK_ESCAPE) || closed.takeKey(owner, 113, VK_ESCAPE))
+    return false;
+  ReleaseReceipt chord{owner, 100, {}};
+  chord.keys.set(17).set(49);
+  return !chord.takeKey(child, 100, 17) && !chord.takeKey(owner, 99, 49) &&
+         !chord.takeKey(owner, 1101, 49) && !chord.takeKey(owner, 110, 512) &&
+         !chord.takeKey(owner, 110, 27) && chord.takeKey(owner, 111, 49) &&
+         !chord.takeKey(owner, 112, 49) && chord.takeKey(owner, 113, 17);
 }
 static bool pointerPlan() {
   using namespace zeph;
@@ -311,6 +347,13 @@ int main(int argc, char **argv) {
     return explorerScope();
   if (argc != 1)
     return 2;
+  {
+    zeph::CaptureLifetime canceled, started;
+    if (!canceled.opening() || canceled.retire() || canceled.publish() ||
+        canceled.ready() || canceled.opening() || !started.publish() ||
+        !started.ready() || !started.retire() || started.publish() || started.ready())
+      return 131;
+  }
   if (!systemSelector(L"openwith", L"openwith.exe", WS_POPUP, WS_EX_TOOLWINDOW,
                       640, 480, true, true, false) ||
       !systemSelector(L"#32770", L"sample.exe", WS_POPUP, 0, 240, 180, true, false, true) ||
@@ -336,7 +379,11 @@ int main(int argc, char **argv) {
       !shellChrome(L"shell_traywnd", {}) || !shellChrome(L"ime", {}))
     return 120;
   // Build the actual events without sending input to any live desktop.
-  if (!passivePopupStyle(WS_POPUP, WS_EX_NOACTIVATE) ||
+  if (!popupBackdropStyle(WS_POPUP | WS_BORDER, WS_EX_NOACTIVATE) ||
+      !popupBackdropStyle(WS_POPUP | WS_DLGFRAME, 0) ||
+      popupBackdropStyle(WS_POPUP | WS_CAPTION, 0) ||
+      popupBackdropStyle(WS_CHILD | WS_BORDER, WS_EX_NOACTIVATE) ||
+      !passivePopupStyle(WS_POPUP, WS_EX_NOACTIVATE) ||
       passivePopupStyle(WS_POPUP, 0) ||
       passivePopupStyle(WS_CHILD, WS_EX_NOACTIVATE) ||
       passivePopupStyle(WS_OVERLAPPEDWINDOW, WS_EX_NOACTIVATE) ||
@@ -511,7 +558,7 @@ int main(int argc, char **argv) {
   OffsetRect(&moved.rect, 235, -480);
   if (!sameWindowGrid(win, moved) || sameWindowGrid({}, {}))
     return 28;
-  for (int i = 0; i < 10; ++i) {
+  for (int i = 0; i < 11; ++i) {
     auto next = moved;
     switch (i) {
     case 0:
@@ -544,8 +591,12 @@ int main(int argc, char **argv) {
     case 9:
       next.rect = {};
       break;
+    case 10:
+      next.systemDialog = !win.systemDialog;
+      break;
     }
-    if (sameWindowGrid(win, next) || sameWindowTarget(win, next) != (i < 2))
+    if (sameWindowGrid(win, next) || sameWindowTarget(win, next) != (i < 2) ||
+        sameWindowIdentity(win, next) != (i < 4))
       return 29;
   }
   auto generation = zp_reset(s, true);

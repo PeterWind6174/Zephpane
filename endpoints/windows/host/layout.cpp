@@ -233,52 +233,73 @@ bool restoreNormal(const Record &r, WINDOWPLACEMENT placement) {
   return false;
 }
 
-bool restored(const Record &r, bool staging = false, Returns *checking = nullptr,
-              UINT originalDpi = 0) {
-  auto h = r.hwnd();
-  if (!matches(r))
-    return true;
-  const auto originalMonitor = MonitorFromRect(&r.original, MONITOR_DEFAULTTONULL);
-  const bool crossing = originalMonitor &&
-                        MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != originalMonitor;
-  if (staging && (!crossing || !IsWindowVisible(h) || IsIconic(h)))
-    return true;
-  GUITHREADINFO gui{sizeof(gui)};
-  if ((GetGUIThreadInfo(r.thread, &gui) && gui.hwndMoveSize) ||
-      !responsive(h) || !matches(r))
-    return false;
-  const bool minimized = IsIconic(h);
-  const bool hidden = !IsWindowVisible(h);
-  const bool maximized = r.placement.showCmd == SW_SHOWMAXIMIZED;
-  auto placement = r.placement;
-  if (hidden)
-    placement.showCmd = SW_HIDE;
-  else if (minimized)
-    placement.showCmd = SW_SHOWMINNOACTIVE;
-  else if (!maximized)
-    placement.showCmd = SW_SHOWNOACTIVATE;
-  placement.flags |= WPF_ASYNCWINDOWPLACEMENT;
-  if (maximized && !hidden && !minimized && originalMonitor) {
-    if (!restoreNormal(r, placement) && !matches(r))
+struct WindowReturn {
+  Record r;
+  UINT originalDpi{};
+  HMONITOR originalMonitor{};
+  WINDOWPLACEMENT placement{};
+  bool minimized{}, hidden{}, maximized{}, normalWindow{};
+  LayoutSettlement settlement{};
+  std::optional<bool> result{};
+
+  std::optional<bool> start(bool staging) {
+    auto h = r.hwnd();
+    if (!matches(r))
       return true;
-  }
-  // Moving a 200% window to a 100% screen can post a second resize.
-  // Transfer it first, let the app consume WM_DPICHANGED, then enforce the
-  // saved physical bounds from the destination. Do not scale those again.
-  const bool normalWindow = !hidden && !minimized && !maximized;
-  RECT atStart{};
-  const bool alreadyThere = normalWindow && originalMonitor && !crossing && !IsZoomed(h) &&
-                            GetWindowRect(h, &atStart) && EqualRect(&atStart, &r.original);
-  if (!alreadyThere) {
-    // Once back on the target, r.original already has the correct physical
-    // units. Replaying a workspace placement here can trigger another DPI
-    // conversion before Explorer finishes processing the earlier move.
-    const bool atDestination = normalWindow && originalMonitor && !crossing && !IsZoomed(h);
-    if (atDestination ? !position(r, r.original) : !SetWindowPlacement(h, &placement))
+    originalMonitor = MonitorFromRect(&r.original, MONITOR_DEFAULTTONULL);
+    const bool crossing = originalMonitor &&
+                          MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != originalMonitor;
+    if (staging && (!crossing || !IsWindowVisible(h) || IsIconic(h)))
+      return true;
+    GUITHREADINFO gui{sizeof(gui)};
+    if ((GetGUIThreadInfo(r.thread, &gui) && gui.hwndMoveSize) ||
+        !responsive(h) || !matches(r))
       return false;
+    minimized = IsIconic(h);
+    hidden = !IsWindowVisible(h);
+    maximized = r.placement.showCmd == SW_SHOWMAXIMIZED;
+    placement = r.placement;
+    if (hidden)
+      placement.showCmd = SW_HIDE;
+    else if (minimized)
+      placement.showCmd = SW_SHOWMINNOACTIVE;
+    else if (!maximized)
+      placement.showCmd = SW_SHOWNOACTIVATE;
+    placement.flags |= WPF_ASYNCWINDOWPLACEMENT;
+    if (maximized && !hidden && !minimized && originalMonitor) {
+      if (!restoreNormal(r, placement) && !matches(r))
+        return true;
+    }
+    // Moving a 200% window to a 100% screen can post a second resize.
+    // Transfer it first, let the app consume WM_DPICHANGED, then enforce the
+    // saved physical bounds from the destination. Do not scale those again.
+    normalWindow = !hidden && !minimized && !maximized;
+    RECT atStart{};
+    const bool alreadyThere = normalWindow && originalMonitor && !crossing && !IsZoomed(h) &&
+                              GetWindowRect(h, &atStart) && EqualRect(&atStart, &r.original);
+    if (staging && normalWindow && crossing && !IsZoomed(h)) {
+      // First cross monitors WITHOUT asking Explorer to resize. Passing the
+      // home rectangle to SetWindowPlacement on the 200% display lets the
+      // destination DPI machinery halve an already 100% rectangle.
+      RECT outer{};
+      if (!GetWindowRect(h, &outer) || !matches(r))
+        return false;
+      const LONG x = r.original.left + ((r.original.right - r.original.left) -
+                      (outer.right - outer.left)) / 2;
+      if (!SetWindowPos(h, nullptr, x, r.original.top, 0, 0, positionFlags | SWP_NOSIZE))
+        return false;
+    } else if (!alreadyThere) {
+      // Once back on the target, r.original already has the correct physical
+      // units. Replaying a workspace placement here can trigger another DPI
+      // conversion before Explorer finishes processing the earlier move.
+      const bool atDestination = normalWindow && originalMonitor && !crossing && !IsZoomed(h);
+      if (atDestination ? !position(r, r.original) : !SetWindowPlacement(h, &placement))
+        return false;
+    }
+    return std::nullopt;
   }
-  LayoutSettlement settlement;
-  for (int i = 0; i < 28; ++i) {
+  std::optional<bool> sample(unsigned i, bool staging, Returns *checking) {
+    const auto h = r.hwnd();
     if (!matches(r))
       return true;
     RECT now{};
@@ -307,9 +328,12 @@ bool restored(const Record &r, bool staging = false, Returns *checking = nullptr
     }
     const auto monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONULL);
     const bool arrived = !originalMonitor || monitor == originalMonitor;
-    if (staging && arrived && zoom)
-      return true; // Keep the marker until the display has also settled.
     const UINT dpi = GetDpiForWindow(h);
+    if (staging && arrived && zoom) {
+      if (!normalWindow || settlement.observe(true, dpi))
+        return true; // Keep the marker until the display has also settled.
+      return std::nullopt;
+    }
     if (!staging && settlement.observe(correct && (hidden || minimized || arrived), dpi)) {
       if (checking && normalWindow && originalMonitor) {
         const UINT expected = originalDpi ? originalDpi : dpi;
@@ -320,18 +344,34 @@ bool restored(const Record &r, bool staging = false, Returns *checking = nullptr
       return true;
     }
     if (!correct && (i == 3 || i == 10 || i == 20)) {
+      GUITHREADINFO gui{sizeof(gui)};
+      if ((GetGUIThreadInfo(r.thread, &gui) && gui.hwndMoveSize) ||
+          !matches(r) || !interactiveDesktop())
+        return false;
       if (normalWindow && arrived && originalMonitor)
         position(r, r.original);
       else
         SetWindowPlacement(h, &placement);
     }
-    Sleep(12);
+    return std::nullopt;
   }
-  std::cout << "layout=restore-pending maximized=" << maximized
-            << " zoom=" << !!IsZoomed(h)
-            << " monitor=" << (MonitorFromWindow(h, MONITOR_DEFAULTTONULL) == originalMonitor)
-            << "\n";
-  return false;
+};
+
+void returnBatch(std::vector<WindowReturn> &batch, bool staging, Returns *checking) {
+  for (auto &entry : batch) {
+    if (!interactiveDesktop())
+      return;
+    entry.result = entry.start(staging);
+  }
+  settleWindowBatch(batch, [&](WindowReturn &entry, unsigned tick) {
+    return entry.sample(tick, staging, checking);
+  }, [](unsigned ms) { Sleep(ms); });
+}
+
+bool restored(const Record &r, Returns *checking, UINT originalDpi) {
+  std::vector<WindowReturn> batch{{r, originalDpi}};
+  returnBatch(batch, false, checking);
+  return batch.front().result.value_or(false);
 }
 
 // The first pass ran after the display rollback. Keep checking the *same*
@@ -402,8 +442,31 @@ void finishReturns(Journal &journal) {
 // Some per-monitor aware apps rescale the rectangle they receive as the
 // window crosses displays. Ask for the desired pixel size only once the
 // window is on the target DPI. Check the actual size before reporting success.
-bool placeOnDisplay(const Record &r, HMONITOR monitor, const RECT &box,
-                    const RECT &work, UINT sourceDpi, UINT destinationDpi) {
+// Keep the captured DWM rectangle proportional. During WM_DPICHANGED
+// Explorer can publish its old resize margins for one composition pass.
+bool refitFrame(RECT &box, const RECT &work, LayoutExtent source, UINT from, UINT to,
+                const RECT &actual, const RECT &visible) {
+  if (IsRectEmpty(&visible) || !source.w || !source.h ||
+      visible.left < actual.left - 2 || visible.top < actual.top - 2 ||
+      visible.right > actual.right + 2 || visible.bottom > actual.bottom + 2)
+    return false;
+  const LayoutExtent border{int(actual.right - actual.left - (visible.right - visible.left)),
+                            int(actual.bottom - actual.top - (visible.bottom - visible.top))};
+  if (border.w < 0 || border.h < 0 || border.w > 128 || border.h > 128)
+    return false;
+  const auto size = fitVisibleWindow(source, {int(work.right - work.left),
+      int(work.bottom - work.top)}, border, from, to);
+  if (!size.w || !size.h || (size.w == box.right - box.left && size.h == box.bottom - box.top))
+    return false;
+  const LONG x = std::clamp((box.left + box.right - size.w) / 2, work.left, work.right - size.w);
+  const LONG y = std::clamp((box.top + box.bottom - size.h) / 2, work.top, work.bottom - size.h);
+  box = {x, y, x + size.w, y + size.h};
+  return true;
+}
+
+bool placeOnDisplay(const Record &r, HMONITOR monitor, RECT &box,
+                    const RECT &work, UINT sourceDpi, UINT destinationDpi,
+                    LayoutExtent source) {
   const auto h = r.hwnd();
   const bool zoom = r.placement.showCmd == SW_SHOWMAXIMIZED;
   if (zoom) {
@@ -422,7 +485,7 @@ bool placeOnDisplay(const Record &r, HMONITOR monitor, const RECT &box,
   if (!position(r, initial))
     return false;
   int stable = 0;
-  bool adjusted = false;
+  int adjusted = 0;
   RECT prior{};
   for (int i = 0; i < 32; ++i) {
     Sleep(12);
@@ -439,13 +502,28 @@ bool placeOnDisplay(const Record &r, HMONITOR monitor, const RECT &box,
         GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(h)) ==
             DPI_AWARENESS_PER_MONITOR_AWARE)
       continue;
-    if (!EqualRect(&actual, &box) && (!adjusted || i == 8)) {
+    bool refitted = false;
+    if (!zoom && source.w && adjusted < 2 && (!adjusted || EqualRect(&box, &actual))) {
+      RECT visible{};
+      if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &visible,
+                                          sizeof(visible))))
+        refitted = refitFrame(box, work, source, sourceDpi, destinationDpi, actual, visible);
+    }
+    // The temporary (source-DPI) rectangle can sit inside the work area
+    // for several frames. A stable position alone does not mean arrival.
+    const bool staging = !zoom && layoutScaleDrift(
+        actual.right - actual.left, actual.bottom - actual.top,
+        box.right - box.left, box.bottom - box.top, sourceDpi, destinationDpi);
+    if (!EqualRect(&actual, &box) && (!adjusted || refitted || (staging && adjusted < 3 &&
+          i >= adjusted * 8))) {
       if (!position(r, box))
         return false;
-      adjusted = true;
+      ++adjusted;
       stable = 0;
       continue;
     }
+    if (staging)
+      continue;
     if (!EqualRect(&actual, &prior)) {
       prior = actual;
       stable = 0;
@@ -453,6 +531,22 @@ bool placeOnDisplay(const Record &r, HMONITOR monitor, const RECT &box,
     if (++stable < 2)
       continue;
     if (!zoom) {
+      // A normal XAML window can finish WM_DPICHANGED between the last
+      // SetWindowPos and the first DWM sample. Refit to the real borders,
+      // not to the one-frame staging rectangle. Avoid moving a window just
+      // because it picked a slightly different position.
+      if (source.w && adjusted < 3) {
+        RECT visible{}, corrected = actual;
+        if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS,
+                                             &visible, sizeof(visible))) &&
+            refitFrame(corrected, work, source, sourceDpi, destinationDpi, actual, visible) &&
+            !EqualRect(&corrected, &box) && position(r, corrected)) {
+          box = corrected;
+          ++adjusted;
+          stable = 0;
+          continue;
+        }
+      }
       // Allow applications to round to a content grid or enforce their own
       // minimum size. Never accept an inaccessible title or an oversized
       // window caused by two consecutive DPI conversions.
@@ -481,9 +575,11 @@ bool placeOnDisplay(const Record &r, HMONITOR monitor, const RECT &box,
 bool returnDisplay(Journal &journal) {
   if (!journal.snapshot)
     return true;
+  std::vector<WindowReturn> staging;
   for (auto it = journal.records.rbegin(); it != journal.records.rend(); ++it)
-    restored(*it, true);
-  if (!VirtualDisplay::restore(*journal.snapshot))
+    staging.push_back({*it});
+  returnBatch(staging, true, nullptr);
+  if (!interactiveDesktop() || !VirtualDisplay::restore(*journal.snapshot))
     return false;
   journal.snapshot.reset();
   return true;
@@ -509,11 +605,15 @@ bool recoverJournal(const fs::path &file, DWORD expected = 0) {
   if (!interactiveDesktop())
     return false;
   restoreDisplayAndWindows(journal, [&] {
-    std::reverse(journal.records.begin(), journal.records.end());
-    std::erase_if(journal.records, [&](const Record &r) {
-      return restored(r, false, &journal.checking);
-    });
-    std::reverse(journal.records.begin(), journal.records.end());
+    std::vector<WindowReturn> batch;
+    for (auto it = journal.records.rbegin(); it != journal.records.rend(); ++it)
+      batch.push_back({*it});
+    returnBatch(batch, false, &journal.checking);
+    std::set<HWND> done;
+    for (const auto &entry : batch)
+      if (entry.result.value_or(false))
+        done.insert(entry.r.hwnd());
+    std::erase_if(journal.records, [&](const Record &r) { return done.contains(r.hwnd()); });
     return journal.records.empty();
   });
   finishReturns(journal);
@@ -664,9 +764,10 @@ struct WindowLayout::State {
   struct Entry {
     std::wstring app, name;
     bool child{};
-    UINT originalDpi{};
-    RECT settled{};
-    ULONGLONG checkUntil{};
+    UINT originalDpi{}, targetDpi{};
+    RECT settled{}, work{};
+    LayoutExtent source{};
+    LayoutArrival arrival{};
     UINT fromDpi{};
   };
   fs::path file;
@@ -685,7 +786,7 @@ struct WindowLayout::State {
   ULONGLONG frontAt{};
   bool matched{};
   handle done, guard;
-  bool available = false, deferred = false;
+  bool available = false, deferred = false, returning = false;
 
   explicit State(const fs::path &dir)
       : file(fs::absolute(dir / L"layout-state.dpapi")) {
@@ -743,48 +844,80 @@ struct WindowLayout::State {
     return (guard && WaitForSingleObject(guard.get(), 0) == WAIT_TIMEOUT) ||
            startGuard(file, done, guard);
   }
+  // A display change can leave XAML unable to answer WM_NULL even
+  // though the move has reached the original monitor. Keep the durable
+  // record and queue a physical-size correction instead of leaving a
+  // half-sized window indefinitely until the next manual Restore All.
+  bool resumeHomeReturn(const Record &r, const Entry &entry) {
+    HWND h = r.hwnd();
+    if (!matches(r) || !entry.originalDpi || IsIconic(h) || IsZoomed(h) ||
+        !IsWindowVisible(h) || r.placement.showCmd == SW_SHOWMAXIMIZED ||
+        !interactiveDesktop())
+      return false;
+    const auto home = MonitorFromRect(&r.original, MONITOR_DEFAULTTONULL);
+    GUITHREADINFO gui{sizeof(gui)};
+    RECT now{};
+    if (!home || MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != home ||
+        (GetGUIThreadInfo(r.thread, &gui) && gui.hwndMoveSize) ||
+        !GetWindowRect(h, &now))
+      return false;
+    const auto dpi = GetDpiForWindow(h);
+    if (!EqualRect(&now, &r.original) && !homeSizeDrift(
+            {int(now.right - now.left), int(now.bottom - now.top)},
+            {int(r.original.right - r.original.left), int(r.original.bottom - r.original.top)},
+            entry.targetDpi, entry.originalDpi))
+      return false;
+    if (dpi == entry.originalDpi && !EqualRect(&now, &r.original) && !position(r, r.original))
+      return false;
+    journal.checking.push_back({r, GetTickCount64(),
+                                {entry.originalDpi, 60, dpi == entry.originalDpi}});
+    return true;
+  }
   bool restoreWindows(const std::wstring &app) {
     bool all = true;
     auto &v = journal.records;
     // Owned popups must move first, while the owner still exists.
     for (int child = 1; child >= 0; --child) {
-      std::erase_if(v, [&](const Record &r) {
+      std::vector<WindowReturn> batch;
+      std::set<HWND> done;
+      for (const auto &r : v) {
         auto it = entries.find(r.hwnd());
         if (it == entries.end()) {
           if (!matches(r))
-            return true;
-          if (child || !app.empty())
-            return false;
-          if (restored(r, false, &journal.checking))
-            return true;
+            done.insert(r.hwnd());
+          else if (!child && app.empty())
+            batch.push_back({r});
+        } else if ((app.empty() || app == it->second.app) && it->second.child == bool(child))
+          batch.push_back({r, it->second.originalDpi});
+      }
+      returnBatch(batch, false, &journal.checking);
+      for (const auto &entry : batch) {
+        auto it = entries.find(entry.r.hwnd());
+        if (!entry.result.value_or(false) &&
+            (it == entries.end() || !resumeHomeReturn(entry.r, it->second))) {
           all = false;
-          return false;
+          continue;
         }
-        if ((!app.empty() && app != it->second.app) ||
-            it->second.child != bool(child))
-          return false;
-        if (!restored(r, false, &journal.checking, it->second.originalDpi)) {
-          all = false;
-          return false;
-        }
-        entries.erase(it);
-        std::cout << "layout=restored child=" << child << "\n";
-        return true;
-      });
+        if (it != entries.end())
+          entries.erase(it);
+        done.insert(entry.r.hwnd());
+      }
+      std::erase_if(v, [&](const Record &r) { return done.contains(r.hwnd()); });
     }
     return all;
   }
   bool restore(const std::wstring &app) {
     if (!interactiveDesktop())
       return false;
-    if (app.empty())
+    if (app.empty()) {
+      returning = !journal.snapshot || !journal.snapshot->desktop;
       scopes.clear();
-    else
+    } else
       scopes.erase(app);
     const bool all = app.empty()
         ? restoreDisplayAndWindows(journal, [&] { return restoreWindows(app); })
         : restoreWindows(app);
-    if (entries.empty() && (app.empty() || !journal.snapshot)) {
+    if (entries.empty() && !journal.snapshot) {
       display.clear();
       identity.clear();
       failed.clear();
@@ -842,6 +975,7 @@ struct WindowLayout::State {
     const auto plan = VirtualDisplay::plan(screen, request, desktop);
     if (desktop && !plan)
       return false;
+    returning = false;
     identity = request.identity;
     display = screen.display;
     matched = false;
@@ -908,7 +1042,11 @@ struct WindowLayout::State {
     if (!r.thread || r.pid != s.pid || !GetWindowPlacement(h, &r.placement) ||
         !GetWindowRect(h, &r.original) || IsRectEmpty(&r.original))
       return false;
+    GUITHREADINFO gui{sizeof(gui)};
+    if (GetGUIThreadInfo(r.thread, &gui) && gui.hwndMoveSize)
+      return false;
     scope.originalDpi = GetDpiForWindow(h);
+    scope.targetDpi = screen.dpi;
     if (!scope.originalDpi ||
         (scope.originalDpi != s.dpi &&
          GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(h)) ==
@@ -990,12 +1128,13 @@ struct WindowLayout::State {
         !IsRectEmpty(&r.placement.rcNormalPosition))
       original = r.placement.rcNormalPosition; // extents only, not position
     auto dpi = std::clamp<unsigned>(s.dpi, 48, 960);
-    int w =
-        std::min<int>(target.right - target.left,
-                      MulDiv(original.right - original.left, screen.dpi, dpi));
-    int height =
-        std::min<int>(target.bottom - target.top,
-                      MulDiv(original.bottom - original.top, screen.dpi, dpi));
+    const LayoutExtent area{int(target.right - target.left), int(target.bottom - target.top)};
+    const LayoutExtent outer{int(original.right - original.left), int(original.bottom - original.top)};
+    auto [w, height] = fitVisibleWindow(outer, area, {}, dpi, screen.dpi);
+    LayoutExtent source{int(s.rect.right - s.rect.left), int(s.rect.bottom - s.rect.top)};
+    if (owned || source.w > outer.w || source.h > outer.h ||
+        outer.w - source.w > 128 || outer.h - source.h > 128)
+      source = {};
     int shift = owned ? 0 : int(entries.size() % 5) * 24;
     int x = std::clamp<int>((target.left + target.right - w) / 2 + shift,
                             target.left, target.right - w);
@@ -1010,16 +1149,19 @@ struct WindowLayout::State {
                             target.top, target.bottom - height);
       }
     }
-    const RECT destination{x, y, x + w, y + height};
+    RECT destination{x, y, x + w, y + height};
     const bool moved = placeOnDisplay(r, screen.monitor, destination, target,
-                                      dpi, screen.dpi);
-    if (!moved && restored(r, false, &journal.checking, scope.originalDpi)) {
+                                      dpi, screen.dpi, source);
+    if (!moved && restored(r, &journal.checking, scope.originalDpi)) {
       journal.records.pop_back();
       save();
       return false;
     }
-    if (moved && !IsZoomed(h) && GetWindowRect(h, &scope.settled)) {
-      scope.checkUntil = GetTickCount64() + 1600;
+    if (moved && !IsZoomed(h)) {
+      scope.settled = destination;
+      scope.source = source;
+      scope.work = target;
+      scope.arrival.began = GetTickCount64();
       scope.fromDpi = dpi;
     }
     if (moved && GetForegroundWindow() == h) {
@@ -1027,12 +1169,23 @@ struct WindowLayout::State {
       frontAt = GetTickCount64();
     }
     entries[h] = std::move(scope);
+    returning = false;
     display = screen.display;
     std::cout << "layout=" << (moved ? "moved" : "restore-pending")
               << " child=" << owned << " fromDpi=" << dpi
               << " toDpi=" << GetDpiForWindow(h) << "\n";
     return moved;
   }
+};
+
+// All observers use this immutable snapshot until the worker hands the
+// journal back. No HWND or app name is added to the wire protocol.
+struct WindowLayout::Change {
+  std::wstring display;
+  std::set<HWND> windows;
+  std::map<std::wstring, std::wstring> apps;
+  bool matched{};
+  LayoutOperation work;
 };
 
 WindowLayout::WindowLayout(const fs::path &directory, LayoutRecovery *owner)
@@ -1049,6 +1202,10 @@ void WindowLayout::prepareShare() {
     state->recoverPrevious();
 }
 WindowLayout::~WindowLayout() {
+  if (pending) {
+    pending->work.finish();
+    pending.reset();
+  }
   if (state->journal.empty())
     return;
   if (state->deferred) {
@@ -1084,32 +1241,81 @@ WindowLayout::~WindowLayout() {
   } catch (...) {
   }
 }
-bool WindowLayout::prepareDisplay(const Source &screen, const VirtualDisplay::Request &request) {
-  return eligible(screen) && state->prepare(screen, request);
+std::unique_ptr<WindowLayout::Change> WindowLayout::snapshotChange() const {
+  auto change = std::make_unique<Change>();
+  change->display = state->display;
+  for (const auto &[hwnd, entry] : state->entries) {
+    change->windows.insert(hwnd);
+    change->apps.try_emplace(entry.app, entry.name);
+  }
+  return change;
+}
+bool WindowLayout::startChange(const Source *screen, VirtualDisplay::Request request) {
+  if (pending || desktopMode() || (screen && !eligible(*screen)))
+    return false;
+  auto change = snapshotChange();
+  auto target = screen ? std::optional<Source>(*screen) : std::nullopt;
+  if (!change->work.start([owner = state, target = std::move(target), request = std::move(request)] {
+        if (!interactiveDesktop())
+          return false;
+        return target ? owner->prepare(*target, request) : owner->restore({});
+      }))
+    return false;
+  pending = std::move(change);
+  return true;
+}
+std::optional<bool> WindowLayout::pollChange() {
+  if (!pending || !pending->work.ready())
+    return std::nullopt;
+  const bool result = pending->work.finish();
+  pending.reset();
+  return result;
+}
+bool WindowLayout::returnPending() const {
+  return !pending && state->returning && state->journal.active();
+}
+unsigned WindowLayout::remaining() const {
+  return static_cast<unsigned>(pending ? pending->windows.size() : state->journal.records.size());
 }
 bool WindowLayout::matchDesktop(const Source &screen, const VirtualDisplay::Request &request) {
   return !active() && state->prepare(screen, request, true);
 }
 bool WindowLayout::desktopMode() const {
-  return state->journal.snapshot && state->journal.snapshot->desktop;
+  return !pending && state->journal.snapshot && state->journal.snapshot->desktop;
 }
-bool WindowLayout::matchedDisplay() const { return state->matched; }
-bool WindowLayout::begin(const Source &s, const Source &screen,
-                         const std::wstring &name) {
-  if (!eligible(screen) || s.app.empty() || s.owner || !interactiveDesktop())
+bool WindowLayout::matchedDisplay() const {
+  return pending ? pending->matched : state->matched && !returnPending();
+}
+bool WindowLayout::startWindow(const Source &s, const Source *screen,
+                               const std::wstring &name) {
+  if (pending || desktopMode() || s.app.empty() || !s.window ||
+      (screen ? (returnPending() || !eligible(*screen) || s.owner) : !contains(s.window)))
     return false;
-  if (!state->journal.active() && state->display.empty())
-    state->rememberExisting();
-  if (!state->move(s, screen, {s.app, name, false}))
+  auto change = snapshotChange();
+  change->matched = matchedDisplay();
+  auto target = screen ? std::optional<Source>(*screen) : std::nullopt;
+  if (!change->work.start([owner = state, s, target = std::move(target), name] {
+        DWORD pid = 0;
+        if (!interactiveDesktop() || !GetWindowThreadProcessId(s.window, &pid) || pid != s.pid)
+          return false;
+        if (!target)
+          return owner->restore(s.app);
+        if (!owner->journal.active() && owner->display.empty())
+          owner->rememberExisting();
+        if (!owner->move(s, *target, {s.app, name, false}))
+          return false;
+        owner->scopes.insert(s.app);
+        return true;
+      }))
     return false;
-  state->scopes.insert(s.app);
+  pending = std::move(change);
   return true;
 }
 bool WindowLayout::follow(const std::vector<Source> &rows,
                           const std::vector<Source> &screens,
                           const std::set<std::wstring> &excluded,
                           bool allowMoves) {
-  if (!active())
+  if (pending || !active())
     return false;
   auto it = std::find_if(screens.begin(), screens.end(), [&](const auto &s) {
     return s.display == state->display;
@@ -1170,10 +1376,10 @@ bool WindowLayout::follow(const std::vector<Source> &rows,
       continue;
     if (auto placed = state->entries.find(s.window); placed != state->entries.end()) {
       auto &item = placed->second;
-      if (!item.checkUntil || now > item.checkUntil || !state->scopes.contains(item.app))
+      if (!item.arrival.began || item.arrival.finished ||
+          now - item.arrival.began > 1600 || !state->scopes.contains(item.app))
         continue;
-      // A few XAML dialogs honor their owner's old position one event
-      // after migration. Correct once, only during initial settling.
+      // Recheck only the initial move. A manual resize always takes priority.
       auto record = std::find_if(v.begin(), v.end(), [&](const Record &r) {
         return r.hwnd() == s.window && r.pid == s.pid;
       });
@@ -1182,15 +1388,35 @@ bool WindowLayout::follow(const std::vector<Source> &rows,
       if (record == v.end() || IsIconic(s.window) || IsZoomed(s.window) ||
           (GetGUIThreadInfo(record->thread, &gui) && gui.hwndMoveSize) ||
           !GetWindowRect(s.window, &actual)) {
-        item.checkUntil = 0;
+        item.arrival.finished = true;
         continue;
       }
-      const auto &box = item.settled;
+      auto &box = item.settled;
       const bool leftTarget = s.display != it->display;
-      if ((leftTarget && item.child) ||
-          (!leftTarget && layoutScaleDrift(actual.right - actual.left, actual.bottom - actual.top,
-                           box.right - box.left, box.bottom - box.top, item.fromDpi, it->dpi))) {
-        item.checkUntil = 0;
+      if (!leftTarget && !item.child && item.source.w && now - item.arrival.began >= 160 &&
+          s.dpi == it->dpi &&
+          placementNearby({int(actual.right - actual.left), int(actual.bottom - actual.top)},
+                          {int(box.right - box.left), int(box.bottom - box.top)})) {
+        RECT visible{}, corrected = actual;
+        if (SUCCEEDED(DwmGetWindowAttribute(s.window, DWMWA_EXTENDED_FRAME_BOUNDS,
+                                             &visible, sizeof(visible))) &&
+            EqualRect(&visible, &s.rect) &&
+            refitFrame(corrected, item.work, item.source, item.fromDpi, it->dpi, actual, visible)) {
+          // Move once for late invisible frame margins. Keep the current
+          // centre, and never override a manual resize or application limit.
+          item.source = {};
+          if (position(*record, corrected)) {
+            box = corrected;
+            return true;
+          }
+        }
+      }
+      const bool drift = !leftTarget && layoutScaleDrift(
+          actual.right - actual.left, actual.bottom - actual.top,
+          box.right - box.left, box.bottom - box.top, item.fromDpi, it->dpi);
+      if ((leftTarget && item.child) || item.arrival.correct(now, drift)) {
+        if (leftTarget)
+          item.arrival.finished = true;
         if (position(*record, box))
           return true;
       }
@@ -1235,23 +1461,33 @@ bool WindowLayout::follow(const std::vector<Source> &rows,
   return false;
 }
 bool WindowLayout::restore(std::wstring app) {
-  return (!active() && state->display.empty()) || state->restore(app);
+  return !pending && ((!active() && state->display.empty()) || state->restore(app));
 }
-bool WindowLayout::pollReturns() { return state->checkReturns(); }
+bool WindowLayout::pollReturns() {
+  if (pending)
+    return false;
+  const bool before = returnPending();
+  const bool changed = state->checkReturns();
+  return changed || before != returnPending();
+}
 void WindowLayout::userResized(HWND h) {
+  if (pending)
+    return;
   if (auto it = state->entries.find(h); it != state->entries.end())
-    it->second.checkUntil = 0;
+    it->second.arrival.finished = true;
   if (h)
     state->checkReturns(h);
 }
 void WindowLayout::onTransportLoss(unsigned seconds) {
-  if (!active() || !seconds || desktopMode())
+  if (pending || !active() || !seconds || desktopMode() || returnPending())
     return;
   state->journal.header.deadline =
       GetTickCount64() + std::min(seconds, 120u) * 1000;
   state->deferred = state->save();
 }
 bool WindowLayout::resize(HWND h, int width, int height) const {
+  if (pending)
+    return false;
   auto record = std::find_if(state->journal.records.begin(), state->journal.records.end(),
                              [h](const Record &r) { return r.hwnd() == h; });
   if (record == state->journal.records.end() || !matches(*record))
@@ -1281,24 +1517,26 @@ bool WindowLayout::resize(HWND h, int width, int height) const {
         (visible.bottom - visible.top), 1, work.bottom - work.top);
     const LONG x = std::clamp(outer.left, work.left, work.right - w);
     const LONG y = std::clamp(outer.top, work.top, work.bottom - tall);
+    if (auto entry = state->entries.find(h); entry != state->entries.end())
+      entry->second.arrival.finished = true;
     return position(*record, {x, y, x + w, y + tall});
   }
   return false;
 }
-bool WindowLayout::contains(HWND h) const { return state->entries.contains(h); }
-bool WindowLayout::active() const { return state->journal.active(); }
-std::wstring WindowLayout::summary() const {
-  std::set<std::wstring> names;
+bool WindowLayout::contains(HWND h) const {
+  return pending ? pending->windows.contains(h) : state->entries.contains(h);
+}
+bool WindowLayout::active() const { return pending || state->journal.active(); }
+std::map<std::wstring, std::wstring> WindowLayout::movedApps() const {
+  if (pending)
+    return pending->apps;
+  std::map<std::wstring, std::wstring> result;
   for (const auto &[_, entry] : state->entries)
-    names.insert(entry.name);
-  std::wstring result;
-  for (const auto &name : names) {
-    if (!result.empty())
-      result += L"、";
-    result += name;
-  }
+    result.try_emplace(entry.app, entry.name);
   return result;
 }
 std::wstring WindowLayout::display() const {
+  if (pending)
+    return pending->display;
   return desktopMode() ? std::wstring{} : state->display;
 }

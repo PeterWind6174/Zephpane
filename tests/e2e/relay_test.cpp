@@ -1,5 +1,6 @@
 #include "ice-gathering.h"
 #include "input-pulse.h"
+#include "reception.h"
 #include "peer.h"
 #include "route-selection.h"
 #include "video-policy.h"
@@ -171,6 +172,8 @@ struct PulseTrial {
   LinkContinuity continuity;
   uint32_t initial = gate.version();
   uint64_t heldAt{}, resumedAt{}, rejected{};
+  uint64_t firstDelivery{}, lastDelivery{};
+  bool packetsSeen{}, quietSeen{};
   static uint64_t now() {
     return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now().time_since_epoch())
@@ -216,6 +219,16 @@ struct PulseTrial {
       std::istringstream packet(e.text.substr(7));
       uint64_t token{}, confirmed{};
       require(bool(packet >> token >> confirmed), "invalid probe");
+      if (!firstDelivery) firstDelivery = e.arrivalMs;
+      if (!packetsSeen && e.arrivalMs >= firstDelivery + 1400)
+        packetsSeen = receiver.receptionDuring(firstDelivery, e.arrivalMs).value_or(0) & Reception::Packet;
+      // The isolated relay holds all traffic for 3.55 seconds. Exclude
+      // the ordinary heartbeat spacing before and after the interruption.
+      if (lastDelivery && e.arrivalMs > lastDelivery + 3000) {
+        auto middle = receiver.receptionDuring(lastDelivery + 600, e.arrivalMs - 600);
+        quietSeen = middle && !(*middle & Reception::Packet);
+      }
+      lastDelivery = e.arrivalMs;
       viewer.observe(t + offset, token, confirmed, host.timeoutMs());
       require(receiver.send("{echo " + std::to_string(token) + "}"), "send echo");
     }
@@ -234,6 +247,7 @@ struct PulseTrial {
   }
   void verify() const {
     const auto &s = viewer.stats();
+    require(packetsSeen && quietSeen, "incomplete reception timing");
     require(recovered() && !gate.accepts(initial) && gate.accepts(gate.version()) &&
                 s.timeouts == s.recovered && rejected && s.maxGapMs >= 3000,
             "incomplete pause evidence");

@@ -379,6 +379,7 @@ struct Channels {
     input: mpsc::Receiver<Message>,
     stop: Arc<AtomicBool>,
     forget: Arc<AtomicBool>,
+    network_lost: Arc<AtomicBool>,
     valid: Arc<Lease>,
 }
 impl Channels {
@@ -565,7 +566,10 @@ impl ClientState {
             _ => return Err(INVALID),
         };
         exact::<18>(&login["user"])?;
-        let name = if self.host { "Windows" } else { "Mac" };
+        let custom_name = args["device_name"].as_str().map(str::trim).filter(|s| {
+            !s.is_empty() && s.len() <= 80 && !s.chars().any(char::is_control)
+        });
+        let name = custom_name.unwrap_or(if self.host { "Windows" } else { "Mac" });
         let mut pending = J::Null;
         while !self.io.stop.load(Ordering::Acquire) {
             let mut command = json!({"op":"enroll","public_key":public,"account":hash(token.as_bytes()),"name":name});
@@ -1026,6 +1030,7 @@ impl ClientState {
                 let r = self.poll().await;
                 match r {
                     Err("network") if self.io.valid.active() => {
+                        self.io.network_lost.store(true, Ordering::Release);
                         if !interrupted {
                             self.io.state(json!({"state":"offline"}))?;
                             interrupted = true;
@@ -1035,6 +1040,7 @@ impl ClientState {
                     Err(err) => return Err(err),
                     Ok(()) => {
                         if interrupted {
+                            self.io.network_lost.store(false, Ordering::Release);
                             self.io.state(self.previous.clone())?;
                             interrupted = false;
                         }
@@ -1089,6 +1095,7 @@ pub struct Service {
     valid: Arc<Lease>,
     stop: Arc<AtomicBool>,
     forget: Arc<AtomicBool>,
+    network_lost: Arc<AtomicBool>,
     admitted: AtomicBool,
     displayed: AtomicU64,
     input: mpsc::SyncSender<Message>,
@@ -1101,6 +1108,7 @@ impl Service {
         let (resume, next) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
         let forget = Arc::new(AtomicBool::new(false));
+        let network_lost = Arc::new(AtomicBool::new(false));
         let io = Channels {
             resume: next,
             generation: 0,
@@ -1108,6 +1116,7 @@ impl Service {
             input,
             stop: stop.clone(),
             forget: forget.clone(),
+            network_lost: network_lost.clone(),
             valid: valid.clone(),
         };
         (
@@ -1116,6 +1125,7 @@ impl Service {
                 valid,
                 stop,
                 forget,
+                network_lost,
                 admitted: AtomicBool::new(false),
                 displayed: AtomicU64::new(0),
                 input: tx,
@@ -1234,6 +1244,13 @@ fn start(io: Channels, host: bool, secret: SigningKey, fp: [u8; 32], args: J) ->
                     result,
                     Ok(()) | Err("ended" | "gone" | "network" | "service-unavailable")
                 );
+            // A closed lease can be observed before the final queue event,
+            // including when the queue is full. Only classify transport loss;
+            // an explicit denial/end must never trigger another request.
+            actor.io.network_lost.store(
+                matches!(result, Err("network" | "service-unavailable")),
+                Ordering::Release,
+            );
             actor.io.valid.close();
             if let Err(e) = result {
                 let _ = actor.io.event(b'E', e.as_bytes());
@@ -1372,6 +1389,12 @@ pub extern "C" fn zp_service_forget_login(broker: &Service) {
 pub extern "C" fn zp_service_valid(broker: &Service) -> bool {
     !broker.stop.load(Ordering::Acquire) && broker.valid.active()
 }
+#[unsafe(no_mangle)]
+pub extern "C" fn zp_service_network_lost(broker: &Service) -> bool {
+    !broker.stop.load(Ordering::Acquire)
+        && !broker.valid.active()
+        && broker.network_lost.load(Ordering::Acquire)
+}
 /// # Safety
 /// Caller serializes all operations and supplies an initialized buffer of length bytes.
 #[unsafe(no_mangle)]
@@ -1491,6 +1514,18 @@ mod tests {
         assert!(!zp_service_valid(&handle));
     }
     #[test]
+    fn outage_status_is_local_to_one_attempt() {
+        let (handle, io) = Service::channels(Arc::new(Lease::new()));
+        assert!(!zp_service_network_lost(&handle));
+        io.network_lost.store(true, Ordering::Release);
+        io.valid.close();
+        assert!(zp_service_network_lost(&handle));
+        let (fresh, _) = Service::channels(Arc::new(Lease::new()));
+        assert!(!zp_service_network_lost(&fresh));
+        zp_service_forget_login(&handle);
+        assert!(!zp_service_network_lost(&handle));
+    }
+    #[test]
     fn idle_actions_follow_observed_status_only() {
         let (out, output) = mpsc::sync_channel(3);
         let (input, received) = mpsc::sync_channel(3);
@@ -1499,6 +1534,7 @@ mod tests {
             valid: Arc::new(Lease::new()),
             stop: Arc::new(AtomicBool::new(false)),
             forget: Arc::new(AtomicBool::new(false)),
+            network_lost: Arc::new(AtomicBool::new(false)),
             admitted: AtomicBool::new(false),
             displayed: AtomicU64::new(0),
             input,

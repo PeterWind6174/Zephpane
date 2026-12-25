@@ -18,7 +18,7 @@ pub(super) struct Receiver {
     original: Hash,
 }
 
-fn suffix(name: &str, label: &str) -> String {
+pub(super) fn suffix(name: &str, label: &str) -> String {
     let (mut stem, extension) = match name.rfind('.') {
         Some(index) if index > 0 && name.len() - index <= 32 => name.split_at(index),
         _ => (name, ""),

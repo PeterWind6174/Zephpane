@@ -9,10 +9,10 @@ Rectangle {
     required property var current
     signal picked(var value)
     property bool spread: false
-    implicitHeight: 34
+    implicitHeight: 38
     implicitWidth: segments.implicitWidth + 6
     color: d.faint
-    radius: 9
+    radius: 10
     border.width: d.contrast ? 1 : 0
     border.color: d.line
     RowLayout {
@@ -20,12 +20,16 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 3
         spacing: 3
+        uniformCellSizes: choice.spread
         Repeater {
             model: choice.options
             ZButton {
                 required property var modelData
                 d: choice.d
                 Layout.fillWidth: choice.spread
+                Layout.fillHeight: true
+                segment: true
+                labelSize: 13
                 selected: choice.current === modelData[0]
                 Accessible.checkable: true
                 Accessible.checked: selected

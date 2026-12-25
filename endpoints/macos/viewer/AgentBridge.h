@@ -19,6 +19,7 @@ public:
   QString issue(QString name, bool input, bool capture, QSet<int> windows = {},
                 bool oneShot = false);
   void revoke(QString id = {});
+  bool retireWindow(int window);
   QVariantList clients() const;
   static int stdio(const QString &ticket);
 

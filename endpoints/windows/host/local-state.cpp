@@ -211,9 +211,18 @@ HostOptions HostOptions::load(const fs::path &state) {
   auto theme = data.GetNamedString(L"theme", L"system");
   if (theme == L"light" || theme == L"dark")
     prefs.theme = theme;
+  auto accent = data.GetNamedString(L"accent", L"");
+  if (HostOptions::validAccent(accent))
+    prefs.accent = accent;
+  prefs.systemAccent = data.GetNamedBoolean(L"systemAccent", false);
+  prefs.contrast = data.GetNamedBoolean(L"contrast", false);
+  prefs.reducedMotion = data.GetNamedBoolean(L"reduceMotion", false);
+  prefs.opaque = data.GetNamedBoolean(L"opaque", false);
   prefs.compact = data.GetNamedBoolean(L"compact", false);
   prefs.dense = data.GetNamedBoolean(L"dense", false);
+  prefs.deviceGrid = data.GetNamedBoolean(L"deviceGrid", false);
   prefs.muteRemote = data.GetNamedBoolean(L"muteRemote", true);
+  prefs.allowPrivacy = data.GetNamedBoolean(L"allowPrivacy", true);
   prefs.standby = data.GetNamedBoolean(L"standby", false);
   prefs.nearby = data.GetNamedBoolean(L"nearby", false);
   prefs.confirmEach = data.GetNamedBoolean(L"confirmEach", false);
@@ -244,9 +253,16 @@ bool HostOptions::store(const fs::path &state) const {
   data.Insert(L"version", JsonValue::CreateNumberValue(1));
   data.Insert(L"language", JsonValue::CreateNumberValue(tr.value));
   data.Insert(L"theme", JsonValue::CreateStringValue(theme));
+  data.Insert(L"accent", JsonValue::CreateStringValue(accent));
+  data.Insert(L"systemAccent", JsonValue::CreateBooleanValue(systemAccent));
+  data.Insert(L"contrast", JsonValue::CreateBooleanValue(contrast));
+  data.Insert(L"reduceMotion", JsonValue::CreateBooleanValue(reducedMotion));
+  data.Insert(L"opaque", JsonValue::CreateBooleanValue(opaque));
   data.Insert(L"compact", JsonValue::CreateBooleanValue(compact));
   data.Insert(L"dense", JsonValue::CreateBooleanValue(dense));
+  data.Insert(L"deviceGrid", JsonValue::CreateBooleanValue(deviceGrid));
   data.Insert(L"muteRemote", JsonValue::CreateBooleanValue(muteRemote));
+  data.Insert(L"allowPrivacy", JsonValue::CreateBooleanValue(allowPrivacy));
   data.Insert(L"standby", JsonValue::CreateBooleanValue(standby));
   data.Insert(L"nearby", JsonValue::CreateBooleanValue(nearby));
   data.Insert(L"confirmEach", JsonValue::CreateBooleanValue(confirmEach));

@@ -1,6 +1,7 @@
 // A dedicated local Dock application with a private pipe to its parent.
 // Everything used to draw the first frame (including search) is resident.
 #import <AppKit/AppKit.h>
+#include "CommandPopup.h"
 #include "CatalogImage.h"
 #include <algorithm>
 #include <cstdio>
@@ -45,7 +46,7 @@ static NSInteger match(NSString *query, NSString *source) {
 @property(nonatomic, copy) NSArray<NSString *> *terms;
 @property(nonatomic, strong) NSImage *icon;
 @property(nonatomic) NSInteger pin, recent, frequent, rank;
-@property(nonatomic) BOOL running;
+@property(nonatomic) BOOL running, activeProxy, solo, canClose;
 @end
 @implementation StartEntry
 @end
@@ -72,12 +73,41 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   return [NSImage imageWithSystemSymbolName:name accessibilityDescription:description];
 }
 
+@interface StartPanel : NSPanel
+@property(nonatomic, copy) NSDictionary *preferences;
+@end
+@implementation StartPanel
+- (BOOL)canBecomeKeyWindow { return YES; }
+@end
+
+static BOOL startPopup(NSView *source, NSMenu *items) {
+  if (!items || ![source.window isKindOfClass:StartPanel.class]) return NO;
+  auto panel = (StartPanel *)source.window;
+  auto popup = [ZPCommandPopup show:items from:source in:panel.contentView
+                            width:258 drawer:NO toolbar:nil preferences:panel.preferences];
+  if (!popup) return NO;
+  __weak StartPanel *weak = panel;
+  popup.onDismiss = ^{
+    if (weak.isKeyWindow && weak.visible && !weak.firstResponder)
+      [weak makeFirstResponder:weak.initialFirstResponder];
+  };
+  return YES;
+}
+
+@interface StartEntryCell : NSTableCellView
+@property(nonatomic, strong) NSMenu *contextCommands;
+@end
+@implementation StartEntryCell
+- (BOOL)accessibilityPerformShowMenu { return startPopup(self, self.contextCommands); }
+- (void)rightMouseDown:(NSEvent *)event { [self accessibilityPerformShowMenu]; }
+@end
+
 @interface StartRow : NSTableRowView
 @end
 @implementation StartRow
 - (void)drawSelectionInRect:(NSRect)rect {
-  [[NSColor.controlAccentColor colorWithAlphaComponent:0.18] setFill];
-  [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 2, 0)
+  [zpSelection(((StartPanel *)self.window).preferences, zpDarkAppearance(self)) setFill];
+  [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 2, 1)
           xRadius:8 yRadius:8] fill];
 }
 - (NSBackgroundStyle)interiorBackgroundStyle { return NSBackgroundStyleNormal; }
@@ -88,8 +118,19 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
 @interface StartButton : NSButton
 @property(nonatomic, strong) NSTrackingArea *tracking;
 @property(nonatomic) BOOL hover;
+@property(nonatomic, strong) NSMenu *contextCommands;
 @end
 @implementation StartButton
+- (BOOL)accessibilityPerformShowMenu {
+  return self.enabled && startPopup(self, self.contextCommands);
+}
+- (void)rightMouseDown:(NSEvent *)event {
+  if (![self accessibilityPerformShowMenu]) [super rightMouseDown:event];
+}
+- (void)mouseDown:(NSEvent *)event {
+  if ((event.modifierFlags & NSEventModifierFlagControl) && [self accessibilityPerformShowMenu]) return;
+  [super mouseDown:event];
+}
 - (void)updateTrackingAreas {
   [super updateTrackingAreas];
   if (_tracking)
@@ -107,7 +148,8 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   const BOOL heading = self.imagePosition == NSNoImage;
   const NSRect bounds = self.bounds;
   if ((_hover || self.highlighted) && self.enabled) {
-    [[NSColor.labelColor colorWithAlphaComponent:self.highlighted ? .13 : .065] setFill];
+    [(self.highlighted ? zpSelection(((StartPanel *)self.window).preferences, zpDarkAppearance(self))
+                       : zpHoverColor(zpDarkAppearance(self))) setFill];
     [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(bounds, 1, 1)
         xRadius:8 yRadius:8] fill];
   }
@@ -146,21 +188,20 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
 }
 @end
 
-@interface StartPanel : NSPanel
-@end
-@implementation StartPanel
-- (BOOL)canBecomeKeyWindow { return YES; }
-@end
-
 @interface StartResults : NSTableView
 @property(nonatomic, copy) NSString *pressedKey;
 @end
 @implementation StartResults
-- (NSMenu *)menuForEvent:(NSEvent *)event {
+- (void)rightMouseDown:(NSEvent *)event {
   NSInteger row = [self rowAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
-  return row < 0 ? nil : [self viewAtColumn:0 row:row makeIfNecessary:NO].menu;
+  if (row >= 0)
+    [(StartEntryCell *)[self viewAtColumn:0 row:row makeIfNecessary:NO] accessibilityPerformShowMenu];
 }
 - (void)mouseDown:(NSEvent *)event {
+  if (event.modifierFlags & NSEventModifierFlagControl) {
+    [self rightMouseDown:event];
+    return;
+  }
   NSInteger row = [self rowAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
   self.pressedKey = row >= 0 ? [self viewAtColumn:0 row:row makeIfNecessary:NO].identifier : nil;
   [super mouseDown:event];
@@ -331,12 +372,12 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
       [snapshot[@"apps"] count] > 4096)
     return;
   _lang = snapshot[@"language"] ?: @"zh-Hans";
-  NSString *theme = snapshot[@"theme"];
-  if ([theme isEqual:@"dark"] || [theme isEqual:@"light"])
-    _panel.appearance = [NSAppearance appearanceNamed:[theme isEqual:@"dark"]
-                           ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
-  else
-    _panel.appearance = nil;
+  NSDictionary *prefs = [snapshot[@"appearance"] isKindOfClass:NSDictionary.class] ? snapshot[@"appearance"] : @{};
+  if (![prefs isEqual:_panel.preferences] || _paused != [snapshot[@"paused"] boolValue] ||
+      _canLaunch != [snapshot[@"launch"] boolValue])
+    [[ZPCommandPopup inside:_panel.contentView] dismiss];
+  _panel.preferences = prefs;
+  _panel.appearance = zpAppearance(snapshot);
   _paused = [snapshot[@"paused"] boolValue];
   _canLaunch = [snapshot[@"launch"] boolValue];
   _canPin = _canLaunch && !_paused && [snapshot[@"canPin"] boolValue];
@@ -375,6 +416,9 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
     if (art[key])
       entry.icon = catalogImage(art[key], 22);
     entry.running = [row[@"open"] boolValue];
+    entry.activeProxy = entry.running && [row[@"active"] boolValue];
+    entry.solo = [row[@"solo"] boolValue];
+    entry.canClose = [row[@"canClose"] boolValue];
     entry.pin = row[@"pin"] ? [row[@"pin"] integerValue] : -1;
     entry.recent = row[@"recent"] ? [row[@"recent"] integerValue] : -1;
     entry.frequent = [row[@"frequent"] integerValue];
@@ -431,17 +475,78 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
 }
 
 - (NSMenu *)menuForEntry:(StartEntry *)entry {
-  if (!_canPin)
+  if (!entry || _paused || (!_canLaunch && !entry.running))
     return nil;
   NSMenu *menu = [[NSMenu alloc] initWithTitle:entry.title];
   BOOL pinned = entry.pin == 0; // Windows pins start at 1 and remain untouched.
-  NSString *title = pinned ? T("取消在 Mac 上置顶","取消在 Mac 上置頂","Unpin on Mac")
-                           : T("在 Mac 上置顶","在 Mac 上置頂","Pin on Mac");
+  NSString *title = pinned ? T("从开始菜单取消固定","從開始功能表取消釘選","Unpin from Start")
+                           : T("固定到开始菜单","釘選到開始功能表","Pin to Start");
   NSMenuItem *item = [menu addItemWithTitle:title action:@selector(setPin:) keyEquivalent:@""];
   item.target = self;
   item.image = symbol(pinned ? @"pin.slash" : @"pin");
   item.representedObject = @{@"action": pinned ? @"unpin" : @"pin", @"key":entry.key};
+  item.hidden = !_canPin;
+  NSMenuItem *open = [menu addItemWithTitle:entry.running ? T("显示窗口","顯示視窗","Show window")
+                                                          : T("打开","打開","Open")
+                                     action:@selector(openEntry:) keyEquivalent:@""];
+  open.image = symbol(@"macwindow");
+  open.target = self;
+  open.representedObject = entry.key;
+  NSMenuItem *options = [menu addItemWithTitle:T("应用设置…","應用程式設定…","App settings…")
+                                       action:@selector(entrySettings:) keyEquivalent:@""];
+  options.image = symbol(@"slider.horizontal.3");
+  options.target = self;
+  options.representedObject = entry.key;
+  if (_canLaunch || entry.activeProxy)
+    [menu addItem:NSMenuItem.separatorItem];
+  NSMenuItem *admin = [menu addItemWithTitle:T("以管理员身份运行","以系統管理員身分執行","Run as administrator")
+                                      action:@selector(adminInfo:) keyEquivalent:@""];
+  admin.target = self;
+  admin.hidden = !_canLaunch;
+  admin.image = symbol(@"shield");
+  if (entry.activeProxy) {
+    if (_canLaunch)
+      [menu addItem:NSMenuItem.separatorItem];
+    auto add = ^(NSString *action, NSString *name, NSString *icon) {
+      NSMenuItem *command = [menu addItemWithTitle:name action:@selector(applicationAction:) keyEquivalent:@""];
+      command.target = self;
+      command.image = symbol(icon);
+      command.representedObject = @{@"action": action, @"key": entry.key};
+    };
+    if (entry.solo)
+      add(@"showAll", T("显示全部应用","顯示所有應用程式","Show all remote apps"), @"square.stack");
+    else
+      add(@"isolate", T("收起其他应用","收合其他應用程式","Hide other remote apps"), @"macwindow");
+    add(@"quitLocal", T("退出本地代理","結束本機代理","Quit local proxy"), @"rectangle.portrait.and.arrow.right");
+    if (entry.canClose)
+      add(@"quitWindows", T("请求退出 Windows 应用","請求結束 Windows 應用程式","Request quit on Windows"), @"xmark.circle");
+  }
   return menu;
+}
+
+- (void)applicationAction:(NSMenuItem *)sender {
+  NSDictionary *choice = sender.representedObject;
+  NSString *action = choice[@"action"];
+  StartEntry *entry = _byKey[choice[@"key"]];
+  if (_paused || !entry.activeProxy || ([action isEqual:@"quitWindows"] && !entry.canClose))
+    return;
+  [self dispatch:action key:entry.key];
+}
+
+- (void)openEntry:(NSMenuItem *)sender {
+  [self dispatch:@"open" key:sender.representedObject];
+}
+
+- (void)entrySettings:(NSMenuItem *)sender {
+  [self dispatch:@"preferences" key:sender.representedObject];
+}
+
+- (void)adminInfo:(id)sender {
+  NSAlert *notice = [NSAlert new];
+  notice.messageText = T("正在开发中","開發中","In development");
+  notice.informativeText = T("暂不支持从开始菜单以管理员身份启动应用。", "暫不支援從開始功能表以系統管理員身分啟動應用程式。", "Starting apps as administrator from this menu is not available yet.");
+  [notice addButtonWithTitle:T("知道了","知道了","OK")];
+  [notice runModal];
 }
 
 - (void)setPin:(NSMenuItem *)sender {
@@ -475,7 +580,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
     tile.font = [NSFont systemFontOfSize:11.5];
     tile.lineBreakMode = NSLineBreakByTruncatingTail;
     tile.toolTip = entry.title;
-    tile.menu = [self menuForEntry:entry];
+    ((StartButton *)tile).contextCommands = [self menuForEntry:entry];
     tile.frame = NSMakeRect(86 * i, 1, 84, 69);
     tile.enabled = !_paused;
     [strip addSubview:tile];
@@ -607,7 +712,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   if (row < 0 || row >= (NSInteger)_results.count)
     return nil;
   StartEntry *entry = _results[row];
-  NSTableCellView *cell = [[NSTableCellView alloc] initWithFrame:
+  StartEntryCell *cell = [[StartEntryCell alloc] initWithFrame:
       NSMakeRect(0, 0, column.width, 36)];
   cell.identifier = entry.key;
   NSImageView *image = [NSImageView imageViewWithImage:entry.icon ?: _fallback];
@@ -623,10 +728,10 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
   [cell addSubview:title];
   cell.textField = title;
   cell.toolTip = entry.title;
-  cell.menu = [self menuForEntry:entry];
+  cell.contextCommands = [self menuForEntry:entry];
   if (entry.pin == 0) {
     NSImageView *pin = [NSImageView imageViewWithImage:
-        symbol(@"pin.fill", T("已在 Mac 上置顶","已在 Mac 上置頂","Pinned on Mac"))];
+        symbol(@"pin.fill", T("已固定到开始菜单","已釘選到開始功能表","Pinned to Start"))];
     pin.frame = NSMakeRect(column.width - (entry.running ? 105 : 29), 11, 13, 13);
     pin.autoresizingMask = NSViewMinXMargin;
     pin.contentTintColor = NSColor.secondaryLabelColor;
@@ -686,6 +791,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
     [self dispatch:@"disconnect" key:nil];
 }
 - (void)dismissMenu {
+  [[ZPCommandPopup inside:_panel.contentView] dismiss];
   // Give focus back through AppKit. Never activate a cached application
   // or send a synthetic key to the previous window.
   [_panel orderOut:nil];
@@ -734,6 +840,7 @@ static NSImage *symbol(NSString *name, NSString *description = nil) {
 }
 
 - (void)show {
+  [[ZPCommandPopup inside:_panel.contentView] dismiss];
   NSPoint cursor = NSEvent.mouseLocation;
   NSScreen *screen = NSScreen.mainScreen;
   for (NSScreen *candidate in NSScreen.screens)

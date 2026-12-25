@@ -51,7 +51,8 @@ QString Viewer::enableAgent(QString name, bool input, bool capture,
   QSet<int> windows;
   for (auto id : ids) {
     auto row = sources.value(id.toInt());
-    if (row.isEmpty() || row["app"].toString().isEmpty())
+    if (row.isEmpty() || row["app"].toString().isEmpty() ||
+        !row["inspectable"].toBool() || row["restricted"].toBool())
       return {};
     windows.insert(id.toInt());
   }
@@ -104,8 +105,11 @@ void Viewer::automationTick() {
   if (agentLink && !agentLink->closing &&
       (!validAgentLink() || (agentLink->requested && !connected() &&
                              (!opening() || agentLink->opening.hasExpired())))) {
+    const bool expired = zeph::utcSeconds() >= agentLink->until;
     endAgentLink();
     note = "单次 Agent 连接已结束";
+    if (expired)
+      emit agentScopeExpired("timeout");
     emit changed();
     return;
   }

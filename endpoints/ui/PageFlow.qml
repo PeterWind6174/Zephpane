@@ -7,7 +7,7 @@ Flickable {
     id: scroll
     required property Design d
     default property alias items: column.data
-    property int inset: width < 680 ? 18 : 29
+    property int inset: d.gutter(width)
     contentWidth: width
     contentHeight: column.implicitHeight + 26
     clip: true
@@ -29,7 +29,7 @@ Flickable {
             const y = child.mapToItem(scroll, 0, 0).y
             const bottom = y + child.height + 10
             if (y < 8) scroll.contentY = Math.max(0, scroll.contentY + y - 8)
-            else if (bottom > scroll.height) scroll.contentY = Math.min(scroll.contentHeight - scroll.height, scroll.contentY + bottom - scroll.height)
+            else if (bottom > scroll.height) scroll.contentY = Math.max(0, Math.min(scroll.contentHeight - scroll.height, scroll.contentY + bottom - scroll.height))
         }
     }
 }

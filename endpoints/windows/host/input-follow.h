@@ -1,5 +1,6 @@
 #pragma once
 #include "pointer-press.h"
+#include <bitset>
 #include <cstdint>
 
 namespace zeph {
@@ -34,6 +35,17 @@ struct RibbonFollow {
   }
 };
 
+// A non-activating menu can disappear on Escape without a foreground
+// change. AppKit's key window and the surface handling the click can then
+// differ. Use this association for the cleanup receipt only.
+struct MenuDismissal {
+  InputSurface keyboard, popup;
+  bool matches(InputSurface held) const {
+    return keyboard.valid() && popup.valid() && popup == held &&
+           keyboard.epoch == held.epoch && keyboard.version == held.version;
+  }
+};
+
 // Successful native cleanup can overtake the matching up on the wire.
 // This is evidence for the status line only. It cannot authorize input,
 // turn a rejection into success, or trigger a second native release.
@@ -41,14 +53,20 @@ struct ReleaseReceipt {
   InputSurface surface;
   uint64_t at{};
   PointerPresses presses;
-  bool escape{};
-  bool take(InputSurface target, uint64_t now, PointerEdge edge, bool esc) {
-    if (!surface.valid() || target != surface || now < at || now - at > 1000)
+  std::bitset<256> keys{};
+  bool matches(InputSurface target, uint64_t now) const {
+    return surface.valid() && target == surface && now >= at && now - at <= 1000;
+  }
+  bool takeKey(InputSurface target, uint64_t now, uint64_t key) {
+    if (!matches(target, now) || !key || key >= 255 || !keys.test(key))
       return false;
-    if (esc ? !escape
-            : (escape || !edge.gesture || edge.source != target.source ||
-               edge.button || presses.size() != 1 || presses.local() ||
-               !presses.matches(edge)))
+    keys.reset(key);
+    return true;
+  }
+  bool take(InputSurface target, uint64_t now, PointerEdge edge) {
+    if (!matches(target, now) || !edge.gesture || edge.source != target.source ||
+        edge.button || presses.size() != 1 || presses.local() ||
+        !presses.matches(edge))
       return false;
     *this = {};
     return true;

@@ -16,24 +16,98 @@ QtObject {
     readonly property bool reduce: shell.reduceMotion || pref.reduceMotion
     readonly property bool opaque: shell.reduceTransparency || pref.opaque || contrast
     readonly property SystemPalette palette: SystemPalette {}
-    readonly property color canvas: dark ? "#13161b" : "#f8f9fc"
-    readonly property color panel: dark ? "#20242c" : "#ffffff"
-    readonly property color sidebar: dark ? (opaque ? "#191e25" : "#ee191e25") : (opaque ? "#edf1f7" : "#eaedf1f7")
-    readonly property color ink: dark ? "#f1f5fa" : "#192538"
-    readonly property color quiet: contrast ? ink : dark ? "#adb9cb" : "#5d6d82"
-    readonly property color dim: contrast ? quiet : dark ? "#95a3b8" : "#728198"
-    readonly property color line: contrast ? quiet : dark ? "#3c424f" : "#dde4ee"
-    readonly property color faint: dark ? "#2a303b" : "#f1f4f9"
-    readonly property color focus: pref.useSystemAccent ? palette.highlight : pref.accent
-    readonly property color accent: dark ? Qt.lighter(focus, 1.5) : focus
-    readonly property color active: dark ? "#213757" : "#dbeaff"
-    readonly property color hoverColor: dark ? "#343e4e" : "#dfe6f1"
-    readonly property color success: dark ? "#55dfbf" : "#007968"
-    readonly property color danger: dark ? "#ff9d9d" : "#b52537"
-    readonly property color warning: dark ? "#ffcd7b" : "#975800"
+    readonly property color canvas: dark ? "#141922" : "#f7f9fc"
+    readonly property color panel: dark ? "#202734" : "#ffffff"
+    readonly property color sidebar: dark ? "#191f2a" : "#eef3fa"
+    readonly property color ink: dark ? "#edf3ff" : "#192638"
+    readonly property color quiet: contrast ? ink : dark ? "#b3c0d3" : "#53657c"
+    readonly property color dim: contrast ? ink : dark ? "#9cabbe" : "#687990"
+    readonly property color line: contrast ? quiet : dark ? "#364152" : "#dee5ee"
+    readonly property color hairline: contrast ? line : dark ? "#2e394a" : "#e8edf3"
+    readonly property color faint: dark ? "#29313f" : "#f2f5f9"
+    readonly property color rail: dark ? "#191f2a" : "#e9eef5"
+    // Keep the stored blue swatch compatible with both existing clients.
+    readonly property bool defaultBlue: !pref.useSystemAccent && (!pref.accent || pref.accent === "#1465e5")
+    readonly property color focus: pref.useSystemAccent ? palette.highlight : defaultBlue ? "#0969e8" : pref.accent
+    readonly property color accent: defaultBlue ? (dark ? "#8cc1ff" : "#095ed1")
+                                         : dark ? Qt.tint(focus, Qt.rgba(1, 1, 1, .42)) : focus
+    readonly property color active: defaultBlue ? (dark ? "#1f3b60" : "#dceaff")
+                                         : Qt.tint(panel, Qt.rgba(focus.r, focus.g, focus.b, dark ? .25 : .14))
+    readonly property color tint: Qt.tint(panel, Qt.rgba(focus.r, focus.g, focus.b, dark ? .2 : .08))
+    readonly property color hoverColor: dark ? "#303e51" : "#e6ecf4"
+    readonly property color success: dark ? "#56ddb7" : "#118665"
+    readonly property color danger: dark ? "#ff8684" : "#d14443"
+    readonly property color warning: dark ? "#ffd38a" : "#ae6812"
+    readonly property int cardRadius: 17
+    readonly property int controlRadius: 9
+    readonly property int dialogRadius: 21
+    readonly property int menuRadius: 14
+    readonly property int titleSize: 25
+    readonly property int headingSize: 17
+    readonly property int bodySize: 14
+    readonly property int labelSize: 13
+    function gutter(width: real): int {
+        return Math.max(Math.round((width - 1072) / 2), Math.min(48, Math.max(22, Math.round(width * 0.042))))
+    }
+    signal unavailable(string feature)
     readonly property color lead: dark ? "#254565" : "#e3f0ff"
     readonly property color end: dark ? "#1e343c" : "#e3f8f7"
     function t(c: string, tw: string, en: string): string { return lang === "en" ? en : lang === "zh-Hant" ? tw : c }
+    function heartbeatTiming(stats: var): string {
+        if (!stats || !(stats.maxProbeGapMs >= 1000)) return ""
+        let parts = []
+        if (stats.maxProbeAtMs >= 0)
+            parts.push(t("连接后 %1 秒","連線後 %1 秒","%1 s after connecting")
+                .arg((stats.maxProbeAtMs / 1000).toFixed(1)))
+        if (stats.probePacketsInGap !== undefined) {
+            parts.push(stats.probePacketsInGap ?
+                t("间隔中数据通道仍有收包","間隔中資料通道仍有收包","Data channel packets arrived during the gap") :
+                t("间隔中未见数据通道收包","間隔中未見資料通道收包","No data channel packets observed in the gap"))
+            if (stats.probeFramesInGap)
+                parts.push(t("仍有画面解码完成","仍有畫面解碼完成","Frames still decoded"))
+        }
+        if (stats.probeBunched > 0)
+            parts.push(t("随后 100 ms 又收到 %1 次心跳","隨後 100 ms 又收到 %1 次心跳",
+                         "%1 more heartbeats in the next 100 ms").arg(stats.probeBunched))
+        return parts.join("  ·  ")
+    }
+    function probeWork(stats: var): string {
+        if (!stats || !(stats.probeHostMs > 0)) return ""
+        let name
+        switch (stats.probeHostStep) {
+        case "wait": name = t("等待调度","等候排程","Scheduling"); break
+        case "local-messages": name = t("本机消息","本機訊息","Local messages"); break
+        case "message-queue": name = t("系统消息分发","系統訊息分派","System message dispatch"); break
+        case "local-paint": name = t("本机窗口绘制","本機視窗繪製","Local window painting"); break
+        case "local-panel": name = t("共享浮窗布局","分享浮窗配置","Sharing panel layout"); break
+        case "access": name = t("会话检查","工作階段檢查","Session checks"); break
+        case "app-list": name = t("应用列表","應用程式清單","App list"); break
+        case "catalog": name = t("枚举窗口和显示器","列舉視窗與顯示器","Window and display discovery"); break
+        case "remap": name = t("更新窗口布局","更新視窗配置","Window layout"); break
+        case "planning": name = t("分配视频流","分配視訊串流","Video stream allocation"); break
+        case "publish": name = t("发布窗口","發佈視窗","Publishing windows"); break
+        case "transport": name = t("处理传输事件","處理傳輸事件","Transport events"); break
+        case "control": case "before-refresh": name = t("处理控制消息","處理控制訊息","Control processing"); break
+        case "before-video": case "poll": name = t("会话任务","工作階段工作","Session tasks"); break
+        case "readback": case "capture": name = t("画面采集","畫面擷取","Capture"); break
+        case "submit": case "frame": name = t("提交画面","送出畫面","Frame submission"); break
+        case "stats": name = t("画面统计","畫面統計","Video statistics"); break
+        case "detail": name = t("静帧更新","靜態畫面更新","Still image update"); break
+        case "sender": name = t("配置视频流","設定視訊串流","Sender settings"); break
+        case "sample": name = t("读取视频统计","讀取視訊統計","Sampling video statistics"); break
+        case "report": name = t("发送画面统计","傳送畫面統計","Sending video statistics"); break
+        default: return ""
+        }
+        return name + "  " + stats.probeHostMs + " ms"
+    }
+    function firewallResult(result, fallback: string): string {
+        return result === true ? "TCP + UDP · Private + Public"
+            : result === false ? t("当前程序的规则不全或未启用","目前程式規則不完整或未啟用","Missing or disabled rules") : fallback
+    }
+    function serviceResult(result, fallback: string): string {
+        return result === 2 ? t("运行中","執行中","Running") : result === 1 ? t("已停止","已停止","Stopped")
+            : result === 0 ? t("未安装服务","未安裝服務","Not installed") : fallback
+    }
     function viewAction(view: string): string {
         if (view === "desktop") return t("整屏","整個桌面","Desktop")
         if (view === "hd") return t("高清融合","高畫質融合","HD Fusion")
@@ -48,7 +122,9 @@ QtObject {
             ? t("标准融合","標準融合","Fusion") : viewAction(mode)])
     }
     function initialView(available: var, choice: string, device: var, personal: bool): string {
-        const mode = choice || (device.view === "desktop" || (personal && device.view === "hd")
+        // Older versions saved a UI-only choice in connection-views.ini.
+        // A later explicit selection in either UI takes precedence.
+        const mode = device.defaultView || choice || (device.view === "desktop" || (personal && device.view === "hd")
                                  ? device.view : "standard")
         return available.indexOf(mode) >= 0 ? mode : available[0]
     }
@@ -58,6 +134,7 @@ QtObject {
         return t("信任至 %1","信任至 %1","Trusted until %1")
             .arg(Qt.formatDateTime(new Date(until * 1000), "yyyy/MM/dd hh:mm"))
     }
+    readonly property int personalRights: 130575 // zeph::personalRights, excluding Agent grants
     function savedExtras(rights: int): string {
         const list = []
         if (rights & 32768) list.push(t("声音","聲音","Audio"))
@@ -66,10 +143,10 @@ QtObject {
         if (rights & 2048) list.push(t("剪贴板文件","剪貼簿檔案","Clipboard files"))
         if (rights & 4096) list.push(t("读取交换目录","讀取交換目錄","Read Exchange"))
         if (rights & 8192) list.push(t("新建交换文件","新增交換檔案","Add to Exchange"))
+        if (rights & 16384) list.push(t("端口转发","連接埠轉送","Port forwarding"))
         return list.join("  ·  ")
     }
     function allowed(bits: int): bool { return !hostSide && session.connected && (session.grants & bits) === bits }
-    // The account used to find the PC doesn't tell us which network won ICE.
     function finderCopyFailure(info): string {
         if (info.copyLimit)
             return t("这批文件超过快速复制限制。请到「文件」分批传输。",
@@ -80,6 +157,29 @@ QtObject {
                      "Wait for the current transfer to finish, then copy again.")
         return t("本次文件复制失败，请重新复制后再粘贴。","這次檔案複製失敗，請重新複製後再貼上。","Files weren’t copied. Copy them again before pasting.")
     }
+    // Encoded dimensions come from the last outbound video sample. A held
+    // original or paused capture can outlive that sample.
+    function streamSize(row) {
+        const source = row.sourceW > 0 && row.sourceH > 0 ? row.sourceW + " × " + row.sourceH : ""
+        const sent = row.interest && !row.fixed && row.width > 0 && row.height > 0
+            ? row.width + " × " + row.height : ""
+        if (!sent)
+            return {label: t("源尺寸","來源尺寸","Source dimensions"), value: source || "—"}
+        if (!source)
+            return {label: t("发送尺寸","傳送尺寸","Sent dimensions"), value: sent}
+        if (source === sent)
+            return {label: t("源与发送尺寸","來源與傳送尺寸","Source and sent dimensions"), value: sent}
+        return {label: t("源尺寸 → 发送尺寸","來源尺寸 → 傳送尺寸","Source → sent"),
+                value: source + " → " + sent}
+    }
+    function streamLimit(row): string {
+        if (row.interest && !row.fixed) {
+            if (row.limited === "bandwidth") return t("带宽受限","頻寬受限","Limited by bandwidth")
+            if (row.limited === "cpu") return t("处理器受限","處理器受限","Limited by CPU")
+        }
+        return ""
+    }
+    // The account used to find the PC doesn't tell us which network won ICE.
     function connectionPath(kind: string): string {
         if (!kind || kind === "unknown" || !kind.includes("/")) return ""
         const candidates = kind.split("/")[0].split("+")
@@ -105,25 +205,55 @@ QtObject {
     readonly property string windowsFolder: (hostSide ? session.local.folderSelected : session.transfers.state.selectedFolder) ? t("本次共享目录","本次共享目錄","Shared folder") : "Exchange"
     readonly property string comingSoon: t("正在开发中","開發中","In development")
     // Stable IDs are also used by native menu actions and persisted links.
-    readonly property var primaryPages: [0, 1, 4, 2, 3]
+    // The command palette and the visible tabs use the same labels and
+    // destinations. IDs stay stable across language and layout changes.
+    readonly property var settingsTabs: [
+        ["general", t("常用","常用","General"), "general changyong 常用 画质 畫質 性能 编码 編碼 帧率 quality codec fps"],
+        ["account", t("账号","帳號","Account"), "account zhanghao 账号 帳號 denglu server 自建服务 自建服務 公钥 公鑰 登录 登入 login"],
+        ["access", t("接入设置","接入設定","Access"), "access jieru beikong 本机被控 本機被控 接入 防火墙 防火牆 service firewall host"],
+        ["permissions", t("权限管理","權限管理","Permissions"), "permissions 权限管理 權限管理 quanxian shouxinren 受信任 信任 trust grants"],
+        ["display", t("显示","顯示","Display"), "display 显示 顯示 xianshi 虚拟屏 虛擬螢幕 缩放 縮放 状态条 狀態列 hd fusion resolution zoom"],
+        ["keyboard", t("键鼠与快捷键","鍵盤與快速鍵","Input & shortcuts"), "input shortcuts 快捷键 快速鍵 jianpan kuaijiejian shurufa 键盘 鼠标 滑鼠 输入法 輸入法 keyboard mouse hotkey ime"],
+        ["appearance", t("外观","外觀","Appearance"), "appearance 外观 外觀 waiguan yuyan zhuti 主题 主題 语言 語言 深色 浅色 淺色 theme dark light language"],
+        ["advanced", t("高级","進階","Advanced"), "advanced 高级 進階 gaoji 关于 關於 更新 版本 about update version"]
+    ]
+    readonly property var fileTools: [
+        [t("浏览","瀏覽","Browse"), "folder", "mulu 文件目录 檔案目錄 browse folder"],
+        [t("传输队列","傳輸佇列","Transfers"), "transfer", "transfers 传输队列 傳輸佇列 chuanshu duilie 拖放 拖拽 下载 下載 queue drag drop download"],
+        [t("剪贴板","剪貼簿","Clipboard"), "copy", "clipboard 剪贴板 剪貼簿 jiantieban 粘贴 貼上 paste"],
+        [t("端口转发","連接埠轉送","Ports"), "link", "ports 端口转发 連接埠轉送 duankou tcp tunnel forwarding"],
+        [t("声音","音訊","Sound"), "speaker", "sound 声音 音訊 shengyin yinpin 音频 静音 靜音 audio mute"],
+        [t("目录同步","目錄同步","Sync"), "refresh", "sync 目录同步 目錄同步 tongbu 文件夹比较 資料夾比較 compare"],
+        [t("文档","文件","Documents"), "doc", "documents 文档 wendang 备份 備份 写回 寫回 文档恢复 backup restore"]
+    ]
+    readonly property var primaryPages: [0, 1, 4, 2, 3, 6, 7]
     readonly property var pages: [
         {id: 0, icon: "devices", label: t("设备","裝置","Devices"), keys: "shebei lianjie connect network 配对网络"},
         {id: 1, icon: "grid", label: t("应用","應用程式","Apps"), keys: "yingyong qidongqi windows launcher 窗口启动器"},
         {id: 2, icon: "agent", label: "AI Agent", keys: "mcp ax access shouquan agent pause 授权"},
         {id: 3, icon: "prefs", label: t("设置","設定","Settings"), keys: "shezhi pianhao yuyan 显示输入法键盘画质 about language appearance shortcuts"},
         {id: 4, icon: "folder", label: t("文件","檔案","Files"), keys: "chuanshu wenjian jian tie ban yinpin file clipboard sound audio port tcp 传输声音剪贴板"},
-        {id: 5, icon: "shield", label: t("允许本机被控","允許控制本機","Allow access"), keys: "beikong host share 共享 被控"}
-    ].slice(0, hostSide ? 6 : 5)
+        {id: 5, icon: "shield", label: t("允许本机被控","允許控制本機","Allow access"), keys: "beikong host share 共享 被控"},
+        {id: 6, icon: "assist", label: t("远程协助","遠端協助","Remote assistance"), keys: "xiezhu invitation help temporary 验证码 临时协助"},
+        {id: 7, icon: "pulse", label: t("连接体检","連線檢查","Connection check"), keys: "tijian network diagnostics 环境检查 诊断"}
+    ]
     readonly property string modeTitle: !hostSide && session.fusion ? t("返回整屏", "返回整個桌面", "Return to desktop")
                                                        : t("进入融合", "進入融合", "Enter Fusion")
     readonly property string previousHd: t("此设备没有保存高清融合权限。可直接使用标准融合，或单独申请高清融合。",
                                            "此裝置未儲存高畫質融合權限。可直接使用標準融合，或另行申請高畫質融合。",
                                            "HD access is not saved for this device. Connect in standard Fusion or request HD access.")
     readonly property string stopTitle: t("断开", "中斷連線", "Disconnect")
+    readonly property string renewDataTitle: t("重连并核验权限","重新連線並核對權限","Reconnect and verify")
+    readonly property string renewDataHint: t("切换安全桌面时，Windows 已停止数据共享。重连会短暂中断画面，并重新核验文件、剪贴板和声音权限。",
+        "切換安全桌面時，Windows 已停止資料分享。重新連線會短暫中斷畫面，並重新核對檔案、剪貼簿和聲音權限。",
+        "Windows stopped sharing data when it switched desktops. Reconnecting briefly interrupts video and rechecks file, clipboard and audio access.")
     readonly property string previewTitle: !hostSide && session.preview ? t("收起临时桌面", "收起臨時桌面", "Hide preview")
                                                            : t("临时桌面", "臨時桌面", "Desktop preview")
     readonly property string codes: hostSide || session.verifyingSaved ? "" : session.status.split("\n").slice(1).join("\n")
     readonly property string notice: hostSide ? "" : describe(session.status.split("\n")[0])
+    readonly property string accountProgress: hostSide ? ""
+        : session.accountCheck === "restore" ? t("正在恢复登录","正在恢復登入","Restoring sign-in")
+        : session.accountCheck === "signin" ? t("正在登录","正在登入","Signing in") : ""
     // The OS can decline foreground changes after a local interaction.
     // Offer only an already-authorized desktop. Never retry the old input.
     readonly property bool focusHelp: allowed(7) && session.fusion && !session.inBackground && !session.paused
@@ -142,6 +272,7 @@ QtObject {
         case "传统桌面": case "融合视图": case "等待连接": case "已断开": return ""
         case "等待 Windows 主机连接": return t(s,"等候 Windows 主機連線","Waiting for the Windows host")
         case "检查服务地址、公钥、账号和节点": return t(s,"檢查服務位址、公鑰、帳號與節點","Check the server address, signing key, account and node.")
+        case "正在恢复已验证的自建账号": return t(s,"正在恢復已驗證的自架帳號","Restoring your self-hosted account")
         case "正在验证自建服务": return t(s,"正在驗證自建服務","Verifying the self-hosted server")
         case "自建服务地址或签名校验失败": return t(s,"服務位址或簽章驗證失敗","Check the server URL and signing key.")
         case "登录或设备授权失败": return t(s,"登入或裝置授權失敗","Sign-in or device authorization failed.")
@@ -195,6 +326,7 @@ QtObject {
         case "配对已超时": case "device proof timed out": return t("配对已超时","配對逾時","Pairing timed out.")
         case "设备验证失败": case "无法初始化本机身份": case "device proof failed": case "device greeting failed": case "certificate changed": case "premature data":
             return t("设备验证失败。请核对版本和目标。","裝置驗證失敗。請核對版本與目標。","Device verification failed. Check the app version and target.")
+        case "已在 Mac 暂停操作": return t(s,"已在 Mac 暫停操作","Input paused on this Mac.")
         case "Windows 已暂停远程操作": return t(s,"Windows 已暫停遠端操作","Windows has paused remote control.")
         case "Windows 本机正在操作": return t(s,"Windows 本機正在操作","Someone is using Windows locally.")
         case "Windows 已切换桌面，共享已暂停": return t(s,"Windows 已切換桌面，分享已暫停","Windows switched desktops. Sharing is paused.")
@@ -202,10 +334,12 @@ QtObject {
         case "Windows 普通桌面暂不可用。恢复后请重新连接": return t(s,"Windows 一般桌面暫時無法使用。恢復後請重新連線。","The regular Windows desktop is unavailable. Reconnect when it returns.")
         case "等待桌面恢复超时。请重新连接": return t(s,"等候桌面恢復逾時。請重新連線。","The desktop did not return in time. Reconnect to try again.")
         case "未能核对原设备和权限。请重新连接": return t(s,"無法核對原裝置及權限。請重新連線。","Could not verify the original device and permissions. Please reconnect.")
+        case "正在重新核验设备与数据权限": return t(s,"正在重新核對裝置與資料權限","Verifying device and data permissions")
         case "Windows 已锁屏。请在 Windows 解锁后重新连接": return t(s,"Windows 已鎖定。請在 Windows 解鎖後重新連線。","Windows is locked. Unlock the PC before reconnecting.")
         case "正在重新核验原设备": return t(s,"正在重新核驗原裝置","Verifying the original device again.")
         case "桌面已恢复，正在重新核验设备": return t(s,"桌面已恢復，正在重新核驗裝置","The desktop is back. Verifying the device again.")
         case "网络连接中断，正在重新核验设备": return t(s,"網路中斷，正在重新核驗裝置","Connection lost. Verifying the device again.")
+        case "控制响应中断，正在重新核验设备": return t(s,"控制回應中斷，正在重新核驗裝置","Control stopped responding. Verifying the device again.")
         case "未能恢复原授权，请在设备页重新连接": return t(s,"無法恢復原授權，請在裝置頁重新連線","Couldn’t verify the previous permissions. Reconnect from Devices.")
         case "等待期间连接中断。请重新连接": return t(s,"等候期間連線中斷。請重新連線。","The connection dropped while waiting. Please reconnect.")
         case "控制响应超时，已暂停远程操作": return t(s,"控制回應逾時，已暫停遠端操作","Control timed out. Remote input is paused.")
@@ -225,6 +359,7 @@ QtObject {
             return t(s,"視窗移動或還原未完成，請檢查虛擬螢幕與 Windows 提示","Window move or restore incomplete. Check the virtual display and the Windows notice.")
         case "本次操作未执行，请重新选择窗口或等待新画面": return t(s,"這次操作未執行，請重新選取視窗或等候新畫面","Action not applied. Select the window again or wait for the next frame.")
         case "请先处理这个窗口的 Windows 弹窗": return t(s,"請先處理這個視窗的 Windows 對話框","Respond to the Windows dialog first.")
+        case "当前窗口没有键盘焦点，请点击目标窗口后再输入": return t(s,"目前視窗沒有鍵盤焦點，請點選目標視窗後再輸入","Click the target window before typing. It doesn’t have keyboard focus.")
         case "仅查看，目标窗口的 Windows 权限较高": return t(s,"僅檢視，目標視窗的 Windows 權限較高","View only. This window has higher Windows privileges.")
         case "Windows 未切换到所选窗口，请先在 Windows 处理前台提示": return t(s,"Windows 未切換到所選視窗，請先在 Windows 處理前景提示","Windows could not focus that window. Respond to the prompt in Windows first.")
         case "无法确认窗口权限，请先选择普通的 Windows 窗口": return t(s,"無法確認視窗權限，請先選擇一般的 Windows 視窗","Window permissions could not be verified. Select a regular Windows window.")
@@ -255,6 +390,7 @@ QtObject {
             if (session.checkCodes || session.needsHostApproval) return t("等待确认","等候確認","Pending")
             return t("连接中","連線中","Connecting")
         }
+        if (!session.connected && accountProgress) return accountProgress
         if (!hostSide && !session.connected && session.selfHosted && session.account.state === "online")
             return t("账号在线","帳號上線","Signed in")
         if (!session.connected)
@@ -265,19 +401,21 @@ QtObject {
         if (session.desktopState) return t("共享已暂停","分享已暫停","Sharing paused")
         if (session.inBackground) return t("后台 Agent","背景 Agent","Background")
         if (session.linkPaused) return t("控制超时","控制逾時","Control timeout")
+        if (!hostSide && session.inputHeld) return t("已暂停操作","已暫停操作","Input paused")
         if (session.paused) return session.manuallyPaused
             ? t("已暂停","已暫停","Paused") : t("本机优先","本機優先","Local priority")
         return session.fusion ? t("融合模式","融合模式","Fusion") : t("传统桌面","傳統桌面","Desktop")
     }
     function screen(m, i): string {
         if (!m) return ""
+        const suffix = /DISPLAY([1-9][0-9]{0,4})$/i.exec(m.display || "")
+        const number = m.displayNumber || (suffix ? suffix[1] : (i + 1))
         if (m.virtualOutput || m.virtualScreen) {
             const label = m.primary ? t("虚拟主屏","虛擬主螢幕","Virtual main display") : t("虚拟屏","虛擬螢幕","Virtual display")
-            const suffix = (m.display || "").split("DISPLAY").pop()
-            return label + (suffix ? " " + suffix : "") + (m.adapter ? " · " + m.adapter : "")
+            return label + " " + number + (m.adapter ? " · " + m.adapter : "")
         }
         if (m.primary) return t("主显示器","主要顯示器","Main display")
-        return t("显示器 ","顯示器 ","Display ") + (i + 1)
+        return t("显示器 ","顯示器 ","Display ") + number
     }
     function screenStats(m, includeRates: bool): string {
         if (!m) return ""

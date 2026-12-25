@@ -127,7 +127,7 @@ inline void checkWorkspaceNavigation(QQuickWindow *window) {
     QCoreApplication::sendEvent(window, &move);
   };
   QCOMPARE(window->property("section").toInt(), 0);
-  QVERIFY2(!nav(5), "Host controls belong to the Devices detail page");
+  QVERIFY2(!nav(5), "Access belongs under Settings");
   for (int page : {1, 3}) {
     auto *button = nav(page);
     QVERIFY(button);
@@ -155,7 +155,7 @@ inline void checkWorkspaceNavigation(QQuickWindow *window) {
     window->resize(width, 555);
     QTRY_COMPARE(window->property("compact").toBool(), width == 812);
     int last = 0;
-    for (int page : {0, 1, 4, 2, 3}) {
+    for (int page : {0, 6, 1, 4, 2, 7, 3}) {
       auto *button = nav(page);
       QVERIFY(button);
       QTRY_COMPARE(button->property("text").toString().isEmpty(), width == 812);
@@ -430,14 +430,14 @@ void checkWorkspaceSizes(QQuickWindow *window, Set pref) {
           QVERIFY(!item("accessPage") && !item("hostPreview"));
         } else {
           window->setProperty("section", 5);
-          QTRY_VERIFY(item("nav0")->property("selected").toBool());
+          QTRY_VERIFY(item("nav3")->property("selected").toBool());
           auto *back = item("backToDevices");
           QVERIFY(back && back->isVisible());
           QTRY_VERIFY(!heading->property("truncated").toBool());
           QVERIFY(!heading->property("text").toString().isEmpty());
         }
         ++checked;
-        for (int page : {0, 1, 4, 2, 3}) {
+        for (int page : {0, 6, 1, 4, 2, 7, 3}) {
           QQuickItem *nav = item("nav" + QString::number(page));
           QVERIFY(nav);
           window->setProperty("section", page);
@@ -460,7 +460,8 @@ void checkWorkspaceSizes(QQuickWindow *window, Set pref) {
                        qPrintable(context));
           QVERIFY2(rect(bar).contains(rect(nav)) &&
                        rect(brand).bottom() < rect(nav).top() &&
-                       rect(nav).bottom() < rect(toggle).top(),
+                       rect(toggle).bottom() < rect(nav).top() &&
+                       rect(nav).bottom() < rect(item("profileButton")).top(),
                    qPrintable(context));
           auto *content = nav->property("contentItem").value<QQuickItem *>();
           QVERIFY(content);
@@ -474,13 +475,41 @@ void checkWorkspaceSizes(QQuickWindow *window, Set pref) {
                          qPrintable(context));
           }
           QCOMPARE(visibleText, int(!compact));
+          if (page == 3) {
+            auto *tabs = item("settingsTabs");
+            QVERIFY(tabs && tabs->isVisible());
+            QList<QQuickItem *> cells;
+            for (auto *grid : tabs->childItems())
+              for (auto *cell : grid->childItems())
+                if (cell->objectName().startsWith("settingsTab_"))
+                  cells.append(cell);
+            QCOMPARE(cells.size(), 8);
+            for (auto *cell : cells) {
+              QTRY_VERIFY(cell->width() > 40 && qAbs(cell->width() - cells.first()->width()) <= 1);
+              QTRY_VERIFY2(rect(tabs).contains(rect(cell)),
+                           qPrintable(context + " " + cell->objectName() + " " + geometry()));
+              for (auto *label : cell->findChildren<QQuickItem *>())
+                if (label->isVisible() && label->property("truncated").isValid())
+                  QTRY_VERIFY2(!label->property("truncated").toBool(), qPrintable(context));
+            }
+          }
+          const auto out = qEnvironmentVariable("ZP_CAPTURE_WORKSPACE");
+          if (!out.isEmpty() && !nativeHoverRun() && QString(language) == "zh-Hans" &&
+              (width == 812 || width == 1036) && QString(theme) != "system" &&
+              (page == 0 || page == 3 || page == 6 || page == 7)) {
+            QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY_WITH_TIMEOUT(!frame.isEmpty(), 1600);
+            QVERIFY(window->grabWindow().save(out + "/" + QString::number(width)
+                       + "-" + theme + "-" + QString::number(page) + ".png"));
+          }
           ++checked;
         }
       }
     }
   }
   qInfo() << "workspace sizes, labels and accessible names" << checked;
-  QCOMPARE(checked, 216);
+  QCOMPARE(checked, 288);
   pref("language", "zh-Hans");
   window->setProperty("section", 0);
 }

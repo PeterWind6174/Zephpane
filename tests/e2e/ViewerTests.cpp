@@ -9,6 +9,7 @@
 #include "policy.h"
 #include "trust.h"
 #include <QAccessible>
+#include <QClipboard>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QEventLoop>
@@ -162,6 +163,13 @@ private slots:
     QCOMPARE(v.lobbyFailures, 3);
     QCOMPARE(v.loginRecord, receipt);
     QVERIFY(v.service.get() == initial && v.loginRetry.isActive());
+    v.startConnection();
+    v.recovery.emplace();
+    v.recovery->domain = v.accountDomain;
+    v.recovery->personal = true;
+    v.cancelOpening();
+    QVERIFY(!v.recovery && !v.opening() && v.service.get() == initial);
+    QVERIFY(v.loginRetry.isActive() && v.hasLogin() && v.selfHosted());
     v.signOut();
     QVERIFY(!v.busy() && !v.hasLogin() && !v.selfHosted() && !v.loginRetry.isActive());
     QVERIFY(v.fixtureLogin.isEmpty() && v.accountInfo.isEmpty() && !v.lobbyFailures);
@@ -275,7 +283,30 @@ private slots:
       QCOMPARE(args["personal"].toBool(), owner);
       QCOMPARE(args["limit"].toUInt(), scope);
     };
+    const uint32_t audioOnly = zeph::standard | zeph::Audio;
+    QVariantMap limited{{"op", "connect"}, {"host", host}, {"key", key},
+                        {"view", "standard"}, {"fresh", true}, {"onceLimit", audioOnly}};
+    v.accountExtended = true;
+    QVERIFY(v.prepareAccountConnection(limited));
+    QVERIFY(v.newApproval && !limited.value("personal").toBool());
+    QCOMPARE(v.sessionLimit, audioOnly);
+    QCOMPARE(limited.value("limit").toUInt(), audioOnly);
+    QVERIFY(!limited.contains("onceLimit"));
+    QVariantMap invited{{"op", "connect"}, {"host", host}, {"code", QString(16, 'C')},
+                        {"assistExtended", true}, {"onceLimit", audioOnly}};
+    v.accountExtended = false;
+    auto invalid = invited;
+    invalid["watch"] = true;
+    QVERIFY(!v.prepareAccountConnection(invalid));
+    QCOMPARE(v.sessionLimit, 0u);
+    invalid = invited;
+    invalid["onceLimit"] = uint32_t(audioOnly | zeph::Inspect);
+    QVERIFY(!v.prepareAccountConnection(invalid));
+    QVERIFY(v.prepareAccountConnection(invited));
+    QCOMPARE(invited.value("limit").toUInt(), audioOnly);
+    QVERIFY(!invited.contains("onceLimit") && !invited.contains("assistExtended"));
     request(false, false, true, false, "hd", false, zeph::personalRights | zeph::interactiveAgent);
+    QCOMPARE(v.sessionLimit, 0u);
     request(true, false, true, false, "standard", false, zeph::viewingRights);
     request(false, true, false, false, "standard", false, zeph::standard);
     v.accountInfo["personalDevices"] = false;
@@ -454,7 +485,10 @@ private slots:
     auto *check = w->findChild<QObject *>("connectionCheck");
     QVERIFY(check);
     QTRY_VERIFY(check->property("visible").toBool());
-    QMetaObject::invokeMethod(check, "close");
+    QCOMPARE(w->property("section").toInt(), 7);
+    QVERIFY(w->findChild<QQuickItem *>("environmentCheck")->isVisible());
+    QVERIFY(w->findChild<QQuickItem *>("remoteCheck")->isVisible());
+    w->setProperty("section", 0);
     QTRY_VERIFY(!check->property("visible").toBool());
     checkWorkspaceNavigation(w);
     if (QTest::currentTestFailed())
@@ -495,18 +529,95 @@ private slots:
     auto *dataPage = item("dataPage");
     QVERIFY(dataPage && dataPage->isVisible());
     QCOMPARE(dataPage->property("tab").toInt(), 0);
-    click("fileTools");
+    QVERIFY(item("soundTool") && item("soundTool")->isVisible());
     click("soundTool");
     QTRY_COMPARE(dataPage->property("tab").toInt(), 4);
+    v.dropCenter.receipt(0, false, "delivered", "child");
+    click("transferQueue");
+    QTRY_VERIFY(visual(visual, w->contentItem(), "queueDrops"));
+    QVERIFY(!visual(visual, w->contentItem(), "queueEmpty"));
+    auto *message = visual(visual, w->contentItem(), "dropMessage0");
+    QVERIFY(message && message->property("text").toString() == v.dropCenter.receipts().first().toMap()["message"]);
+    QVERIFY(message->mapToScene(QPointF()).y() > 0);
+    click("clearTransfers");
+    QTRY_VERIFY(v.dropCenter.receipts().isEmpty());
+    QTRY_VERIFY(visual(visual, w->contentItem(), "queueEmpty"));
+    // Opening the queue from a native transfer must keep showing the save
+    // while the byte stream has ended but Finder has not replied.
+    const auto initialFiles = v.fileCenter.info;
+    v.fileCenter.info["open"] = true;
+    v.fileCenter.info["saving"] = 1;
+    QVariantMap placing{{"name", "Preview.txt"}, {"bytes", 400},
+                        {"delivering", true}, {"down", true}};
+    v.fileCenter.info["lastFinished"] = placing;
+    emit v.fileCenter.changed();
+    auto *status = item("queueProgressStatus");
+    QTRY_VERIFY(status && status->isVisible() && dataPage->property("awaitingSave").toBool());
+    QVERIFY(!visual(visual, w->contentItem(), "queueEmpty"));
+    QVERIFY(!dataPage->property("canSubmit").toBool());
+    const auto saving = status->property("text").toString();
+    QVERIFY(saving.contains("访达") || saving.contains("Finder"));
+    placing["down"] = false;
+    v.fileCenter.info["lastFinished"] = placing;
+    emit v.fileCenter.changed();
+    QTRY_VERIFY(status->property("text").toString().contains("Windows"));
+    v.fileCenter.info = initialFiles;
+    emit v.fileCenter.changed();
+    QTRY_VERIFY(visual(visual, w->contentItem(), "queueEmpty"));
     click("nav0");
     click("nav4");
     QTRY_COMPARE(dataPage->property("tab").toInt(), 0);
     click("nav0");
     QVERIFY(item("pairAddress") && item("togglePairing"));
     QVERIFY(!item("pairAddress")->isVisible());
+    // A saved identity can still be under verification on the first frame.
+    // Never display a sign-in prompt, two notices or an authenticated state.
+    auto *bar = item("workspaceSidebar");
+    QVERIFY(bar && item("verificationNotice") && item("idleNotice"));
+    const auto guest = bar->property("username");
+    const auto originalNote = v.note;
+    v.loadingKey = v.usingRecord = true;
+    v.accountDomain = "fixture";
+    v.loginAttempt = std::make_shared<zeph::ServiceLogin>();
+    v.note = "正在验证自建服务";
+    emit v.changed();
+    QCOMPARE(v.accountCheck(), "restore");
+    QTRY_VERIFY(bar->property("username") != guest);
+    QVERIFY(!bar->property("signedIn").toBool());
+    QVERIFY(item("verificationNotice")->isVisible() && !item("idleNotice")->isVisible());
+    v.usingRecord = false;
+    emit v.changed();
+    QCOMPARE(v.accountCheck(), "signin");
+    v.accountInfo["state"] = "pending";
+    QVERIFY(v.accountCheck().isEmpty());
+    v.loadingKey = false;
+    v.loginAttempt.reset();
+    v.accountDomain.clear();
+    v.accountInfo.clear();
+    v.note = originalNote;
+    emit v.changed();
+    QTRY_COMPARE(bar->property("username"), guest);
+    QVERIFY(!item("verificationNotice")->isVisible());
+    click("togglePairing");
+    const auto capture = [w](const QString &name) {
+      const auto dir = qEnvironmentVariable("ZP_CAPTURE_WORKSPACE");
+      if (!dir.isEmpty())
+        QVERIFY(w->grabWindow().save(dir + "/" + name + ".png"));
+    };
+    auto *picker = w->findChild<QObject *>("addDeviceDialog");
+    QVERIFY(picker && picker->property("visible").toBool());
+    const auto modalSize = picker->property("height");
+    QTRY_VERIFY(picker->property("height").toReal() >= std::min(480, w->height() - 40));
+    QTRY_VERIFY(item("pairingBody") && item("pairingBody")->height() >= 220);
+    capture("picker-nearby");
     click("manualPairing");
     QTRY_VERIFY(item("pairAddress")->isVisible());
-    click("manualPairing");
+    QCOMPARE(picker->property("height"), modalSize);
+    QTRY_VERIFY(item("pairingBody")->height() >= 220);
+    QTRY_VERIFY(item("pairingBody")->property("contentHeight").toReal() <=
+                item("pairingBody")->height() + 1);
+    capture("picker-manual");
+    click("nearbyPairingTab");
     QTRY_VERIFY(!item("pairAddress")->isVisible());
     QTest::keyClick(w, Qt::Key_L, Qt::ControlModifier);
     QTRY_VERIFY(item("pairAddress")->hasActiveFocus());
@@ -548,7 +659,7 @@ private slots:
     QVERIFY(QMetaObject::invokeMethod(item("pairJustOnce"), "click"));
     QVERIFY(dashboard->property("justOnce").toBool() && v.prefs["lanKey"].toBool());
     dashboard->setProperty("watchNew", true);
-    click("manualPairing");
+    click("nearbyPairingTab");
     QTRY_VERIFY(!field->isVisible() && item("pairJustOnce")->isVisible());
     QVERIFY(dashboard->property("justOnce").toBool() && dashboard->property("watchNew").toBool());
     click("manualPairing");
@@ -562,7 +673,9 @@ private slots:
     QVERIFY(remember->isEnabled() && remember->property("on").toBool() && !savePair->isVisible());
     QVERIFY(QMetaObject::invokeMethod(remember, "click"));
     QVERIFY(!savePair->property("on").toBool() && !v.busy());
-    dashboard->setProperty("accountMode", true);
+    click("closePairing");
+    click("openAccount");
+    QTRY_VERIFY(item("serviceLogin")->isVisible());
     QTRY_VERIFY(!v.finding());
     auto *historyHint = item("accountHistoryHint");
     QVERIFY(historyHint && !historyHint->isVisible());
@@ -610,23 +723,46 @@ private slots:
     auto *code = item("assistCode"), *start = item("sendAssist");
     auto *watch = item("watchAssist"), *extras = item("assistExtended");
     QVERIFY(code && start && watch && extras && item("assistHost"));
-    QVERIFY(!code->isVisible() && item("toggleAssistance"));
-    QVERIFY(QMetaObject::invokeMethod(item("toggleAssistance"), "click"));
+    auto *request = item("assistanceRequest");
+    QVERIFY(!code->isVisible() && request);
+    click("nav6");
     QTRY_VERIFY(code->isVisible());
+    if (QGuiApplication::platformName() == "offscreen") {
+      auto *board = QGuiApplication::clipboard();
+      auto *paste = item("pasteAssistInvite");
+      QVERIFY(paste && paste->isEnabled());
+      board->setText("Zephpane ID " + alternate + " CODE " + QString(16, 'C'));
+      QVERIFY(QMetaObject::invokeMethod(paste, "click"));
+      QCOMPARE(item("assistHost")->property("text").toString(), alternate);
+      QCOMPARE(code->property("text").toString(), QString(16, 'C'));
+      QVERIFY(start->isEnabled() && !v.opening());
+      QVERIFY(QMetaObject::invokeMethod(item("assistCodeReveal"), "click"));
+      QVERIFY(code->property("revealed").toBool());
+      QVERIFY(QMetaObject::invokeMethod(extras, "click"));
+      board->setText("Zephpane ID " + viewer + " CODE " + QString(16, 'C'));
+      QVERIFY(QMetaObject::invokeMethod(paste, "click"));
+      QVERIFY(!code->property("revealed").toBool());
+      QVERIFY(request->property("badInvite").toBool() && !start->isEnabled() &&
+              code->property("text").toString().isEmpty() &&
+              !request->property("assistExtended").toBool());
+      board->clear();
+    }
     item("assistHost")->setProperty("text", alternate);
     code->setProperty("text", QString(16, '+'));
     QVERIFY(!start->isEnabled() && !watch->isEnabled());
     code->setProperty("text", QString(16, 'C'));
     QTRY_VERIFY(start->isEnabled() && watch->isEnabled());
     QVERIFY(QMetaObject::invokeMethod(extras, "click"));
-    QVERIFY(pane->property("assistExtended").toBool());
+    QVERIFY(request->property("assistExtended").toBool());
     QVERIFY(QMetaObject::invokeMethod(watch, "click"));
     // No service in this fixture. Consume the invitation without connecting.
     QTRY_VERIFY(code->property("text").toString().isEmpty() &&
-                !pane->property("assistExtended").toBool() &&
+                !request->property("assistExtended").toBool() &&
                 !start->isEnabled() && !watch->isEnabled());
     QVERIFY(!v.opening() && !v.accountInfo.value("submitting").toBool());
     code->setProperty("text", QString(16, 'C'));
+    click("nav0");
+    QVERIFY(code->property("text").toString().isEmpty());
     auto findRow = [&](auto &&self, QQuickItem *p) -> QQuickItem * {
       if (p->objectName() == "accountChoose0" && p->isVisible())
         return p;
@@ -658,17 +794,57 @@ private slots:
             v.currentAccountTarget(connectTo));
     QVERIFY(!item("lanDevices")->isVisible());
     QVERIFY(dashboard->property("serverOnline").toBool());
+    click("profileButton");
     QTRY_VERIFY(item("accountPairingHint") && item("accountPairingHint")->isVisible());
-    auto currentDevice = [&] { return visual(visual, w->contentItem(), "accountDevice0"); };
-    QTRY_VERIFY(currentDevice() && currentDevice()->property("online").toBool());
-    click("accountDevice0Heading");
-    QTRY_COMPARE(pane->property("details").toString(), host + "/" + key);
+    auto memberButton = [&](const char *name) { return visual(visual, w->contentItem(), name); };
+    click("openAccountRoster");
+    QTRY_VERIFY(memberButton("reviewMember0"));
+    click("reviewMember0");
+    QTRY_VERIFY(memberButton("memberPublicKey"));
+    QVERIFY(!memberButton("confirmMember"));
+    click("rosterBack");
+    click("removeMember0");
+    QTRY_VERIFY(memberButton("confirmMember") && memberButton("confirmMember")->isEnabled());
+    row["public_key"] = other;
+    update();
+    QTRY_VERIFY(!memberButton("confirmMember") && memberButton("rosterNotice"));
+    click("rosterBack");
+    row["public_key"] = key;
+    row["state"] = "pending";
+    update();
+    click("reviewMember0");
+    QTRY_VERIFY(memberButton("confirmMember") && memberButton("confirmMember")->isEnabled());
+    v.accountStatus(R"({"state":"action-error"})");
+    QTRY_VERIFY(memberButton("rosterNotice"));
+    click("rosterBack");
+    click("rosterBack");
+    row["state"] = "active";
+    update();
     relayState = "missing";
     update();
     QTRY_VERIFY(item("relayReadiness")->isVisible());
     relayState = "listed";
     update();
     QTRY_VERIFY(!item("relayReadiness")->isVisible());
+    click("nav0");
+    auto currentDevice = [&] { return visual(visual, w->contentItem(), "accountDevice0"); };
+    QTRY_VERIFY(currentDevice() && currentDevice()->property("online").toBool());
+    click("deviceFilterpinned");
+    QTRY_VERIFY(!currentDevice() && item("resetDeviceFilter")->isVisible());
+    click("resetDeviceFilter");
+    click("findDevice");
+    auto *accountSearch = item("deviceSearch");
+    accountSearch->setProperty("text", "not-in-roster");
+    QTRY_VERIFY(!currentDevice());
+    accountSearch->setProperty("text", host.left(10));
+    QTRY_VERIFY(currentDevice());
+    QMetaObject::invokeMethod(accountSearch, "accepted");
+    QTRY_COMPARE(pane->property("details").toString(), host + "/" + key);
+    click("clearDeviceSearch");
+    click("accountDevice0Heading");
+    QTRY_VERIFY(pane->property("details").toString().isEmpty());
+    click("accountDevice0Heading");
+    QTRY_COMPARE(pane->property("details").toString(), host + "/" + key);
     QCOMPARE(pane->property("details").toString(), host + "/" + key);
     auto duringRefresh = [&](bool invalidate, bool bounce = false) {
       QSignalSpy frame(w, &QQuickWindow::frameSwapped);
@@ -721,17 +897,41 @@ private slots:
     QVERIFY(!visual(visual, w->contentItem(), "accountAlternate0"));
     personalAccount = true;
     update();
+    click("profileButton");
     QTRY_VERIFY(!item("accountPairingHint")->isVisible());
+    click("nav0");
     auto shortcut = [&] {
       return visual(visual, w->contentItem(), "accountAlternate0");
     };
     QTRY_VERIFY(shortcut() && shortcut()->isEnabled());
-    QVERIFY(shortcut()->property("target").toString().endsWith("/desktop"));
+    // Per-device selections survive collapsing, changing pages and roster refresh.
+    QCOMPARE(shortcut()->property("current").toString(), "desktop");
+    click("accountAlternate0");
+    QTRY_VERIFY(memberButton("accountAlternate0_standard"));
+    QVERIFY(memberButton("accountAlternate0_desktop")->property("selected").toBool());
+    capture("device-view-menu");
+    QTest::keyClick(w, Qt::Key_Down);
+    QTRY_VERIFY(memberButton("accountAlternate0_standard")->hasActiveFocus());
+    const auto rectInScene = [](QQuickItem *item) { return item->mapRectToScene(item->boundingRect()); };
+    QVERIFY(!rectInScene(shortcut()).intersects(rectInScene(memberButton("accountAlternate0_standard"))));
+    QTest::keyClick(w, Qt::Key_Up);
+    QTRY_VERIFY(memberButton("accountAlternate0_hd")->hasActiveFocus());
+    row["online"] = false;
+    update();
+    QTRY_VERIFY(!shortcut() && !memberButton("accountAlternate0_standard"));
+    QTRY_VERIFY(memberButton("accountOffline0"));
+    click("accountOffline0");
+    QTRY_VERIFY(memberButton("accountOffline0Check"));
+    capture("device-offline");
+    row["online"] = true;
+    update();
+    QTRY_VERIFY(shortcut() && !memberButton("accountOffline0Check"));
+    QVERIFY(!v.opening());
     auto *quick = visual(visual, w->contentItem(), "accountChoose0");
-    QVERIFY(quick && quick->property("target").toString().endsWith("/standard"));
+    QVERIFY(quick && quick->property("target").toString().endsWith("/desktop"));
     QVERIFY(visual(visual, w->contentItem(), "accountWatch0"));
     v.setPreference("startFusion", false);
-    QTRY_VERIFY(shortcut() && shortcut()->property("target").toString().endsWith("/standard"));
+    QTRY_VERIFY(shortcut() && shortcut()->property("current").toString() == "desktop");
     quick = visual(visual, w->contentItem(), "accountChoose0");
     QVERIFY(quick && quick->property("target").toString().endsWith("/desktop"));
     v.setPreference("startFusion", true);
@@ -743,7 +943,7 @@ private slots:
     update();
     QTRY_VERIFY(!shortcut() && !visual(visual, w->contentItem(), "accountChoose0"));
     QVERIFY(!visual(visual, w->contentItem(), "accountPairControl0"));
-    click("accountDevice0Heading");
+    click("accountRenew0");
     QTRY_VERIFY(visual(visual, w->contentItem(), "accountPairControl0"));
     auto *pairWatch = visual(visual, w->contentItem(), "accountPairWatch0");
     QVERIFY(pairWatch && pairWatch->isEnabled() && !v.opening());
@@ -754,6 +954,9 @@ private slots:
     QTRY_VERIFY(!shortcut() && !visual(visual, w->contentItem(), "accountPairControl0") &&
                 !visual(visual, w->contentItem(), "accountPairWatch0"));
     QVERIFY(!v.currentAccountTarget(connectTo));
+    click("nav6");
+    item("assistHost")->setProperty("text", alternate);
+    code->setProperty("text", QString(16, 'C'));
     v.accountStatus(R"({"state":"offline"})");
     QVERIFY(!v.currentAccountTarget(assist) &&
             !v.currentAccountTarget(approve));
@@ -761,6 +964,7 @@ private slots:
                 code->property("text").toString().isEmpty());
     update();
     QVERIFY(v.currentAccountTarget(assist));
+    item("assistHost")->setProperty("text", alternate);
     code->setProperty("text", QString(16, 'C'));
     QTRY_VERIFY(start->isEnabled() && watch->isEnabled());
     v.accountInfo["submitting"] = true;
@@ -772,7 +976,8 @@ private slots:
     QVERIFY(v.currentAccountTarget(assist));
     v.disconnectHost();
     QVERIFY(!v.currentAccountTarget(assist));
-    dashboard->setProperty("accountMode", false);
+    click("nav0");
+    QTest::keyClick(w, Qt::Key_L, Qt::ControlModifier);
     QTRY_VERIFY(item("serverSecret")->property("text").toString().isEmpty());
     QTRY_VERIFY(item("pairAddress")->isVisible() && !v.busy());
     // Only a persistent LAN connection can enter the Keychain stage.
@@ -837,7 +1042,9 @@ private slots:
     QTRY_VERIFY(!item("failedStartup")->isVisible() && item("pairAddress")->hasActiveFocus());
     QVERIFY(!v.failedStartup() && v.hasLastDiagnostics());
     QCOMPARE(v.diagnostics(), archived);
-    w->setProperty("section", 3);
+    click("closePairing");
+    click("nav3");
+    click("settingsTab_general");
     QTRY_VERIFY(item("diagnosticActions")->isVisible());
     QVERIFY(!item("exportDiagnostics")->isEnabled());
     QVERIFY(QMetaObject::invokeMethod(item("previewDiagnostics"), "click"));
@@ -970,7 +1177,7 @@ private slots:
     QTRY_COMPARE(w->visibility(), QWindow::Windowed);
     QVERIFY(!w->property("autoTucked").toBool());
     QTRY_VERIFY(!item("pairAddress")->isVisible());
-    QVERIFY(item("lanDevices")->isVisible());
+    QVERIFY(visual(visual, w->contentItem(), "lanDevice0"));
     v.note = Viewer::missingLanAddress;
     Q_EMIT v.changed();
     QTRY_VERIFY(item("findOnCurrentNetwork")->isVisible());
@@ -988,6 +1195,27 @@ private slots:
     for (const QString &tag : {QString("other1"), QString("other2")})
       v.settings.setValue("devices/" + tag, QVariantMap{{"name", "Old Windows"}, {"key", tag}});
     Q_EMIT v.devicesChanged();
+    const auto originalSize = w->size();
+    w->resize(1100, 780);
+    dashboard->setProperty("contentY", 0);
+    QSignalSpy refreshed(&v, &Viewer::localAddressChanged);
+    click("refreshDeviceList");
+    QVERIFY(!refreshed.isEmpty() && !v.finding());
+    click("toggleDeviceGrid");
+    const auto position = [&](int n) {
+      auto *row = visual(visual, w->contentItem(), "lanDevice" + QString::number(n));
+      return row ? row->mapToScene(QPointF()) : QPointF(-1, -1);
+    };
+    QTRY_VERIFY(position(1).x() > position(0).x() + 300);
+    QTRY_COMPARE(position(1).y(), position(0).y());
+    capture("device-grid");
+    click("deviceDetails");
+    QTRY_VERIFY(position(1).y() > position(0).y());
+    click("deviceDetails");
+    w->resize(812, 555);
+    QTRY_VERIFY(position(1).x() == position(0).x() && position(1).y() > position(0).y());
+    click("toggleDeviceGrid");
+    w->resize(originalSize);
     auto *deviceSearch = item("deviceSearch");
     QTRY_VERIFY(deviceSearch->isVisible());
     deviceSearch->setProperty("text", "no-such-computer");
@@ -1035,20 +1263,37 @@ private slots:
     };
     QTRY_VERIFY(detailsFocused());
     QVERIFY(!v.busy() && !v.connected());
-    click("openAccount");
+    auto openResult = [&](const char *term, const QString &key) {
+      shell.show(10);
+      QTRY_VERIFY(query->hasActiveFocus());
+      query->setProperty("text", term);
+      QTRY_VERIFY(!paletteResults().isEmpty());
+      QCOMPARE(paletteResults().first().toMap()["key"].toString(), key);
+      QTest::keyClick(w, Qt::Key_Return);
+      QTRY_VERIFY(!palette->property("visible").toBool());
+    };
+    openResult("hotkey", "setting-keyboard");
+    QTRY_COMPARE(item("preferencesPage")->property("tab").toString(), "keyboard");
+    openResult("queue", "files-1");
+    QTRY_VERIFY(item("dataPage")->isVisible());
+    QCOMPARE(item("dataPage")->property("tab").toInt(), 1);
+    QVERIFY(!v.busy() && !v.connected());
+    click("nav0");
+    click("profileButton");
     QTRY_VERIFY(item("serviceLogin")->isVisible());
-    QVERIFY(item("lanDevices")->isVisible() && !v.busy());
-    click("openAccount");
-    QTRY_VERIFY(!item("serviceLogin")->isVisible() && item("lanDevices")->isVisible());
+    QVERIFY(!dashboard->isVisible() && !v.busy());
+    click("nav0");
+    QTRY_VERIFY(!item("serviceLogin")->isVisible() && visual(visual, w->contentItem(), "lanDevice0"));
     click("togglePairing");
     QTRY_VERIFY(item("manualPairing")->isVisible());
     QVERIFY(!item("pairAddress")->isVisible());
     click("manualPairing");
     QTRY_VERIFY(item("pairAddress")->isVisible());
-    click("togglePairing");
+    click("closePairing");
     QTRY_VERIFY(!item("pairAddress")->isVisible());
     QVERIFY(!v.busy());
     click("nav3");
+    click("settingsTab_general");
     auto *video = item("videoPanel"), *timeouts = item("controlTimeouts");
     auto *holds = item("hostControlHolds");
     auto *summary = item("controlSummary");
@@ -1282,6 +1527,8 @@ private slots:
     v.displayedScreen = "monitor";
     QVERIFY(!v.privacyAvailable() && !v.desktopMatchAvailable());
     QJsonObject access{{"privacyVersion", 1}, {"desktopMatchVersion", 1}};
+    v.applyScreenState({{"privacyBlocked", true}, {"desktopMatchVersion", 1}});
+    QVERIFY(!v.privacyAvailable() && !v.privacyOn() && v.privacyReason().contains("接入设置"));
     v.applyScreenState(access);
     QVERIFY(v.privacyAvailable() && !v.privacyOn() && !v.desktopMatchAvailable());
     QVERIFY(v.privacyReason().isEmpty());
@@ -1309,6 +1556,12 @@ private slots:
     access["desktopMatched"] = true;
     v.applyScreenState(access);
     QVERIFY(v.privacyOn() && v.desktopMatched());
+    access["privacyShortcut"] = false;
+    v.applyScreenState(access);
+    QVERIFY(v.privacyAvailable() && v.privacyOn() && v.privacyReason().contains("点击关闭"));
+    access["privacyShortcut"] = true;
+    v.applyScreenState(access);
+    QVERIFY(v.privacyReason().isEmpty() && v.privacyOn());
     v.watchOnly = true;
     v.applyScreenState(access);
     QVERIFY(!v.addDesktopTarget(target, "virtual", true));
@@ -1379,6 +1632,17 @@ private slots:
     QVERIFY(v.chooseFusion("HD", 150));
     QCOMPARE(v.hdScale(), 150);
     QCOMPARE(v.fusionTarget(), "HD");
+    const auto hdPreference = "deviceViews/" + v.deviceKey();
+    QCOMPARE(v.settings.value(hdPreference).toMap().value("view").toString(), "hd");
+    v.apps["folder"] = {{"title", "Explorer"}};
+    v.sources[1] = {{"app", "folder"}, {"display", "primary"}};
+    v.hdMoveResult(1, false);
+    QVERIFY(v.hdIssue().contains("Explorer"));
+    v.sources[1]["migrated"] = true;
+    v.hdMoveResult(1, true);
+    v.hdMoveResult(1, false);
+    QVERIFY(v.hdIssue().isEmpty());
+    v.sources.clear();
     v.displayInfo["HD"]["virtualKey"] = "vd-second";
     v.layoutDue = QDeadlineTimer(0);
     QVERIFY(!v.prepareHD());
@@ -1386,11 +1650,42 @@ private slots:
     QVERIFY(v.hdIssue().contains("标准融合"));
     v.displayInfo["renamed"] = {{"virtualScreen", true}, {"virtualKey", "vd-first"}};
     QCOMPARE(v.fusionTarget(), "renamed");
+    v.setHdScale(125);
+    QCOMPARE(v.hdScale(), 125);
+    v.planFusion(false);
+    QVERIFY(v.chooseFusion("renamed", 175));
+    QCOMPARE(v.hdScale(), 175);
+    v.setHdScale(180);
+    QCOMPARE(v.hdScale(), 175);
     v.setHdScale(200);
     QCOMPARE(v.hdScale(), 200);
     v.useStandardFusion();
+    QCOMPARE(v.settings.value(hdPreference).toMap().value("view").toString(), "standard");
     QCOMPARE(v.fusionTarget(), "standard");
     QVERIFY(v.hdIssue().isEmpty());
+    QJsonObject restore{{"rights", int(zeph::personalRights)}, {"layoutDisplay", "HD"},
+                        {"layoutState", "restoring"}, {"layoutRemaining", 10}};
+    v.applyAccess(restore);
+    QVERIFY(v.layoutChanging() && !v.layoutPending() && !v.hdIssue().isEmpty());
+    v.setHdScale(150);
+    QCOMPARE(v.hdScale(), 200);
+    restore["layoutState"] = "pending";
+    restore["layoutRemaining"] = 2;
+    restore["layoutMs"] = 1520;
+    v.applyAccess(restore);
+    QVERIFY(!v.layoutChanging() && v.layoutPending() && v.hdIssue().contains("2"));
+    QCOMPARE(v.layoutDuration(), 1520);
+    restore.remove("layoutState");
+    restore.remove("layoutDisplay");
+    v.applyAccess(restore);
+    QVERIFY(!v.layoutPending() && v.layoutDisplay().isEmpty() && v.hdIssue().isEmpty());
+    v.displays = {"DISPLAY5", "DISPLAY1"};
+    v.displayInfo["DISPLAY5"] = {{"virtualScreen", true}};
+    v.displayInfo["DISPLAY1"] = {{"primary", true}};
+    const auto labels = v.agentConfiguration({})["screenDetails"].toObject();
+    QCOMPARE(labels["DISPLAY5"].toObject()["number"].toInt(), 5);
+    QCOMPARE(labels["DISPLAY1"].toObject()["number"].toInt(), 1);
+    QCOMPARE(v.monitors().front().toMap().value("displayNumber").toInt(), 5);
     v.displays = {"only"};
     v.displayInfo.clear();
     v.displayInfo["only"] = {{"display", "only"}, {"primary", true}, {"virtualScreen", true},
@@ -1537,6 +1832,11 @@ private slots:
         done({{"ok", true}, {"nodes", A{J{{"actions", A{"toggle"}}}}}});
     };
     QVERIFY(broker.issue("", true, true).isEmpty());
+    const auto pair = broker.issue("Scoped pair", false, false, {10, 11});
+    QVERIFY(!pair.isEmpty() && broker.retireWindow(10));
+    QCOMPARE(broker.clients().first().toMap()["scope"].toInt(), 1);
+    QVERIFY(!broker.retireWindow(10));
+    QVERIFY(broker.retireWindow(11) && broker.clients().isEmpty());
     auto id = broker.issue("Read only", false, false, {1});
     QVERIFY(!id.isEmpty());
     McpTestClient client;
@@ -1770,6 +2070,10 @@ private slots:
       v.sources[i] = {{"app", QString("tool-%1").arg(i <= 3 ? 42 : i)},
                       {"id", i}, {"track", 10000 + i}, {"owner", i == 1 ? 2 : 0},
                       {"restricted", i == 22}, {"title", "PrivateCaption"}};
+    v.sources[33] = {{"app", "tool-42"}, {"id", 33}, {"owner", 1}, {"menu", true}};
+    v.sources[34] = {{"app", "tool-42"}, {"id", 34}, {"owner", 1}, {"popupSurface", true}};
+    v.sources[1]["activeDialog"] = true;
+    v.sources[1]["popupSurface"] = true;
     QVERIFY(v.keywords.value("tool-8").contains("yuanchengjishiben"));
     QVERIFY(v.keywords.value("tool-7").contains("viewerservicetool"));
     QVector<double> listMs, menuMs;
@@ -1980,6 +2284,11 @@ private slots:
     personal = start.snapshot()["apps"].toArray().first().toObject();
     QCOMPARE(personal["pin"].toInt(), 0);
     QCOMPARE(personal["recent"].toInt(), 0);
+    QSignalSpy preferences(&v, &Viewer::windowPreferencesRequested);
+    QVERIFY(!start.accept({{"action", "preferences"}, {"key", key}}));
+    QVERIFY(start.accept({{"action", "preferences"}, {"key", token}}));
+    QCOMPARE(preferences.size(), 1);
+    QCOMPARE(preferences[0][0].toString(), key + "/0/0");
     QSignalSpy actions(&v, &Viewer::showWorkspace);
     QVERIFY(start.accept({{"action", "files"}}));
     QVERIFY(start.accept({{"action", "home"}}));
@@ -2001,6 +2310,8 @@ private slots:
     QVERIFY(!QJsonDocument(window).toJson().contains("Private title"));
     QVERIFY(!window["apps"].toArray().first().toObject().contains("frequent"));
     request["key"] = window["apps"].toArray().first().toObject()["key"];
+    for (auto action : {"quitWindows", "quitLocal", "isolate", "showAll"})
+      QVERIFY(!start.accept({{"action", action}, {"key", request["key"]}}));
     v.sources[9]["track"] = 25;
     QVERIFY(!start.accept(request));
     v.sources[9]["restricted"] = true;
@@ -2332,6 +2643,18 @@ private slots:
     QVERIFY(stamp.open(QIODevice::ReadOnly));
     QCOMPARE(stamp.readAll(), QByteArray(32, 'x'));
     stamp.close();
+    QVERIFY(!v.repairShortcut("unknown"));
+    QVERIFY(v.repairShortcut(key));
+    QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 6000);
+    QVERIFY(done.takeFirst().at(0).toBool());
+    QVERIFY(!v.shortcuts().first().toMap().value("outdated").toBool());
+    QVERIFY(v.revealShortcut(key));
+    QVERIFY(!v.repairShortcut(key));
+    QVERIFY(QDir(path).removeRecursively());
+    QVERIFY(v.repairShortcut(key));
+    QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 6000);
+    QVERIFY(done.takeFirst().at(0).toBool());
+    QVERIFY(v.validShortcut(key));
     QVERIFY(v.removeShortcut(key));
     QCOMPARE(v.createShortcut("editor"), key);
     QFile other(path); // the final name becomes occupied during preparation
@@ -2482,6 +2805,9 @@ private slots:
     v.updateInterest(v.sources[1], 3); // duplicate key-window hint
     v.updateInterest(v.sources[1], 2);
     v.held[103] = 99;
+    v.updateInterest(v.sources[3], 1);
+    v.updateInterest(v.sources[3], 2);
+    QCOMPARE(v.held.value(103), 99); // occlusion did not retire the stream
     v.interest[104] = 1;
     v.retiredForWake.insert(105);
     J live{{"track", 101}, {"interest", 3}, {"rtt", 64.5},
@@ -2515,6 +2841,8 @@ private slots:
     v.hiddenView = true;
     feed(3000, {live});
     v.hiddenView = false;
+    v.updateInterest(v.sources[3], 0);
+    QVERIFY(!v.held.contains(103) && v.retiredForWake.contains(103));
     v.clearVideo(false);
     const auto data = v.diagnostics().toUtf8();
     QVERIFY(!data.contains("Private") && !data.contains("90807060"));
@@ -2926,6 +3254,14 @@ private slots:
                        {"chroma",420},{"interest",3}};
     v.evaluatePicture(report, stream, "HEVC");
     QVERIFY(alerts.empty());
+    v.isFusion = true;
+    stream["fallback"] = stream["poolLimited"] = true;
+    v.evaluatePicture(report, stream, "VP8");
+    QVERIFY(alerts.empty());
+    QVERIFY(v.video().value("pictureNotice").toString().contains("VP8"));
+    v.isFusion = false;
+    stream.remove("poolLimited");
+    stream.remove("fallback");
     v.setPreference("frameRate", 120);
     report["pictureRequest"] = 1;
     v.evaluatePicture(report, stream, "HEVC");
@@ -2955,6 +3291,12 @@ private slots:
     v.evaluatePicture(report, stream, "VP8");
     QVERIFY(alerts.last().contains("VP8") && alerts.last().contains("HEVC"));
     QCOMPARE(alerts.size(), 4);
+    v.isFusion = true;
+    stream["poolLimited"] = true;
+    v.evaluatePicture(report, stream, "VP8");
+    v.evaluatePicture(report, stream, "VP8");
+    QCOMPARE(alerts.size(), 5);
+    QVERIFY(alerts.last().contains("VP8") && !alerts.last().contains("HEVC"));
   }
   void retireWindowWithoutBlocking() {
     Viewer v;
@@ -2983,11 +3325,14 @@ private slots:
     QVERIFY(!v.needsActivity(false));
     v.hiddenView = false;
     v.pollStartedMs = 2474;
-    v.checkPulse(2482, 2, 1, 1500, -1, 313, 1313);
+    v.checkPulse(2482, 2, 1, 1500, -1, 313, 1313,
+                 {{"busyStep", "remap"}, {"busyMs", 210}});
     const auto snapshot = v.video();
     QCOMPARE(snapshot["probeDispatchMs"].toInt(), 1169);
     QCOMPARE(snapshot["probeWaitMs"].toInt(), 1161);
     QCOMPARE(snapshot["probeArrivalGapMs"].toInt(), 313);
+    QCOMPARE(snapshot["probeHostMs"].toInt(), 210);
+    QCOMPARE(snapshot["probeHostStep"].toString(), QStringLiteral("remap"));
     v.checkPulse(2500);
     QVERIFY(v.linkPaused() && v.needsActivity(false));
     v.checkPulse(2512, 3, 2, 1500);
@@ -3106,6 +3451,43 @@ private slots:
     QVERIFY(!v.paused() && !v.viewerPulse.overdue(9000) && !v.reselectAfterLink);
     QVERIFY(!v.viewerPulse.stats().timeouts &&
             !v.video().contains("controlTimeouts"));
+  }
+  void localInputPause() {
+    Viewer v;
+    v.timer.stop();
+    v.epoch = 1;
+    v.rights = zeph::standard;
+    const auto generation = v.viewerGeneration;
+    v.releaseOnPause.insert(7);
+    v.pendingActivation = {{"id", 7}};
+    QVERIFY(v.canHoldInput());
+    v.holdInput(true);
+    QVERIFY(v.inputHeld() && v.paused() && !v.manuallyPaused());
+    QVERIFY(v.releaseOnPause.isEmpty() && v.pendingActivation.isEmpty());
+    QVERIFY(v.agentConfiguration({})["inputHeld"].toBool());
+    QCOMPARE(v.viewerGeneration, generation + 1);
+    v.holdInput(true);
+    QCOMPARE(v.viewerGeneration, generation + 1);
+    auto access = [&](int rev, bool hold) {
+      v.receive({{"type", "access"}, {"epoch", 1}, {"revision", rev},
+                 {"rights", int(zeph::standard)}, {"inputVersion", rev},
+                 {"paused", hold}, {"manual", hold}});
+    };
+    access(1, false);
+    QCOMPARE(v.status(), "已在 Mac 暂停操作");
+    access(2, true);
+    v.holdInput(false);
+    QVERIFY(v.paused() && !v.inputHeld() && !v.canHoldInput());
+    QCOMPARE(v.status(), "Windows 已暂停远程操作");
+    access(3, false);
+    QVERIFY(!v.paused() && v.canHoldInput() && v.needsTarget());
+    v.holdInput(true);
+    v.holdInput(false);
+    QVERIFY(!v.paused() && v.needsTarget());
+    v.watchOnly = true;
+    v.holdInput(true);
+    QVERIFY(!v.inputHeld() && !v.canHoldInput());
+    v.epoch = 0;
   }
   void inputStatusAndPause() {
     Viewer v;
@@ -3517,14 +3899,20 @@ private slots:
     QVERIFY(v.agents.at("C")->starting);
     const auto stagingPath = v.agents.at("C")->staging->path();
     v.receive({{"type", "remove"}, {"key", "s10"}, {"epoch", 1}, {"revision", 11}});
-    QVERIFY(!v.agents.contains("C") && !QFileInfo::exists(stagingPath));
+    // Ownership ends now. The asynchronous reaper removes the old signing
+    // directory after codesign exits. Recreate *before* servicing any events.
+    QVERIFY(!v.agents.contains("C"));
     row("C", 11, 102, 12);
+    QVERIFY(v.agents.at("C")->staging);
+    QVERIFY(v.agents.at("C")->staging->path() != stagingPath);
     v.frame({102, 100, 80, std::vector<uint8_t>(32000)});
     row("C", 11, 103, 13);
     QVERIFY(v.agents.at("C")->frames.isEmpty());
     v.frame({103, 100, 80, std::vector<uint8_t>(32000)});
     QTRY_COMPARE_WITH_TIMEOUT(v.agents.at("C")->shownTrack, 103, 5000);
     QVERIFY(!v.agents.at("C")->displayed.contains(102));
+    QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(stagingPath), 2000);
+    QVERIFY(QFileInfo::exists(v.agents.at("C")->process.program()));
     app("D", 14);
     row("D", 12, 104, 15);
     QVERIFY(v.agents.at("D")->starting);

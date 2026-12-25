@@ -637,6 +637,11 @@ static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
     s.title = image == L"openwith.exe" ? L"打开方式" :
               i->second.name.empty() ? L"Windows 选择器" : i->second.name;
   s.dpi = GetDpiForWindow(h);
+  if (s.systemDialog && name == L"#32770") {
+    POINT client{};
+    if (ClientToScreen(h, &client))
+      s.dialogCaptionPixels = nativeDialogTitle(name, style, s.dpi, client.y, s.rect);
+  }
   MONITORINFOEXW mi{};
   mi.cbSize = sizeof(mi);
   GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
@@ -678,17 +683,20 @@ std::vector<Source> windows(std::map<std::wstring, App> &apps,
 }
 // A non-activating popup must not be made foreground. It can receive a
 // pointer only if it is still attached to the same foreground process.
-bool ownsForegroundPopup(const Source &s) {
-  if (!s.window || !s.owner || !s.pid ||
-      GetWindow(s.window, GW_OWNER) != s.owner ||
-      GetForegroundWindow() != s.owner || !IsWindowEnabled(s.owner) ||
-      !IsWindowEnabled(s.window) || !IsWindowVisible(s.owner) ||
-      IsIconic(s.owner))
+bool ownsForegroundPopup(HWND window, HWND owner, DWORD pid) {
+  DWORD windowPid{};
+  if (!window || !owner || !pid ||
+      !GetWindowThreadProcessId(window, &windowPid) || windowPid != pid ||
+      !IsWindowVisible(window) || IsIconic(window) ||
+      GetWindow(window, GW_OWNER) != owner ||
+      GetForegroundWindow() != owner || !IsWindowEnabled(owner) ||
+      !IsWindowEnabled(window) || !IsWindowVisible(owner) ||
+      IsIconic(owner))
     return false;
   DWORD ownerPid{};
-  return GetWindowThreadProcessId(s.owner, &ownerPid) && ownerPid == s.pid &&
-         passivePopupStyle(GetWindowLongPtrW(s.window, GWL_STYLE),
-                           GetWindowLongPtrW(s.window, GWL_EXSTYLE));
+  return GetWindowThreadProcessId(owner, &ownerPid) && ownerPid == pid &&
+         passivePopupStyle(GetWindowLongPtrW(window, GWL_STYLE),
+                           GetWindowLongPtrW(window, GWL_EXSTYLE));
 }
 // A toolbar, menu or modeless inspector must not take the editor's keyboard.
 // Check the direct owner, not a cached "last active" popup from another app.

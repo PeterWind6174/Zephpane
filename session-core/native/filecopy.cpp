@@ -72,7 +72,7 @@ int copyVersion(const ZpFiles *source, const ZpFiles *target,
   ZpTransfer *output = nullptr;
   status = zp_file_receive(
       target, job.target.c_str(), progress.total, result.digest.c_str(),
-      job.base.empty() ? nullptr : job.base.c_str(), &output);
+      job.base.empty() || job.asCopy ? nullptr : job.base.c_str(), &output);
   if (status)
     return status;
   File writer(output, zp_file_free);

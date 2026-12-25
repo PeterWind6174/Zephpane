@@ -71,6 +71,9 @@ const char *zp_recycle_key(const ZpRecycle *);
 const char *zp_recycle_sha256(const ZpRecycle *);
 uint64_t zp_recycle_size(const ZpRecycle *);
 int zp_recycle_apply(ZpRecycle *, bool undo);
+// A copy name is generated in the original folder. Owned by the receipt.
+int zp_recycle_copy(ZpRecycle *);
+const char *zp_recycle_actual(const ZpRecycle *);
 void zp_recycle_free(ZpRecycle *);
 
 // Run on file workers. Serialize calls per task. One task is one file.

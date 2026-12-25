@@ -1,12 +1,14 @@
 #include "WorkspaceNavChecks.h"
 #include "quick-workspace.h"
 #include "quick-tray.h"
+#include "sharing-style.h"
 #include "session-recovery.h"
 #include "managed-session.h"
 #include <QUuid>
 #include "start-menu.h"
 #include "service.h"
 #include "trust-store.h"
+#include <QClipboard>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QQmlApplicationEngine>
@@ -168,6 +170,7 @@ private Q_SLOTS:
         const auto name = managed ? "/installed.png" : "/portable.png";
         QVERIFY(form.w->grabWindow().save(dir + name));
       }
+      QVERIFY(form.w->setProperty("tab", "advanced"));
       QVERIFY(form.w->setProperty("section", 3));
       QVERIFY(!session.build().isEmpty());
       QCOMPARE(edition->property("hint").toString(), session.build());
@@ -225,6 +228,35 @@ private Q_SLOTS:
       }
       QVERIFY(form.w->setProperty("section", 5));
       QVERIFY(!state->isVisible());
+      auto *access = form.w->findChild<QObject *>("hostAccessPage");
+      auto *apps = form.w->findChild<QObject *>("hostAppsPage");
+      auto *files = form.w->findChild<QObject *>("hostFilesPage");
+      QVERIFY(access && apps && files && form.item("allowPrivacy"));
+      auto *localAccess = form.item("accessAllowRemote");
+      auto *homeAccess = form.item("allowRemoteSwitch");
+      QVERIFY(localAccess && homeAccess && form.item("accessCheck"));
+      QCOMPARE(localAccess->property("on"), homeAccess->property("on"));
+      QVERIFY(!localAccess->property("on").toBool());
+      QVERIFY(form.item("accessServiceResult") && form.item("accessFirewallResult"));
+      QVERIFY(form.item("accessServiceOpen") && form.item("accessFirewallOpen"));
+      if (!dir.isEmpty() && QGuiApplication::platformName() == "offscreen") {
+        form.settle();
+        access->setProperty("contentY", qMax(0., access->property("contentHeight").toDouble()
+                                                - access->property("height").toDouble()));
+        form.settle();
+        const auto name = managed ? "/access-installed.png" : "/access-portable.png";
+        QVERIFY(form.w->grabWindow().save(dir + name));
+      }
+      QVERIFY(QMetaObject::invokeMethod(access, "scopeRequested"));
+      QCOMPARE(form.w->property("section").toInt(), 1);
+      QCOMPARE(apps->property("category").toString(), QStringLiteral("scope"));
+      QVERIFY(files->setProperty("tab", 3));
+      QVERIFY(QMetaObject::invokeMethod(access, "folderRequested"));
+      QCOMPARE(form.w->property("section").toInt(), 4);
+      QCOMPARE(files->property("tab").toInt(), 0);
+      QVERIFY(QMetaObject::invokeMethod(access, "localPriorityRequested"));
+      QCOMPARE(form.w->property("section").toInt(), 3);
+      QCOMPARE(form.w->property("tab").toString(), QStringLiteral("keyboard"));
       QVERIFY(!session.busy() && warnings.isEmpty());
     }
   }
@@ -411,6 +443,47 @@ private Q_SLOTS:
     QVERIFY(!server->active() && !session.busy() && !home.account);
     QVERIFY(server->status().isEmpty());
   }
+  void trayPanel() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    HostWorkspaceModel session(home, {}, {}, [] { return std::wstring{}; });
+    QQmlApplicationEngine engine;
+    QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+    QVERIFY(session.load(engine));
+    auto *root = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(root);
+    auto *panel = root->findChild<QQuickWindow *>("hostTrayMenu");
+    QVERIFY(panel && !panel->isVisible());
+    root->hide();
+    QVariantList rows;
+    auto row = [&](HostTray::Command code, QString title, QString icon, bool divider, bool danger) {
+      rows.append(QVariantMap{{"code", int(code)}, {"label", title}, {"glyph", icon},
+                              {"divider", divider}, {"danger", danger}});
+    };
+    row(HostTray::Show, "打开 Zephpane", "panel", false, false);
+    row(HostTray::Stop, "停止共享并暂停接入", "off", false, true);
+    row(HostTray::Check, "连接体检", "pulse", true, false);
+    row(HostTray::Exit, "退出 Zephpane", "exit", true, true);
+    QVERIFY(panel->setProperty("commands", rows));
+    QVERIFY(panel->height() >= 35 * rows.size() + 60);
+    panel->show();
+    QTRY_VERIFY(panel->isExposed());
+    QVERIFY(!root->isVisible());
+    const auto dir = qEnvironmentVariable("ZP_CAPTURE_WORKSPACE");
+    if (!dir.isEmpty() && QGuiApplication::platformName() == "offscreen")
+      QVERIFY(panel->grabWindow().save(dir + "/tray.png"));
+    QTest::keyClick(panel, Qt::Key_Escape);
+    QTRY_VERIFY(!panel->isVisible());
+    QCOMPARE(panel->property("selectedCommand").toInt(), 0);
+    panel->show();
+    QTRY_VERIFY(panel->isExposed());
+    QTest::keyClick(panel, Qt::Key_Down);
+    QTest::keyClick(panel, Qt::Key_Return);
+    QTRY_VERIFY(!panel->isVisible());
+    QCOMPARE(panel->property("selectedCommand").toInt(), int(HostTray::Show));
+    QVERIFY(!root->isVisible() && warnings.isEmpty());
+  }
   void postedTrayEvents() {
     QWindow window;
     HostTray tray(&window, [](HostTray::Command) { QFAIL("unexpected command"); });
@@ -453,9 +526,66 @@ private Q_SLOTS:
     session.checkConnection();
     QTRY_VERIFY_WITH_TIMEOUT(!check->running(), 3000);
     const auto r = check->report();
+    QVERIFY(r["checkedAt"].toDateTime().isValid());
     qInfo() << "check" << r["elapsed"] << r["profiles"] << r["service"] << r["firewall"];
     QVERIFY(r.contains("interfaceType") && r.contains("windows"));
     QVERIFY(!r["access"].toBool() && !session.busy());
+  }
+  void sharingToolbar() {
+    SharingStyle style;
+    style.configure(L"light");
+    for (const auto dpi : {96, 144, 192}) {
+      style.setDpi(dpi);
+      const auto row = style.header(true, true);
+      const auto folded = style.header(false, true);
+      const auto watch = style.header(false, false);
+      QVERIFY(row.width >= folded.width && folded.width == watch.width);
+      QVERIFY(folded.title >= style.pixels(126) && watch.title > folded.title);
+      QCOMPARE(folded.title, folded.pause);
+      QCOMPARE(watch.title, watch.stop);
+      QCOMPARE(folded.pause + folded.action, folded.stop);
+      QCOMPARE(folded.stop + folded.action, folded.fold);
+      QVERIFY(folded.fold + folded.chevron < folded.width);
+      QVERIFY(folded.action >= style.pixels(36) && folded.height == row.height);
+    }
+    const auto dir = qEnvironmentVariable("ZP_CAPTURE_WORKSPACE");
+    if (dir.isEmpty() || QGuiApplication::platformName() != "offscreen" ||
+        style.button() != BS_OWNERDRAW)
+      return;
+    // Draw only the four local controls in memory. No real window is shown.
+    const auto row = style.header(true, true);
+    auto title = CreateWindowExW(0, L"STATIC", L"Mac · 39F2\n正在共享",
+                                 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    QVERIFY(title);
+    auto dc = CreateCompatibleDC(nullptr);
+    QImage image(row.width, row.height, QImage::Format_RGB32);
+    BITMAPINFO bitmap{};
+    bitmap.bmiHeader = {sizeof(BITMAPINFOHEADER), row.width, -row.height, 1, 32, BI_RGB};
+    void *bits = nullptr;
+    auto handle = CreateDIBSection(dc, &bitmap, DIB_RGB_COLORS, &bits, nullptr, 0);
+    QVERIFY(dc && handle && bits);
+    const auto previous = SelectObject(dc, handle);
+    RECT full{0, 0, row.width, row.height};
+    FillRect(dc, &full, style.background(dc));
+    auto slot = [&](UINT id, int x, int width) {
+      DRAWITEMSTRUCT entry{};
+      entry.hDC = dc;
+      entry.CtlType = id == 10 ? ODT_STATIC : ODT_BUTTON;
+      entry.CtlID = id;
+      entry.hwndItem = title;
+      entry.rcItem = {0, 0, width, row.height - style.pixels(16)};
+      SetViewportOrgEx(dc, x, style.pixels(8), nullptr);
+      return style.draw(entry, false, false, true);
+    };
+    const bool drawn = slot(10, 0, row.title) && slot(2, row.pause, row.action) &&
+                       slot(1, row.stop, row.action) && slot(7, row.fold, row.chevron);
+    GdiFlush();
+    memcpy(image.bits(), bits, size_t(image.sizeInBytes()));
+    SelectObject(dc, previous);
+    DeleteObject(handle);
+    DeleteDC(dc);
+    DestroyWindow(title);
+    QVERIFY(drawn && image.save(dir + "/sharing.png"));
   }
   void navigation() {
     QTemporaryDir folder;
@@ -503,6 +633,22 @@ private Q_SLOTS:
     QVERIFY(!std::filesystem::exists(home.state / L"lan-device.dat"));
     click("accessPage");
     QTRY_COMPARE(window->property("section").toInt(), 5);
+    auto *commands = window->findChild<QObject *>("hostCommands");
+    auto *query = window->findChild<QQuickItem *>("paletteQuery");
+    QVERIFY(commands && query);
+    auto openResult = [&](const char *term) {
+      QVERIFY(QMetaObject::invokeMethod(commands, "open"));
+      QTRY_VERIFY(query->hasActiveFocus());
+      query->setProperty("text", term);
+      QTest::keyClick(window, Qt::Key_Return);
+      QTRY_VERIFY(!commands->property("visible").toBool());
+    };
+    openResult("theme");
+    QTRY_COMPARE(window->property("section").toInt(), 3);
+    QCOMPARE(window->property("tab").toString(), "appearance");
+    openResult("clipboard");
+    QTRY_COMPARE(window->property("section").toInt(), 4);
+    QCOMPARE(window->findChild<QQuickItem *>("hostFilesPage")->property("tab").toInt(), 2);
     click("nav0");
     checkWorkspaceNavigation(window);
     if (QTest::currentTestFailed())
@@ -535,11 +681,21 @@ private Q_SLOTS:
     QVERIFY(session.setPreference("delay", 30));
     QVERIFY(session.setPreference("theme", "dark"));
     QVERIFY(session.setPreference("listMode", true));
+    QVERIFY(session.setPreference("accent", "#af5a23"));
+    QVERIFY(!session.setPreference("accent", "#not-a-color"));
+    QVERIFY(session.setPreference("reduceMotion", true));
+    QVERIFY(session.setPreference("contrast", true));
+    QVERIFY(session.setPreference("opaque", true));
     QVERIFY(session.setPreference("compact", true));
+    QVERIFY(home.allowPrivacy && !session.setPreference("allowPrivacy", 1));
+    QVERIFY(session.setPreference("allowPrivacy", false) && !home.allowPrivacy);
+    QVERIFY(!HostOptions::load(home.state).allowPrivacy);
+    QVERIFY(session.setPreference("allowPrivacy", true) && home.allowPrivacy);
     QVERIFY(!home.localApproval && !session.setPreference("confirmEach", 1));
     QVERIFY(session.setPreference("confirmEach", true) && home.localApproval);
     auto prefs = HostOptions::load(home.state);
     QVERIFY(prefs.confirmEach && prefs.dense && prefs.compact && prefs.theme == L"dark");
+    QVERIFY(prefs.reducedMotion && prefs.contrast && prefs.opaque && prefs.accent == L"#af5a23");
     QCOMPARE(prefs.delay, 30000u);
     QCOMPARE(prefs.tr.value, 1);
     QVERIFY(prefs.mac == L"192.168.2.30:48730");
@@ -619,6 +775,13 @@ private Q_SLOTS:
       server->update(state);
       QTRY_VERIFY(form.item("manageCode")->isVisible());
       const auto before = server->ticket();
+      const auto requestId = QString(24, 'P');
+      QCOMPARE(server->status().value("devices").toList().size(), 1);
+      QCOMPARE(server->deviceCommand("approve", requestId, key, before)["key"].toString(), key);
+      QVERIFY(!server->deviceCommand("revoke", requestId, key, before).isEmpty());
+      QVERIFY(server->deviceCommand("approve", requestId, other, before).isEmpty());
+      QVERIFY(server->deviceCommand("revoke", dev, own, before).isEmpty());
+      QVERIFY(server->deviceCommand("accept", requestId, key, before).isEmpty());
       QVERIFY(server->command("approve", before).isEmpty());
       QCOMPARE(server->command("assist", before)["op"].toString(), "assist");
       form.click("reviewAccountKey");
@@ -626,6 +789,8 @@ private Q_SLOTS:
                   form.item("confirmAccountKey")->isVisible());
       QVERIFY(server->command("approve", before).isEmpty());
       const auto confirmation = server->ticket();
+      QVERIFY(server->deviceCommand("approve", requestId, key, before).isEmpty());
+      QVERIFY(server->deviceCommand("revoke", requestId, key, confirmation).isEmpty());
       QCOMPARE(server->command("approve", confirmation)["key"].toString(), key);
       QVERIFY(server->command("assist", confirmation).isEmpty());
       row["public_key"] = other;
@@ -634,6 +799,18 @@ private Q_SLOTS:
       QVERIFY(!server->reviewing() &&
               server->command("approve", confirmation).isEmpty());
       QCOMPARE(form.item("pendingKey")->property("text").toString(), other);
+      QVERIFY(server->deviceCommand("approve", requestId, key, server->ticket()).isEmpty());
+      auto active = QJsonObject{{"device", QString(24, 'J')}, {"public_key", key},
+                                {"state", "active"}, {"binding", "not exposed"}};
+      state["devices"] = QJsonArray{row, active};
+      const auto still = server->ticket();
+      server->update(state);
+      QCOMPARE(server->ticket(), still);
+      const auto registered = server->status()["devices"].toList();
+      QCOMPARE(registered.size(), 2);
+      QVERIFY(!registered[1].toMap().contains("binding"));
+      QVERIFY(server->deviceCommand("approve", QString(24, 'J'), key, still).isEmpty());
+      QVERIFY(!server->deviceCommand("revoke", QString(24, 'J'), key, still).isEmpty());
       form.settle();
       auto *review = form.item("reviewAccountKey");
       auto pos = review->mapToScene(review->boundingRect().center()).toPoint();
@@ -645,9 +822,30 @@ private Q_SLOTS:
       QTest::mouseRelease(w, Qt::LeftButton, {}, pos);
       QVERIFY(!server->reviewing());
       QCOMPARE(form.item("pendingKey")->property("text").toString(), key);
-      state["assist"] = QJsonObject{{"code", QString(16, 'S')}};
+      state["assist"] = QJsonObject{{"code", QString(16, 'S')},
+                                    {"until", QDateTime::currentSecsSinceEpoch() + 240}};
       server->update(state);
       QTRY_VERIFY(form.item("helpCode")->isVisible());
+      auto *copyInvite = form.item("helpInviteCopy");
+      QVERIFY(copyInvite && copyInvite->isVisible() && copyInvite->isEnabled());
+      QCOMPARE(server->command("refresh_assist", server->ticket())["op"].toString(), "assist");
+      auto *hide = form.item("helpCodeReveal");
+      QVERIFY(hide && QMetaObject::invokeMethod(hide, "click"));
+      QVERIFY(form.item("helpCode")->property("masked").toBool());
+      if (QGuiApplication::platformName() == "offscreen") {
+        QVERIFY(QMetaObject::invokeMethod(form.item("helpCodeCopy"), "click"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString(16, 'S'));
+        QVERIFY(QMetaObject::invokeMethod(copyInvite, "click"));
+        QCOMPARE(QGuiApplication::clipboard()->text(),
+                 "Zephpane ID " + dev + " CODE " + QString(16, 'S'));
+        QGuiApplication::clipboard()->clear();
+      }
+      QVERIFY(QMetaObject::invokeMethod(hide, "click"));
+      QVERIFY(!form.item("helpCode")->property("masked").toBool());
+      state["assist"] = QJsonObject{{"code", QString(16, 'S')},
+                                    {"until", QDateTime::currentSecsSinceEpoch() - 1}};
+      server->update(state);
+      QTRY_VERIFY(!form.item("helpCode")->isVisible() && !copyInvite->isEnabled());
       QVERIFY(form.item("serverDevice")->isVisible());
       QVERIFY(!form.item("keepOnline")->isVisible());
       const auto cancelTicket = server->ticket();
@@ -675,6 +873,8 @@ private Q_SLOTS:
       QVERIFY(session.setPreference("language", previous));
       QVERIFY(!session.busy() && !home.account && !starts);
       form.click("accessPage");
+      QTRY_COMPARE(w->property("section").toInt(), 5);
+      form.click("openServer");
       QTRY_VERIFY(popup->property("visible").toBool());
       QTest::keyClick(w, Qt::Key_Escape);
       QTRY_VERIFY(server->active() && !popup->property("visible").toBool());
@@ -969,6 +1169,12 @@ private Q_SLOTS:
       form.click("manageCode");
       QTRY_VERIFY_WITH_TIMEOUT(!field("code").isEmpty(), 10000);
       QVERIFY(field("code") != canceled);
+      const auto first = field("code");
+      const auto previous = server->ticket();
+      form.click("helpInviteRefresh");
+      QTRY_VERIFY_WITH_TIMEOUT(!field("code").isEmpty() && field("code") != first &&
+                               !server->waiting(), 10000);
+      QVERIFY(server->command("refresh_assist", previous).isEmpty());
     }
     // The driver consumes this line without logging it.
     std::cout << "fixture-ready " << field("device").toStdString() << ' '
@@ -1117,6 +1323,8 @@ private Q_SLOTS:
     const Form form{w};
     auto *dialog = w->findChild<QObject *>("limitDialog");
     QVERIFY(dialog);
+    form.click("nav3");
+    form.click("settingsTab_permissions");
     auto edit = [&] {
       form.click("trustDetails0");
       QTRY_VERIFY(form.item("deviceLimits") && form.item("deviceLimits")->isVisible());
@@ -1163,8 +1371,22 @@ private Q_SLOTS:
     QVERIFY(session.limitDevice(ticket(), personalRights, LocalGrant::defaults | CaptureWindow));
     QCOMPARE(stored().rights, personalRights | (interactiveAgent & ~CaptureWindow));
     form.click("trustDetails0");
+    QTRY_VERIFY(form.item("allowDeviceAgent") && form.item("allowDeviceAgent")->isVisible());
     form.click("allowDeviceAgent");
-    QVERIFY(!stored().agentEnabled());
+    // Unified preview: toggling Agent updates the draft without saving yet.
+    QVERIFY(stored().agentEnabled());
+    QTRY_VERIFY(form.item("trustSave") && form.item("trustSave")->isVisible() &&
+                form.item("trustSave")->isEnabled());
+    // Round-trip through Advanced limits and back preserves the Agent draft.
+    form.click("deviceLimits");
+    QTRY_VERIFY(dialog->property("visible").toBool());
+    QVERIFY(!dialog->property("effectiveAgent").toBool());
+    form.click("limitsBack");
+    QTRY_VERIFY(!dialog->property("visible").toBool());
+    QTRY_VERIFY(form.item("trustSave") && form.item("trustSave")->isVisible() &&
+                form.item("trustSave")->isEnabled());
+    form.click("trustSave");
+    QTRY_VERIFY(!stored().agentEnabled());
     QVERIFY(session.grantAgent(ticket(), true));
     QVERIFY(!(stored().rights & CaptureWindow));
     edit();
@@ -1213,6 +1435,8 @@ private Q_SLOTS:
     auto *popup = w->findChild<QObject *>("trustDialog");
     QVERIFY(popup);
     const Form form{w};
+    form.click("nav3");
+    form.click("settingsTab_permissions");
     for (bool revoke : {false, true}) {
       if (revoke)
         form.click("trustDetails0");
@@ -1357,6 +1581,30 @@ private Q_SLOTS:
     QVERIFY(!gone.set(opts, App::Hidden, true));
     QVERIFY(scopeVerified(fake, opts, {}));
     QVERIFY(tool.matches(L"tool.exe") && tool.matches(L"测试"));
+  }
+  void applicationPins() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    QuickScope scope(home, syntheticApps);
+    QVERIFY(!scope.togglePin("tool"));
+    scope.browse();
+    QTRY_COMPARE(scope.library().size(), 5);
+    QVERIFY(!scope.togglePin("missing") && scope.togglePin("tool"));
+    QCOMPARE(scope.pinned(), QStringList{"tool"});
+    QSignalSpy changed(&scope, &QuickScope::recentChanged);
+    home.openedApp(L"calc", L"Calculator");
+    home.openedApp(L"tool", L"Tool");
+    home.openedApp(L"calc", L"Calculator");
+    scope.publishRecent();
+    scope.publishRecent();
+    QCOMPARE(changed.size(), 1);
+    QCOMPARE(scope.recentApps().first().toMap()["title"].toString(), "Calculator");
+    QCOMPARE(scope.recent(), QStringList({"calc", "tool"}));
+    QuickScope restored(home, syntheticApps);
+    QCOMPARE(restored.pinned(), scope.pinned());
+    QVERIFY(!std::filesystem::exists(home.state / L"workspace.dat"));
+    QVERIFY(!scope.active() && scope.togglePin("tool") && scope.pinned().isEmpty());
   }
   void scopeCommit() {
     QTemporaryDir folder;
@@ -1566,6 +1814,25 @@ private Q_SLOTS:
       QVERIFY(home.prefs.agentAllow.empty() && home.prefs.hide.empty());
     }
     w->setProperty("section", 1);
+    auto *browser = form.item("hostAppBrowser");
+    auto *search = form.item("appSearch");
+    QVERIFY(browser && search);
+    QTRY_VERIFY(!scope->scanning() && scope->library().size() == 5);
+    search->forceActiveFocus();
+    QTRY_VERIFY(search->hasActiveFocus());
+    QTest::keyClick(w, Qt::Key_Down);
+    QTRY_COMPARE(browser->property("selectedIndex").toInt(), 0);
+    QTest::keyClick(w, Qt::Key_Down);
+    QTRY_COMPARE(browser->property("selectedIndex").toInt(), 1);
+    search->setProperty("text", "CALC");
+    QTRY_COMPARE(browser->property("selectedIndex").toInt(), 0);
+    QTest::keyClick(w, Qt::Key_Return);
+    QTRY_VERIFY(scope->active() && !scope->loading());
+    QTRY_COMPARE(scope->apps().size(), 1);
+    QCOMPARE(scope->item()["label"].toString(), QStringLiteral("Calculator"));
+    form.click("scopeCancel");
+    QTRY_VERIFY(!scope->active() && !popup->property("visible").toBool());
+    search->setProperty("text", "");
     form.click("appScopeButton");
     QTRY_VERIFY(scope->active() && !scope->loading());
     form.click("scope_noLaunch");
@@ -1608,6 +1875,15 @@ private Q_SLOTS:
     QVERIFY(!channel.submit(b, 1412, {standard, false, true}));
     QVERIFY(!channel.submit(b, 91400, {standard}));
     QVERIFY(!channel.visible(91400));
+    channel.close(b);
+    b = channel.begin(L"CC / DD", knownRights, true, L"", 42, false);
+    channel.confirm(b, true, false, 100, true, false, false, standard | ClipText);
+    auto onlyText = channel.visible(100);
+    QVERIFY(onlyText && onlyText->oneUse && onlyText->returning && !onlyText->offerTrust);
+    QCOMPARE(onlyText->maximum, standard | ClipText);
+    QVERIFY(!channel.submit(b, 101, {standard | Audio}));
+    QVERIFY(!channel.submit(b, 102, {standard, true}));
+    QVERIFY(channel.submit(b, 103, {standard | ClipText}));
     channel.close(b);
     b = channel.begin(L"CC / DD", knownRights, true, L"", 42, false);
     channel.confirm(b, true, false, 100, false, false, true);
@@ -2345,6 +2621,7 @@ private Q_SLOTS:
       QVERIFY(home.prefs.nearby && !session.resumable());
       QVERIFY(loadTrust(home.state).entries.empty());
       QVERIFY(form.item("allowRemoteSwitch")->property("on").toBool());
+      QVERIFY(form.item("accessAllowRemote")->property("on").toBool());
       QVERIFY(session.setPreference("confirmEach", true));
       QVERIFY(home.localApproval);
       session.showServer();
@@ -2354,8 +2631,20 @@ private Q_SLOTS:
       QTest::keyClick(form.w, Qt::Key_Escape);
       QTRY_VERIFY(!session.server()->active() && session.idleStandby());
       QCOMPARE(starts.load(), 1);
-      form.click("allowRemoteSwitch");
+      if (pass) {
+        form.w->setProperty("section", 5);
+        form.settle();
+        auto *page = form.item("hostAccessPage");
+        auto *toggle = form.item("accessAllowRemote");
+        QVERIFY(page && toggle && toggle->isVisible());
+        page->setProperty("contentY", toggle->mapToItem(page, QPointF()).y() - 14);
+        form.click("accessAllowRemote");
+      } else {
+        form.click("allowRemoteSwitch");
+      }
       QTRY_VERIFY(!session.busy());
+      QTRY_VERIFY(!form.item("allowRemoteSwitch")->property("on").toBool());
+      QVERIFY(!form.item("accessAllowRemote")->property("on").toBool());
       QVERIFY(!HostOptions::load(home.state).standby);
       QVERIFY(loadTrust(home.state).entries.empty());
     }

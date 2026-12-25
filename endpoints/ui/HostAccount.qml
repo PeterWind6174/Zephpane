@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-Popup {
+ZPopup {
     id: panel
     required property Design d
     required property string guidance
@@ -62,7 +62,7 @@ Popup {
         }
     }
     onPhaseChanged: if (scroll) scroll.contentY = 0
-    background: Rectangle { radius: 15; color: panel.d.panel; border.color: panel.d.line }
+    popupDesign: panel.d
 
     // The visible request may change between mouse-down and release.
     component Decision: ZButton {
@@ -85,6 +85,7 @@ Popup {
     contentItem: ColumnLayout {
         spacing: 15
         PanelTitle {
+            framed: true
             id: heading
             d: panel.d; glyph: "link"
             text: panel.incoming ? d.t("核对来访设备","核對來訪裝置","Check the requesting device")
@@ -150,7 +151,7 @@ Popup {
                         text: panel.online && !panel.info.pendingKey ? d.t("本机 ID","本機 ID","This PC’s ID")
                             : d.t("本机 ID 与公钥","本機 ID 與公鑰","This PC’s ID and public key")
                     }
-                    Identity { objectName: "serverDevice"; text: panel.info.device || "" }
+                    AssistanceValue { d: panel.d; objectName: "serverDevice"; text: panel.info.device || ""; px: 14 }
                     Identity { visible: !panel.online || !!panel.info.pendingKey; text: panel.info.key || ""; muted: true }
                 }
                 ColumnLayout {
@@ -180,13 +181,17 @@ Popup {
                                   "Share this PC’s ID and code only with someone you trust. Codes expire five minutes after generation.")
                     }
                     RowLayout {
-                        Identity { objectName: "helpCode"; visible: !!panel.info.code; text: panel.info.code || ""; strong: true; px: 17 }
+                        AssistanceValue { d: panel.d; code: true; objectName: "helpCode"; visible: !!helpInvite.validCode; text: helpInvite.validCode }
                         Decision {
                             objectName: "manageCode"; visible: !!panel.info.code || !!panel.d.session.local.standby
                             operation: panel.info.code ? "cancel_assist" : "assist"
                             text: panel.info.code ? d.t("取消协助码","取消協助碼","Cancel code")
                                                   : d.t("生成协助码","建立協助碼","Get a code")
                         }
+                    }
+                    AssistanceInvite {
+                        id: helpInvite
+                        objectName: "helpInvite"; d: panel.d; info: panel.info
                     }
                 }
                 ZText {

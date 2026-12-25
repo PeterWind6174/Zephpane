@@ -1,7 +1,14 @@
 #include "ConnectionCheck.h"
 #include "ServiceFields.h"
 #include "build-id.h"
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
 #include <QNetworkInterface>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QTemporaryFile>
 #include <QRandomGenerator>
 #include <QThreadPool>
 
@@ -19,6 +26,7 @@ quint32 ConnectionCheck::begin(const QVariantMap &profile, QVariantMap snapshot,
     Q_EMIT started();
     return 0;
   }
+  reviewed.clear();
   elapsed.start();
   view = std::move(snapshot);
   view["localBuild"] = QString::fromLatin1(zeph::buildId());
@@ -86,6 +94,55 @@ void ConnectionCheck::machineReport(unsigned mask) {
   if (mask & BridgeKnown)
     view["bridge"] = bool(mask & HelperPresent);
 }
+QString ConnectionCheck::previewReport() {
+  reviewed.clear();
+  if (running() || !view.contains("elapsed"))
+    return {};
+  // Build a new allowlist rather than exporting the UI or connection objects.
+  // Device names, addresses, account details and pairing codes stay local.
+  QVariantMap out;
+  for (const auto key : {"elapsed", "nearby", "lan", "live", "interfaceType", "windows",
+                         "access", "protocol", "relayRtt", "firewall", "service", "bridge", "account",
+                         "avc", "hevc", "main10", "sound", "layout", "input", "virtualScreen"}) {
+    const auto value = view.value(key);
+    switch (value.typeId()) {
+    case QMetaType::Bool:
+    case QMetaType::Int:
+    case QMetaType::LongLong:
+    case QMetaType::Double: out.insert(key, value); break;
+    }
+  }
+  static const QRegularExpression build(QStringLiteral("^phase1-[0-9a-f]{12}$"));
+  for (const auto key : {"localBuild", "peerBuild"}) {
+    const auto id = view.value(key).toString();
+    if (build.match(id).hasMatch())
+      out.insert(key, id);
+  }
+  if (view.value("live").toBool()) {
+    const auto route = view.value("route").toString();
+    if (!route.isEmpty() && route != "unknown")
+      out["path"] = route.contains("relay") ? "relay" : view.value("lan").toBool() ? "lan" : "direct";
+  }
+  reviewed = QJsonDocument::fromVariant(out).toJson(QJsonDocument::Indented);
+  return QString::fromUtf8(reviewed);
+}
+QUrl ConnectionCheck::saveReport() {
+  if (reviewed.isEmpty() || running())
+    return {};
+  const auto base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+  if (base.isEmpty())
+    return {};
+  const auto dir = QDir::cleanPath(base + "/Diagnostics");
+  if (!QDir().mkpath(dir) || QFileInfo(dir).isSymLink() || QDir(dir).canonicalPath().isEmpty())
+    return {};
+  QTemporaryFile report(dir + "/connection-XXXXXX.json");
+  if (!report.open() || report.write(reviewed) != reviewed.size() || !report.flush())
+    return {};
+  report.setAutoRemove(false);
+  report.close();
+  return QUrl::fromLocalFile(dir);
+}
+
 void ConnectionCheck::answer(quint64 ticket, quint64 bits) {
   if (!running() || !awaiting || ticket != awaiting || bits > 8191 || !(bits & zeph::health::Complete))
     return;
@@ -120,6 +177,7 @@ void ConnectionCheck::poll() {
     awaiting = 0;
     nearby = {};
     view["elapsed"] = ms;
+    view["checkedAt"] = QDateTime::currentDateTime();
     timer.stop();
   }
   if (view != before)

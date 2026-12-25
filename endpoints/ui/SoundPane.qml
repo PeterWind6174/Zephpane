@@ -38,23 +38,7 @@ PageFlow {
                 : page.fusion ?
                     d.t("仅共享所选窗口所属进程和子进程的声音，可能包括其他标签页。无法分离时停止。","僅分享所選視窗所屬程序及子程序的音訊，可能包括其他分頁。無法分離時停止。","Shares the selected process and its children, which can include other tabs. Stops if isolation fails.")
                     : d.t("启动后可听到 Windows 默认输出的所有声音。切换视图会停止，Mac 音量与 Windows 独立。","啟動後可聽到 Windows 預設輸出的所有聲音。切換檢視會停止，Mac 音量獨立。","Includes all sound on the default Windows output. Changing views stops sharing. Mac volume is independent.") }
-        ZToggle {
-            d: page.d; visible: page.engine.personal; Layout.fillWidth: true
-            text: d.t("在 Mac 播放系统声音","在 Mac 播放系統音訊","Play system audio on Mac")
-            on: page.engine.listening
-            onUpdateValue: value => page.engine.setListening(value)
-        }
-        ZToggle {
-            d: page.d; visible: page.engine.personal; Layout.fillWidth: true
-            text: d.t("静音 Windows 本机扬声器","靜音 Windows 本機揚聲器","Mute Windows speakers")
-            enabled: page.engine.listening
-            on: page.engine.muteWindows
-            caption: page.engine.muteError
-                ? d.t("未能更改 Windows 扬声器，请检查本机输出设备。","無法變更 Windows 揚聲器，請檢查本機輸出裝置。","Could not change speaker mute. Check Windows output.")
-                : page.engine.outputMuted ? d.t("本机已静音","本機已靜音","Speakers muted")
-                : d.t("停止收听后恢复原状态。","停止收聽後還原原狀態。","The prior setting is restored when listening stops.")
-            onUpdateValue: value => page.engine.setWindowsMute(value)
-        }
+        PlaybackControls { d: page.d; onToast: message => page.toast(message) }
         RowLayout {
             enabled: page.engine.granted
             ZChoice { d: page.d; current: page.low ? 1 : 0

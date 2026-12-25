@@ -9,6 +9,7 @@ struct ScopeApplication {
   std::wstring key, label, path;
   bool live{}, framed{}, configured{};
   std::wstring legacyId{};
+  bool installed{};
 
   enum Option : unsigned { Hidden, NoLaunch, Deny, Inspect, Capture, Count };
   struct Flag {
@@ -83,6 +84,12 @@ struct ScopeApplication {
 
 using ScopeCatalog = std::vector<ScopeApplication>;
 ScopeCatalog scopeApplications(const HostOptions &working);
+// Browsing may also request shell artwork. Permission scans never need it.
+struct ScopeArtwork {
+  AppIcons icons;
+  std::map<std::wstring, App> apps;
+};
+ScopeCatalog scopeLibrary(const HostOptions &working, ScopeArtwork *images);
 
 inline bool scopeVerified(const HostOptions &before, const HostOptions &after,
                           const ScopeCatalog &applications) {

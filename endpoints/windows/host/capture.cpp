@@ -1,7 +1,12 @@
 #include "capture.h"
+#include "capture-lifetime.h"
+#include <algorithm>
 #include <atomic>
 #include <d3d11.h>
+#include <dwmapi.h>
 #include <dxgi.h>
+#include <roapi.h>
+#include <vector>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <winrt/Windows.Foundation.h>
@@ -65,8 +70,11 @@ struct Capture::State {
   bool waiting{}, blocking{};
   Direct3D11CaptureFrame pending{nullptr};
   std::unique_ptr<capture_color::Converter> converter;
+  winrt::Windows::Graphics::SizeInt32 poolSize{};
+  std::vector<uint8_t> padded;
+  bool isPq10{};
   State(HWND h, HMONITOR m, bool cursor, Context *owner, WindowRef previous,
-        Format format, float white) {
+        Format format, float white, const zeph::CaptureLifetime *request = nullptr) {
     // One-off captures can share while overlapping, but never retain a
     // device after the last item closes or use another thread's context.
     static thread_local std::weak_ptr<Device> transient;
@@ -79,6 +87,8 @@ struct Capture::State {
                                               : std::make_shared<Target>(h, m);
     auto &item = target->item;
     auto size = item.Size();
+    poolSize = size;
+    isPq10 = format == Format::PQ10;
     auto pixel = DirectXPixelFormat::B8G8R8A8UIntNormalized;
     if (format != Format::SDR) {
       converter = std::make_unique<capture_color::Converter>(
@@ -97,6 +107,8 @@ struct Capture::State {
       } catch (const hresult_error &) {
       }
     }
+    if (request && (!request->opening() || (h && !target->matches(h))))
+      throw std::runtime_error("stale capture request");
     session.StartCapture();
     if (owner)
       owner->device = gpu;
@@ -116,14 +128,130 @@ struct Capture::State {
     close(pool);
   }
 };
+
+// StartCapture and Close may block in an ALPC call to CaptureService, even
+// for a tiny XAML popup. Keep those calls off the input/heartbeat thread.
+// Only immutable construction arguments cross threads. The D3D immediate
+// context, frame reads, encoder and presentation stay on the host thread.
+struct Capture::Pending {
+  struct Workers {
+    PTP_POOL pool{};
+    TP_CALLBACK_ENVIRON env{};
+    Workers() {
+      pool = CreateThreadpool(nullptr);
+      if (!pool)
+        throw_last_error();
+      SetThreadpoolThreadMaximum(pool, 2);
+      InitializeThreadpoolEnvironment(&env);
+      SetThreadpoolCallbackPool(&env, pool);
+    }
+    ~Workers() {
+      DestroyThreadpoolEnvironment(&env);
+      CloseThreadpool(pool);
+    }
+  };
+  static inline std::atomic_uint reserved{};
+  zeph::CaptureLifetime lifetime;
+  PTP_WORK work{};
+  HWND window{};
+  HMONITOR monitor{};
+  DWORD thread{}, pid{};
+  bool cursor{};
+  Format format{};
+  float white{};
+  Context context;
+  WindowRef previous;
+  std::unique_ptr<State> result;
+
+  Pending() {
+    // Includes running, queued and retiring items across all connections.
+    // Stop accepting work if both OS workers have become unresponsive.
+    static Workers workers;
+    if (reserved.fetch_add(1) >= 64) {
+      --reserved;
+      throw std::runtime_error("capture service busy");
+    }
+    work = CreateThreadpoolWork(run, this, &workers.env);
+    if (!work) {
+      --reserved;
+      throw_last_error();
+    }
+  }
+  ~Pending() {
+    CloseThreadpoolWork(work);
+    --reserved;
+  }
+  bool current() const {
+    if (!window) {
+      MONITORINFO info{sizeof(info)};
+      return monitor && GetMonitorInfoW(monitor, &info);
+    }
+    DWORD now{};
+    return thread && pid && GetWindowThreadProcessId(window, &now) == thread &&
+           now == pid && IsWindowVisible(window) && !IsIconic(window);
+  }
+  static void CALLBACK run(PTP_CALLBACK_INSTANCE, void *value, PTP_WORK) noexcept {
+    const auto apartment = RoInitialize(RO_INIT_MULTITHREADED);
+    auto *job = static_cast<Pending *>(value);
+    if (job->lifetime.opening() && SUCCEEDED(apartment) && job->current()) {
+      try {
+        job->result = std::make_unique<State>(
+            job->window, job->monitor, job->cursor, &job->context,
+            std::move(job->previous), job->format, job->white, &job->lifetime);
+      } catch (...) {
+        // A published empty result takes the existing SDR/retry path.
+      }
+    }
+    // Never access job after publication. The host can retire it immediately.
+    if (!job->lifetime.publish())
+      delete job;
+    if (SUCCEEDED(apartment))
+      RoUninitialize();
+  }
+};
+
 Capture::Display Capture::display(HMONITOR monitor) { return capture_color::display(monitor); }
+Capture::Capture() = default;
 Capture::Capture(HWND h, HMONITOR m, bool cursor, Context *context,
                  WindowRef previous, Format format, float white)
-    : s(std::make_unique<State>(h, m, cursor, context, std::move(previous), format, white)) {}
-Capture::WindowRef Capture::windowRef() const {
-  return s->target->window && !s->target->closed->load() ? s->target : nullptr;
+    : direct(std::make_unique<State>(h, m, cursor, context, std::move(previous), format, white)),
+      s(direct.get()) {}
+std::unique_ptr<Capture> Capture::start(HWND h, HMONITOR m, bool cursor, Context &owner,
+                                        WindowRef previous, Format format, float white) {
+  if (!owner.device || FAILED(owner.device->device->GetDeviceRemovedReason()))
+    owner.device = std::make_shared<Device>();
+  auto capture = std::unique_ptr<Capture>(new Capture);
+  auto *job = new Pending();
+  job->window = h;
+  if (h)
+    job->thread = GetWindowThreadProcessId(h, &job->pid);
+  job->monitor = m;
+  job->cursor = cursor;
+  job->context.device = owner.device;
+  job->format = format;
+  job->white = white;
+  job->previous = std::move(previous);
+  capture->pending = job;
+  SubmitThreadpoolWork(job->work);
+  return capture;
 }
-Capture::~Capture() = default;
+bool Capture::ready() {
+  if (s)
+    return true;
+  if (!pending || !pending->lifetime.ready())
+    return false;
+  if (!pending->result || !pending->current())
+    throw std::runtime_error("capture unavailable");
+  s = pending->result.get();
+  return true;
+}
+Capture::WindowRef Capture::windowRef() const {
+  return s && s->target->window && !s->target->closed->load() ? s->target : nullptr;
+}
+Capture::~Capture() {
+  if (pending && pending->lifetime.retire())
+    SubmitThreadpoolWork(pending->work);
+}
 void Capture::latest() {
   if (s->target->closed->load())
     return;
@@ -152,7 +280,9 @@ bool Capture::frame(int w, int h, const std::function<void(const uint8_t *, int)
       f = std::move(newer);
     }
     auto size = f.ContentSize();
-    if (size.Width != w || size.Height != h)
+    if (size.Width != s->poolSize.Width || size.Height != s->poolSize.Height)
+      throw std::runtime_error("capture geometry changed");
+    if (!s->target->window && (size.Width != w || size.Height != h))
       throw std::runtime_error("capture geometry changed");
     com_ptr<ID3D11Texture2D> texture;
     check_hresult(f.Surface()
@@ -161,7 +291,7 @@ bool Capture::frame(int w, int h, const std::function<void(const uint8_t *, int)
                       ->GetInterface(IID_PPV_ARGS(texture.put())));
     D3D11_TEXTURE2D_DESC desc{};
     texture->GetDesc(&desc);
-    if (desc.Width < UINT(w) || desc.Height < UINT(h))
+    if (desc.Width < UINT(size.Width) || desc.Height < UINT(size.Height))
       return false;
     s->sampled = Clock::now();
     if (s->converter) {
@@ -179,7 +309,7 @@ bool Capture::frame(int w, int h, const std::function<void(const uint8_t *, int)
     }
   } else {
     const auto size = s->target->item.Size();
-    if (size.Width != w || size.Height != h)
+    if (size.Width != s->poolSize.Width || size.Height != s->poolSize.Height)
       throw std::runtime_error("capture geometry changed");
   }
   ID3D11Resource *staged = s->staging.get();
@@ -206,8 +336,46 @@ bool Capture::frame(int w, int h, const std::function<void(const uint8_t *, int)
   check_hresult(result);
   s->waiting = false;
   try {
-    consume(static_cast<const uint8_t *>(map.pData),
-            s->converter ? s->converter->pitch() : map.RowPitch);
+    const uint8_t *base = static_cast<const uint8_t *>(map.pData);
+    const int pitch = s->converter ? s->converter->pitch() : int(map.RowPitch);
+    const int cw = s->poolSize.Width, ch = s->poolSize.Height;
+    if (cw == w && ch == h) {
+      consume(base, pitch);
+    } else if (s->target->window && !s->isPq10 && w > 0 && h > 0) {
+      // Custom-frame Electron/Chromium windows (e.g. ZCode, VS Code) can
+      // report a WGC ContentSize that differs from DWMWA_EXTENDED_FRAME_BOUNDS
+      // by invisible frame borders or monitor clipping. Crop or pad safely
+      // instead of throwing in an infinite capture-retry loop.
+      int offX = 0, offY = 0;
+      RECT outer{}, extended{};
+      if (GetWindowRect(s->target->window, &outer) &&
+          SUCCEEDED(DwmGetWindowAttribute(s->target->window,
+                                          DWMWA_EXTENDED_FRAME_BOUNDS,
+                                          &extended, sizeof(extended)))) {
+        if (cw > w)
+          offX = std::clamp<int>(extended.left - outer.left, 0, cw - w);
+        if (ch > h)
+          offY = std::clamp<int>(extended.top - outer.top, 0, ch - h);
+      }
+      if (cw >= w && ch >= h) {
+        consume(base + size_t(offY) * pitch + size_t(offX) * 4, pitch);
+      } else {
+        const int dstPitch = w * 4;
+        s->padded.assign(size_t(dstPitch) * size_t(h), 0);
+        const int copyW = std::min(cw - offX, w);
+        const int copyH = std::min(ch - offY, h);
+        if (copyW > 0 && copyH > 0) {
+          for (int y = 0; y < copyH; ++y) {
+            const auto *srcRow = base + size_t(offY + y) * pitch + size_t(offX) * 4;
+            auto *dstRow = s->padded.data() + size_t(y) * dstPitch;
+            std::copy(srcRow, srcRow + size_t(copyW) * 4, dstRow);
+          }
+        }
+        consume(s->padded.data(), dstPitch);
+      }
+    } else {
+      throw std::runtime_error("capture geometry changed");
+    }
   } catch (...) {
     ctx->Unmap(staged, 0);
     throw;

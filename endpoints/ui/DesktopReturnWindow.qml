@@ -19,20 +19,13 @@ Window {
     objectName: "desktopReturnWindow"
     transientParent: null
     flags: Qt.Window | Qt.CustomizeWindowHint | Qt.WindowTitleHint | Qt.WindowCloseButtonHint
-    title: "Zephpane"
+    title: d.t("桌面恢复","桌面復原","Desktop recovery") + " · Zephpane"
     color: d.panel
-    width: 464
-    height: 248
-    minimumWidth: 464
-    maximumWidth: 464
-    minimumHeight: 248
-    maximumHeight: 248
+    minimumWidth: 490; maximumWidth: 490; width: 490
+    minimumHeight: 300; maximumHeight: 300; height: 300
     visible: phase.length > 0
-    onClosing: event => {
-        if (phase.length > 0) {
-            event.accepted = false
-            s.dismissDesktop()
-        }
+    onClosing: {
+        if (phase.length > 0) s.dismissDesktop()
     }
     ColumnLayout {
         id: layout
@@ -42,30 +35,19 @@ Window {
             spacing: 14
             Rectangle {
                 implicitWidth: 46; implicitHeight: 46; radius: 13
-                color: sheet.ready ? sheet.d.end : sheet.d.faint
+                color: sheet.ready ? sheet.d.end : sheet.d.active
                 Glyph {
                     anchors.centerIn: parent; size: 24
                     ink: sheet.ready ? sheet.d.success : sheet.d.accent
-                    name: sheet.ready ? "shield" : "pause"
+                    name: sheet.ready ? "pc" : sheet.disconnected ? "off" : "pause"
                 }
             }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 3
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 10
-                    ZText {
-                        d: sheet.d; muted: true; px: 12; Layout.fillWidth: true
-                        text: sheet.s.desktopDevice || "Windows"
-                    }
-                    ZText {
-                        objectName: "desktopCountdown"
-                        readonly property int seconds: sheet.s.desktopSeconds || 0
-                        visible: seconds > 0 && !sheet.returning
-                        d: sheet.d; px: 12; strong: true
-                        color: seconds <= 15 ? d.warning : d.quiet
-                        text: d.t("剩余 %1 秒","剩餘 %1 秒","%1 s left").arg(seconds)
-                    }
+                ZText {
+                    d: sheet.d; muted: true; px: 12; Layout.fillWidth: true
+                    text: (sheet.s.desktopDevice || "Windows") + "  ·  " +
+                          (sheet.s.fusion ? d.t("窗口融合","視窗融合","Fusion") : d.t("整屏控制","整個桌面控制","Desktop"))
                 }
                 ZText {
                     d: sheet.d; px: 18; strong: true; Layout.fillWidth: true; wrap: true
@@ -73,8 +55,7 @@ Window {
                         : sheet.unavailable ? d.t("Windows 普通桌面暂不可用","Windows 一般桌面暫時無法使用","Windows desktop unavailable")
                         : sheet.ready ? d.t("Windows 桌面已恢复","Windows 桌面已恢復","Windows is back")
                         : sheet.returning ? d.t("正在核对设备权限","正在核對裝置權限","Verifying device access")
-                        : sheet.automatic ? d.t("等待 Windows 桌面恢复","等候 Windows 桌面恢復","Waiting for Windows")
-                        : d.t("共享已暂停","分享已暫停","Sharing paused")
+                        : d.t("等待 Windows 桌面恢复","等候 Windows 桌面恢復","Waiting for Windows")
                 }
             }
         }
@@ -110,7 +91,44 @@ Window {
                       "Windows 已切換桌面，畫面與操作已停止。請處理 Windows 上的提示。連線最多保留兩分鐘。",
                       "Windows switched desktops. Video and input have stopped. Respond to any prompt on Windows. This connection can wait for up to two minutes.")
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: sheet.d.line }
+        Rectangle {
+            Layout.fillWidth: true; implicitHeight: 60
+            radius: sheet.d.controlRadius; color: sheet.d.faint
+            ColumnLayout {
+                anchors.fill: parent; anchors.margins: 12; spacing: 8
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 8
+                    Glyph {
+                        size: 17; ink: sheet.ready ? sheet.d.success : sheet.disconnected ? sheet.d.warning : sheet.d.accent
+                        name: sheet.ready ? "tick" : sheet.disconnected ? "info" : "time"
+                    }
+                    ZText {
+                        d: sheet.d; Layout.fillWidth: true; strong: true
+                        text: sheet.returning ? d.t("正在确认原设备","正在確認原裝置","Checking the original device")
+                            : sheet.disconnected || sheet.s.desktopNeedsReconnect ? d.t("需要重新连接","需要重新連線","Reconnect to continue")
+                            : sheet.ready ? d.t("可以恢复原视图","可復原原本檢視","Ready to resume")
+                            : d.t("剩余等待时间","剩餘等候時間","Time remaining")
+                    }
+                    ZText {
+                        id: clock
+                        objectName: "desktopCountdown"
+                        readonly property int seconds: Math.max(0, sheet.s.desktopSeconds || 0)
+                        visible: seconds > 0 && !sheet.returning
+                        d: sheet.d; px: 14; strong: true
+                        color: seconds <= 15 ? d.warning : d.accent
+                        text: Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2,"0")
+                    }
+                }
+                Rectangle {
+                    Layout.fillWidth: true; implicitHeight: 4; visible: clock.visible
+                    color: sheet.d.line; radius: 2
+                    Rectangle {
+                        width: parent.width * Math.min(1, clock.seconds / 120)
+                        height: parent.height; radius: 2; color: clock.color
+                    }
+                }
+            }
+        }
         RowLayout {
             Layout.fillWidth: true; spacing: 10
             ZButton {

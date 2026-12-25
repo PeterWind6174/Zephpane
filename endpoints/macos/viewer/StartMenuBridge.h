@@ -21,7 +21,7 @@ class StartMenuBridge final : public QObject {
   QPointer<QProcess> process;
   QDeadlineTimer retry;
   quint64 generation{};
-  QString language, theme;
+  QJsonObject appearance;
   bool preview{}, desktop{}, paused{}, launch{}, allowPin{};
   QHash<QString, QVariantMap> targets;
   QHash<QString, QString> art, targetKeys;

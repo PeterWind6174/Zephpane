@@ -34,15 +34,21 @@ AbstractButton {
         ColumnLayout {
             spacing: 3
             Layout.fillWidth: true
-            ZText { Accessible.ignored: true; d: toggle.d; text: toggle.text; Layout.fillWidth: true; wrap: true }
+            ZText { Accessible.ignored: true; d: toggle.d; text: toggle.text; strong: true; Layout.fillWidth: true; wrap: true }
             ZText { Accessible.ignored: true; d: toggle.d; text: toggle.caption; Layout.fillWidth: true; visible: !!text; muted: true; px: 12; wrap: true }
         }
         Rectangle {
-            implicitWidth: 37; implicitHeight: 22; radius: 11
-            color: toggle.on ? toggle.d.focus : (toggle.d.dark ? "#556375" : "#99a6b7")
+            implicitWidth: 41; implicitHeight: 24; radius: 12
+            color: toggle.on ? toggle.d.focus : (toggle.d.dark ? "#556375" : "#c5ced9")
+            border.color: toggle.d.contrast ? toggle.d.quiet : "#06000000"
+            Behavior on color { enabled: !toggle.d.reduce; ColorAnimation { duration: 125 } }
             Rectangle {
-                x: toggle.on ? 17 : 2; y: 2; width: 18; height: 18; color: "white"; radius: 9
+                x: toggle.on ? 19 : 2; y: 2; width: 20; height: 20; color: "white"; radius: 10
                 Behavior on x { enabled: !toggle.d.reduce; NumberAnimation { duration: 125; easing.type: Easing.OutCubic } }
+                Rectangle {
+                    z: -1; anchors.fill: parent; anchors.topMargin: 1; anchors.bottomMargin: -1
+                    radius: parent.radius; color: "#20132947"; visible: !toggle.d.opaque
+                }
             }
         }
     }

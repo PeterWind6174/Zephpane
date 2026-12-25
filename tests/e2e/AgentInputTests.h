@@ -143,6 +143,40 @@ void ViewerTests::agentInput() {
   }
   post(bytes);
   verify(burst);
+  // A chooser has its own process. The first fresh typing gesture after
+  // closing it follows the exact foreground document without activating it.
+  auto closeSelector = [&] {
+    v.sources[12] = J{{"id", 12}, {"epoch", 1}, {"track", 112}, {"geometry", 1},
+                      {"app", ":Zephpane:WindowsChooser"}, {"systemDialog", true}};
+    v.receive({{"type", "remove"}, {"key", "s12"}, {"epoch", 1},
+               {"revision", qint64(v.revision + 1)}});
+  };
+  closeSelector();
+  auto key = event(8, "key", 0);
+  key["down"] = true;
+  key["vk"] = 17;
+  auto staleKey = key;
+  staleKey["geometry"] = 0;
+  auto lift = key;
+  lift["down"] = false;
+  post(encode(staleKey) + encode(lift) + encode(key) + encode(lift));
+  verify({lift, J{{"action", "followFocus"}, {"id", 8}, {"track", 108}, {"geometry", 4}},
+          key, lift});
+  closeSelector();
+  post(encode(down) + encode(up) + encode(key) + encode(lift));
+  verify({down, up, key, lift});
+  // A startup screen can give way to the editor. Only the matching
+  // application gets a single check and we never retry expired input.
+  v.typingFocus = {false, "other", QDeadlineTimer(10000)};
+  post(encode(key) + encode(lift));
+  verify({key, lift});
+  v.typingFocus = {false, app, QDeadlineTimer(0)};
+  post(encode(key) + encode(lift));
+  verify({key, lift});
+  v.typingFocus = {false, app, QDeadlineTimer(10000)};
+  post(encode(key) + encode(lift) + encode(key) + encode(lift));
+  verify({J{{"action", "followFocus"}, {"id", 8}, {"track", 108}, {"geometry", 4}},
+          key, lift, key, lift});
   // A surface can send only native input and actions on that window. All
   // session changes and data operations are owned by the viewer.
   const QStringList surfaceActions{"activate", "blur", "close",
@@ -461,6 +495,26 @@ void ViewerTests::agentInput() {
              {"level", value}};
   };
   verify({level(9, 0), level(8, 0)});
+  // Minimize and restore race with the host moving the window. Both
+  // commands referred to the old geometry, which the host can reject.
+  v.updateInterest(v.sources[9], 2);
+  verify({level(9, 2)});
+  J moved = v.sources.value(9);
+  moved["type"] = "source";
+  moved["geometry"] = 5;
+  v.source(moved);
+  verify({level(9, 0), level(9, 2)});
+  QVERIFY(v.retiredForWake.contains(moved["track"].toInteger()));
+  v.retryWake(moved, v.viewerGeneration - 1);
+  v.retryWake(v.sources.value(8), v.viewerGeneration); // still minimized
+  v.retryWake(moved, v.viewerGeneration);
+  verify({level(9, 0), level(9, 2)});
+  // Moving an independently hidden window must not wake it.
+  J hidden = v.sources.value(8);
+  hidden["type"] = "source";
+  hidden["geometry"] = 6;
+  v.source(hidden);
+  verify({level(8, 0)});
   // A new track wakes each surface. Model an observing-only permission
   // change without waiting for a later pointer sample to clean up.
   v.sources[8]["track"] = 308;
@@ -483,7 +537,8 @@ void ViewerTests::agentInput() {
   cursor(8, true);
   QCOMPARE(v.pointerTarget, 0);
   const auto finalCursor = cursor(8, false);
-  const auto updates = onFirst + clear(8) + onSecond + clear(9) + back +
+  const auto updates = onFirst + clear(8) + packet(moved) + packet(hidden) +
+                       onSecond + clear(9) + back +
                        clear(8) + packet(limited) + observing + clear(8) +
                        packet(row) + finalCursor;
   QTRY_VERIFY(pipe.bytesAvailable() >= updates.size());
@@ -523,6 +578,55 @@ void ViewerTests::agentInput() {
     return packet(
         J{{"type", "activate"}, {"id", ack["target"]}, {"op", ack["op"]}});
   };
+  // A just-launched editor can settle on its real size before the splash
+  // frame reaches AppKit. Only the new frame can complete the selection.
+  {
+    J editor{{"type", "source"}, {"app", app}, {"epoch", 1}, {"id", 11},
+             {"owner", 0}, {"track", 411}, {"geometry", 1}};
+    v.sources[11] = editor;
+    const auto launch = [&](int op) {
+      v.launchOp = op;
+      v.launching = app;
+      v.existingAtLaunch = {8, 9};
+      v.receive({{"type", "launchResult"}, {"op", op}, {"id", 11},
+                 {"epoch", 1}, {"revision", qint64(v.revision + 1)}});
+    };
+    // First-frame replacement must not release a link pause.
+    const auto wasWaiting = std::exchange(v.reselectAfterLink, true);
+    const auto restore = qScopeGuard([&] { v.reselectAfterLink = wasWaiting; });
+    launch(80);
+    editor["geometry"] = 2;
+    v.source(editor);
+    QVERIFY(!v.activationOp && v.pendingActivation.isEmpty());
+    const auto blocked = packet(editor);
+    v.reselectAfterLink = false;
+    launch(81);
+    QCOMPARE(v.typingFocus.firstWindow, 11);
+    QVERIFY(!v.activationOp && v.pendingActivation.value("id") == 11);
+    editor["track"] = 412;
+    editor["geometry"] = 3;
+    v.source(editor);
+    agent->displayed.insert(411);
+    v.requestActivation();
+    QVERIFY(!v.activationOp && v.pendingActivation.value("track") == 412);
+    agent->displayed.insert(412);
+    v.requestActivation();
+    QVERIFY(v.activationOp);
+    const auto previousAck = response(11, 11);
+    verify({J{{"action", "activate"}, {"id", 11}, {"track", 412}, {"geometry", 3}}});
+    const auto firstUpdate = packet(editor);
+    editor["geometry"] = 4;
+    v.source(editor);
+    v.confirmActivation(previousAck);
+    v.requestActivation();
+    QVERIFY(!v.activationOp && v.pendingActivation.isEmpty() && yields.isEmpty());
+    verify({});
+    const auto updates = blocked + firstUpdate + packet(editor);
+    QTRY_VERIFY(pipe.bytesAvailable() >= updates.size());
+    QCOMPARE(pipe.readAllStandardOutput(), updates);
+    v.sources.remove(11);
+    v.typingFocus = {};
+  }
   agent->displayed = {308, 309};
   const auto request = select(8);
   const auto accepted = response(8, 8);
@@ -584,6 +688,9 @@ void ViewerTests::agentInput() {
   const auto awakened = response(8, 8);
   v.confirmActivation(awakened);
   QCOMPARE(v.solo, app);
+  const auto soloConfig = v.agentConfiguration(app);
+  QVERIFY(soloConfig.value("solo").toBool());
+  QCOMPARE(soloConfig.value("inputVersion").toInteger(), qint64(v.inputVersion));
   auto current = request;
   current["track"] = 408;
   verify({wake, current});
@@ -633,10 +740,18 @@ void ViewerTests::agentInput() {
   pipe.closeWriteChannel();
   QVERIFY(pipe.waitForFinished(2000));
   QCOMPARE(yields.size(), 5);
-  QCOMPARE(pipe.readAllStandardOutput(),
-           confirmed(accepted) + clear(8) + reveal + packet(title) +
-               packet(replacement) + confirmed(awakened) + packet(restricted) +
-               packet(replacement) + packet(modal) + confirmed(redirected) +
-               local(-1) + packet(restricted) + local(-2));
+  auto output = pipe.readAllStandardOutput();
+  for (const auto &expected : {confirmed(accepted), clear(8), reveal, packet(title),
+                               packet(replacement), confirmed(awakened), packet(soloConfig),
+                               packet(restricted),
+                               packet(replacement), packet(modal), confirmed(redirected),
+                               local(-1), packet(restricted), local(-2)}) {
+    QVERIFY(output.size() >= 4);
+    const auto length = qFromBigEndian<quint32>(output.constData());
+    QCOMPARE(length, quint32(expected.size() - 4));
+    QCOMPARE(output.mid(4, length), expected.mid(4));
+    output.remove(0, 4 + length);
+  }
+  QVERIFY(output.isEmpty());
   v.agents.clear();
 }

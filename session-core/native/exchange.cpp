@@ -44,10 +44,13 @@ enum Tag : uint8_t {
   UndoBin,
   CreateFolder,
   DropFile,
-  DropFolder
+  DropFolder,
+  RestoreCopy,
+  UndoBinCopy
 };
 struct Problem {
   int code;
+  bool disconnected{};
 };
 void check(int status) {
   if (status < 0)
@@ -65,7 +68,7 @@ void pathCheck(const std::string &path) {
     throw Problem{ZP_FILE_UNSAFE};
 }
 constexpr size_t blockSize = DataPort::maxPacket - 128;
-constexpr unsigned window = 20;
+constexpr unsigned window = DataPort::Burst{}.blocks;
 constexpr size_t maxEntries = 16384;
 constexpr size_t maxNames = 4 * 1024 * 1024;
 constexpr uint64_t maxSize = uint64_t{1} << 42;
@@ -129,6 +132,7 @@ struct Exchange::Impl {
     // Root names as actually created. Nested paths can only go below a new
     // folder in this map, never into a pre-existing directory of that name.
     std::map<std::string, std::string> names;
+    std::string singleDigest;
   } drop;
   void cancelDrop() {
     Drop old;
@@ -149,6 +153,7 @@ struct Exchange::Impl {
   Recovery preview;
   std::deque<Recovery> archived;
   FileProgress report;
+  std::string reportDigest;
   uint64_t next = 0;
   std::atomic<bool> stopped{}, paused{}, cancelled{};
   std::atomic<unsigned> rate{};
@@ -242,6 +247,8 @@ struct Exchange::Impl {
       return;
     std::lock_guard guard(lock);
     report = current.progress;
+    if (report.payload && !current.job.directory && reportDigest.empty())
+      reportDigest = current.digest;
   }
   Packet packet(Tag t) const {
     Packet p(t);
@@ -256,7 +263,9 @@ struct Exchange::Impl {
       auto status = wire.send(p.data);
       if (status == Delivery::Queued)
         return;
-      if (status == Delivery::Closed || Time::now() > due)
+      if (status == Delivery::Closed)
+        throw Problem{ZP_FILE_IO, true};
+      if (Time::now() > due)
         break;
       std::this_thread::sleep_for(2ms);
     }
@@ -268,7 +277,7 @@ struct Exchange::Impl {
       auto data = wire.take(30ms);
       if (data.empty()) {
         if (!wire.online())
-          throw Problem{ZP_FILE_IO};
+          throw Problem{ZP_FILE_IO, true};
         continue;
       }
       Cursor cursor(std::move(data));
@@ -280,7 +289,8 @@ struct Exchange::Impl {
         expect(host && ((t >= List && t <= Mkdir) || t == Manifest ||
                         t == Restore || t == PreviewBin || t == StoreBin ||
                         t == UndoBin || t == CreateFolder ||
-                        t == DropFile || t == DropFolder));
+                        t == DropFile || t == DropFolder ||
+                        t == RestoreCopy || t == UndoBinCopy));
         serial = id;
       } else if (id < serial)
         continue;
@@ -421,15 +431,20 @@ struct Exchange::Impl {
     current.digest = zp_file_sha256(opened);
     if (!current.job.expected.empty() && current.digest != current.job.expected)
       throw Problem{ZP_FILE_CHANGED};
+    if (!current.job.directory) {
+      current.progress.total = size;
+      publish(); // Preserve identity even if the offer gets no reply.
+    }
+    const auto offeredAt = Time::now();
     send(packet(Offer).number(size).text(current.digest));
     auto first = read(Ack);
+    auto round = Time::now();
+    FileWindow credit(std::chrono::duration_cast<std::chrono::milliseconds>(round - offeredAt));
     auto offset = first.number();
     first.done();
     expect(offset <= size);
     current.progress.resumed += offset;
     current.progress.bytes += offset;
-    if (!current.job.directory)
-      current.progress.total = size;
     publish();
     std::array<uint8_t, blockSize> block{};
     uint64_t credited = offset;
@@ -437,11 +452,13 @@ struct Exchange::Impl {
     for (;;) {
       checkpoint();
       char hash[ZP_FILE_DIGEST]{};
-      auto n = zp_file_read(opened, offset, block.data(), block.size(), hash);
+      const auto budget = wire.fileBurst();
+      const auto chunk = std::clamp(budget.packet, size_t{1024}, DataPort::maxPacket) - 128;
+      auto n = zp_file_read(opened, offset, block.data(), chunk, hash);
       check(n);
       if (!n)
         break;
-      bool flush = ++unacked == window || offset + n == size;
+      bool flush = ++unacked >= credit.limit(budget) || offset + n == size;
       throttle(n);
       send(packet(flush ? Flush : Block)
                .number(offset)
@@ -452,6 +469,10 @@ struct Exchange::Impl {
         auto ack = read(Ack);
         expect(ack.number() == offset);
         ack.done();
+        const auto now = Time::now();
+        if (!rate.load(std::memory_order_relaxed))
+          credit.confirmed(unacked, std::chrono::duration_cast<std::chrono::milliseconds>(now - round));
+        round = now;
         unacked = 0;
         current.progress.bytes += offset - credited;
         credited = offset;
@@ -459,6 +480,10 @@ struct Exchange::Impl {
       }
     }
     check(zp_file_finish(file.get()));
+    if (!host && !current.job.directory) {
+      current.progress.committing = true;
+      publish();
+    }
     send(packet(Commit));
     auto reply = read(Complete);
     current.actual = reply.text();
@@ -523,6 +548,10 @@ struct Exchange::Impl {
       expect(!unacked);
       read(Commit).done();
       checkpoint();
+      if (!host && !current.job.directory) {
+        current.progress.committing = true;
+        publish();
+      }
       check(zp_file_finish(opened));
     } catch (...) {
       if (cancelled && !stopped)
@@ -538,6 +567,8 @@ struct Exchange::Impl {
         if (drop.directory != current.job.selection)
           throw Problem{ZP_FILE_DENIED};
         drop.names.emplace(dropName, current.actual);
+        if (drop.items.size() == 1 && !drop.items.front().directory)
+          drop.singleDigest = current.digest;
       }
     } else if (host && !stopped && base.empty()) {
       std::lock_guard guard(lock);
@@ -581,8 +612,8 @@ struct Exchange::Impl {
     if (!validRestore(j))
       throw Problem{ZP_FILE_INVALID};
     ++serial;
-    start(packet(Restore).text(j.source).text(j.target).text(j.base).text(
-        j.expected));
+    start(packet(j.asCopy ? RestoreCopy : Restore)
+              .text(j.source).text(j.target).text(j.base).text(j.expected));
     auto &p = current.progress;
     for (;;) {
       auto c = read(Restoring);
@@ -657,6 +688,13 @@ struct Exchange::Impl {
       if (row == archived.end())
         throw Problem{ZP_FILE_CHANGED};
       checkpoint();
+      if (t == UndoBinCopy) {
+        check(zp_recycle_copy(row->item.get()));
+        auto answer = packet(Complete).text(zp_recycle_actual(row->item.get()));
+        archived.erase(row);
+        send(answer, true);
+        return;
+      }
       check(zp_recycle_apply(row->item.get(), true));
       archived.erase(row);
     }
@@ -678,14 +716,23 @@ struct Exchange::Impl {
       expect(digest(job.recycleKey) && digest(job.expected) &&
              current.progress.total <= maxSize);
     } else {
-      start(packet(job.op == FileOp::Recycle ? StoreBin : UndoBin)
+      start(packet(job.op == FileOp::Recycle ? StoreBin : job.asCopy ? UndoBinCopy : UndoBin)
                 .text(job.source)
                 .text(job.recycleKey)
                 .text(job.expected));
-      read(Complete).done();
+      auto reply = read(Complete);
+      if (job.op == FileOp::UndoRecycle && job.asCopy) {
+        current.actual = reply.text();
+        pathCheck(current.actual);
+        auto folderOf = [](const std::string &s) { return s.substr(0, s.rfind('/') + 1); };
+        expect(current.actual != job.source && folderOf(current.actual) == folderOf(job.source));
+        current.conflict = true;
+      }
+      reply.done();
       current.progress.files = 1;
     }
-    current.actual = job.source;
+    if (current.actual.empty())
+      current.actual = job.source;
     current.digest = job.expected;
     inTransaction = false;
   }
@@ -738,14 +785,15 @@ struct Exchange::Impl {
     inTransaction = true;
     if (t == DropFile || t == DropFolder)
       serveDrop(t, request);
-    else if (t == PreviewBin || t == StoreBin || t == UndoBin)
+    else if (t == PreviewBin || t == StoreBin || t == UndoBin || t == UndoBinCopy)
       serveBin(t, request);
     else if (t == List || t == Manifest)
       serveList(request, t == Manifest);
-    else if (t == Restore) {
+    else if (t == Restore || t == RestoreCopy) {
       current.job = {FileOp::RestoreRemote, request.text(),
                      request.text(),        false,
                      request.text(),        request.text()};
+      current.job.asCopy = t == RestoreCopy;
       request.done();
       restoreHere();
       send(packet(Complete)
@@ -901,13 +949,23 @@ struct Exchange::Impl {
     pending.pop_front();
     current.progress.id = current.id;
     current.progress.listing = isBrowse(current.job.op);
+    current.progress.payload = current.job.op == FileOp::Upload ||
+                               current.job.op == FileOp::Download;
+    current.progress.down = current.job.op == FileOp::Download ||
+                            current.job.op == FileOp::LocalFolder ||
+                            current.job.op == FileOp::RestoreLocal ||
+                            current.job.op == FileOp::PublishLocal;
     current.progress.name = current.job.source;
     report = current.progress;
+    reportDigest.clear();
     pace = Time::now();
     return true;
   }
   void run() noexcept {
     try {
+      // A window accepts one gesture at a time. Stop the rest of a failed
+      // selection here, before the UI polls for results and cancels it.
+      std::string failedDrop;
       auto due = Time::now() + 10s;
       while (!wire.online() && !stopped && Time::now() < due)
         std::this_thread::sleep_for(5ms);
@@ -919,9 +977,15 @@ struct Exchange::Impl {
         try {
           if (host)
             serve();
+          else if (!failedDrop.empty() && current.job.dropTicket == failedDrop)
+            current.status = ZP_FILE_STOPPED;
           else
             request();
         } catch (const Problem &p) {
+          // Keep the in-flight report for explicit recovery only when the
+          // channel was lost. Ordinary disk I/O errors are final results.
+          if (p.disconnected)
+            break;
           current.status = p.code;
           fail(p.code);
         } catch (const Malformed &) {
@@ -931,6 +995,8 @@ struct Exchange::Impl {
             break;
         }
         if (!host) {
+          if (current.status && !current.job.dropTicket.empty())
+            failedDrop = current.job.dropTicket;
           std::lock_guard guard(lock);
           report = {};
           usingSelection.reset();
@@ -1017,7 +1083,7 @@ uint64_t Exchange::submit(FileJob job) {
                    : FileSend))
     return 0;
   std::lock_guard guard(p->lock);
-  if (p->pending.size() + p->finished.size() >= 512 || p->stopped)
+  if (p->pending.size() + p->finished.size() >= maxQueued || p->stopped)
     return 0;
   if (isList(job.op)) {
     // Do not keep hundreds of full directory snapshots if the UI is absent.
@@ -1049,10 +1115,13 @@ bool Exchange::beginDrop(const std::string &ticket, const std::string &directory
   std::lock_guard guard(p->lock);
   if (p->stopped || p->drop.directory)
     return false;
-  p->drop = {ticket, std::move(grant), items, {}};
+  p->drop = {ticket, std::move(grant), items, {}, {}};
   return true;
 }
-std::vector<std::string> Exchange::takeDrop(const std::string &ticket) {
+std::vector<std::string> Exchange::takeDrop(const std::string &ticket,
+                                            std::string *singleDigest) {
+  if (singleDigest)
+    singleDigest->clear();
   std::lock_guard guard(p->lock);
   if (p->stopped || !p->drop.directory || ticket != p->drop.ticket)
     return {};
@@ -1065,6 +1134,8 @@ std::vector<std::string> Exchange::takeDrop(const std::string &ticket) {
       return {};
     names.push_back(n->second);
   }
+  if (singleDigest)
+    *singleDigest = std::move(finished.singleDigest);
   return names;
 }
 void Exchange::cancelDrop() { p->cancelDrop(); }
@@ -1160,6 +1231,19 @@ FileProgress Exchange::progress() const {
       p->finished, [](const auto &r) { return !isBrowse(r.job.op); });
   state.paused = p->paused;
   return state;
+}
+std::vector<InterruptedCopy> Exchange::interruptedCopies() const {
+  std::lock_guard guard(p->lock);
+  std::vector<InterruptedCopy> out;
+  if (p->host)
+    return out;
+  const auto &r = p->report;
+  if (r.payload && !p->cancelled)
+    out.push_back({r.id, r.bytes, r.total, p->reportDigest, r.committing});
+  for (const auto &[id, job] : p->pending)
+    if (job.op == FileOp::Upload || job.op == FileOp::Download)
+      out.push_back({id, 0, 0, job.expected});
+  return out;
 }
 std::vector<FileResult> Exchange::results() {
   std::lock_guard guard(p->lock);

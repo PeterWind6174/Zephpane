@@ -67,6 +67,8 @@ public:
                           QString password, QString mode, QString node,
                           QVariantMap options = {});
   Q_INVOKABLE bool decide(const QString &action, const QString &ticket);
+  Q_INVOKABLE bool reviewDevice(const QString &action, const QString &device,
+                                const QString &publicKey, const QString &ticket);
   Q_INVOKABLE void cancel();
 
 Q_SIGNALS:
@@ -100,5 +102,8 @@ private:
   void tick();
   uint32_t trustedLimit(const QJsonObject &incoming) const;
   void update(const QJsonObject &event);
+  QJsonObject deviceCommand(const QString &action, const QString &device,
+                            const QString &publicKey, const QString &ticket) const;
+  bool submit(const QString &action, const QJsonObject &next);
   QJsonObject command(const QString &action, const QString &ticket) const;
 };

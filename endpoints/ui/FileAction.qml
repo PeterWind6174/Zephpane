@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-Popup {
+ZPopup {
     id: action
     required property Design d
     required property bool host
@@ -47,7 +47,7 @@ Popup {
     }
     anchors.centerIn: Overlay.overlay; parent: Overlay.overlay
     modal: true; focus: true; width: 474; padding: 22
-    background: Rectangle { color: action.d.panel; radius: 15; border.color: action.d.line }
+    popupDesign: action.d
     contentItem: ColumnLayout {
         spacing: 14
         ZText { d: action.d; px: 17; strong: true

@@ -3,13 +3,16 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-Popup {
+ZPopup {
     id: picker
     required property Design d
     required property var pages
     readonly property var s: d.session
     signal go(int page)
     signal showDevice(string token)
+    signal openSettings(string tab)
+    signal openFiles(int tab)
+    signal connectCard(string token, bool watch)
     property string chosen: ""
     function actions() {
         const list = []
@@ -21,14 +24,12 @@ Popup {
             add("mode", "fusion", d.modeTitle, "fusion coherence desktop chuangkou ronghe zhuomian 融合整屏", "mode", 0)
         if (!d.hostSide && s.fusion && !s.inBackground && d.allowed(1))
             add("preview", "pc", d.previewTitle, "temp desktop linshi zhuomian", "preview", 0)
-        if (d.allowed(16) && !s.agentsPaused)
-            add("pause", "pause", d.t("暂停 Agent","暫停 Agent","Pause agents"), "zanting", "pause", 0)
-        if (!d.hostSide && s.fusion && !s.inBackground) {
-            for (const item of d.appCatalog.matches(query.text, "all")) {
-                if (list.length >= 120) break
-                list.push({key: "a" + item.uid, glyph: "grid", text: item.title, kind: "app", payload: item, label: ""})
-            }
-        }
+        if (!d.hostSide && (d.allowed(16) || s.singleAgent) && !s.transfersOnly)
+            add(s.agentsPaused ? "resume" : "pause", s.agentsPaused ? "play" : "pause",
+                s.agentsPaused ? d.t("恢复 Agent","恢復 Agent","Resume agents") : d.t("暂停 Agent","暫停 Agent","Pause agents"),
+                s.agentsPaused ? "huifu" : "zanting", "agents", !s.agentsPaused)
+        if (!d.hostSide && s.transfersOnly)
+            add("restore", "play", d.t("恢复画面","恢復畫面","Show desktop"), "huifu restore", "restore", 0)
         if (!d.hostSide && !s.busy) {
             for (const m of s.devices) {
                 const words = (m.group || "") + " Windows "
@@ -42,9 +43,39 @@ Popup {
                     d.t("仅观看","僅觀看","View only"))
             }
         }
-        for (const index of d.hostSide ? d.primaryPages.concat([5]) : d.primaryPages) {
+        const compact = query.text.trim().toLowerCase().replace(/\s/g, "")
+        const links = []
+        const section = (key, icon, name, aliases, kind, tab, parent) => {
+            if (compact === parent.toLowerCase()) return
+            // Keep word boundaries between aliases. "age" should take the
+            // user to Agent, not the last three letters of "language".
+            const topic = (parent + name).toLowerCase().replace(/\s/g, "")
+            const matches = aliases.split(" ").some(key => key.startsWith(compact))
+            if (!compact || matches || topic.includes(compact))
+                links.push({key, glyph: icon, text: name, kind, payload: tab, label: parent})
+        }
+        for (const [key, name, aliases] of d.settingsTabs)
+            section("setting-" + key, key === "account" ? "user" : "prefs", name, aliases,
+                    "setting", key, pages[3].label)
+        if (compact) {
+            for (let i = 0; i < d.fileTools.length; ++i) {
+                if (!d.hostSide && ((s.transfersOnly && (i === 2 || i === 4)) ||
+                    (i === 5 && !(s.transfers.state.open && s.transfers.state.compare)))) continue
+                const [name, icon, aliases] = d.fileTools[i]
+                section("files-" + i, icon, name, aliases, "files", i, pages[4].label)
+            }
+            list.push(...links)
+        }
+        for (const index of d.primaryPages) {
             const page = pages[index]
             add("p" + page.id, page.icon, page.label, page.keys, "page", page.id)
+        }
+        if (!compact) list.push(...links)
+        if (!d.hostSide && s.fusion && !s.inBackground) {
+            for (const item of d.appCatalog.matches(query.text, "all")) {
+                if (list.length >= 120) break
+                list.push({key: "a" + item.uid, glyph: "grid", text: item.title, kind: "app", payload: item, label: ""})
+            }
         }
         return list.slice(0, 120)
     }
@@ -62,16 +93,19 @@ Popup {
         close()
         switch (act.kind) {
         case "page": go(act.payload); break
+        case "setting": openSettings(act.payload); break
+        case "files": openFiles(act.payload); break
         case "device": go(0); showDevice(act.payload.key); break
         case "control":
         case "watch":
             go(0)
-            s.connectDevice(act.payload.key, act.kind === "watch", "", false)
+            connectCard(act.payload.key, act.kind === "watch")
             break
         case "app": s.selectEntry(act.payload); break
         case "mode": s.switchMode(); break
         case "preview": s.preview ? s.hidePreview() : s.showDesktop("", true, false); break
-        case "pause": s.pauseAgents(true); break
+        case "agents": s.pauseAgents(act.payload); break
+        case "restore": s.setBackground(false); break
         }
     }
     anchors.centerIn: Overlay.overlay
@@ -80,7 +114,7 @@ Popup {
     padding: 15
     modal: true; focus: true
     onOpened: { chosen = ""; query.clear(); query.forceActiveFocus(); list.positionViewAtBeginning() }
-    background: Rectangle { color: picker.d.panel; border.color: picker.d.line; radius: 17 }
+    popupDesign: picker.d
     contentItem: ColumnLayout {
         spacing: 10
         ZInput {

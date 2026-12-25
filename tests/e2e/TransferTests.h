@@ -7,7 +7,55 @@
 // connection. For liveFiles the only allowed target is a fresh test folder.
 #include "WritebackTests.h"
 void ViewerTests::personalTransfer() { testTransfer(FileTest::Personal); }
-void ViewerTests::transferCenter() { testTransfer(FileTest::Local); }
+void ViewerTests::transferCenter() {
+  {
+    TransferCenter files;
+    auto &state = files.info;
+    state = {{"open", true}, {"active", true}, {"name", "not-public.txt"}};
+    QVERIFY(files.menuProgress("en", true).isEmpty());
+    state["payload"] = true;
+    state["down"] = true;
+    state["total"] = 400;
+    state["bytes"] = 278;
+    QCOMPARE(files.menuProgress("zh", true), QStringLiteral("↓ 69%"));
+    QCOMPARE(files.menuProgress("en", false), QStringLiteral("Receiving 69%"));
+    state["down"] = false;
+    state["batchIndex"] = 2;
+    state["batchSize"] = 3;
+    QCOMPARE(files.menuProgress("zh", true), QStringLiteral("↑ 2/3 69%"));
+    state["paused"] = true;
+    QCOMPARE(files.menuProgress("en", false), QStringLiteral("Paused"));
+    state["paused"] = false;
+    state["bytes"] = 400;
+    QCOMPARE(files.menuProgress("en", true), QStringLiteral("Finishing…"));
+    state["payload"] = false;
+    state["saving"] = 1;
+    QCOMPARE(files.menuProgress("en", true), QStringLiteral("Finishing…"));
+    state["open"] = false;
+    QVERIFY(files.menuProgress("en", true).isEmpty());
+  }
+  zeph::FileProgress p;
+  p.id = 1;
+  p.payload = true;
+  TransferCenter::Rate rate;
+  rate.observe(p, 100);
+  p.bytes = 5000;
+  p.resumed = 4000;
+  rate.observe(p, 600);
+  QCOMPARE(rate.perSecond, 2000.);
+  rate.observe(p, 2600);
+  QVERIFY(rate.waiting && !rate.perSecond);
+  p.bytes += 200;
+  rate.observe(p, 2800);
+  QVERIFY(!rate.waiting && !rate.perSecond);
+  p.bytes += 800;
+  rate.observe(p, 3200);
+  QCOMPARE(rate.perSecond, 2000.);
+  p.paused = true;
+  rate.observe(p, 3500);
+  QVERIFY(!rate.waiting && !rate.perSecond && !rate.id);
+  testTransfer(FileTest::Local);
+}
 void ViewerTests::liveFiles() { testTransfer(FileTest::LiveRead); }
 void ViewerTests::scopedWriteback() { testTransfer(FileTest::LocalEdit); }
 void ViewerTests::liveWriteback() { testTransfer(FileTest::LiveEdit); }
@@ -437,8 +485,30 @@ void ViewerTests::testTransfer(FileTest test) {
       const QList<QUrl> files{QUrl::fromLocalFile(path), QUrl::fromLocalFile(project)};
       QJsonObject item{{"app", "explorer"}, {"id", 3}, {"geometry", 1}, {"track", 7}};
       QVERIFY(!docs.dropOnWindow(files, item, {{"x", -1}, {"y", .5}}));
-      QVERIFY(docs.dropOnWindow(files, item, {{"x", .25}, {"y", .5}}));
+      item["dropPreview"] = true;
+      item["width"] = 1200;
+      item["height"] = 740;
+      QJsonObject location{{"x", .25}, {"y", .5}};
+      docs.previewDrop(item, location, 17);
+      auto hover = receive("dropPreview");
+      QVERIFY(!hover.isEmpty() && !hover.contains("items") && !hover.contains("ticket"));
+      QVERIFY(!hover.contains("serial") && !hover.contains("viewerGeneration"));
+      hover["dropInto"] = "child";
+      hover["rowLeft"] = 110;
+      hover["rowTop"] = 350;
+      hover["rowRight"] = 1190;
+      hover["rowBottom"] = 391;
+      auto oldRow = item;
+      oldRow["track"] = 8;
+      QVERIFY(docs.dropHint(oldRow, hover).isEmpty());
+      auto hint = docs.dropHint(item, hover);
+      QCOMPARE(hint["serial"].toInt(), 17);
+      QCOMPARE(hint["row"].toArray(), (QJsonArray{110, 350, 1190, 391}));
+      QVERIFY(docs.dropHint(item, hover).isEmpty());
+      location["previewOp"] = hint["op"];
+      QVERIFY(docs.dropOnWindow(files, item, location));
       auto request = receive("beginDrop");
+      QCOMPARE(request["previewOp"], hover["op"]);
       QVERIFY(!request.isEmpty() && !QJsonDocument(request).toJson().contains(path.toUtf8()));
       const auto key = request["ticket"].toString().toStdString();
       QVERIFY(!exchange->beginDrop(key, root.toStdString(), {{"../Note.txt"}}));
@@ -446,6 +516,13 @@ void ViewerTests::testTransfer(FileTest test) {
       ack(request);
       auto ready = receive("finishDrop");
       QCOMPARE(ready["ticket"], request["ticket"]);
+      QVERIFY(model.lastFinished.value("delivering").toBool());
+      QCOMPARE(model.windowBatch.size(), 2);
+      QCOMPARE(model.lastFinished.value("batchId").toULongLong(), model.windowBatch.front());
+      QCOMPARE(model.lastFinished.value("items").toInt(), 2);
+      QCOMPARE(model.lastFinished.value("bytes").toLongLong(), 16);
+      model.finishDelivery("not-this-upload", true);
+      QVERIFY(model.lastFinished.value("delivering").toBool());
       auto names = exchange->takeDrop(key);
       QCOMPARE(names.size(), 2u);
       QVERIFY(exchange->takeDrop(key).empty());
@@ -459,8 +536,195 @@ void ViewerTests::testTransfer(FileTest test) {
       QCOMPARE(content(QString::fromStdString(names.back()) + "/sample.txt"), "from Mac");
       QVERIFY(QFileInfo(root + "/" + QString::fromStdString(names.back()) + "/空").isDir());
       QVERIFY(!QFileInfo::exists(root + "/MacFolder/sample.txt"));
-      ack(ready);
+      docs.reply({{"action", ready["action"]}, {"op", ready["op"]},
+                  {"ok", true}, {"dropInto", "child"}});
+      QVERIFY(!model.lastFinished.value("delivering").toBool());
+      QVERIFY(!model.lastFinished.value("status").toInt());
+      QVERIFY(model.lastFinished.value("savedCopy").toBool());
+      QVERIFY(model.windowBatch.isEmpty());
+      QCOMPARE(model.lastFinished.value("items").toInt(), 2);
+      QCOMPARE(model.lastFinished.value("bytes").toLongLong(), 16);
+      QVERIFY(!model.lastFinished.contains("name"));
+      const auto receipt = v.dropCenter.receipts().first().toMap();
+      QVERIFY(receipt.value("ok").toBool());
+      const auto detail = receipt.value("message").toString();
+      QVERIFY(detail.contains("子文件夹") || detail.contains("子資料夾") || detail.contains("Subfolder"));
       QVERIFY(!docs.droppingFiles() && docs.offer().isEmpty());
+      // Finder selections may change between choosing the files and the
+      // destination being confirmed. The worker can outrun the UI's timer.
+      const auto base = QFileInfo(path).absolutePath();
+      const auto gone = base + "/Moved.txt", later = base + "/Later.txt";
+      const auto before = QDir(root).entryList(QDir::Files);
+      QVERIFY(save(gone, "moving") && save(later, "later"));
+      QVERIFY(docs.dropOnWindow({QUrl::fromLocalFile(path), QUrl::fromLocalFile(gone),
+                                 QUrl::fromLocalFile(later)}, item, {{"x", .25}, {"y", .5}}));
+      const auto changed = receive("beginDrop");
+      QVERIFY(exchange->beginDrop(changed["ticket"].toString().toStdString(),
+                                  root.toStdString(), {{"Note.txt"}, {"Moved.txt"}, {"Later.txt"}}));
+      QVERIFY(QFile::rename(gone, gone + ".moved"));
+      model.tick.stop();
+      ack(changed);
+      QCOMPARE(model.windowBatch.size(), 3);
+      const auto missingJob = model.windowBatch.at(1);
+      auto workerFinished = [&] {
+        const auto p = model.exchange->progress();
+        return p.awaitingResult && !p.pending && !p.id;
+      };
+      QTRY_VERIFY_WITH_TIMEOUT(workerFinished(), 2000);
+      model.process();
+      model.tick.start();
+      QVERIFY(!QFileInfo::exists(root + "/Later.txt"));
+      auto added = QDir(root).entryList(QDir::Files);
+      for (const auto &name : before)
+        added.removeAll(name);
+      QCOMPARE(added.size(), 1);
+      QCOMPARE(content(added.front()), "original");
+      QCOMPARE(model.lastFinished["id"].toULongLong(), missingJob);
+      QVERIFY(model.lastFinished["status"].toInt() && model.lastFinished["status"].toInt() != ZP_FILE_STOPPED);
+      QVERIFY(model.lastFinished["unconfirmed"].toBool());
+      QVERIFY(!v.dropCenter.receipts().first().toMap().value("ok").toBool());
+      QVERIFY(!docs.droppingFiles() && !model.hasWork());
+      QVERIFY(!receive("cancelDrop").isEmpty());
+      exchange->cancelDrop();
+      // Only one directly received document can be claimed for application
+      // activation. Bind the actual conflict-renamed file to the received bytes.
+      QVERIFY(docs.dropOnWindow({QUrl::fromLocalFile(path)}, item, {{"x", .25}, {"y", .5}}));
+      auto textRequest = receive("beginDrop");
+      const auto textTicket = textRequest["ticket"].toString().toStdString();
+      QVERIFY(exchange->beginDrop(textTicket, root.toStdString(), {{"Note.txt"}}));
+      ack(textRequest);
+      auto textReady = receive("finishDrop");
+      std::string digest;
+      auto delivered = exchange->takeDrop(textTicket, &digest);
+      QCOMPARE(delivered.size(), 1u);
+      QCOMPARE(digest, QCryptographicHash::hash("original", QCryptographicHash::Sha256).toHex().toStdString());
+      QCOMPARE(content(QString::fromStdString(delivered.front())), "original");
+      QVERIFY(exchange->takeDrop(textTicket, &digest).empty() && digest.empty());
+      ack(textReady);
+      QVERIFY(!v.dropCenter.receipts().isEmpty());
+      QVERIFY(v.dropCenter.receipts().first().toMap().value("ok").toBool());
+      QVERIFY(!QJsonDocument::fromVariant(v.dropCenter.receipts()).toJson().contains("Note.txt"));
+      item["finderDrag"] = true;
+      item["epoch"] = qint64(v.epoch);
+      auto priorSource = v.sources.value(3);
+      v.sources.insert(3, item);
+      auto outgoing = item;
+      outgoing["inputVersion"] = qint64(v.inputVersion);
+      outgoing["gesture"] = 92;
+      outgoing["items"] = QJsonArray{QJsonObject{{"path", "@home/Note.txt"}, {"folder", false}}};
+      auto denied = outgoing;
+      denied.remove("items");
+      denied["problem"] = "scope";
+      QCOMPARE(v.dropCenter.explorerOffer(denied)["problem"].toString(), "scope");
+      denied["problem"] = "preparing";
+      auto preparing = v.dropCenter.explorerOffer(denied);
+      QCOMPARE(preparing["problem"].toString(), "preparing");
+      QVERIFY(!preparing.contains("items"));
+      denied["problem"] = "untrusted error";
+      QVERIFY(v.dropCenter.explorerOffer(denied).isEmpty());
+      auto offer = v.dropCenter.explorerOffer(outgoing);
+      auto entry = offer["items"].toArray().first().toObject();
+      QCOMPARE(entry["name"].toString(), "Note.txt");
+      QVERIFY(!entry.contains("path") && !entry["token"].toString().isEmpty());
+      // Use the real file channel and Finder's native promise delegate. A
+      // different window cannot redeem, cancel or replay an Explorer drag.
+      outgoing["items"] = QJsonArray{QJsonObject{{"path", "@home/Example.txt"}, {"folder", false}}};
+      auto dragToken = [&] {
+        return v.dropCenter.explorerOffer(outgoing)["items"].toArray().at(0)
+            .toObject()["token"].toString();
+      };
+      auto &drop = v.dropCenter;
+      const auto keyOut = dragToken();
+      QVERIFY(!keyOut.isEmpty());
+      int refused{};
+      auto reject = [&](finder::Staging data) {
+        QVERIFY(!data);
+        ++refused;
+      };
+      drop.resolveExport("explorer", 4, keyOut, reject);
+      QCOMPARE(refused, 1);
+      finder::Promise promise{"Example.txt", false, std::make_shared<std::atomic_bool>(true),
+        [&](finder::Ready ready) { drop.resolveExport("explorer", 3, keyOut, std::move(ready)); }};
+      const auto result = std::make_shared<int>(0);
+      finder::fulfill(promise, root + "/Example.txt", [result](bool ok) { *result = ok ? 1 : -1; });
+      QTRY_COMPARE_WITH_TIMEOUT(*result, 1, 3500);
+      QCOMPARE(content("Example.txt"), "example");
+      QVERIFY(model.lastFinished.value("delivering").toBool());
+      drop.resolveExport("explorer", 3, keyOut, reject);
+      QCOMPARE(refused, 2);
+      auto done = QJsonObject{{"type", "finderDone"}, {"id", 3}, {"token", keyOut}};
+      drop.exportRequest("other", done, true);
+      QVERIFY(drop.exports.contains(keyOut));
+      QVERIFY(model.lastFinished.value("delivering").toBool());
+      drop.exportRequest("explorer", done, true);
+      QVERIFY(!drop.exports.contains(keyOut));
+      QVERIFY(model.lastFinished.value("unconfirmed").toBool());
+      QVERIFY(!model.lastFinished.value("delivering").toBool());
+      // A Finder reply may cross a view change after the download finished.
+      // Do not report success for a stale reply, or wait forever on cancel.
+      for (int scenario = 0; scenario < 3; ++scenario) {
+        const auto ticket = dragToken();
+        QVERIFY(!ticket.isEmpty());
+        drop.resolveExport("explorer", 3, ticket, [](finder::Staging) {});
+        QTRY_VERIFY_WITH_TIMEOUT(drop.exports.value(ticket).root, 3200);
+        QVERIFY(model.hasWork());
+        QVERIFY(model.lastFinished.value("delivering").toBool());
+        done["token"] = ticket;
+        done["saved"] = true;
+        done["savedCopy"] = true;
+        if (scenario == 1)
+          drop.cancelDownloads();
+        else
+          drop.exportRequest("explorer", done, scenario == 2);
+        QVERIFY(!model.lastFinished.value("delivering").toBool());
+        QCOMPARE(model.lastFinished.value("unconfirmed").toBool(), scenario != 2);
+        QCOMPARE(model.lastFinished.value("savedCopy").toBool(), scenario == 2);
+        const auto sequence = model.lastFinished.value("seq");
+        drop.exportRequest("explorer", done, true);
+        QCOMPARE(model.lastFinished.value("seq"), sequence);
+      }
+      // Finder may ask for several items, then publish the second first.
+      done.remove("savedCopy");
+      const auto firstSave = dragToken(), nextSave = dragToken();
+      drop.resolveExport("explorer", 3, firstSave, [](finder::Staging) {});
+      drop.resolveExport("explorer", 3, nextSave, [](finder::Staging) {});
+      QTRY_COMPARE_WITH_TIMEOUT(model.state().value("saving").toInt(), 2, 3500);
+      const auto firstId = model.confirming.value(firstSave).value("id");
+      QVERIFY(firstId.isValid());
+      done["token"] = nextSave;
+      drop.exportRequest("explorer", done, true);
+      QVERIFY(model.hasWork());
+      QCOMPARE(model.state().value("saving").toInt(), 1);
+      const auto remaining = model.state().value("lastFinished").toMap();
+      QCOMPARE(remaining.value("id"), firstId);
+      QVERIFY(remaining.value("delivering").toBool());
+      drop.exportRequest("explorer", done, true);
+      QCOMPARE(model.state().value("saving").toInt(), 1);
+      done["token"] = firstSave;
+      drop.exportRequest("explorer", done, true);
+      QCOMPARE(model.state().value("saving").toInt(), 0);
+      QCOMPARE(model.lastFinished.value("id"), firstId);
+      QVERIFY(!model.lastFinished.value("delivering").toBool());
+      const auto cancelled = dragToken();
+      drop.resolveExport("explorer", 3, cancelled, reject);
+      QVERIFY(!drop.downloads.isEmpty());
+      drop.cancelDownloads();
+      QCOMPARE(refused, 3);
+      QVERIFY(drop.downloads.isEmpty() && drop.exports.isEmpty());
+      drop.resolveExport("explorer", 3, cancelled, reject);
+      QCOMPARE(refused, 4);
+      // The exchange acknowledges cancellation on its worker tick.
+      QTRY_VERIFY_WITH_TIMEOUT(!model.hasWork(), 1800);
+      QCOMPARE(refused, 4);
+      outgoing["geometry"] = 2;
+      QVERIFY(v.dropCenter.explorerOffer(outgoing).isEmpty());
+      outgoing["geometry"] = 1;
+      outgoing["items"] = QJsonArray{QJsonObject{{"path", "../bad.txt"}, {"folder", false}}};
+      QVERIFY(v.dropCenter.explorerOffer(outgoing).isEmpty());
+      if (priorSource.isEmpty())
+        v.sources.remove(3);
+      else
+        v.sources.insert(3, priorSource);
       QCOMPARE(sheets.size(), 0);
       v.isFusion = docs.supportsDrop = false;
     }
@@ -560,8 +824,53 @@ void ViewerTests::testTransfer(FileTest test) {
     QTRY_VERIFY(idle());
     const QString remote = "@home/Example.txt";
     const QString local = QDir(v.bundles.path()).canonicalPath() + "/Exchange/Example.txt";
+    model.pause(true);
     QCOMPARE(model.copyItems(true, {remote}), 1);
+    const auto checkpoint = model.interrupted();
+    QCOMPARE(checkpoint.items.size(), 1);
+    QCOMPARE(model.copies.size(), 1);
+    model.exchange->cancel(model.copies.constBegin().key());
+    model.pause(false);
     QTRY_VERIFY(idle());
+    model.clearHistory();
+    auto changedRoot = checkpoint;
+    changedRoot.locations.clear();
+    model.offerInterrupted(changedRoot);
+    QVERIFY(model.history().isEmpty());
+    auto reduced = checkpoint;
+    reduced.grant &= ~FileReceive;
+    model.offerInterrupted(reduced);
+    QVERIFY(model.history().isEmpty());
+    auto batch = checkpoint;
+    for (int i = 1; i < 256; ++i) {
+      auto item = checkpoint.items.first();
+      item.job.target = "queued-" + std::to_string(i) + ".txt";
+      batch.items.append(std::move(item));
+    }
+    batch.items.last().job.expected = std::string(64, 'a');
+    batch.items.last().committing = true;
+    model.offerInterrupted(batch);
+    QVERIFY(!model.hasWork() && !QFileInfo::exists(local));
+    QCOMPARE(model.waitingCopies(), 256);
+    const auto next = model.interrupted();
+    QCOMPARE(next.items.size(), 256);
+    QVERIFY(next.items.last().committing);
+    QVERIFY(!model.history().first().toMap().contains("status"));
+    const auto discarded = model.history().at(1).toMap()["retry"].toString();
+    QVERIFY(model.dismissInterrupted(discarded) && !model.retry(discarded));
+    const auto changed = model.history().last().toMap()["retry"].toString();
+    QVERIFY(model.retry(changed));
+    QTRY_VERIFY(idle());
+    QCOMPARE(model.recent.first().toMap()["status"].toInt(), ZP_FILE_CHANGED);
+    QVERIFY(!QFileInfo::exists(model.folder + "/queued-255.txt"));
+    QCOMPARE(model.waitingCopies(), 254);
+    const auto copyTicket = model.history().first().toMap()["retry"].toString();
+    QVERIFY(!copyTicket.isEmpty() && model.retry(copyTicket) && !model.retry(copyTicket));
+    QTRY_VERIFY(idle());
+    QCOMPARE(model.interrupted().items.size(), 253);
+    QCOMPARE(model.history().size(), 255); // Two results, no duplicate canceled rows.
+    model.clearHistory();
+    QVERIFY(model.interrupted().items.isEmpty());
     QCOMPARE(read(local), "example");
     QVERIFY(save(local, "from Mac"));
     QSignalSpy results(&docs, &DocumentCenter::directResult);
@@ -642,7 +951,7 @@ void ViewerTests::testTransfer(FileTest test) {
         host->port(Stream::Files), true, grant,
         QDir(files.path()).canonicalPath().toStdString(), true, true);
     QVERIFY(host->send(
-        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":62991,"writeback":true,"recycle":true,"fileVersion":6,"selectedFolder":true,"openDocuments":true,"supportsTransferView":true})"));
+        R"({"type":"reset","epoch":1,"revision":1,"device":"{BBD2F840-0000-0000-0000-000000000001}","mode":"desktop","rights":62991,"writeback":true,"recycle":true,"fileVersion":7,"selectedFolder":true,"openDocuments":true,"supportsTransferView":true})"));
   }
   QVERIFY(QTest::qWaitFor([&] { return v.connected() || !v.peer; }, 108000));
   QVERIFY2(v.connected(), qPrintable(v.status()));
@@ -873,6 +1182,7 @@ void ViewerTests::testTransfer(FileTest test) {
     QTRY_VERIFY(!model.state()["loading"].toBool());
     model.pause(true);
     QCOMPARE(model.copyItems(false, {"Notes.txt", "Empty"}), 2);
+    QVERIFY(model.interrupted().items.isEmpty()); // host-selected folder
     QTest::qWait(135);
     QCOMPARE(model.state()["pending"].toInt(), 2);
     QVERIFY(model.history().isEmpty());
@@ -912,7 +1222,7 @@ void ViewerTests::testTransfer(FileTest test) {
           {"rights", hide ? int(Desktop | fileRights | Forward) : int(grant)},
           {"writeback", true},
           {"recycle", true},
-          {"fileVersion", 6},
+          {"fileVersion", 7},
           {"selectedFolder", true},
           {"openDocuments", !hide},
           {"supportsTransferView", true},
@@ -1110,6 +1420,14 @@ void ViewerTests::testTransfer(FileTest test) {
     speaker.close();
     speaker.bind(v.peer.get(), grant, 7, true, false, false, system);
     QVERIFY(!speaker.listening() && !speaker.personal() && !speaker.listen(0, false));
+    speaker.close();
+    const auto before = v.sequence;
+    speaker.bind(v.peer.get(), grant, 8, true, false, true, system, false);
+    QVERIFY(speaker.personal() && !speaker.listening() && v.sequence == before);
+    QVERIFY(speaker.setListening(true) && speaker.listening());
+    speaker.bind(v.peer.get(), grant, 9, true, true, true, system, false);
+    speaker.bind(v.peer.get(), grant, 10, false, false, true, system, false);
+    QVERIFY(speaker.listening());
   }
   QTest::keyClick(w, Qt::Key_1, Qt::ControlModifier);
   if (!live) {
@@ -1177,5 +1495,84 @@ void ViewerTests::testTransfer(FileTest test) {
   QVERIFY(!model.writeBack("Sample.txt"));
   v.disconnectHost();
   QVERIFY(!model.start());
+  if (!live) {
+    // Drive the actual floating QML window separately from the network so a
+    // fast loopback transfer cannot finish between UI ticks.
+    auto *popup = w->findChild<QQuickWindow *>("transferProgressWindow");
+    QVERIFY(popup && !popup->isVisible());
+    auto progress = [&](int id, bool down, int seq, int bytes, bool delivering = false,
+                        bool copy = false) {
+      QVariantMap receipt{{"seq", seq}, {"id", seq}, {"down", down}, {"bytes", 400},
+                          {"delivering", delivering}, {"savedCopy", copy},
+                          {"name", "Sketch.zip"}, {"promise", down}, {"drop", !down}};
+      return popup->setProperty("info", QVariantMap{
+          {"open", true}, {"id", id}, {"payload", id > 0}, {"down", down},
+          {"bytes", bytes}, {"total", 400}, {"leaf", "Sketch.zip"}, {"lastFinished", receipt}});
+    };
+    QVERIFY(popup->setProperty("suppress", true));
+    QVERIFY(progress(1, false, 0, 79));
+    QCoreApplication::processEvents();
+    QVERIFY(!popup->isVisible());
+    QVERIFY(popup->setProperty("suppress", false));
+    QTRY_VERIFY(popup->isExposed());
+    QCOMPARE(popup->property("pct").toInt(), 19);
+    QVERIFY(!popup->property("down").toBool());
+    QVERIFY(popup->close());
+    QVERIFY(progress(1, false, 0, 312));
+    QCoreApplication::processEvents();
+    QVERIFY(!popup->isVisible());
+    QVERIFY(QMetaObject::invokeMethod(popup, "reopen"));
+    QTRY_VERIFY(popup->isVisible());
+    QCOMPARE(popup->property("pct").toInt(), 78);
+    QVERIFY(popup->close());
+    QVERIFY(progress(0, false, 1, 0));
+    QCoreApplication::processEvents();
+    QVERIFY(!popup->isVisible());
+    QVERIFY(QMetaObject::invokeMethod(popup, "reopen"));
+    QVERIFY(!popup->isVisible());
+    QVERIFY(progress(2, true, 1, 268));
+    QTRY_VERIFY(popup->isExposed());
+    QCOMPARE(popup->property("pct").toInt(), 67);
+    QVERIFY(popup->property("down").toBool());
+    if (!captures.isEmpty())
+      QVERIFY(popup->grabWindow().save(captures + "/transfer-progress.png"));
+    QVERIFY(progress(0, true, 2, 0, true));
+    QTRY_VERIFY(popup->isVisible() && popup->property("delivering").toBool());
+    QVERIFY(!popup->property("confirmed").toBool());
+    QVERIFY(popup->property("indeterminate").toBool());
+    QCOMPARE(popup->property("pct").toInt(), 99);
+    QVERIFY(progress(0, true, 3, 0, false, true));
+    QTRY_VERIFY(popup->isVisible() && popup->property("confirmed").toBool());
+    QVERIFY(popup->property("fileName").toString().endsWith(" · Sketch.zip"));
+    if (!captures.isEmpty())
+      QVERIFY(popup->grabWindow().save(captures + "/finder-copy.png"));
+    QVERIFY(!popup->property("indeterminate").toBool());
+    QCOMPARE(popup->property("pct").toInt(), 100);
+    QVERIFY(popup->setProperty("info", QVariantMap{{"open", false}}));
+    QTRY_VERIFY(!popup->isVisible());
+    // Dismissing one Finder gesture applies to the entire selection.
+    QVariantMap batch{{"open", true}, {"payload", true}, {"id", 51},
+                      {"batchId", 51}, {"batchIndex", 1}, {"batchSize", 2}};
+    QVERIFY(popup->setProperty("info", batch));
+    QTRY_VERIFY(popup->isVisible());
+    auto *position = popup->findChild<QQuickItem *>("transferProgressPosition");
+    QVERIFY(position && position->property("text").toString().contains("1"));
+    QVERIFY(popup->close());
+    batch["id"] = 52;
+    batch["batchIndex"] = 2;
+    QVERIFY(popup->setProperty("info", batch));
+    QCoreApplication::processEvents();
+    QVERIFY(!popup->isVisible());
+    QVERIFY(popup->setProperty("info", QVariantMap{{"open", true}, {"lastFinished", QVariantMap{
+        {"id", 52}, {"batchId", 51}, {"items", 2}, {"drop", true}, {"seq", 4}}}}));
+    QCoreApplication::processEvents();
+    QVERIFY(!popup->isVisible());
+    QVERIFY(progress(53, false, 4, 5));
+    QTRY_VERIFY(popup->isVisible());
+    QVERIFY(popup->setProperty("info", QVariantMap{{"open", false}}));
+    QTRY_VERIFY(!popup->isVisible());
+    // Qt also closes existing hidden windows when the user chooses Quit.
+    QVERIFY(popup->close());
+  }
   QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
 }

@@ -156,6 +156,9 @@ void DataControls::refreshClipboard() {
     if (progress.total && copy.jobs.contains(progress.id))
       percent = int(std::min<uint64_t>(99, 100 * progress.bytes / progress.total));
   }
+  const bool canDrag = clipboard && clipboardDevice && clipboard->hasDelivery(*clipboardDevice);
+  const auto receipt = canDrag ? QStringLiteral("%1/%2/%3").arg(boardGeneration)
+                                     .arg(s.epoch).arg(s.written) : QString();
   QVariantMap next{{"staging", !copy.jobs.isEmpty()},
                    {"finderOffer", finderOffer()},
                    {"finderJob", copy.ticket},
@@ -172,8 +175,8 @@ void DataControls::refreshClipboard() {
                    {"unsentRevision", qint64(s.unsentRevision)},
                    {"pasteWaiting", s.pasteResult == ClipboardDelivery::Waiting},
                    {"pasteReady", s.pasteResult == ClipboardDelivery::Written},
-                   {"canDrag", clipboard && clipboardDevice &&
-                                   clipboard->hasDelivery(*clipboardDevice)},
+                   {"canDrag", canDrag},
+                   {"receipt", receipt},
                    {"ready", s.ready},
                    {"mode", int(s.mode)},
                    {"formats", int(s.rights)},

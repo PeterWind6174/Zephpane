@@ -97,12 +97,10 @@ static void checkSync(TransferCenter &model, Viewer &v, QQuickWindow *w,
   };
   auto *folders = w->findChild<QQuickItem *>("foldersButton");
   QVERIFY(folders);
-  QTRY_VERIFY(!folders->isVisible());
-  QVERIFY(press("fileTools"));
   QTRY_VERIFY(folders->isVisible() && folders->isEnabled());
   QVERIFY(press("foldersButton"));
   QTRY_COMPARE(page->property("tab").toInt(), 5);
-  QTRY_VERIFY(!folders->isVisible());
+  QTRY_VERIFY(folders->isVisible() && folders->property("selected").toBool());
   QVERIFY(press("compareFolders"));
   QVERIFY(!model.browse(false, {}));
   QVERIFY(!model.compareFolders());

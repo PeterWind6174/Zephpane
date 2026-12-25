@@ -250,6 +250,28 @@ void AgentBridge::revoke(QString id) {
   if (changed)
     changed();
 }
+bool AgentBridge::retireWindow(int window) {
+  bool removed = false, narrowed = false;
+  for (const auto &key : tickets.keys()) {
+    const auto it = tickets.find(key);
+    if (it == tickets.end() || !it->windows.contains(window))
+      continue;
+    removed = true;
+    // Empty means unrestricted within the host grant. Revoke the last
+    // window's ticket rather than letting an empty scope expand its rights.
+    if (it->windows.size() == 1)
+      revoke(key);
+    else {
+      it->windows.remove(window);
+      narrowed = true;
+      if (cancel)
+        cancel(key);
+    }
+  }
+  if (narrowed && changed)
+    changed();
+  return removed;
+}
 QVariantList AgentBridge::clients() const {
   QVariantList list;
   for (auto &t : tickets) {

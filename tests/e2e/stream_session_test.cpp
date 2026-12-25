@@ -189,8 +189,8 @@ struct Endpoint {
     check(!windows.empty(), "missing phase");
     uint64_t count = 0, minimum = UINT64_MAX;
     for (auto &win : windows) {
-      check(!config.office || (win.verified && (!host || win.configured)),
-            "missing codec confirmation");
+      check(!config.office || win.verified, "missing codec confirmation");
+      check(!host || win.configured, "missing sender parameter confirmation");
       count += win.count;
       minimum = std::min(minimum, win.count);
     }
@@ -231,8 +231,14 @@ struct Endpoint {
     since = now;
     if (phase >= 3) {
       auto &slot = windows[(phase - 3) % 9];
-      if (host)
+      if (host) {
+        // Retire a publication with work still queued. Completion must not
+        // apply to the replacement or keep the retired publication alive.
+        peer.updateVideo(slot.track, 15, 1000, true);
         peer.remove(slot.track);
+        check(!peer.updatingVideo(slot.track) &&
+                  peer.updateVideo(slot.track, 15, 1000, true) == false, "retired sender");
+      }
       slot = {};
     }
     windows.resize(phase == 0 ? 1 : phase == 1 ? 3 : 9);
@@ -466,12 +472,12 @@ struct Endpoint {
             return;
           if (together && win.active)
             queued.add(now, Clock::now());
-          if (!win.configured) {
+          if (!win.configured && !peer.updatingVideo(win.track)) {
             const auto plan = zeph::chooseVideo(config.focusRate == 60 ? 2 : 0,
                                                 true, false, 0, 0, false);
-            win.configured =
-                peer.configureVideo(win.track, config.focusRate,
-                                    config.office ? plan.kbps : 2000, false);
+            win.configured = peer.updateVideo(win.track, config.focusRate,
+                                               config.office ? plan.kbps : 2000,
+                                               false).value_or(false);
           }
           auto w = win.width, h = win.height;
           peer.push(win.track, w, h, win.draw(w, h, win.active ? tag : 0),

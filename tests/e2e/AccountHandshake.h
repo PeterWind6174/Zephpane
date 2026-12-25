@@ -44,7 +44,9 @@ struct AccountRound {
     case 2:
       return {viewingRights, viewingRights, true, true, "desktop"};
     case 3:
-      return {standard, standard, true, false, "desktop"};
+      // The preceding desktop visit was watch-only. Both peers should see
+      // the original control workspace again when no view is requested.
+      return {standard, standard, true, false, "standard"};
     case 4:
       return {knownRights, standard | agentSession(false, true), false, false,
               "standard"};

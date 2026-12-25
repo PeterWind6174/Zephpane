@@ -6,8 +6,9 @@ import QtQuick.Controls.Basic
 Box {
     id: panel
     objectName: "videoPanel"
+    signal details()
     property bool expanded: false
-    property bool showCodec: true
+    property bool showCodec: false
     property string previewText: ""
     readonly property bool preview: previewText.length > 0
     property bool exported: false
@@ -67,36 +68,72 @@ Box {
         d: panel.d; glyph: "pc"; text: d.t("画质与性能","畫質與效能","Picture & performance")
         objectName: "videoRoute"
         hint: panel.live ? d.routeSummary(panel.stats.route ?? "") : ""
-        ZButton {
-            d: panel.d; quiet: true; small: true
-            glyph: panel.showCodec ? "down" : "chevron"
-            text: d.t("编码设置","編碼設定","Codec")
-            onClicked: panel.showCodec = !panel.showCodec
-        }
     }
-    Flow {
-        id: modes
-        Layout.fillWidth: true; spacing: 6
-        Repeater {
-            model: [["auto",panel.d.t("自动","自動","Auto")],["office",panel.d.t("高清办公","高畫質辦公","Office")],
+    readonly property var presets: [["auto",panel.d.t("自动","自動","Auto")],["office",panel.d.t("高清办公","高畫質辦公","Office")],
                     ["balanced",panel.d.t("均衡","均衡","Balanced")],["smooth",panel.d.t("流畅","流暢","Smooth")],
                     ["economy",panel.d.t("节能省流","節能省流","Economy")],["original",panel.d.t("原画","原畫","Original")],
                     ["custom",panel.d.t("自定义","自訂","Custom")]]
-            ZButton {
-                required property var modelData
-                d: panel.d; small: true; text: modelData[1]; selected: modelData[0] === panel.chosen
-                Accessible.checkable: true; Accessible.checked: selected
-                onClicked: panel.change("quality",modelData[0])
+    RowLayout {
+        Layout.fillWidth: true; spacing: 16
+        ColumnLayout {
+            Layout.fillWidth: true; spacing: 6
+            ZText { d: panel.d; strong: true; text: d.t("画质预设","畫質預設","Quality preset") }
+            ZText {
+                d: panel.d; Layout.fillWidth: true; wrap: true; muted: true; px: 12
+                text: panel.chosen === "auto" ? d.t("局域网 UDP 直连优先 60 fps，静止后补清晰画面。拥塞时自动降速。","區域網路 UDP 直連優先 60 fps，靜止後補清晰畫面。壅塞時自動降速。","Targets 60 fps on local UDP, sharpens still images and slows down during congestion.")
+                    : panel.chosen === "smooth" ? d.t("优先保持动态画面流畅。","優先保持動態畫面流暢。","Prioritizes smooth motion.")
+                    : panel.chosen === "economy" ? d.t("减少后台与静止画面流量。","減少背景及靜止畫面流量。","Reduces background and static image traffic.")
+                    : panel.chosen === "custom" ? d.t("填写目标帧率和单路码率上限。实际值受设备与网络限制。","輸入目標幀率及單路位元速率上限。實際值受裝置及網路限制。","Set target fps and a bitrate ceiling per stream. Hardware and network conditions affect actual rates.")
+                    : d.t("动态画面优先响应，静止后补传源像素。显示缩放仍会影响文字。","動態畫面優先回應，靜止時補傳來源像素。顯示縮放仍會影響文字。","Motion favors responsiveness. Still images recover source pixels. Display scaling can still soften text.")
+            }
+        }
+        ZButton {
+            id: preset; d: panel.d; trailingGlyph: menu.visible ? "caretUp" : "down"
+            objectName: "qualityPreset"
+            text: (panel.presets.find(p => p[0] === panel.chosen) || panel.presets[0])[1]
+            hint: d.t("选择画质预设","選擇畫質預設","Select quality preset")
+            Layout.minimumWidth: 94
+            onClicked: menu.open()
+            AnchoredMenu {
+                id: menu; trigger: preset
+                width: panel.d.lang === "en" ? 192 : 154; modal: true
+                contentItem: ColumnLayout {
+                    spacing: 2
+                    Repeater {
+                        model: panel.presets
+                        ZButton {
+                            required property var modelData
+                            d: panel.d; quiet: true; start: true; menuRow: true; Layout.fillWidth: true; small: true
+                            text: modelData[1]; selected: modelData[0] === panel.chosen
+                            trailingGlyph: selected ? "tick" : ""
+                            Accessible.checkable: true; Accessible.checked: selected
+                            onClicked: { menu.close(); panel.change("quality", modelData[0]) }
+                        }
+                    }
+                }
             }
         }
     }
-    ZText {
-        d: panel.d; Layout.fillWidth: true; wrap: true; muted: true; px: 12
-        text: panel.chosen === "auto" ? d.t("局域网 UDP 直连优先 60 fps，静止后补清晰画面。拥塞时自动降速。","區域網路 UDP 直連優先 60 fps，靜止後補清晰畫面。壅塞時自動降速。","Targets 60 fps on local UDP, sharpens still images and slows down during congestion.")
-            : panel.chosen === "smooth" ? d.t("优先保持动态画面流畅。","優先保持動態畫面流暢。","Prioritizes smooth motion.")
-            : panel.chosen === "economy" ? d.t("减少后台与静止画面流量。","減少背景及靜止畫面流量。","Reduces background and static image traffic.")
-            : panel.chosen === "custom" ? d.t("填写目标帧率和单路码率上限。实际值受设备与网络限制。","輸入目標幀率及單路位元速率上限。實際值受裝置及網路限制。","Set target fps and a bitrate ceiling per stream. Hardware and network conditions affect actual rates.")
-            : d.t("动态画面优先响应，静止后补传源像素。显示缩放仍会影响文字。","動態畫面優先回應，靜止時補傳來源像素。顯示縮放仍會影響文字。","Motion favors responsiveness. Still images recover source pixels. Display scaling can still soften text.")
+    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: panel.d.hairline }
+    RowLayout {
+        Layout.fillWidth: true
+        ColumnLayout {
+            Layout.fillWidth: true; spacing: 6
+            ZText { d: panel.d; strong: true; text: d.t("编码设置","編碼設定","Encoding") }
+            ZText {
+                d: panel.d; muted: true; px: 12; wrap: true; Layout.fillWidth: true
+                text: [({hevc:"HEVC", avc:"H.264", vp8:"VP8"})[panel.settings.codec] || d.t("自动协商","自動協商","Auto codec"),
+                       panel.settings.frameRate ? panel.settings.frameRate + " fps" : d.t("自动帧率","自動幀率","Auto fps"),
+                       String(panel.settings.chroma || 420).split("").join(":"),
+                       "HDR " + (panel.settings.hdr === "on" ? d.t("开启","開啟","On")
+                                 : panel.settings.hdr === "off" ? d.t("关闭","關閉","Off") : d.t("自动","自動","Auto"))].join(" · ")
+            }
+        }
+        ZButton {
+            d: panel.d; small: true; glyph: "prefs"; objectName: "toggleCodec"
+            text: panel.showCodec ? d.t("收起","收合","Collapse") : d.t("调整","調整","Adjust")
+            onClicked: panel.showCodec = !panel.showCodec
+        }
     }
     Flow {
         visible: panel.showCodec
@@ -154,6 +191,11 @@ Box {
     }
     ZText {
         d: panel.d; Layout.fillWidth: true; wrap: true; muted: true; px: 12
+        visible: panel.live && !!panel.stats.poolSummary
+        text: panel.stats.poolSummary || ""
+    }
+    ZText {
+        d: panel.d; Layout.fillWidth: true; wrap: true; muted: true; px: 12
         visible: panel.live && (panel.stats.displayHz > 0 || panel.stats.viewerHz > 0)
         text: d.t("屏幕刷新率   ","螢幕更新率   ","Display refresh rate   ") +
                 [panel.stats.displayHz > 0 ? "Windows  " + panel.stats.displayHz + " Hz" : "",
@@ -197,8 +239,15 @@ Box {
         ZText { d: panel.d; strong: true; Layout.fillWidth: true; wrap: true
             objectName: "controlSummary"
             text: d.controlSummary(panel.stats) + "    " + d.t("策略上限 ","策略上限 ","Rate limit ") + panel.num(panel.stats.fps,0) + " fps" }
-        ZButton { d: panel.d; text: panel.expanded ? d.t("收起","收合","Collapse") : d.t("详细诊断","詳細診斷","Diagnostics")
-            onClicked: panel.expanded = !panel.expanded }
+        ZButton {
+            d: panel.d; small: true; quiet: true
+            text: panel.expanded ? d.t("收起","收合","Collapse") : d.t("技术数据","技術資料","Raw metrics")
+            onClicked: panel.expanded = !panel.expanded
+        }
+        ZButton {
+            d: panel.d; small: true; glyph: "pulse"; text: d.t("详细诊断","詳細診斷","Diagnostics")
+            onClicked: panel.details()
+        }
     }
     ColumnLayout {
         visible: panel.live && panel.expanded
@@ -268,7 +317,9 @@ Box {
                          "。其中等候 Mac 開始處理 %1 ms，處理同批訊息 %2 ms。",
                          ". Mac waited %1 ms before polling and spent %2 ms in that poll.")
                         .arg(panel.stats.probeWaitMs)
-                        .arg(Math.max(0, panel.stats.probeDispatchMs - panel.stats.probeWaitMs)) : "")
+                        .arg(Math.max(0, panel.stats.probeDispatchMs - panel.stats.probeWaitMs)) : "") +
+                  (d.probeWork(panel.stats) ? "  ·  Windows " + d.probeWork(panel.stats) : "") +
+                  (d.heartbeatTiming(panel.stats) ? "  ·  " + d.heartbeatTiming(panel.stats) : "")
         }
         ZText { d: panel.d; Layout.fillWidth: true; wrap: true; px: 12; muted: true
             text: "Windows  " + panel.num(panel.stats.hostCpu,1) + "% CPU  ·  " + panel.num(panel.stats.hostMB,0) +
@@ -326,11 +377,13 @@ Box {
                         ZText { d: panel.d; Layout.fillWidth: true; strong: true; text: stream.row.label || "Windows" }
                         ZText { d: panel.d; px: 12; color: stream.row.fixed ? d.success : d.quiet
                             text: !stream.row.interest ? d.t("暂停采集","暫停擷取","Capture paused") :
-                               stream.row.fixed ? d.t("已补原图","已補原圖","Source pixels") : (stream.row.codec || "—") + "  " +
-                               panel.num(stream.row.width,0) + " × " + panel.num(stream.row.height,0) }
+                               stream.row.fixed ? d.t("已补原图","已補原圖","Source pixels") : (stream.row.pictureCodec || stream.row.codec || "—") }
                     }
                     ZText { d: panel.d; Layout.fillWidth: true; px: 12; wrap: true
-                        text: panel.frames(stream.row) + "   fps    ·    " + panel.num(stream.row.sourceW,0) + " × " + panel.num(stream.row.sourceH,0) }
+                        readonly property var sizes: d.streamSize(stream.row)
+                        readonly property string reason: d.streamLimit(stream.row)
+                        text: panel.frames(stream.row) + "   fps    ·    " + sizes.label + "  " + sizes.value +
+                              (reason ? "    ·    " + reason : "") }
                     ZText { d: panel.d; Layout.fillWidth: true; px: 12; muted: true; wrap: true
                         text: (stream.row.fallback ? d.t("回退 VP8   ","回退 VP8   ","VP8 fallback   ") :
                             stream.row.efficient === 1 && stream.row.decodePower === 1 ? d.t("双端硬件   ","雙端硬體   ","Hardware on both ends   ") : "") +

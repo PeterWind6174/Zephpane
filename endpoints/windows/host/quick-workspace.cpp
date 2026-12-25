@@ -7,6 +7,8 @@
 #include "session-recovery.h"
 #include "trust-store.h"
 #include <QClipboard>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
@@ -25,6 +27,7 @@
 #include <QDateTime>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QSysInfo>
 #include <QUuid>
 #include <chrono>
 #include <iostream>
@@ -198,6 +201,16 @@ void HostWorkspaceModel::initializeDesktop(bool fromLogin) {
       case HostTray::Show: tray->reveal(); break;
       case HostTray::Pause: pause(stage != Stage::Paused); break;
       case HostTray::Stop: stop(); break;
+      case HostTray::Enable:
+        if (!allowRemote(true))
+          tray->reveal();
+        break;
+      case HostTray::Add:
+      case HostTray::Check:
+        tray->reveal();
+        if (window && !exiting && incoming.isEmpty())
+          QMetaObject::invokeMethod(window.data(), cmd == HostTray::Add ? "trayAdd" : "trayCheck");
+        break;
       case HostTray::Exit:
         if (home.managedLease.empty()) {
           quit();
@@ -324,9 +337,13 @@ void HostWorkspaceModel::updateTray() {
                 sharing ? label(L"停止共享并暂停接入", L"停止分享並暫停接入",
                                 L"End and suspend access")
                         : label(L"停止接入", L"停止接入", L"Stop accepting"),
-                label(L"退出", L"結束", L"Quit")},
+                label(L"退出 Zephpane", L"結束 Zephpane", L"Quit Zephpane"),
+                label(L"允许本机被控", L"允許控制本機", L"Allow remote access"),
+                label(L"添加设备…", L"加入裝置…", L"Add device…"),
+                label(L"连接体检", L"連線檢查", L"Connection check")},
                busy() || home.prefs.standby, sharing && stage != Stage::DesktopAway &&
-                                               access == ShareAccess::Control);
+                                               access == ShareAccess::Control,
+               !busy() || (idleStandby() && !adding()), stage == Stage::Paused);
 }
 QVariantMap HostWorkspaceModel::standbyGrants() const {
   // Count valid routes independently. A LAN grant is never an account grant.
@@ -428,6 +445,12 @@ void HostWorkspaceModel::showServer() {
     Q_EMIT serverFormReady();
 }
 QString HostWorkspaceModel::build() const { return QString::fromLatin1(zeph::buildId()); }
+QString HostWorkspaceModel::localName() const {
+  auto name = QSysInfo::machineHostName().trimmed();
+  if (name.endsWith(QStringLiteral(".local"), Qt::CaseInsensitive))
+    name.chop(6);
+  return name.isEmpty() ? QStringLiteral("Windows") : name;
+}
 void HostWorkspaceModel::cleanOldVersions() {
   if (home.managedLease.empty() || home.isolated || cleanup == "running")
     return;
@@ -482,13 +505,14 @@ void HostWorkspaceModel::cleanOldVersions() {
     Q_EMIT cleanupChanged();
   });
 }
-void HostWorkspaceModel::showServices() {
+bool HostWorkspaceModel::showServices() {
   wchar_t path[MAX_PATH]{};
   auto n = GetSystemDirectoryW(path, MAX_PATH);
   if (n && n < MAX_PATH) {
     auto base = QString::fromWCharArray(path, n);
-    QProcess::startDetached(base + "/mmc.exe", {base + "/services.msc"}, base);
+    return QProcess::startDetached(base + "/mmc.exe", {base + "/services.msc"}, base);
   }
+  return false;
 }
 void HostWorkspaceModel::checkConnection() {
   QVariantMap data{{"nearby", announcing()}, {"access", home.prefs.standby},
@@ -604,18 +628,19 @@ void HostWorkspaceModel::refresh() {
                                                : "zh-Hans"},
                 {"theme", QString::fromStdWString(p.theme)},
                 {"listMode", p.dense},
-                {"contrast", false},
-                {"reduceMotion", false},
-                {"opaque", true},
+                {"deviceGrid", p.deviceGrid},
+                {"contrast", p.contrast},
+                {"reduceMotion", p.reducedMotion},
+                {"opaque", p.opaque},
                 {"compact", p.compact},
-                {"accent", "#2361de"},
-                {"useSystemAccent", false}};
+                {"accent", QString::fromStdWString(p.accent)},
+                {"useSystemAccent", p.systemAccent}};
   config = {{"mac", QString::fromStdWString(p.mac)},
             {"closeToTray", p.closeToTray},
             {"hideOnShare", p.hideOnShare},
             {"tray", tray && tray->available()},
             {"standby", p.standby}, {"nearby", p.nearby},
-            {"confirmEach", p.confirmEach},
+            {"confirmEach", p.confirmEach}, {"allowPrivacy", p.allowPrivacy},
             {"recoverCrash", p.recoverCrash},
             {"managed", !home.managedLease.empty()},
             {"canLogin", home.managedLease.empty() && !home.isolated && tray != nullptr},
@@ -711,7 +736,10 @@ bool HostWorkspaceModel::setPreference(const QString &key,
   // local-approval lock again at the authenticated request boundary.
   const bool presentation = key == "login" || key == "recoverCrash" || key == "hideOnShare" ||
                             key == "closeToTray" || key == "theme" || key == "language" ||
-                            key == "listMode" || key == "compact" || key == "confirmEach" ||
+                            key == "contrast" || key == "reduceMotion" || key == "opaque" ||
+                            key == "useSystemAccent" || key == "accent" ||
+                            key == "listMode" || key == "deviceGrid" ||
+                            key == "compact" || key == "confirmEach" || key == "allowPrivacy" ||
                             key == "muteRemote";
   if (!editable() && !(idleAccess() && presentation))
     return false;
@@ -724,12 +752,26 @@ bool HostWorkspaceModel::setPreference(const QString &key,
     options.tr.value = text == "en" ? 2 : text == "zh-Hant" ? 1 : 0;
   else if (key == "delay" && value.toInt() >= 1 && value.toInt() <= 30)
     options.delay = unsigned(value.toInt()) * 1000;
+  else if (key == "allowPrivacy" && value.metaType().id() == QMetaType::Bool)
+    options.allowPrivacy = value.toBool();
   else if (key == "muteRemote")
     options.muteRemote = value.toBool();
+  else if (key == "accent" && HostOptions::validAccent(text.toStdWString()))
+    options.accent = text.toStdWString();
+  else if (key == "useSystemAccent")
+    options.systemAccent = value.toBool();
+  else if (key == "contrast")
+    options.contrast = value.toBool();
+  else if (key == "reduceMotion")
+    options.reducedMotion = value.toBool();
+  else if (key == "opaque")
+    options.opaque = value.toBool();
   else if (key == "compact")
     options.compact = value.toBool();
   else if (key == "listMode")
     options.dense = value.toBool();
+  else if (key == "deviceGrid")
+    options.deviceGrid = value.toBool();
   else if (key == "confirmEach" && value.metaType().id() == QMetaType::Bool)
     options.confirmEach = value.toBool();
   else if (key == "recoverCrash")
@@ -776,6 +818,10 @@ bool HostWorkspaceModel::grantAgent(const QString &ticket, bool enabled) {
 bool HostWorkspaceModel::limitDevice(const QString &ticket, unsigned rights, unsigned options) {
   return changeTrust(ticket, std::nullopt, LimitChange{rights, options});
 }
+bool HostWorkspaceModel::saveDevicePolicy(const QString &ticket, unsigned rights, unsigned options,
+                                          bool agent) {
+  return changeTrust(ticket, agent, LimitChange{rights, options});
+}
 bool HostWorkspaceModel::changeTrust(const QString &ticket, std::optional<bool> agent,
                                      std::optional<LimitChange> limits) {
   // QML only sees an opaque reference into this exact list. A stale
@@ -796,9 +842,11 @@ bool HostWorkspaceModel::changeTrust(const QString &ticket, std::optional<bool> 
         it->second.options == choice.options) {
       if (agent || limits) {
         auto &grant = it->second;
+        // Validate the entire draft on the local copy before a single save.
+        // A rejected Agent change must not leave the other grants half applied.
         if (!grant.valid(zeph::utcSeconds()) ||
-            !(limits ? grant.setLimits(limits->rights, limits->options)
-                     : grant.setAgent(*agent)))
+            (limits && !grant.setLimits(limits->rights, limits->options)) ||
+            (agent && !grant.setAgent(*agent)))
           return false;
         if (grant.rights == choice.rights && grant.options == choice.options)
           return true;
@@ -849,6 +897,7 @@ void HostWorkspaceModel::updateConsent() {
             {"watch", offer->watch},
             {"hd", offer->hd},
             {"documentRequest", offer->documentRequest},
+            {"oneUse", offer->oneUse},
             {"returning", offer->returning},
             {"seconds", int((offer->deadline - now + 999) / 1000)},
             {"folder", QString::fromStdWString(offer->folder)}};
@@ -970,7 +1019,18 @@ bool HostWorkspaceModel::openServer() {
   return account.begin();
 }
 void HostWorkspaceModel::openLocal(const QString &which) {
-  if (!editable() || !window || QGuiApplication::platformName() != "windows")
+  if (!window || QGuiApplication::platformName() != "windows")
+    return;
+  if (which == "exchange") {
+    // Opening a local folder never changes the session's file grants.
+    std::error_code ec;
+    const auto path = home.state / L"Exchange";
+    if (!std::filesystem::is_directory(path, ec) ||
+        !QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdWString(path.wstring()))))
+      Q_EMIT notice("exchangeMissing");
+    return;
+  }
+  if (!editable())
     return;
   auto parent = reinterpret_cast<HWND>(window->winId());
   if (!IsWindow(parent))
@@ -1173,6 +1233,7 @@ void HostWorkspaceModel::hideForSharing() {
     window->showMinimized();
 }
 void HostWorkspaceModel::tick() {
+  appScope.publishRecent();
   if (!task.valid())
     return;
   if (task.wait_for(0ms) == std::future_status::ready) {

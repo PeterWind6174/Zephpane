@@ -12,29 +12,34 @@ struct StillId {
   bool operator==(const StillId &) const = default;
 };
 struct StillStats {
-  uint64_t changes{}, repeats{}, bytes{}, commits{};
+  uint64_t changes{}, repeats{}, bytes{}, commits{}, retries{};
   bool held{};
 };
 class StillPublisher {
+  using Clock = std::chrono::steady_clock;
   struct Impl;
   std::unique_ptr<Impl> p;
 
 public:
-  explicit StillPublisher(DataPort &);
+  explicit StillPublisher(DataPort &, size_t retainedLimit = 128u * 1024 * 1024);
   ~StillPublisher();
   void profile(unsigned settleMs, unsigned kibPerSecond);
   // true when the normal video encoder should receive this frame.
-  // resumed is set only for the first change after a confirmed still.
+  // resumed marks a switch back from a confirmed still. Only the current
+  // foreground track may displace other tracks under memory pressure.
   bool observe(uint64_t track, int w, int h, const uint8_t *bgra, int stride,
-               bool *resumed = nullptr);
+               bool *resumed = nullptr, bool preferred = false);
   // Re-offer the unchanged pixels after a hold without reusing an old receipt.
   void refresh(uint64_t track);
+  // On uncover, only keep an exact still that both sides acknowledge.
+  // Otherwise keep its source pixels available for a fresh offer.
+  bool uncover(StillId displayed);
   void forget(uint64_t track);
   // Prefer a settled foreground track. This never bypasses the settle time
   // or the final receiver-side authorization check.
   bool tick(const std::function<void(StillId)> &invalidate,
-            uint64_t preferred = 0);
-  bool confirm(StillId key);
+            uint64_t preferred = 0, Clock::time_point now = Clock::now());
+  bool confirm(StillId key, Clock::time_point now = Clock::now());
   StillStats stats(uint64_t track) const;
 };
 class StillReceiver {

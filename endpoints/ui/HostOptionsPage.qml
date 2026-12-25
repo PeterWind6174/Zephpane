@@ -4,39 +4,25 @@ import QtQuick.Layouts
 
 PageFlow {
     id: options
-    required property int page
-    signal manageApps()
+    property string tab: "general"
+    onTabChanged: { cancelFlick(); contentY = 0 }
     signal accountSettings()
     signal accessSettings()
     readonly property Design ui: d
     readonly property var s: ui.session
     readonly property var local: s.local
-    readonly property bool agent: page === 2
     readonly property bool locked: s.busy || s.server.active
-    component ChoiceLine: RowLayout {
-        id: line
-        required property string setting
-        required property string label
-        required property var items
-        Layout.fillWidth: true
-        spacing: 15
-        ZText { d: options.ui; text: line.label; Layout.fillWidth: true; wrap: true }
-        ZChoice {
-            d: options.ui; current: options.ui.pref[line.setting]; options: line.items
-            onPicked: value => options.s.setPreference(line.setting, value)
-        }
-    }
     Box {
-        d: options.ui; visible: options.page === 3; gap: 7
+        d: options.ui; visible: options.tab === "advanced"; gap: 7
         PanelTitle {
-            objectName: options.page === 3 ? "workspaceEdition" : ""
+            objectName: "workspaceEdition"
             d: options.ui; glyph: "pc"; hint: options.s.build
             text: options.local.managed
                 ? d.t("Zephpane 安装版","Zephpane 安裝版","Zephpane · Installed")
                 : d.t("Zephpane 便携版模式","Zephpane 可攜版模式","Zephpane · Portable mode")
         }
         ZText {
-            objectName: options.page === 3 ? "serviceState" : ""
+            objectName: "serviceState"
             d: options.ui; Layout.fillWidth: true; wrap: true
             text: options.local.managed
                 ? d.t("当前工作台由 Windows 系统服务启动并管理。",
@@ -47,7 +33,7 @@ PageFlow {
                       "This workspace runs independently of the Windows service.")
         }
         ZText {
-            objectName: options.page === 3 ? "serviceScope" : ""
+            objectName: "serviceScope"
             d: options.ui; Layout.fillWidth: true; wrap: true; muted: true; px: 12
             text: options.local.managed
                 ? d.t("解锁和 UAC 确认仅供本人操作。需要暂停接入时，可在「设备」关闭「允许本机被控」。",
@@ -61,7 +47,7 @@ PageFlow {
             visible: !!options.local.managed
             Layout.fillWidth: true
             ZButton {
-                objectName: options.page === 3 ? "cleanOldVersions" : ""
+                objectName: "cleanOldVersions"
                 d: options.ui; small: true
                 enabled: options.s.cleanupStatus !== "running"
                 text: enabled ? d.t("清理旧版本缓存","清理舊版本快取","Clean old versions")
@@ -81,18 +67,18 @@ PageFlow {
         }
     }
     Box {
-        d: options.ui; visible: options.page === 3
+        d: options.ui; visible: options.tab === "general"
         PanelTitle { d: options.ui; glyph: "shield"; text: d.t("账号与访问","帳號與存取","Account & access") }
         RowLayout {
             ZButton {
-                objectName: options.page === 3 ? "accountSettings" : ""
+                objectName: "accountSettings"
                 d: options.ui; glyph: "link"
                 text: d.t("账号与临时协助","帳號與臨時協助","Account & help")
                 enabled: !options.s.busy || options.s.idleStandby || options.s.phase === "retrying"
                 onClicked: options.accountSettings()
             }
             ZButton {
-                objectName: options.page === 3 ? "accessSettings" : ""
+                objectName: "accessSettings"
                 d: options.ui; glyph: "prefs"
                 text: d.t("接入与安全","接入與安全","Access & security")
                 onClicked: options.accessSettings()
@@ -108,37 +94,10 @@ PageFlow {
             : d.t("共享期间设置已锁定。结束连接后可以修改。","共享期間設定已鎖定。結束連線後可以修改。","Settings are locked until the session ends.")
     }
     Box {
-        d: options.ui; visible: options.page === 1 || options.agent
-        PanelTitle {
-            d: options.ui; glyph: options.agent ? "agent" : "grid"
-            text: options.agent ? d.t("Agent 访问范围","Agent 存取範圍","Agent access") : d.t("共享的应用","共享的應用程式","Shared apps")
-        }
-        ZText {
-            d: options.ui; wrap: true; muted: true; Layout.fillWidth: true
-            text: options.agent
-                ? d.t("默认不向 Agent 开放应用。选择允许查询或截图的应用后，仍需在连接请求中分别授权。","預設不向 Agent 開放應用程式。選擇允許查詢或截圖的應用程式後，仍須在連線要求中分別授權。","Agents have no access by default. Select apps here, then approve the requested permissions per session.")
-                : d.t("控制哪些应用可以单独显示或远程启动。共享整个桌面时，屏幕上的内容仍然可见。","選擇可單獨顯示或遠端啟動的應用程式。共享整個桌面時，螢幕內容仍然可見。","Choose which apps can appear individually or launch remotely. Everything on screen remains visible when sharing the whole desktop.")
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            ZText {
-                d: options.ui; Layout.fillWidth: true; wrap: true
-                text: options.agent ? d.t("允许查询 %1 项   ·   允许截图 %2 项","允許查詢 %1 項   ·   允許截圖 %2 項","Inspect %1   ·   Capture %2").arg(options.local.inspect).arg(options.local.screenshots)
-                                    : d.t("已隐藏 %1 项   ·   禁止启动 %2 项","已隱藏 %1 項   ·   禁止啟動 %2 項","Hidden %1   ·   Launch blocked %2").arg(options.local.hidden).arg(options.local.noLaunch)
-            }
-            ZButton {
-                objectName: options.agent ? "agentScopeButton" : (options.page === 1 ? "appScopeButton" : "")
-                d: options.ui; primary: true; enabled: !options.locked; glyph: "prefs"
-                text: d.t("管理应用范围","管理應用程式範圍","Manage apps")
-                onClicked: options.manageApps()
-            }
-        }
-    }
-    Box {
-        d: options.ui; visible: options.page === 3
+        d: options.ui; visible: options.tab === "general"
         ZToggle {
             d: options.ui; Layout.fillWidth: true
-            objectName: options.page === 3 ? "muteRemote" : ""
+            objectName: "muteRemote"
             text: d.t("远程连接时静音 Windows 本机扬声器","遠端連線時靜音 Windows 本機揚聲器","Mute Windows speakers during remote audio")
             on: options.s.muteRemote
             caption: options.s.busy && !options.s.idleAccess
@@ -146,27 +105,13 @@ PageFlow {
                 : d.t("我的设备在 Mac 播放系统声音时生效。断开后恢复原状。","我的裝置在 Mac 播放系統音訊時生效。中斷後還原。","While my Mac plays system audio. The prior setting is restored on disconnect.")
             onUpdateValue: value => options.s.setPreference("muteRemote", value)
         }
+        ZButton { d: options.ui; small: true; glyph: "speaker"; text: d.t("单应用四路混音","單一應用程式四路混音","Four-channel mixer"); onClicked: d.unavailable(text) }
+    }
+    AppearancePane {
+        d: options.ui; visible: options.tab === "appearance"; enabled: !options.locked || options.s.idleAccess
     }
     Box {
-        d: options.ui; visible: options.page === 3; enabled: !options.locked || options.s.idleAccess
-        PanelTitle { d: options.ui; glyph: "prefs"; text: d.t("外观与语言","外觀與語言","Appearance & language") }
-        ChoiceLine {
-            objectName: options.page === 3 ? "workspaceLanguage" : ""
-            setting: "language"; label: options.ui.t("语言","語言","Language")
-            items: [["zh-Hans","简体中文"],["zh-Hant","繁體中文"],["en","English"]]
-        }
-        ChoiceLine {
-            setting: "theme"; label: options.ui.t("主题","主題","Theme")
-            items: [["system",options.ui.t("跟随系统","跟隨系統","System")],["light",options.ui.t("浅色","淺色","Light")],["dark",options.ui.t("深色","深色","Dark")]]
-        }
-        ZToggle {
-            d: options.ui; Layout.fillWidth: true; on: d.pref.listMode
-            text: d.t("紧凑设备列表","精簡裝置清單","Compact device list")
-            onUpdateValue: value => options.s.setPreference("listMode", value)
-        }
-    }
-    Box {
-        d: options.ui; visible: options.page === 3; enabled: !options.locked
+        d: options.ui; visible: options.tab === "keyboard"; enabled: !options.locked
         PanelTitle { d: options.ui; glyph: "time"; text: d.t("本机操作优先","本機操作優先","Local control") }
         ZText {
             d: options.ui; wrap: true; muted: true; Layout.fillWidth: true
@@ -188,23 +133,28 @@ PageFlow {
         }
     }
     Box {
-        d: options.ui; visible: options.page === 4
-        PanelTitle { d: options.ui; glyph: "folder"; text: d.t("文件目录","檔案目錄","File folder") }
+        d: options.ui; visible: options.tab === "display"
+        PanelTitle { d: options.ui; glyph: "pc"; text: d.t("画面与显示器","畫面與顯示器","Picture and displays") }
         ZText {
-            d: options.ui; wrap: true; muted: true; Layout.fillWidth: true
-            text: d.t("本人设备可以浏览个人文件夹和本机磁盘。临时协助默认使用 Exchange，也可单独选择一个文件夹。","本人裝置可以瀏覽個人資料夾和本機磁碟。臨時協助預設使用 Exchange，也可單獨選擇一個資料夾。","Your devices can browse your home folder and local disks. Temporary sessions use Exchange or one folder you choose.")
+            d: options.ui; Layout.fillWidth: true; muted: true; wrap: true
+            text: d.t("由 Mac 发起连接时，在 Mac 的「显示」中选择显示器、比例和缩放。","從 Mac 發起連線時，請在 Mac 的「顯示」中選擇顯示器、比例和縮放。","For sessions started from Mac, choose displays and scaling on the Mac.")
         }
-        RowLayout {
-            ZText { d: options.ui; text: d.windowsFolder; Layout.fillWidth: true; strong: true }
+        ZButton {
+            d: options.ui; text: d.t("Windows 显示设置","Windows 顯示設定","Windows display settings")
+            onClicked: Qt.openUrlExternally("ms-settings:display")
+        }
+        ZButton {
+            d: options.ui; text: d.t("远程画质与缩放","遠端畫質與縮放","Remote quality and scaling")
+            onClicked: d.unavailable(text)
+        }
+    }
+    Box {
+        d: options.ui; visible: options.tab === "advanced"
+        PanelTitle {
+            d: options.ui; glyph: "info"; text: "Zephpane"; hint: d.shell.build
             ZButton {
-                d: options.ui; visible: options.local.folderSelected; enabled: !options.locked
-                text: d.t("恢复默认","恢復預設","Use default")
-                onClicked: options.s.openLocal("clearFolder")
-            }
-            ZButton {
-                d: options.ui; glyph: "folder"; enabled: !options.locked
-                text: d.t("选择文件夹","選取資料夾","Choose folder")
-                onClicked: options.s.openLocal("folder")
+                objectName: "checkUpdates"; d: options.ui; small: true; glyph: "refresh"
+                text: d.t("检查更新","檢查更新","Check for updates"); onClicked: d.unavailable(text)
             }
         }
     }

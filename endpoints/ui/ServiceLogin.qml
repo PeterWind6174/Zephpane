@@ -74,8 +74,13 @@ ColumnLayout {
         invalid = extended = advanced = editServer = imported = false
         automatic = keep = saveAddress = retry = true
     }
+    function readyToLogin(): bool {
+        // The host grants one editing lease on demand. Merely viewing
+        // Settings must not pause LAN access or open a second dialog.
+        return !d.hostSide || target.active || d.session.openServer()
+    }
     function submit() {
-        if (!visible || !signIn.enabled) return
+        if (!visible || !signIn.enabled || !readyToLogin()) return
         const nodeId = mode === "direct" ? "" : node.text
         const options = {remember: keep, saveProfile: saveAddress, retry: retry,
                          automatic: keep && automatic}
@@ -116,7 +121,7 @@ ColumnLayout {
             d: login.d; small: true; visible: login.target.hasLogin
             objectName: "resumeLogin"
             text: d.t("恢复登录","恢復登入","Resume sign-in")
-            onClicked: { login.target.resumeLogin(); password.clear() }
+            onClicked: { if (login.readyToLogin()) login.target.resumeLogin(); password.clear() }
         }
     }
     ZText {

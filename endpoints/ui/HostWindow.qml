@@ -68,7 +68,22 @@ ApplicationWindow {
         }
     }
     Design { id: design; session: root.session; shell: root.session; hostSide: true }
+    HostTrayMenu { d: design; status: root.stateText }
+    property string tab: "general"
+    function settings(name: string) {
+        if (name === "access") { navigate(5); return }
+        tab = name
+        navigate(3)
+    }
+    function trayAdd() {
+        if (!root.occupied || (session.idleStandby && !session.adding)) {
+            navigate(5)
+            access.addMac()
+        }
+    }
+    function trayCheck() { navigate(7) }
     function navigate(page: int) {
+        if (page === 7 && !session.connectionCheck.running) session.checkConnection()
         if (page >= 0 && page < design.pages.length) section = page
     }
     function explain(code: string): string {
@@ -81,6 +96,7 @@ ApplicationWindow {
         case "conflict": return design.t("本机设置已更改，请核对后重试。","本機設定已變更，請核對後重試。","Local settings changed. Review them and try again.")
         case "trust": return design.t("无法读取或更新配对记录。","無法讀取或更新配對記錄。","Could not read or update device trust.")
         case "revoked": return design.t("已撤销信任，下次连接需重新配对。","已撤銷信任，下次連線需重新配對。","Trust revoked. Pair again next time.")
+        case "exchangeMissing": return design.t("还不能打开交换目录。首次传输会自动创建该目录。","還不能開啟交換資料夾。首次傳輸會自動建立該資料夾。","Cannot open Exchange. It is created on first use.")
         case "folder": return design.t("目录未更改。请选择本地普通文件夹，避开系统、用户根目录和链接。","目錄未變更。請選擇本機一般資料夾，避開系統、使用者根目錄與連結。","Folder unchanged. Choose a local folder outside the system and profile roots, without links.")
         case "discovery": return design.t("附近发现不可用，请在 Mac 手动输入地址。","附近探索無法使用，請在 Mac 手動輸入位址。","Discovery unavailable. Enter the address on the Mac.")
         case "network": return design.t("局域网暂不可用，正在等待网络恢复。","區域網路暫不可用，正在等候網路恢復。","Waiting for a local network connection.")
@@ -137,7 +153,7 @@ ApplicationWindow {
         }
     }
     component NavShortcut: Shortcut {
-        enabled: !commands.visible && !appScope.visible && !trusted.visible && !limits.visible && !confirmQuit.visible && !serverPanel.visible && !consent.visible
+        enabled: !unavailable.visible && !commands.visible && !appScope.visible && !trusted.visible && !limits.visible && !confirmQuit.visible && !serverPanel.visible && !consent.visible
     }
     NavShortcut { sequence: "Ctrl+Q"; onActivated: root.requestQuit() }
     NavShortcut { sequence: "Ctrl+K"; onActivated: commands.open() }
@@ -147,13 +163,17 @@ ApplicationWindow {
     NavShortcut { sequence: "Ctrl+3"; onActivated: root.navigate(4) }
     NavShortcut { sequence: "Ctrl+4"; onActivated: root.navigate(2) }
     NavShortcut { sequence: "Ctrl+5"; onActivated: root.navigate(3) }
+    NavShortcut { sequence: "Ctrl+6"; onActivated: root.navigate(6) }
+    NavShortcut { sequence: "Ctrl+7"; onActivated: root.navigate(7) }
     NavShortcut { sequence: "Ctrl+L"; onActivated: { root.navigate(5); access.focusAddress() } }
     RowLayout {
         anchors.fill: parent; spacing: 0
         WorkspaceSidebar {
             d: design; section: root.section; compact: root.compact
-            connected: root.occupied; canExpand: root.width >= 920 && (!root.occupied || root.session.idleAccess)
-            stopLabel: root.signedIn ? design.t("退出账号","登出帳號","Sign out") : root.sharing ? design.t("结束共享","結束共享","End sharing") : root.session.standby ? design.t("暂停接入","暫停接入","Suspend access") : design.t("停止连接","停止連線","Cancel")
+            connected: root.sharing; canExpand: root.width >= 920 && (!root.occupied || root.session.idleAccess)
+            sessionLabel: root.stateText
+            stopLabel: d.t("结束共享","結束分享","Stop sharing")
+            onOpenAccount: root.settings("account")
             onNavigate: index => root.navigate(index)
             onStop: root.session.stop()
             onToggle: root.session.setPreference("compact", !design.pref.compact)
@@ -163,79 +183,33 @@ ApplicationWindow {
             WorkspaceHeader {
                 d: design; section: root.section; status: root.stateText
                 statusColor: root.held || root.serverOffline || root.phase === "retrying" ? design.warning : root.sharing ? design.success : root.occupied ? design.accent : design.dim
+                canAdd: !root.occupied || (root.session.idleStandby && !root.session.adding)
+                onAdd: root.trayAdd()
                 onBack: root.navigate(0)
                 onSearch: commands.open()
+            }
+            SettingsTabs {
+                d: design; visible: root.section === 3 || root.section === 5
+                current: root.section === 5 ? "access" : root.tab
+                onPicked: value => root.settings(value)
             }
             StackLayout {
                 Layout.fillWidth: true; Layout.fillHeight: true
                 currentIndex: root.section
                 PageFlow {
                     d: design
-                    DeviceBanner {
-                        d: design; eyebrow: "WINDOWS  /  " + root.stateText
-                        title: root.sharing ? d.t("正在共享此电脑","正在共享這部電腦","Sharing this PC") : d.t("在 Mac 上使用 Windows","在 Mac 上使用 Windows","Use Windows on your Mac")
-                        summary: root.readyHint
-                        wideActions: true
-                        ZButton {
-                            objectName: "accessPage"; d: design; glyph: "shield"
-                            primary: root.signedIn || root.session.busy && !root.session.idleStandby
-                            text: root.signedIn ? (root.session.server.status.pendingKey
-                                    ? d.t("核对新设备","核對新裝置","Review device")
-                                    : d.t("账号与协助","帳號與協助","Account & help"))
-                                  : root.session.busy && !root.session.idleStandby ? d.t("查看连接","檢視連線","Session details") : d.t("接入设置","接入設定","Access settings")
-                            onClicked: root.signedIn ? serverPanel.open() : root.navigate(5)
-                        }
-                        ZButton {
-                            objectName: "openAccountFromDevices"; d: design; glyph: "link"; primary: true
-                            visible: !root.signedIn && (!root.session.busy || root.session.idleStandby || root.phase === "retrying")
-                            text: d.t("账号与协助","帳號與協助","Account & help")
-                            onClicked: root.session.showServer()
-                        }
+                    LocalCard {
+                        d: design; status: root.stateText
+                        onAccess: root.navigate(5)
                     }
-                    Box {
-                        d: design; inset: 14
-                        ZToggle {
-                            objectName: "allowRemoteSwitch"
-                            d: design; Layout.fillWidth: true
-                            text: d.t("允许本机被控","允許控制本機","Allow remote access")
-                            on: root.occupied && root.phase !== "stopping"
-                            enabled: root.phase !== "stopping" && (!root.session.local.trustFailed || on)
-                            caption: root.session.local.trustFailed ? root.explain("trust")
-                              : root.session.local.confirmEach
-                              ? d.t("每次连接都需在这台电脑上确认。","每次連線都需在這部電腦上確認。","Each connection requires local confirmation.")
-                              : on ? d.t("关闭后暂停接入，已配对的设备会保留。","關閉後暫停連線，已配對的裝置會保留。","Turning this off pauses access and keeps paired devices.")
-                              : d.t("关闭时暂停接入，保留登录和配对记录。","關閉時暫停接入，保留登入和配對記錄。","Access is paused. Sign-in and pairings are kept.")
-                            onUpdateValue: value => root.session.allowRemote(value)
-                        }
-                        ZText {
-                            objectName: "publicLanHint"; d: design; px: 12; muted: true
-                            Layout.fillWidth: true; wrap: true
-                            visible: root.session.publicLan && root.phase === "waiting"
-                            text: d.t("公用网络也可直连。只允许你认识的设备配对。","公用網路也可直連。只允許你認識的裝置配對。","Direct connections work on public networks. Pair only with devices you recognize.")
-                        }
-                        RowLayout {
-                            visible: root.phase === "waiting" && !!root.session.listeningAddress
-                            Layout.fillWidth: true; spacing: 8
-                            ZText {
-                                d: design; muted: true; px: 12
-                                text: d.t("局域网地址","區域網路位址","LAN address")
-                            }
-                            ZText {
-                                objectName: "standbyAddress"
-                                d: design; strong: true; Layout.fillWidth: true
-                                text: root.session.listeningAddress
-                            }
-                            ZButton {
-                                d: design; quiet: true; small: true; glyph: "copy"
-                                text: d.t("复制地址","複製位址","Copy address")
-                                onClicked: root.session.copyEndpoint(root.session.listeningAddress)
-                            }
-                        }
+                    ZText {
+                        d: design; Layout.fillWidth: true; muted: true; wrap: true; px: 12
+                        objectName: "publicLanHint"; visible: root.session.publicLan && root.phase === "waiting"
+                        text: d.t("公用网络也可直连。只允许你认识的设备配对。","公用網路也可直連。只允許認識的裝置配對。","LAN connections work on public networks. Pair only devices you trust.")
                     }
-                    PanelTitle {
-                        d: design
-                        text: d.t("受信任的设备","受信任的裝置","Trusted devices")
-                        hint: String(root.session.devices.length)
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 8
+                        ZText { d: design; px: d.headingSize; strong: true; Layout.fillWidth: true; text: d.t("我的设备","我的裝置","My devices") }
                         ZButton {
                             objectName: "resumeFromDevices"
                             d: design; small: true; primary: true; glyph: "play"
@@ -245,87 +219,280 @@ ApplicationWindow {
                             onClicked: root.session.ready(true)
                         }
                         ZButton {
-                            objectName: "addMacFromDevices"
-                            d: design; small: true; glyph: "plus"; primary: !root.session.resumable
-                            visible: !root.occupied || (root.session.idleStandby && !root.session.adding)
-                            text: d.t("添加 Mac","新增 Mac","Add a Mac")
-                            hint: d.t("在同一网络中用 6 位码或点一下允许完成配对","在同一網路用 6 位碼或按一下允許完成配對","Pair on this network using the six-digit code or Allow.")
-                            onClicked: {
-                                root.navigate(5)
-                                access.addMac()
-                            }
+                            objectName: "openAccountFromDevices"; d: design; glyph: "user"; trailingGlyph: "chevron"
+                            small: true; quiet: true
+                            text: root.session.server.status.pendingKey ? d.t("核对新设备","核對新裝置","Review new device")
+                                : root.signedIn ? d.t("账号设置","帳號設定","Account") : d.t("登录账号","登入帳號","Sign in")
+                            onClicked: root.settings("account")
                         }
                         ZButton {
-                            d: design; small: true; enabled: !root.occupied || root.session.idleAccess
-                            text: d.t("刷新","重新整理","Refresh")
-                            onClicked: root.session.refresh()
+                            d: design; small: true; quiet: true; glyph: "group"
+                            hint: d.t("设备分组","裝置群組","Device groups"); onClicked: d.unavailable(hint)
+                        }
+                        ZButton {
+                            d: design; small: true; glyph: "refresh"; quiet: true
+                            visible: !root.session.devices.length
+                            enabled: !root.occupied || root.session.idleAccess
+                            hint: d.t("刷新设备","重新整理裝置","Refresh devices"); onClicked: root.session.refresh()
                         }
                     }
                     Box {
-                        d: design; visible: root.session.devices.length === 0 && !root.session.local.trustFailed
+                        d: design
+                        visible: !root.session.devices.length || root.sharing || root.session.local.trustFailed || root.session.adding || root.held || root.phase === "retrying"
                         RowLayout {
                             spacing: 14
                             EntryIcon { d: design; glyph: "devices"; size: 39 }
                             ZText {
                                 d: design; Layout.fillWidth: true; muted: true; wrap: true
-                                objectName: "connectionGuide"
-                                text: root.session.local.trustFailed ? root.explain("trust") :
-                                      root.session.request.localOnly || root.session.request.pin ? access.guidance :
-                                      !root.occupied ? d.t("配对后，可以在这里管理每台 Mac 的权限。","配對後，可以在這裡管理每部 Mac 的權限。","Manage what each Mac can do here after pairing.") :
-                                      d.t("记住的 Mac 会显示在这里，点设备名称即可管理权限。","已記住的 Mac 會顯示在這裡，按裝置名稱即可管理權限。","Paired Macs appear here. Select a name to manage access.")
+                                objectName: "connectionGuide"; text: root.readyHint
+                            }
+                            ZButton {
+                                d: design; small: true; text: d.t("接入设置","接入設定","Access")
+                                onClicked: root.navigate(5)
                             }
                         }
                     }
-                    Repeater {
+                    DeviceFilterBar {
+                        id: hostFilters
+                        d: design
+                        current: "all"
+                        visible: root.session.devices.length > 0
+                        canRefresh: !root.occupied || root.session.idleAccess
+                        readonly property var rows: root.session.devices
+                        readonly property int hosted: rows.filter(m => m.account).length
+                        readonly property var matches: rows.map(m =>
+                            (current === "all" || (current === "service") === !!m.account) &&
+                            d.match(query, m.name))
+                        options: [
+                            ["all", d.t("全部","全部","All"), rows.length],
+                            ["lan", d.t("局域网","區域網路","LAN"), rows.length - hosted],
+                            ["service", d.t("自建账号","自架帳號","Account"), hosted]
+                        ]
+                        onPicked: key => current = key
+                        onRefresh: root.session.refresh()
+                        onVisibleChanged: if (!visible && rows.length === 0) { current = "all"; clear() }
+                        onAccepted: {
+                            const i = matches.indexOf(true)
+                            if (i >= 0 && i === matches.lastIndexOf(true)) {
+                                const card = peerList.itemAt(i)
+                                if (card) card.expanded = true
+                            }
+                        }
+                    }
+                    Box {
+                        d: design; visible: hostFilters.visible && !hostFilters.matches.includes(true)
+                        RowLayout {
+                            spacing: 14
+                            EntryIcon { d: design; size: 39; glyph: "pc" }
+                            ZText {
+                                d: design; wrap: true; muted: true; Layout.fillWidth: true
+                                text: d.t("没有匹配的设备","沒有相符的裝置","No matching devices")
+                            }
+                            ZButton {
+                                d: design; small: true; text: d.t("显示全部","顯示全部","Show all")
+                                onClicked: { hostFilters.current = "all"; hostFilters.clear() }
+                            }
+                        }
+                    }
+                    DeviceGrid {
+                        id: peerList
+                        d: design
+                        visible: hostFilters.visible && hostFilters.matches.includes(true)
                         model: root.session.devices
-                        Box {
-                            id: device
+                        card: Box {
+                            id: peer
+                            visible: !!hostFilters.matches[index]
                             required property var modelData
                             required property int index
-                            d: design
-                            inset: d.pref.listMode ? 10 : 16
+                            property bool expanded: false
+                            d: design; inset: d.pref.listMode && !d.pref.deviceGrid ? 12 : 18
+                            Layout.preferredWidth: 1
+                            Layout.minimumWidth: 0
+                            Layout.columnSpan: expanded ? peerList.columns : 1
                             DeviceRow {
-                                d: design; title: device.modelData.name
-                                objectName: "trustedDevice" + device.index
-                                interactive: root.session.canReview
-                                onActivated: trusted.review(device.modelData)
-                                readonly property string remaining: d.trustLabel(device.modelData.validUntil || 0)
-                                subtitle: (device.modelData.account ? d.t("自建账号","自建帳號","Self-hosted") : d.t("局域网","區域網路","LAN")) + "  ·  " + remaining
+                                stacked: !!design.pref.deviceGrid && !peer.expanded
+                                d: design; title: peer.modelData.name
+                                objectName: "hostDevice" + peer.index; interactive: true
+                                onActivated: peer.expanded = !peer.expanded
+                                onOptionsRequested: hostMenu.showMenu()
+                                subtitle: peer.modelData.account ? d.t("自建账号","自架帳號","Self-hosted") : d.t("局域网已配对","區網已配對","Paired on LAN")
                                 ZButton {
-                                    objectName: "trustDetails" + device.index
-                                    d: design; enabled: root.session.canReview
-                                    text: d.t("权限","權限","Permissions"); hint: device.modelData.name
-                                    onClicked: trusted.review(device.modelData)
+                                    d: design; small: true; selected: peer.expanded
+                                    trailingGlyph: selected ? "caretUp" : "down"
+                                    text: d.t("连接设置","連線設定","Connection settings")
+                                    onClicked: peer.expanded = !peer.expanded
+                                }
+                                ZButton { d: design; small: true; text: d.t("仅观看","僅觀看","View only"); onClicked: d.unavailable(d.t("从 Windows 观看","從 Windows 觀看","View from Windows")) }
+                                ZButton { d: design; small: true; primary: true; text: d.t("控制","控制","Control"); onClicked: d.unavailable(d.t("从 Windows 控制","從 Windows 控制","Control from Windows")) }
+                                DeviceActions {
+                                    id: hostMenu
+                                    d: design; objectName: "hostMore" + peer.index
+                                    identity: String(peer.modelData.ticket || "")
+                                    deviceName: peer.modelData.name || ""
+                                    pinned: false; editable: false
+                                    reviewable: root.session.canReview
+                                    removable: reviewable
+                                    onConfigure: peer.expanded = true
+                                    onInspect: trusted.review(peer.modelData)
+                                    onCheck: root.navigate(7)
+                                    onRemove: trusted.review(peer.modelData, true)
+                                }
+                            }
+                            ColumnLayout {
+                                visible: peer.expanded; Layout.fillWidth: true; spacing: 12
+                                ConnectionChoices {
+                                    d: design; routes: true; current: "auto"; remember: false; available: ["auto","lan","service"]
+                                    onPicked: d.unavailable(d.t("从 Windows 连接","從 Windows 連線","Connect from Windows"))
+                                }
+                                ConnectionChoices {
+                                    d: design; routes: false; current: ""; available: ["standard","desktop","hd"]
+                                    onPicked: d.unavailable(d.t("从 Windows 连接","從 Windows 連線","Connect from Windows"))
+                                }
+                                ZButton {
+                                    d: design; small: true; quiet: true; glyph: "shield"; enabled: root.session.canReview
+                                    text: d.t("权限与详情","權限與詳細資料","Permissions & details")
+                                    onClicked: trusted.review(peer.modelData)
+                                }
+                            }
+                        }
+                    }
+                    RecentApplications {
+                        d: design
+                        device: (root.session.server.status.name && root.session.server.status.name !== "Windows"
+                                 ? root.session.server.status.name : "") ||
+                                root.session.localName || d.t("本机","本機","This PC")
+                        entries: hostFilters.query ? [] : root.session.scope.recentApps
+                        onAllApps: { root.navigate(1); hostApps.showCategory("all") }
+                        onChosen: key => {
+                            const row = entries.find(item => item.key === key)
+                            if (!row) return
+                            if (!root.session.busy && !root.session.server.active)
+                                appScope.edit(false, row.title)
+                            else {
+                                root.navigate(1)
+                                hostApps.showCategory("recent", row.title)
+                            }
+                        }
+                    }
+                }
+                HostApplications {
+                    id: hostApps; objectName: "hostAppsPage"
+                    d: design; onDevices: root.navigate(0)
+                    onEdit: label => appScope.edit(false, label)
+                }
+                HostAgent {
+                    d: design; onEditScope: appScope.edit(true)
+                    onReview: device => trusted.review(device)
+                    onAccessSettings: root.navigate(5)
+                }
+                StackLayout {
+                    currentIndex: root.tab === "account" ? 1 : root.tab === "permissions" ? 2 : 0
+                    HostOptionsPage {
+                        d: design; tab: root.tab
+                        onAccessSettings: root.navigate(5)
+                        onAccountSettings: root.settings("account")
+                    }
+                    PageFlow {
+                        d: design
+                        Loader {
+                            Layout.fillWidth: true
+                            active: root.section === 3 && root.tab === "account"
+                            sourceComponent: AccountSettings {
+                                d: design; onDevices: root.navigate(0); onAssist: root.navigate(6)
+                            }
+                        }
+                    }
+                    PageFlow {
+                        d: design
+                        PanelTitle { d: design; glyph: "shield"; text: d.t("受信任的设备","受信任的裝置","Trusted devices"); hint: String(root.session.devices.length) }
+                        ZText {
+                            d: design; wrap: true; muted: true; Layout.fillWidth: true
+                            visible: !root.session.devices.length || !root.session.canReview
+                            text: root.session.local.trustFailed ? root.explain("trust") : root.session.devices.length
+                                ? d.t("当前无法编辑权限，结束连接后再试。","目前無法編輯權限，結束連線後再試。","End the current connection to edit permissions.")
+                                : d.t("配对后可在这里限制权限或撤销信任。","配對後可在這裡限制權限或撤銷信任。","Pair a device to limit or revoke its permissions.")
+                        }
+                        Repeater {
+                            model: root.session.devices
+                            Box {
+                                id: device
+                                required property var modelData
+                                required property int index
+                                d: design
+                                inset: d.pref.listMode ? 10 : 16
+                                DeviceRow {
+                                    d: design; title: device.modelData.name
+                                    objectName: "trustedDevice" + device.index
+                                    interactive: root.session.canReview
+                                    onActivated: trusted.review(device.modelData)
+                                    readonly property string remaining: d.trustLabel(device.modelData.validUntil || 0)
+                                    subtitle: (device.modelData.account ? d.t("自建账号","自建帳號","Self-hosted") : d.t("局域网","區域網路","LAN")) + "  ·  " + remaining
+                                    ZButton {
+                                        objectName: "trustDetails" + device.index
+                                        d: design; enabled: root.session.canReview
+                                        text: d.t("权限","權限","Permissions"); hint: device.modelData.name
+                                        onClicked: trusted.review(device.modelData)
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                HostOptionsPage { d: design; page: 1; onManageApps: appScope.edit(false) }
-                HostOptionsPage { d: design; page: 2; onManageApps: appScope.edit(true) }
-                HostOptionsPage {
-                    d: design; page: 3
-                    onAccessSettings: root.navigate(5)
-                    onAccountSettings: root.signedIn ? serverPanel.open() : root.session.showServer()
+                HostFiles {
+                    id: hostFiles; objectName: "hostFilesPage"
+                    d: design; onReview: device => trusted.review(device)
+                    onAccessSettings: root.settings("permissions")
                 }
-                HostOptionsPage { d: design; page: 4 }
                 HostAccess {
                     id: access; objectName: "hostAccessPage"
                     d: design; sharing: root.sharing; stateText: root.stateText
-                    onPage: value => root.navigate(value)
+                    onScopeRequested: {
+                        root.navigate(1)
+                        hostApps.showCategory("scope")
+                    }
+                    onFolderRequested: {
+                        root.navigate(4)
+                        hostFiles.tab = 0
+                        hostFiles.cancelFlick()
+                        hostFiles.contentY = 0
+                    }
+                    onLocalPriorityRequested: root.settings("keyboard")
+                    onCheckRequested: root.navigate(7)
                     onServerRequested: root.session.showServer()
                     onExitRequested: root.requestQuit()
+                }
+                Assistance {
+                    d: design; onAccountSettings: root.settings("account")
+                    onAccessSettings: root.navigate(5); onDevices: root.navigate(0)
+                }
+                Checkup {
+                    onStarted: root.section = 7
+                    d: design
+                    onRepair: issue => {
+                        if (issue === "account") root.settings("account")
+                        else if (issue === "access") root.settings("access")
+                        else if (issue === "network") Qt.openUrlExternally("ms-settings:network-status")
+                        else if (issue === "firewall") Qt.openUrlExternally("windowsdefender://network")
+                        else if (issue === "service") root.session.showServices()
+                        else root.navigate(0)
+                    }
                 }
             }
         }
     }
-    CommandPalette { id: commands; objectName: "hostCommands"; d: design; pages: design.pages; onGo: value => root.navigate(value) }
+    CommandPalette {
+        id: commands; objectName: "hostCommands"; d: design; pages: design.pages
+        onGo: value => root.navigate(value)
+        onOpenSettings: tab => root.settings(tab)
+        onOpenFiles: tab => { hostFiles.tab = tab; root.navigate(4) }
+    }
     HostTrust {
         id: trusted; objectName: "trustDialog"; d: design
-        onEditLimits: device => limits.review(device)
+        onEditLimits: (device, draft) => limits.review(device, draft)
     }
     HostLimits {
         id: limits; objectName: "limitDialog"; d: design
+        onBack: (device, draft) => trusted.review(device, false, draft)
         onManageApps: appScope.edit(false)
     }
     HostConsent { id: consent; objectName: "consentDialog"; d: design }
@@ -336,25 +503,16 @@ ApplicationWindow {
         onBackToDevices: root.navigate(0)
         onAboutToShow: { commands.close(); trusted.close(); confirmQuit.close() }
     }
-    Checkup {
-        d: design
-        onRepair: issue => {
-            if (issue === "account") root.session.showServer()
-            else if (issue === "network") Qt.openUrlExternally("ms-settings:network-status")
-            else if (issue === "firewall") Qt.openUrlExternally("windowsdefender://network")
-            else if (issue === "service") root.session.showServices()
-            else root.navigate(0)
-        }
-    }
+    Unavailable { id: unavailable; d: design }
     WorkspaceNotice { id: notification; objectName: "workspaceNotice"; d: design }
-    Popup {
+    ZPopup {
         id: confirmQuit; objectName: "quitDialog"
         property bool trayFailed: false
         anchors.centerIn: Overlay.overlay
         width: root.managedWorkspace ? 444 : 388; padding: 20; modal: true; focus: true
         onAboutToShow: trayFailed = false
         onOpened: if (root.managedWorkspace) cancelExit.forceActiveFocus()
-        background: Rectangle { radius: 15; color: design.panel; border.color: design.line }
+        popupDesign: design
         contentItem: ColumnLayout {
             spacing: 18
             ZText {

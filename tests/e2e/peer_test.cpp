@@ -1,4 +1,5 @@
 #include "peer.h"
+#include "compact-description.h"
 #ifdef _WIN32
 #include "capture_fixture.h"
 #endif
@@ -15,6 +16,22 @@ int forwardingFixture(std::string, const std::string &);
 int clipboardFixture(std::string, const std::string &);
 int exchangeFixture(std::string, const std::string &, bool);
 int main(int argc, char **argv) {
+  const bool compact = argc == 1;
+  if (compact) {
+    using namespace zeph::description;
+    const std::string plain(maxWire - 1, 'a');
+    const auto wire = encode(plain, true);
+    if (!wire.starts_with('Z') || wire.size() >= plain.size() ||
+        decodeCompact(wire) != plain || encode(plain, false) != "S" + plain ||
+        encode("v=0", true) != "Sv=0" || !encode(plain + "a", true).empty() ||
+        !decodeCompact(wire + "a").empty() ||
+        !decodeCompact(wire.substr(0, wire.size() - 1)).empty())
+      return 22;
+    auto corrupt = wire;
+    corrupt[4] = 127;
+    if (!decodeCompact(corrupt).empty())
+      return 23;
+  }
   const std::string address = argc > 1 ? argv[1] : "127.0.0.1:48731";
   // The optional roles exercise the same test across physical machines.
   std::string role = argc > 2 ? argv[2] : "both";
@@ -103,6 +120,8 @@ int main(int argc, char **argv) {
       if (!peer)
         continue;
       for (auto &e : peer->poll()) {
+        if (compact && e.kind == zeph::Event::Open)
+          peer->allowCompactDescription();
         if (e.kind == zeph::Event::Fault) {
           if (uiFixture && confirmed) {
             std::cout << "Viewer confirmed both modes and disconnected\n";
@@ -127,6 +146,9 @@ int main(int argc, char **argv) {
             continue;
           }
           published = peer->publish(outgoingTrack, codec);
+          if (picture && published &&
+              !peer->configureVideo(outgoingTrack, 15, 6000, true, true))
+            return 21;
           if (picture && (!published || !peer->configureVideo(outgoingTrack,
                     codec == Codec::Hevc ? 120 : codec == Codec::Hevc10 ? 60 : 30, 6000, true)))
             return 20;
@@ -267,6 +289,14 @@ int main(int argc, char **argv) {
         return 4;
       if (wgc)
         std::cout << "WGC fixture red -> green; occluder absent at sample\n";
+      if (compact) {
+        const auto &a = host->negotiationStats(), &b = viewer->negotiationStats();
+        if (a.compact < 2 || a.compact != b.compact || a.plainBytes != b.plainBytes ||
+            a.wireBytes != b.wireBytes || a.wireBytes >= a.plainBytes)
+          return 24;
+        std::cout << "Renegotiation " << a.plainBytes << " -> " << a.wireBytes
+                  << " bytes across " << a.messages << " messages\n";
+      }
       std::cout << (picture ? option : "VP8") << " track 719 and DTLS control acknowledgment OK\n";
       if (host && viewer) {
         host.reset();

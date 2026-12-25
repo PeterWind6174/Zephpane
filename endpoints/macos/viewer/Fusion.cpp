@@ -3,6 +3,7 @@
 #include "trust.h"
 
 #include <QCursor>
+#include <QDateTime>
 #include <QGuiApplication>
 #include <QScreen>
 
@@ -19,6 +20,9 @@ bool Viewer::privacyAvailable() const {
 }
 QString Viewer::privacyReason() const {
   if (privacyAvailable()) {
+    if (curtainOn && privacyMouseOnly && privacyFailure.isEmpty())
+      return displayText(prefs, "已开启 · 快捷键被占用，点击关闭", "已開啟 · 快捷鍵被佔用，點按關閉",
+                         "On · Shortcut busy, click to turn off");
     if (privacyFailure == "privacy-hotkey")
       return displayText(prefs, "Ctrl+Alt+P 已被占用", "Ctrl+Alt+P 已被佔用", "Ctrl+Alt+P is in use");
     if (privacyFailure == "privacy-no-monitor")
@@ -49,13 +53,27 @@ QString Viewer::privacyReason() const {
     return displayText(prefs, "请更新服务并重新登录", "請更新服務並重新登入", "Update server and sign in again");
   if (selfHosted() && !personalPair && remembered && trustDays == zeph::LocalGrant::indefinite)
     return displayText(prefs, "请先申请高清融合", "請先申請高畫質融合", "Request HD Fusion to update pairing");
+  if (privacyBlocked)
+    return displayText(prefs, "Windows 接入设置已关闭隐私屏权限", "Windows 接入設定已關閉隱私螢幕權限",
+                       "Disabled in Windows access settings");
   if (!personalControl())
     return displayText(prefs, "仅限控制我的设备", "僅限控制我的裝置", "Requires My Devices control");
   return displayText(prefs, "请更新 Windows 端", "請更新 Windows 端", "Update the Windows app");
 }
 
 QString Viewer::hdIssue() const {
-  if (hdFallback.isEmpty() || !connected() || onSecureDesktop || hiddenView)
+  if (!connected() || onSecureDesktop || hiddenView)
+    return {};
+  if (layoutState == "preparing")
+    return displayText(prefs, "正在准备虚拟屏…", "正在準備虛擬螢幕…", "Preparing virtual display…");
+  if (layoutState == "restoring")
+    return displayText(prefs, "正在还原窗口和显示设置…", "正在還原視窗及顯示設定…", "Restoring windows and display…");
+  if (layoutPending())
+    return layoutLeft
+        ? displayText(prefs, "还有 %1 个窗口待还原", "還有 %1 個視窗待還原",
+                      "Windows still to restore: %1").arg(layoutLeft)
+        : displayText(prefs, "显示设置待还原", "顯示設定待還原", "Display settings still to restore");
+  if (hdFallback.isEmpty())
     return {};
   const auto mode = !isFusion ? displayText(prefs, "当前为整屏", "目前為整個桌面", "Using desktop")
       : !movedDisplay.isEmpty() ? displayText(prefs, "高清融合仍在运行", "高畫質融合仍在執行", "HD Fusion still active")
@@ -71,7 +89,41 @@ QString Viewer::hdIssue() const {
       : hdFallback == "timeout" ? displayText(prefs, "未收到布局回执", "未收到佈局回覆", "Layout not confirmed")
       : hdFallback == "move" ? displayText(prefs, "部分窗口无法迁移", "部分視窗無法移動", "Some windows could not move")
       : displayText(prefs, "未获高清融合权限", "未獲高畫質融合權限", "HD Fusion not granted");
+  if (hdFallback == "move" && !hdUnmoved.isEmpty()) {
+    QStringList labels;
+    for (int id : hdUnmoved) {
+      const auto key = sources.value(id)["app"].toString();
+      const auto title = apps.value(key)["title"].toString().simplified().left(32);
+      if (!title.isEmpty() && !labels.contains(title))
+        labels.append(title);
+    }
+    if (!labels.isEmpty()) {
+      labels.sort();
+      return mode + " · " + displayText(prefs, "未迁移", "未移動", "Not moved") +
+             " · " + labels.mid(0, 2).join(" / ") + (labels.size() > 2 ? "…" : "");
+    }
+  }
   return mode + " · " + reason;
+}
+void Viewer::hdMoveResult(int id, bool arrived) {
+  // A delayed receipt can come from a window that has closed, arrived via
+  // the host's owner-follow path, or belongs to a superseded HD choice.
+  if (arrived) {
+    if (!hdUnmoved.remove(id) || hdFallback != "move")
+      return;
+    if (hdUnmoved.isEmpty()) {
+      hdFallback.clear();
+      note = displayText(prefs, "高清融合", "高畫質融合", "HD Fusion");
+    } else {
+      note = hdIssue();
+    }
+    emit changed();
+  } else if (!stopLayout && isFusion && sources.contains(id) &&
+             !sources.value(id)["migrated"].toBool() &&
+             sources.value(id)["display"].toString() != plannedDisplay) {
+    hdUnmoved.insert(id);
+    reportHdFallback("move");
+  }
 }
 void Viewer::reportHdFallback(const QString &reason) {
   if (hdFallback == reason && !note.isEmpty() && note == hdIssue())
@@ -120,8 +172,10 @@ void Viewer::applyScreenState(const QJsonObject &j) {
   const bool prior = curtainOn;
   const bool personal = personalControl() && !onSecureDesktop && !hiddenView && !isPreview &&
                         (rights & zeph::Input);
-  supportsPrivacy = personal && j["privacyVersion"].toInt() == 1;
-  curtainOn = supportsPrivacy && j["privacyOn"].toBool();
+  curtainOn = personal && j["privacyVersion"].toInt() == 1 && j["privacyOn"].toBool();
+  privacyBlocked = personal && !curtainOn && j["privacyBlocked"].toBool();
+  supportsPrivacy = personal && !privacyBlocked && j["privacyVersion"].toInt() == 1;
+  privacyMouseOnly = curtainOn && j["privacyShortcut"] == false;
   supportsMatch = personal && !isFusion && !multi && j["desktopMatchVersion"].toInt() == 1 &&
                   zeph::granted(rights, zeph::Desktop | zeph::Layout);
   desktopAdjusted = supportsMatch && j["desktopMatched"].toBool();
@@ -144,8 +198,11 @@ void Viewer::requestScreenChange(QJsonObject packet) {
   // Never queue uncovering a PC behind a pending mode-switch receipt.
   const bool privacy = packet["action"] == "privacy";
   const bool uncover = privacy && packet["enabled"] == false;
-  if (screenRequest && !uncover)
+  if (screenRequest && !uncover) {
+    if (privacy)
+      emit displayNotice("privacy-busy");
     return;
+  }
   const auto sent = send(std::move(packet));
   if (!sent) {
     if (privacy)
@@ -168,7 +225,11 @@ void Viewer::requestScreenChange(QJsonObject packet) {
   });
 }
 void Viewer::setPrivacy(bool on) {
-  if (!privacyAvailable() || on == curtainOn)
+  if (!privacyAvailable()) {
+    emit displayNotice("privacy-denied");
+    return;
+  }
+  if (on == curtainOn)
     return;
   requestScreenChange({{"action", "privacy"}, {"enabled", on}});
 }
@@ -214,15 +275,19 @@ void Viewer::confirmScreenChange(const QJsonObject &ack) {
 }
 
 QString Viewer::hdProfile() const { return "hd/" + deviceKey() + "/"; }
+static bool hdScaleOption(int scale) {
+  return scale == 0 || scale == 125 || scale == 150 || scale == 175 || scale == 200;
+}
+
 int Viewer::hdScale() const {
   if (!connected())
     return 0;
   const int scale = settings.value(hdProfile() + "scale", 0).toInt();
-  return scale == 150 || scale == 200 ? scale : 0;
+  return hdScaleOption(scale) ? scale : 0;
 }
 void Viewer::setHdScale(int scale) {
-  if (!personalControl() || !zeph::granted(rights, zeph::Layout) ||
-      (scale != 0 && scale != 150 && scale != 200) || scale == hdScale())
+  if (layoutChanging() || layoutPending() || !personalControl() || !zeph::granted(rights, zeph::Layout) ||
+      !hdScaleOption(scale) || scale == hdScale())
     return;
   settings.setValue(hdProfile() + "scale", scale);
   preparedKey.clear();
@@ -234,9 +299,9 @@ void Viewer::setHdScale(int scale) {
   emit changed();
 }
 void Viewer::useStandardFusion() {
-  if (connected() && isFusion && !hiddenView) {
+  if (connected() && !hiddenView && !onSecureDesktop && (rights & zeph::Fusion)) {
     choiceEpoch = epoch;
-    enterAfterChoice = false;
+    enterAfterChoice = !isFusion;
     chooseFusion("standard");
   }
 }
@@ -259,15 +324,14 @@ QString Viewer::fusionTarget() const {
   return screen;
 }
 void Viewer::planFusion(bool enter) {
-  if (!connected() || !(rights & zeph::Fusion) || hiddenView)
+  if (!connected() || layoutChanging() || layoutPending() || !(rights & zeph::Fusion) || hiddenView)
     return;
   choiceEpoch = epoch;
   enterAfterChoice = enter;
-  emit showWorkspace(enter ? 0 : 3);
   emit fusionChoiceNeeded(enter);
 }
 bool Viewer::chooseFusion(QString screen, int scale) {
-  if (!connected() || choiceEpoch != epoch || device.isEmpty() ||
+  if (!connected() || layoutChanging() || choiceEpoch != epoch || device.isEmpty() ||
       !(rights & zeph::Fusion) || hiddenView)
     return false;
   if (screen.isEmpty())
@@ -276,13 +340,13 @@ bool Viewer::chooseFusion(QString screen, int scale) {
   const auto target = displayInfo.value(screen);
   const bool native = target["nativeCanvas"].toBool() && target["virtualOutput"].toBool() &&
                       target["primary"].toBool() && displays.size() == 1;
-  if (!standard && ((!QList<int>{-1,0,150,200}.contains(scale)) ||
+  if (!standard && (layoutPending() || (scale != -1 && !hdScaleOption(scale)) ||
                     !zeph::granted(rights, zeph::Layout) || localRestore ||
                     (target["primary"].toBool() && !native) ||
                     !target["virtualScreen"].toBool() ||
                     (!movedDisplay.isEmpty() && movedDisplay != screen)))
     return false;
-  if (standard && (!movedDisplay.isEmpty() || !preparedKey.isEmpty()) && !restoreLayout())
+  if (standard && (layoutPending() || !movedDisplay.isEmpty() || !preparedKey.isEmpty()) && !restoreLayout())
     return false;
   choiceEpoch = 0;
   if (!standard && personalControl()) {
@@ -291,10 +355,17 @@ bool Viewer::chooseFusion(QString screen, int scale) {
       setHdScale(scale);
   }
   preparedKey.clear();
+  hdUnmoved.clear();
   hdFallback.clear();
   note = standard ? "标准融合" : "高清融合";
   requestedView = standard ? "standard" : "hd";
   settings.setValue("fusion/" + deviceKey(), screen);
+  if (personalControl() && remembered && !oneTimePair && prefs.value("rememberDevices").toBool() &&
+      (!selfHosted() || zeph::deviceId(expectedBinding.toStdString()))) {
+    if (!standard)
+      settings.setValue(hdProfile() + "chosenAt", QDateTime::currentMSecsSinceEpoch());
+    storeViewChoice(selfHosted() ? expectedBinding : deviceKey(), requestedView);
+  }
   plannedDisplay = screen;
   stopLayout = standard;
   considered.clear();
@@ -398,7 +469,7 @@ void Viewer::autoLayout() {
     scheduling = false;
     return;
   }
-  if (layoutOp || !layoutDue.hasExpired() || pending.writing || activationOp ||
+  if (layoutChanging() || layoutPending() || layoutOp || !layoutDue.hasExpired() || pending.writing || activationOp ||
       launchOp)
     return;
   if (!prepareHD())
@@ -414,6 +485,6 @@ void Viewer::autoLayout() {
   considered.insert(id);
   layoutOp = layoutAction(id, plannedDisplay, true);
   if (!layoutOp)
-    reportHdFallback("move");
+    hdMoveResult(id, false);
   layoutDue = QDeadlineTimer(220);
 }

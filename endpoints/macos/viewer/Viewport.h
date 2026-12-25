@@ -47,11 +47,12 @@ struct HoverPacing {
 struct SurfaceVersion {
   int64_t id, epoch, track, geometry, width, height, dpi;
 };
-// A codec rebind changes the track only. Reuse pixels, never the old input map.
+// A rebind may race a position-only move. Keep an identical pixel grid while
+// the replacement starts, never an old input map or an older geometry.
 constexpr bool canHoldTrack(SurfaceVersion a, SurfaceVersion b) {
   return a.id > 0 && a.id == b.id && a.epoch > 0 && a.epoch == b.epoch &&
          a.track > 0 && b.track > a.track && a.geometry > 0 &&
-         a.geometry == b.geometry && a.width > 0 && a.height > 0 &&
+         b.geometry >= a.geometry && a.dpi > 0 && a.width > 0 && a.height > 0 &&
          a.width == b.width && a.height == b.height && a.dpi == b.dpi;
 }
 enum class ResizePreview { None, Requested, Holding };
@@ -124,6 +125,19 @@ struct Viewport {
     return {center(px - x, width, w), center(height - (py - y), height, h)};
   }
 };
+// Native dialog titles can move locally before Windows activates them.
+// Exclude the system icon, the full min/max/close cluster and the client.
+inline bool inDialogTitle(Viewport view, double px, double py, int w, int h,
+                          int dpi, int titleHeight) {
+  if (dpi < 48 || dpi > 768 || w <= 0 || h <= titleHeight ||
+      titleHeight < std::round(14. * dpi / 96.) ||
+      titleHeight > std::round(48. * dpi / 96.) || !view.inside(px, py))
+    return false;
+  const auto [x, y] = view.input(px, py, w, h);
+  const double scale = dpi / 96.;
+  return x * w >= 36 * scale && x * w < w - 144 * scale &&
+         y * h >= 2 * scale && y * h < titleHeight;
+}
 // Coordinates here are local points. Pixel buffers are always preserved at
 // their negotiated resolution and every mapping uses the same aspect ratio.
 inline Viewport contain(double w, double h, double boxW, double boxH,
@@ -226,6 +240,63 @@ inline double restoredScale(double w, double h, double savedW, double savedH,
                            availableW / w, availableH / h});
   return (w * s >= 1 && h * s >= 1) ? s : 0;
 }
+// A late XAML frame margin can shift one rounded point while the
+// content still fits the original AppKit frame. Preserve the window
+// edges in that case. contain() still maps image and input uniformly.
+inline std::pair<double, double> restoredWindow(double w, double h, double scale,
+                                                 double savedW, double savedH,
+                                                 double availableW, double availableH) {
+  const auto x = std::round(w * scale), y = std::round(h * scale);
+  if (savedW <= availableW && savedH <= availableH && savedW >= 80 && savedH >= 40 &&
+      std::abs(x - savedW) <= 1 && std::abs(y - savedH) <= 1)
+    return {savedW, savedH};
+  return {x, y};
+}
+// Preserve the actual AppKit size, including window-specific zoom, across
+// the entire DPI transition. A staging or delayed intermediate rectangle
+// is never allowed to replace the pre-move reference.
+struct FusionSize {
+  double width{}, height{}, expires{};
+  bool migrated{};
+  // AppKit points at home are independent of the settling timer. Explorer
+  // can be physically back at 100% DPI while the host still owns the HD
+  // placement. Do not sample that temporary half-size as the return size.
+  double homeWidth{}, homeHeight{};
+  void begin(double w, double h) {
+    if (w > 0 && h > 0) {
+      homeWidth = w;
+      homeHeight = h;
+    }
+  }
+  void remember(double w, double h, double now, bool hd) {
+    if (hd && !homeWidth)
+      begin(w, h);
+    if (homeWidth) {
+      w = homeWidth;
+      h = homeHeight;
+    }
+    if (w > 0 && h > 0) {
+      width = w;
+      height = h;
+      expires = now + 1.9;
+      migrated = hd;
+    }
+    if (!hd)
+      homeWidth = homeHeight = 0;
+  }
+  void cancel(bool inHD) {
+    expires = 0;
+    if (!inHD)
+      homeWidth = homeHeight = 0;
+  }
+  double scale(double w, double h, double availableW, double availableH,
+               double now, bool hd) const {
+    if (hd != migrated || now >= expires || width <= 0 || height <= 0)
+      return 0;
+    return restoredScale(w, h, width, height, availableW, availableH);
+  }
+};
+
 inline double viewScale(double w, double h, double dpi, double backing,
                         double availableW, double availableH, bool original,
                         double preferred) {

@@ -11,6 +11,9 @@
 - (void)fitWindow:(id)sender {
   self.captionFits++;
 }
+- (void)applyScreenFit {
+  [super fitWindow:nil];
+}
 - (BOOL)offersAX {
   return self.inScope;
 }
@@ -18,6 +21,163 @@
   [self.sent addObject:@{@"action" : name, @"args" : extras}];
 }
 @end
+
+// Use a private pasteboard so the real AppKit reader sees both a file
+// and folder. Stop where the live pipe takes ownership of the URLs.
+@interface FinderBoard : NSObject
+@property(nonatomic, strong) NSPasteboard *draggingPasteboard;
+@property(nonatomic) NSDragOperation draggingSourceOperationMask;
+@property(nonatomic) NSPoint draggingLocation;
+@end
+@implementation FinderBoard
+@end
+@interface FileSurface : SurfaceProbe
+@property(nonatomic, strong) NSArray<NSURL *> *paths;
+@property(nonatomic, strong) NSDictionary *location;
+@property(nonatomic) NSUInteger promised;
+@end
+@implementation FileSurface
+- (NSDraggingSession *)beginDraggingSessionWithItems:(NSArray<NSDraggingItem *> *)items
+                                               event:(NSEvent *)event source:(id<NSDraggingSource>)source {
+  for (NSDraggingItem *item in items)
+    if ([item.item isKindOfClass:NSFilePromiseProvider.class])
+      ++self.promised;
+  return nil; // Stop at the AppKit handoff. Never start a system drag here.
+}
+- (void)reportMissedDrag:(NSString *)reason {}
+- (BOOL)submitFiles:(NSArray<NSURL *> *)urls at:(NSDictionary *)point {
+  self.paths = urls;
+  self.location = point;
+  return YES;
+}
+@end
+
+static int fileDragProbe() {
+  NSWindow *w = makeRemoteWindow(NO, NSMakeRect(0, 0, 640, 400));
+  auto s = [[FileSurface alloc] initWithFrame:w.contentView.bounds];
+  w.contentView = s;
+  s.ready = YES;
+  s.sent = [NSMutableArray array];
+  s.meta = @{@"app":@"explorer", @"width":@640, @"height":@400, @"id":@7,
+             @"track":@4, @"geometry":@5, @"epoch":@2, @"dropPreview":@YES};
+  s.config = @{@"canControl":@YES, @"windowDrop":@YES, @"canReceiveFiles":@YES,
+               @"inputVersion":@6, @"viewerGeneration":@3};
+  auto data = [FinderBoard new];
+  auto board = data.draggingPasteboard = [NSPasteboard pasteboardWithUniqueName];
+  data.draggingSourceOperationMask = NSDragOperationCopy | NSDragOperationMove;
+  data.draggingLocation = NSMakePoint(160, 100);
+  auto info = (id<NSDraggingInfo>)data;
+  auto file = [NSURL fileURLWithPath:@"/private/tmp/笔记 说明.txt" isDirectory:NO];
+  auto dir = [NSURL fileURLWithPath:@"/private/tmp/示例目录" isDirectory:YES];
+  @try {
+    if (![board writeObjects:@[file, dir]] || [s draggingEntered:info] != NSDragOperationCopy ||
+        !s.fileDropHighlight || !s.dropInstruction ||
+        [s.dropInstruction hitTest:NSZeroPoint] || s.paths)
+      return 224;
+    NSMutableDictionary *hint = [s.meta mutableCopy];
+    [hint addEntriesFromDictionary:s.config];
+    hint[@"serial"] = @(s.dropSerial);
+    hint[@"dropInto"] = @"child";
+    hint[@"op"] = @42;
+    [s applyDropHint:hint];
+    if (![s.hoverOperation isEqual:@42] || s.paths)
+      return 241;
+    data.draggingLocation = NSMakePoint(480, 200);
+    [s draggingUpdated:info];
+    [s applyDropHint:hint];
+    if (s.hoverOperation || !s.dropTimer)
+      return 242;
+    hint[@"serial"] = @(s.dropSerial);
+    hint[@"row"] = @[@120, @170, @600, @220];
+    [s applyDropHint:hint];
+    if (!s.dropRow || !CGRectContainsPoint(s.dropRow.frame, data.draggingLocation))
+      return 254;
+    data.draggingLocation = NSMakePoint(481, 200);
+    [s draggingUpdated:info];
+    if (![s.hoverOperation isEqual:@42] || !s.dropRow)
+      return 255;
+    if (![s prepareForDragOperation:info] || ![s performDragOperation:info] ||
+        s.dropTimer || s.dropRow || s.hoverLocation || ![s.location[@"previewOp"] isEqual:@42] ||
+        s.fileDropHighlight || s.dropInstruction || s.paths.count != 2 ||
+        ![s.paths[0].path isEqual:file.path] || ![s.paths[1].path isEqual:dir.path] ||
+        fabs([s.location[@"x"] doubleValue] - .75) > .005 ||
+        fabs([s.location[@"y"] doubleValue] - .5) > .005)
+      return 225;
+    s.paths = nil;
+    if ([s draggingEntered:info] != NSDragOperationCopy)
+      return 226;
+    s.config = @{@"paused":@YES};
+    if ([s prepareForDragOperation:info] || s.fileDropHighlight || s.dropInstruction ||
+        [s performDragOperation:info] ||
+        s.paths)
+      return 227;
+    data.draggingSourceOperationMask = NSDragOperationMove;
+    s.config = @{@"canControl":@YES, @"windowDrop":@YES, @"canReceiveFiles":@YES};
+    if ([s draggingEntered:info] != NSDragOperationNone || [s prepareForDragOperation:info])
+      return 228;
+
+    // The normal path must offer the file on the first outward drag, with
+    // no extra click. A response after release can only present a new handle.
+    s.meta = @{@"app":@"explorer", @"width":@640, @"height":@400, @"id":@7,
+               @"track":@4, @"geometry":@5, @"epoch":@2, @"finderDrag":@YES};
+    s.config = @{@"canControl":@YES, @"inputVersion":@6, @"viewerGeneration":@3};
+    NSMutableDictionary *reply = [s.meta mutableCopy];
+    [reply addEntriesFromDictionary:s.config];
+    reply[@"items"] = @[@{@"name":@"Test.txt", @"token":@"test-selection", @"folder":@NO}];
+    auto outside = ^NSEvent *(NSEventType type) {
+      return [NSEvent mouseEventWithType:type location:NSMakePoint(665, 160)
+                            modifierFlags:0 timestamp:1 windowNumber:w.windowNumber context:nil
+                              eventNumber:3 clickCount:1 pressure:1];
+    };
+    s.pressedButtons = 1;
+    s.gesture = 12;
+    reply[@"gesture"] = @12;
+    [s offerFinderFiles:reply];
+    [s mouseDragged:outside(NSEventTypeLeftMouseDragged)];
+    if (s.promised != 1 || s.pressedButtons ||
+        ![s.sent.lastObject[@"action"] isEqual:@"blur"] ||
+        ![s.sent.lastObject[@"args"][@"finderDrag"] boolValue])
+      return 242;
+    s.pressedButtons = 1;
+    s.gesture = 14;
+    [s mouseDragged:outside(NSEventTypeLeftMouseDragged)];
+    [s mouseUp:outside(NSEventTypeLeftMouseUp)];
+    const auto before = s.subviews.count;
+    [s offerFinderFiles:reply];
+    if (s.subviews.count != before || s.pressedButtons || s.promised != 1)
+      return 243;
+    reply[@"gesture"] = @14;
+    [s offerFinderFiles:reply];
+    if (s.subviews.count != before + 1 || s.promised != 1 ||
+        ![s.subviews.lastObject isKindOfClass:ZPReadyDrag.class])
+      return 244;
+    auto *handle = (ZPReadyDrag *)s.subviews.lastObject;
+    if (!handle.choose || !handle.take || ![handle.accessibilityRole isEqual:NSAccessibilityButtonRole])
+      return 256;
+    [s clearInteraction];
+    if (s.subviews.count != before)
+      return 245;
+    // Fast release with no intermediate leftMouseDragged outside Explorer.
+    [s.sent removeAllObjects];
+    s.gesture = 16;
+    s.pressedButtons = 1;
+    s.lastMouse = NSMakePoint(120, 100);
+    [s mouseUp:outside(NSEventTypeLeftMouseUp)];
+    if (s.sent.count != 2 || ![s.sent.firstObject[@"args"][@"finderOutside"] boolValue] ||
+        ![s.sent.lastObject[@"action"] isEqual:@"blur"] ||
+        ![s.sent.lastObject[@"args"][@"gesture"] isEqual:@16] || s.pressedButtons)
+      return 257;
+    reply[@"gesture"] = @16;
+    [s offerFinderFiles:reply];
+    if (s.promised != 1 || ![s.subviews.lastObject isKindOfClass:ZPReadyDrag.class])
+      return 258;
+    [s clearInteraction];
+  } @finally {
+    [board releaseGlobally];
+    [w orderOut:nil];
+  }
+  return 0;
+}
 
 // Local values consumed directly by the surface. No global event posting,
 // system pointer movement or access to any other application's input.
@@ -740,6 +900,33 @@ static int resizeCoverProbe() {
   if (![s frameData:square width:400 height:400] || !s.ready ||
       s.resizeCover || s.pixels.hidden || cover.contents || cover.superlayer)
     return 148;
+  // Use actual resize requests on a non-visible window. A fitted surface
+  // must return to its original zoom, position and remote pixel size.
+  [s applySize:NSMakeSize(300, 300)];
+  s.scale = .75;
+  const auto prior = w.frame;
+  [s applyScreenFit];
+  if (!s.issued.width || ![s.sent.lastObject[@"action"] isEqual:@"resize"])
+    return 238;
+  NSMutableDictionary *fit = [resized mutableCopy];
+  fit[@"geometry"] = @9;
+  fit[@"track"] = @7;
+  fit[@"width"] = s.sent.lastObject[@"args"][@"width"];
+  fit[@"height"] = s.sent.lastObject[@"args"][@"height"];
+  [s update:fit];
+  auto fw = [fit[@"width"] intValue], fh = [fit[@"height"] intValue];
+  if (fw <= 0 || fh <= 0 || int64_t(fw) * fh > 18000000 ||
+      ![s frameData:[NSMutableData dataWithLength:fw * fh * 4] width:fw height:fh])
+    return 239;
+  [s applyScreenFit];
+  if ([s.sent.lastObject[@"args"][@"width"] intValue] != 400 ||
+      [s.sent.lastObject[@"args"][@"height"] intValue] != 400)
+    return 240;
+  resized[@"geometry"] = @10;
+  resized[@"track"] = @8;
+  [s update:[resized copy]];
+  if (![s frameData:square width:400 height:400] || !NSEqualRects(prior, w.frame))
+    return 241;
   s.issued = s.desired = NSMakeSize(560, 400);
   [s layout];
   if (!s.resizeCover)
@@ -755,9 +942,9 @@ static int resizeCoverProbe() {
   s.config = @{@"canControl" : @YES, @"inputVersion" : @11};
   s.issued = s.desired = NSMakeSize(530, 400);
   [s layout];
-  resized[@"track"] = @7;
+  resized[@"track"] = @9;
   resized[@"epoch"] = @3;
-  resized[@"geometry"] = @9;
+  resized[@"geometry"] = @11;
   resized[@"width"] = @530;
   [s update:resized];
   if (s.ready || s.pixels.contents || s.resizeCover)
@@ -818,6 +1005,57 @@ static int layerFrameProbe() {
 
 static int surfaceProbe() {
   @autoreleasepool {
+    // AppKit must track the menu while its owner remains key. Deliver a
+    // move directly to a hidden view, without clicking or moving the mouse.
+    RemoteWindow *menu = makeRemoteWindow(NO, NSMakeRect(80, 80, 200, 120));
+    menu.keepsOwnerKey = YES;
+    SurfaceProbe *s = [[SurfaceProbe alloc] initWithFrame:menu.contentView.bounds];
+    menu.contentView = s;
+    s.config = @{@"inputVersion":@1, @"canControl":@YES};
+    s.sent = [NSMutableArray array];
+    [s update:@{@"epoch":@1, @"id":@2, @"track":@3, @"geometry":@4, @"width":@400,
+                @"height":@240, @"dpi":@96, @"app":@"notes", @"title":@"File",
+                @"owner":@1, @"menu":@YES}];
+    s.ready = YES;
+    [s layoutSubtreeIfNeeded];
+    if (!(s.tracking.options & NSTrackingActiveInActiveApp) ||
+        !(s.tracking.options & NSTrackingMouseEnteredAndExited) || menu.canBecomeKeyWindow)
+      return 220;
+    NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+        location:NSMakePoint(NSMidX(s.bounds), NSMidY(s.bounds))
+        modifierFlags:0 timestamp:1 windowNumber:menu.windowNumber context:nil
+        eventNumber:1 clickCount:0 pressure:0];
+    [s.sent removeAllObjects];
+    [s mouseMoved:event];
+    NSDictionary *position = s.sent.firstObject[@"args"];
+    if (s.sent.count != 1 || ![s.sent.firstObject[@"action"] isEqual:@"move"] ||
+        [position[@"gesture"] intValue] || [position[@"count"] intValue] ||
+        fabs([position[@"x"] doubleValue] - .5) > .01 ||
+        fabs([position[@"y"] doubleValue] - .5) > .01 || menu.visible || menu.keyWindow)
+      return 221;
+  }
+  @autoreleasepool {
+    NSScreen *screen = NSScreen.mainScreen;
+    for (NSScreen *candidate in NSScreen.screens)
+      if (NSPointInRect(NSEvent.mouseLocation, candidate.frame))
+        screen = candidate;
+    const NSRect area = screen.visibleFrame;
+    RemoteWindow *dialog = makeRemoteWindow(NO, NSMakeRect(0, 0, NSWidth(area) * 2, NSHeight(area)));
+    Surface *view = [[Surface alloc] initWithFrame:dialog.contentView.bounds];
+    dialog.contentView = view;
+    view.scale = 1;
+    placeDialog(dialog);
+    if (dialog.visible || view.applying || view.scale >= 1 || view.scale <= 0 ||
+        !NSContainsRect(area, dialog.frame) || !dialog.excludedFromWindowsMenu ||
+        fabs(NSMidX(area) - NSMidX(dialog.frame)) > 1 ||
+        fabs(NSMidY(area) - NSMidY(dialog.frame)) > 1)
+      return 218;
+    const NSRect once = dialog.frame;
+    placeDialog(dialog);
+    if (!NSEqualRects(once, dialog.frame))
+      return 219;
+  }
+  @autoreleasepool {
     NSWindow *window = makeRemoteWindow(NO, NSMakeRect(0, 0, 270, 150));
     const NSRect screen = NSScreen.mainScreen.visibleFrame;
     const CGFloat x = NSMinX(screen) + 20, top = NSMaxY(screen) - 20;
@@ -829,6 +1067,154 @@ static int surfaceProbe() {
         !NSContainsRect(NSInsetRect(screen, -1, -1), window.frame))
       return 214;
     [window orderOut:nil];
+  }
+  @autoreleasepool {
+    // No presentation or activation. The child must be anchored while
+    // hidden, and a dismissal before first paint must invalidate the reveal.
+    Agent *agent = [Agent new];
+    agent.windows = [NSMutableDictionary dictionary];
+    agent.options = @{@"canControl": @YES, @"inputVersion": @1};
+    RemoteWindow *owner = makeRemoteWindow(NO, NSMakeRect(180, 180, 500, 320));
+    Surface *view = [[Surface alloc] initWithFrame:owner.contentView.bounds];
+    view.meta = @{@"id":@71, @"epoch":@2, @"width":@1000, @"height":@640,
+                  @"x":@20, @"y":@30, @"track":@119, @"app":@"notes"};
+    owner.contentView = view;
+    agent.windows[@71] = owner;
+    auto packet = ^(NSDictionary *row) {
+      [agent packet:[NSJSONSerialization dataWithJSONObject:row options:0 error:nil]];
+    };
+    packet(@{@"type":@"source", @"id":@72, @"epoch":@2, @"track":@120, @"geometry":@1,
+             @"app":@"notes", @"menu":@YES, @"owner":@71, @"width":@206, @"height":@142,
+             @"dpi":@96, @"x":@100, @"y":@130, @"title":@"File"});
+    RemoteWindow *menu = agent.windows[@72];
+    if (menu.canBecomeKeyWindow || menu.canBecomeMainWindow ||
+        ![agent.switchableKeys isEqual:@[ @71 ]])
+      return 242;
+    NSMutableDictionary *bar = [((Surface *)menu.contentView).meta mutableCopy];
+    bar[@"menu"] = @NO;
+    bar[@"popupSurface"] = @YES;
+    bar[@"passivePopup"] = @YES;
+    packet(bar);
+    if (menu.canBecomeKeyWindow || ![agent.switchableKeys isEqual:@[ @71 ]])
+      return 243;
+    bar[@"menu"] = @YES;
+    [bar removeObjectForKey:@"passivePopup"];
+    [bar removeObjectForKey:@"popupSurface"];
+    packet(bar);
+    if (!menu.awaitingFirstFrame || menu.visible || menu.parentWindow ||
+        fabs(NSMinX(menu.frame) - NSMinX(owner.frame) - 40) > 1 ||
+        fabs(NSMaxY(owner.frame) - NSMaxY(menu.frame) - 50) > 1)
+      return 236;
+    if (NSWidth(menu.frame) != 103 || NSHeight(menu.frame) != 71)
+      return 251;
+    // Preserve a half-size viewport with 30 points of letterboxing on top.
+    [owner setContentSize:NSMakeSize(500, 380)];
+    [agent positionOwnedWindows];
+    const auto placed = menu.frame;
+    if (fabs(NSMaxY(owner.frame) - NSMaxY(placed) - 80) > 1)
+      return 252;
+    [agent positionOwnedWindows];
+    if (!NSEqualRects(placed, menu.frame))
+      return 253;
+    [agent revealNewWindow:menu];
+    if (menu.visible || !menu.awaitingFirstFrame)
+      return 237;
+    Surface *flyout = (Surface *)menu.contentView;
+    NSMutableDictionary *awaiting = [flyout.meta mutableCopy];
+    awaiting[@"outlinePending"] = @YES;
+    flyout.meta = awaiting;
+    flyout.ready = YES;
+    [agent revealNewWindow:menu];
+    if (menu.visible || !menu.awaitingFirstFrame || !menu.outlineDeadline)
+      return 239;
+    packet(@{@"type":@"remove", @"id":@72});
+    // Two sibling Win11 XAML flyouts (Command Bar directly above a tall Menu
+    // List near the bottom of the screen) must shift together as one unit so
+    // the lower menu never slides up over and hides the upper command bar.
+    const NSRect safe = (owner.screen ?: NSScreen.mainScreen).visibleFrame;
+    [owner setFrame:NSMakeRect(NSMinX(safe) + 40, NSMinY(safe) + 20, 500, 320) display:NO];
+    packet(@{@"type":@"source", @"id":@73, @"epoch":@2, @"track":@121, @"geometry":@1,
+             @"app":@"notes", @"owner":@71, @"width":@280, @"height":@60,
+             @"dpi":@96, @"x":@100, @"y":@400, @"title":@""});
+    packet(@{@"type":@"source", @"id":@74, @"epoch":@2, @"track":@122, @"geometry":@1,
+             @"app":@"notes", @"owner":@71, @"width":@280, @"height":@520,
+             @"dpi":@96, @"x":@100, @"y":@460, @"title":@""});
+    RemoteWindow *cmdBar = agent.windows[@73];
+    RemoteWindow *menuList = agent.windows[@74];
+    if (!cmdBar || !menuList ||
+        fabs(NSMinY(cmdBar.frame) - NSMaxY(menuList.frame)) > 1 ||
+        NSMinY(menuList.frame) < NSMinY(safe) - 1)
+      return 254;
+    // When Windows XAML resizes an already-displayed context menu (e.g. async
+    // shell extensions finishing), keep its previous crisp pixels visible with
+    // no dark "Waiting for video" flash until the replacement frame lands.
+    Surface *menuView = (Surface *)menuList.contentView;
+    NSMutableData *firstPixels = [NSMutableData dataWithLength:280 * 520 * 4];
+    memset(firstPixels.mutableBytes, 0xFF, firstPixels.length);
+    if (![menuView frameData:firstPixels width:280 height:520])
+      return 255;
+    [agent revealNewWindow:menuList];
+    const NSSize beforeResize = menuList.frame.size;
+    packet(@{@"type":@"source", @"id":@74, @"epoch":@2, @"track":@123, @"geometry":@2,
+             @"app":@"notes", @"owner":@71, @"width":@280, @"height":@560,
+             @"dpi":@96, @"x":@100, @"y":@460, @"title":@""});
+    [menuView layoutSubtreeIfNeeded];
+    if (!menuView.pixels.contents || !menuView.waiting.hidden || menuView.resizeCover ||
+        CGColorGetAlpha(menuView.layer.backgroundColor) > 0.01 ||
+        fabs(menuList.frame.size.height - beforeResize.height) > 1)
+      return 256;
+    NSMutableData *grownPixels = [NSMutableData dataWithLength:280 * 560 * 4];
+    memset(grownPixels.mutableBytes, 0xFF, grownPixels.length);
+    if (![menuView frameData:grownPixels width:280 height:560] ||
+        !menuView.ready || !menuView.waiting.hidden ||
+        menuList.frame.size.height <= beforeResize.height)
+      return 257;
+    packet(@{@"type":@"remove", @"id":@73});
+    packet(@{@"type":@"remove", @"id":@74});
+    [agent revealNewWindow:menu];
+    if (menu.visible || owner.visible || agent.windows[@72])
+      return 238;
+  }
+  if (int error = fileDragProbe())
+    return error;
+  @autoreleasepool {
+    using namespace zeph::nativefile;
+    auto base = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:
+        NSUUID.UUID.UUIDString] isDirectory:YES];
+    auto from = [base URLByAppendingPathComponent:@"staging" isDirectory:YES];
+    auto *fm = NSFileManager.defaultManager;
+    if (![fm createDirectoryAtURL:from withIntermediateDirectories:YES attributes:nil error:nil])
+      return 257;
+    @try {
+      int reports = 0;
+      bool saved = false, copied = false;
+      Staging root{from.path, {}, [&](bool ok, bool copy) {
+        ++reports;
+        saved = ok;
+        copied = copy;
+      }};
+      auto grant = std::make_shared<std::atomic_bool>(false);
+      auto name = @"Note.txt";
+      NSData *first = [@"original" dataUsingEncoding:NSUTF8StringEncoding];
+      NSData *second = [@"copy" dataUsingEncoding:NSUTF8StringEncoding];
+      auto original = [base URLByAppendingPathComponent:name];
+      if (![first writeToURL:original atomically:YES] ||
+          ![second writeToURL:[from URLByAppendingPathComponent:name] atomically:YES] ||
+          !publishToFolder(root, grant, name, base) || reports != 1 || saved || copied)
+        return 258;
+      *grant = true;
+      if (publishToFolder(root, grant, name, base) || reports != 2 || !saved || !copied ||
+          ![first isEqual:[NSData dataWithContentsOfURL:original]] ||
+          ![second isEqual:[NSData dataWithContentsOfURL:[base URLByAppendingPathComponent:@"Note 2.txt"]]])
+        return 259;
+      auto unicodeName = @"Caf\u00e9.txt";
+      if (![first writeToURL:[from URLByAppendingPathComponent:unicodeName] atomically:YES] ||
+          publish(root, grant, grant, unicodeName, [base URLByAppendingPathComponent:@"Cafe\u0301.txt"]) ||
+          reports != 3 || !saved || copied)
+        return 259;
+    } @finally {
+      [fm removeItemAtURL:base error:nil];
+    }
   }
   if (int error = layerFrameProbe())
     return error;
@@ -966,10 +1352,35 @@ static int surfaceProbe() {
       !CGPathContainsPoint(path, nullptr, CGPointMake(3.5, .5), true) ||
       CGPathContainsPoint(path, nullptr, CGPointMake(639.5, .5), true))
     return 42;
+  if (![s frameData:[NSMutableData dataWithLength:640 * 400 * 4] width:640 height:400])
+    return 141;
+  NSMutableDictionary *shadow = [original mutableCopy];
+  shadow[@"frameInsets"] = @"!05030507";
+  [s update:shadow];
+  [s layoutSubtreeIfNeeded];
+  auto insetMask = (CAShapeLayer *)s.pixels.mask;
+  if (!insetMask.path ||
+      CGPathContainsPoint(insetMask.path, nullptr, CGPointMake(5.5, 396.5), true) ||
+      !CGPathContainsPoint(insetMask.path, nullptr, CGPointMake(5.5, 175), true) ||
+      CGPathContainsPoint(insetMask.path, nullptr, CGPointMake(4.5, 175), true))
+    return 142;
+  [s setNeedsLayout:YES];
+  [s layoutSubtreeIfNeeded];
+  if (s.pixels.mask != insetMask)
+    return 143;
+  NSMutableDictionary *flyout = [shadow mutableCopy];
+  flyout[@"menu"] = @YES;
+  [s update:flyout];
+  [s layoutSubtreeIfNeeded];
+  auto menuMask = (CAShapeLayer *)s.pixels.mask;
+  if (!menuMask.path ||
+      !CGPathContainsPoint(menuMask.path, nullptr, CGPointMake(5.5, 396.5), true))
+    return 144;
   [s update:original];
   [s layoutSubtreeIfNeeded];
-  if (s.pixels.mask || !s.ready)
+  if (s.pixels.mask || !s.ready || s.pixels.cornerRadius <= 0)
     return 43;
+  s.pixels.contents = nil;
   if (int error = handoffGestureProbe(s))
     return error;
   auto desktop = makeRemoteWindow(YES, NSMakeRect(20, 50, 630, 450));
@@ -977,6 +1388,126 @@ static int surfaceProbe() {
       !(desktop.styleMask & NSWindowStyleMaskResizable) ||
       !(desktop.styleMask & NSWindowStyleMaskClosable))
     return 44;
+  {
+    auto view = [[SurfaceProbe alloc] initWithFrame:desktop.contentView.bounds];
+    desktop.contentView = view;
+    view.meta = @{@"id": @1, @"track": @2, @"epoch": @1, @"width": @1920, @"height": @1080};
+    NSMutableDictionary *options = [@{
+      @"inputVersion": @1, @"viewerGeneration": @3, @"desktopIme": @"windows",
+      @"rawKeys": @NO, @"keyProfile": @"office", @"keyBindings": @{},
+      @"scaleMode": @"auto", @"zoom": @1, @"desktopStatus": @YES, @"toolbar": @YES,
+      @"screens": @[@"first", @"second"], @"display": @"first", @"virtualDisplays": @[@"second"],
+      @"pictureMenu": @YES, @"quality": @"auto", @"hdr": @"auto", @"frameRate": @60,
+      @"codec": @"avc", @"chroma": @"420", @"theme": @"light",
+      @"privacyAvailable": @YES, @"privacyReason": @"Ctrl+Alt+P unavailable",
+      @"metrics": @{@"route": @"host/udp", @"local": @YES, @"delay": @12, @"mbps": @4.3}
+    } mutableCopy];
+    view.config = [options copy];
+    [view installDesktopToolbar];
+    [view layoutSubtreeIfNeeded];
+    if (![view.desktopBanner.stringValue containsString:@"12 ms"] ||
+        ![view.desktopBanner.stringValue containsString:@"4.30 Mbps"] ||
+        !view.privacyButton.enabled || ![view.privacyButton.toolTip containsString:@"Ctrl+Alt+P"] ||
+        [view canvasHeight] != NSHeight(view.bounds) - 26 ||
+        !view.floating || view.floating.hidden ||
+        [view.subviews indexOfObject:view.floating] <= [view.subviews indexOfObject:view.videoView])
+      return 211;
+    for (NSButton *iconBtn in @[view.backButton, view.screenMenuButton, view.startMenuButton,
+                                view.keyboardButton, view.soundButton, view.qualityButton,
+                                view.filesButton, view.diagButton, view.moreButton,
+                                view.endButton, view.foldButton]) {
+      if (iconBtn.title.length || iconBtn.attributedTitle.length)
+        return 216;
+    }
+    auto captureChrome = [&](NSString *name) {
+      NSString *dir = NSProcessInfo.processInfo.environment[@"ZP_CHROME_CAPTURE_DIRECTORY"];
+      if (!dir.length) return;
+      [view layoutSubtreeIfNeeded];
+      auto image = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+      [view cacheDisplayInRect:view.bounds toBitmapImageRep:image];
+      [[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+          writeToFile:[dir stringByAppendingPathComponent:name] atomically:YES];
+    };
+    for (CGFloat width : {326., 390., 710., 850., 1191.}) {
+      [desktop setContentSize:NSMakeSize(width, 632)];
+      [view placeTools];
+      NSRect bar = view.floating.frame;
+      if (NSWidth(bar) > width || NSHeight(bar) != 47 || view.floating.layer.cornerRadius != 14)
+        return 217;
+      CGFloat prior = 0;
+      for (NSView *v in view.toolItems.subviews) {
+        if (v.hidden) continue;
+        if (NSMinX(v.frame) < prior || NSMaxX(v.frame) > NSWidth(view.toolItems.bounds)) return 218;
+        if ([v isKindOfClass:NSButton.class] &&
+            (NSHeight(v.frame) != 33 || NSWidth(v.frame) < 33 || v.layer.cornerRadius != 9))
+          return 219;
+        prior = NSMaxX(v.frame) + 2;
+      }
+      if (view.moreButton.hidden || view.endButton.hidden ||
+          NSMaxX(view.foldButton.frame) > NSWidth(bar)) return 220;
+      if (width == 390) captureChrome(@"bar-narrow.png");
+    }
+    options[@"systemSound"] = @YES;
+    options[@"listening"] = @YES;
+    options[@"canControl"] = @YES;
+    options[@"screenDetails"] = @{@"first":@{@"width":@1920, @"height":@1080, @"hz":@60}};
+    [view configure:[options copy]];
+    [(ZPChromeButton *)view.filesButton hover:YES];
+    captureChrome(@"bar-light.png");
+    [(ZPChromeButton *)view.filesButton hover:NO];
+    auto frame = view.floating.frame;
+    options[@"privacyOn"] = @YES;
+    options[@"theme"] = @"dark";
+    [view configure:[options copy]];
+    if (!NSEqualRects(frame, view.floating.frame) || !zpDarkAppearance(view.floating)) return 221;
+    [desktop makeFirstResponder:view];
+    view.sent = [NSMutableArray array];
+    for (NSButton *b in @[view.screenMenuButton, view.modeButton, view.keyboardButton,
+                           view.qualityButton, view.moreButton]) {
+      [NSApp sendAction:b.action to:b.target from:b];
+      auto pop = view.commandPopup;
+      if (!pop || pop.anchor != b || pop.rows.count < 2 || pop.window != desktop ||
+          !NSContainsRect(pop.bounds, pop.panel.frame) || !((ZPChromeButton *)b).menuOpen) return 222;
+      if (!pop.drawer && NSIntersectsRect([pop convertRect:view.floating.bounds fromView:view.floating],
+                                          NSInsetRect(pop.panel.frame, 0, -6))) return 228;
+      if (b == view.screenMenuButton) captureChrome(@"bar-displays.png");
+      if (b == view.moreButton) captureChrome(@"bar-more.png");
+      if (b == view.qualityButton) {
+        captureChrome(@"bar-picture.png");
+        if (!pop.drawer || pop.panel.frame.size.width != 440) return 223;
+        [pop invoke:pop.rows.firstObject];
+        if (!pop.commands.supermenu || !pop.rows.firstObject.back) return 224;
+        [pop invoke:pop.rows.firstObject];
+        if (pop.commands != pop.rootMenu) return 225;
+      }
+      auto outside = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(11, 11)
+          modifierFlags:0 timestamp:0 windowNumber:desktop.windowNumber context:nil eventNumber:1
+          clickCount:1 pressure:1];
+      [pop mouseDown:outside];
+      if (view.sent.count) return 227;
+      if (view.commandPopup || ((ZPChromeButton *)b).menuOpen || desktop.firstResponder != view) return 226;
+    }
+    [view toggleTools:nil];
+    captureChrome(@"bar-folded.png");
+    if (!view.collapsed || !view.toolItems.hidden || view.foldButton.hidden || view.floating.hidden ||
+        !NSEqualSizes(view.foldButton.frame.size, NSMakeSize(59, 24)))
+      return 212;
+    options[@"desktopStatus"] = @NO;
+    options[@"toolbar"] = @NO;
+    [view configure:[options copy]];
+    if (!view.tools.hidden || !view.bannerStrip.hidden || view.floating.hidden || !view.collapsed ||
+        [view canvasHeight] != NSHeight(view.bounds))
+      return 213;
+    view.floating = [[NSVisualEffectView alloc] initWithFrame:NSZeroRect];
+    view.floating.hidden = YES;
+    options[@"toolbar"] = @YES;
+    [view configure:[options copy]];
+    if (view.floating.hidden || !view.collapsed)
+      return 214;
+    [view toggleTools:nil];
+    if (view.collapsed || view.toolItems.hidden)
+      return 215;
+  }
   [desktop close];
   const NSRect before = w.frame;
   auto event =
@@ -1504,6 +2035,43 @@ static int surfaceProbe() {
               width:540
              height:400])
     return 94;
+  // Moving an unchanged window between encoders must never install the
+  // resize blur or momentarily hide either its sharp content or mask.
+  moved[@"track"] = @35;
+  moved[@"restricted"] = @NO;
+  [s update:[moved copy]];
+  auto still = [NSMutableData dataWithLength:540 * 400 * 4];
+  if (![s frameData:still width:540 height:400])
+    return 246;
+  id sharp = s.pixels.contents;
+  moved[@"track"] = @36;
+  [s update:[moved copy]];
+  [s layout];
+  if (!sharp || s.pixels.contents != sharp || s.pixels.hidden || s.ready ||
+      s.resizeCover || !s.waiting.hidden)
+    return 247;
+  auto limit = s.holdToken;
+  moved[@"geometry"] = @([moved[@"geometry"] longLongValue] + 1);
+  moved[@"track"] = @37;
+  [s update:[moved copy]];
+  [s layout];
+  if (s.holdToken != limit || s.pixels.hidden || s.resizeCover || !s.waiting.hidden)
+    return 248;
+  if (metalDevice() && !getenv("ZP_TEST_BITMAP_FALLBACK")) {
+    auto data = static_cast<const uint8_t *>(still.bytes);
+    auto video = [ZPVideoPlanes copyFrom:data length:540 * 400 * 3 / 2
+                                     width:540 height:400 pq:NO bgra:NO];
+    auto detail = [ZPVideoPlanes copyFrom:data length:still.length
+                                      width:540 height:400 pq:NO bgra:YES];
+    if (![s installFrame:video width:540 height:400] || !s.videoLayer || !s.ready ||
+        !s.videoLayer.presentsWithTransaction || s.resizeCover || s.pixels.hidden)
+      return 249;
+    auto chain = s.videoLayer;
+    if (![s installFrame:detail width:540 height:400] || chain != s.videoLayer ||
+        chain.presentsWithTransaction || s.pixels.contents ||
+        ![s installFrame:video width:540 height:400] || s.videoLayer != chain)
+      return 250;
+  }
   moved[@"track"] = @0;
   [s update:[moved copy]];
   if (s.pixels.contents || s.ready || s.waiting.hidden)

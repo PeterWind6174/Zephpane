@@ -22,7 +22,10 @@ LRESULT CALLBACK curtain(HWND window, UINT msg, WPARAM w, LPARAM l) {
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(85, 85, 85));
     const auto previous = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-    DrawTextW(dc, L"Zephpane  远程隐私屏开启   ·   Ctrl + Alt + P 退出", -1,
+    const auto hint = GetWindowLongPtrW(window, GWLP_USERDATA)
+        ? L"Zephpane  隐私屏已开启   ·   Ctrl + Alt + P 退出"
+        : L"Zephpane  隐私屏已开启   ·   在 Mac 上再次点击隐私屏关闭";
+    DrawTextW(dc, hint, -1,
               &rect, DT_BOTTOM | DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(dc, previous);
     EndPaint(window, &paint);
@@ -65,9 +68,9 @@ struct Curtains {
     using Result = PrivacyScreen::Result;
     if (!interactiveDesktop() || !supported())
       return Result::Unsupported;
+    // Optional convenience only. A shortcut owned by another application
+    // must not prevent the user from toggling the curtain with the mouse.
     registered = RegisterHotKey(nullptr, exitKey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'P');
-    if (!registered)
-      return Result::HotkeyBusy;
     WNDCLASSW wc{};
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpfnWndProc = curtain;
@@ -89,6 +92,7 @@ struct Curtains {
       if (!h)
         return Result::Failed;
       windows.push_back(h);
+      SetWindowLongPtrW(h, GWLP_USERDATA, registered ? 1 : 0);
       // Give the compositor a real surface before reading its affinity.
       // It stays completely transparent while we check every output.
       if (!SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA) ||
@@ -104,7 +108,7 @@ struct Curtains {
     }
     if (windows.empty())
       return Result::NoScreen;
-    // No monitor is covered before every window and the exit chord are ready.
+    // Cover only after capture exclusion has succeeded on every output.
     if (!interactiveDesktop())
       return Result::Failed;
     for (auto h : windows) {
@@ -177,6 +181,7 @@ PrivacyScreen::Result PrivacyScreen::start() {
       try {
         Curtains masks;
         const auto state = masks.show();
+        shortcut = masks.registered;
         visible = state == Result::Started;
         signal.set_value(state);
         if (visible.load())

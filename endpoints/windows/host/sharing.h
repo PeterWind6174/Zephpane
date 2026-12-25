@@ -8,6 +8,8 @@
 #include "workspace.h"
 #include <bcrypt.h>
 #include <iostream>
+#include <map>
+#include <optional>
 #include <shellapi.h>
 #include <stdexcept>
 #include <string>
@@ -274,11 +276,18 @@ public:
     return result;
   }
   void confirm(bool persistent, bool watch, bool returning = false,
-               bool hd = false, bool documents = false) {
+               bool hd = false, bool documents = false, uint32_t onceLimit = 0) {
     if (channel)
       channel->confirm(requestId, persistent, watch, GetTickCount64(), returning,
-                       hd, documents);
-    if (!persistent)
+                       hd, documents, onceLimit);
+    if (onceLimit && !channel) {
+      maximum = zeph::sanitize(maximum & onceLimit);
+      if (result == IDYES && (chosen.scope & ~maximum))
+        result = IDNO;
+      if (!result && dialog)
+        refresh(dialog);
+    }
+    if (!persistent || onceLimit)
       oneTime();
   }
   bool nearby(std::wstring pin, bool persist, bool watch) {
@@ -364,46 +373,153 @@ class SharingPanel {
   ShareAccess access{ShareAccess::Idle};
   HWND panel{}, pauseButton{};
   HWND list{}, restore{}, toggle{}, endData{}, exchangeFolder{};
+  HWND title{}, stopButton{}, fold{}, permissions{}, grantsLabel{}, hint{}, noData{}, tips{};
+  bool placedByUser = false;
+  std::wstring pauseHint;
   bool revokeRequested = false;
-  std::wstring dataNotice;
+  std::wstring dataNotice, device;
   std::filesystem::path localFolder;
-  bool expanded = true, restoreNow = false, privatePanel = false;
-  int rowHeight{}, panelWidth{};
-  std::wstring moved;
-  void arrange() {
-    bool active = !moved.empty();
-    SetWindowTextW(
-        toggle, expanded
-                    ? tr(L"虚拟屏应用  ▴", L"虛擬螢幕程式  ▴", L"HD apps  ▴")
-                    : tr(L"虚拟屏应用  ▾", L"虛擬螢幕程式  ▾", L"HD apps  ▾"));
-    std::wstring label = tr(L"  已移到虚拟屏  ", L"  已移至虛擬螢幕  ",
-                            L"  On virtual display  ") +
-                         moved;
-    SetWindowTextW(list, label.c_str());
-    ShowWindow(list, active && expanded ? SW_SHOWNOACTIVATE : SW_HIDE);
-    ShowWindow(restore, active ? SW_SHOWNOACTIVATE : SW_HIDE);
-    ShowWindow(toggle, active ? SW_SHOWNOACTIVATE : SW_HIDE);
-    auto rows = active ? (expanded ? 4 : 2) : 1;
-    if (!dataNotice.empty()) {
-      int left = localFolder.empty() ? 0 : panelWidth * 2 / 5;
-      SetWindowPos(exchangeFolder, nullptr, 0, rows * rowHeight, left,
-                   rowHeight, SWP_NOZORDER | SWP_NOACTIVATE);
-      SetWindowPos(endData, nullptr, left, rows * rowHeight, panelWidth - left,
-                   rowHeight, SWP_NOZORDER | SWP_NOACTIVATE);
-      SetWindowTextW(endData, dataNotice.c_str());
-      ++rows;
+  bool expanded = true, privatePanel = false, details = false;
+  int rowHeight{}, panelWidth{}, headHeight{};
+  bool displayChanged{};
+  SIZE lastShape{};
+  std::map<std::wstring, std::wstring> moved;
+  std::optional<std::wstring> restoreNow;
+  uint32_t currentGrants{};
+  POINT offset{};
+
+  void showPermissions(uint32_t value) {
+    currentGrants = value;
+    std::wstring names;
+    auto grant = [&](uint32_t mask, const wchar_t *name) {
+      if (value & mask) {
+        if (!names.empty())
+          names += L"  ·  ";
+        names += name;
+      }
+    };
+    grant(zeph::Desktop, tr(L"整屏", L"整個桌面", L"Desktop"));
+    grant(zeph::Fusion, tr(L"融合", L"融合", L"Fusion"));
+    grant(zeph::Input, tr(L"键鼠", L"鍵鼠", L"Input"));
+    grant(zeph::Launch, tr(L"启动应用", L"啟動應用程式", L"Launch"));
+    grant(zeph::Layout, tr(L"窗口布局", L"視窗配置", L"Layout"));
+    grant(zeph::Inspect, tr(L"查询控件", L"查詢控制項", L"Inspect"));
+    grant(zeph::CaptureWindow, tr(L"窗口截图", L"視窗截圖", L"Screenshots"));
+    grant(zeph::Automate, tr(L"Agent 操作", L"Agent 操作", L"Automation"));
+    grant(zeph::Background, tr(L"后台", L"背景", L"Background"));
+    grant(zeph::AgentConnect, tr(L"Agent 连接", L"Agent 連線", L"Agent link"));
+    grant(zeph::Audio, tr(L"声音", L"音訊", L"Audio"));
+    grant(zeph::ClipText, tr(L"剪贴板文字", L"剪貼簿文字", L"Text clipboard"));
+    grant(zeph::ClipImage, tr(L"剪贴板图片", L"剪貼簿圖片", L"Image clipboard"));
+    grant(zeph::ClipFile, tr(L"剪贴板文件", L"剪貼簿檔案", L"File clipboard"));
+    grant(zeph::FileSend, tr(L"发送文件", L"傳送檔案", L"Send files"));
+    grant(zeph::FileReceive, tr(L"接收文件", L"接收檔案", L"Receive files"));
+    grant(zeph::Forward, tr(L"端口转发", L"連接埠轉送", L"Forwarding"));
+    SetWindowTextW(grantsLabel, names.c_str());
+  }
+  void place(POINT at, int height) {
+    const auto monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{sizeof(info)};
+    if (GetMonitorInfoW(monitor, &info)) {
+      const RECT &r = info.rcWork;
+      at.x = std::clamp(at.x, r.left, std::max(r.left, r.right - panelWidth));
+      at.y = std::clamp(at.y, r.top, std::max(r.top, r.bottom - height));
     }
-    ShowWindow(exchangeFolder, !dataNotice.empty() && !localFolder.empty()
-                                   ? SW_SHOWNOACTIVATE
-                                   : SW_HIDE);
-    ShowWindow(endData, !dataNotice.empty() ? SW_SHOWNOACTIVATE : SW_HIDE);
-    SetWindowPos(panel, nullptr, 0, 0, panelWidth, rowHeight * rows,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    style.corners(panel, panelWidth, rowHeight * rows);
-    privatePanel =
-        active && SetWindowDisplayAffinity(panel, WDA_EXCLUDEFROMCAPTURE);
-    if (!active)
-      SetWindowDisplayAffinity(panel, WDA_NONE);
+    SetWindowPos(panel, nullptr, at.x, at.y, panelWidth, height,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+  }
+  void arrange(const RECT *suggested = nullptr) {
+    if (!panel)
+      return;
+    const bool displayUpdate = std::exchange(displayChanged, false);
+    const bool control = access == ShareAccess::Control;
+    const auto header = style.header(expanded, control);
+    panelWidth = header.width;
+    headHeight = header.height;
+    rowHeight = style.pixels(40);
+    const int pad = style.pixels(8), w = panelWidth - 2 * pad;
+    int y = pad;
+    auto row = [&](HWND child, bool visible, int x, int width, int h) {
+      if (visible)
+        SetWindowPos(child, nullptr, x, y, width, h,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+      else
+        ShowWindow(child, SW_HIDE);
+    };
+    const int head = headHeight - pad * 2;
+    row(title, true, 0, header.title, head);
+    row(pauseButton, control, header.pause, header.action, head);
+    row(stopButton, true, header.stop, header.action, head);
+    row(fold, true, header.fold, header.chevron, head);
+    y = headHeight;
+    SetWindowTextW(fold, expanded ? tr(L"收起", L"收起", L"Less")
+                                  : tr(L"展开", L"展開", L"More"));
+    const bool notice = expanded && !pauseHint.empty();
+    const int noticeHeight = notice ? style.textHeight(hint, w - 2 * pad) : 0;
+    if (notice) {
+      row(hint, true, pad * 2, w - 2 * pad, noticeHeight);
+      y += noticeHeight;
+    } else {
+      ShowWindow(hint, SW_HIDE);
+    }
+    const bool active = !moved.empty();
+    const bool apps = active && expanded;
+    const int listHeight = int(std::min<size_t>(moved.size(), 4)) *
+        int(std::max<LRESULT>(1, SendMessageW(list, LB_GETITEMHEIGHT, 0, 0))) + style.pixels(6);
+    row(list, apps, pad * 2, w - 2 * pad, listHeight);
+    if (apps)
+      y += listHeight + style.pixels(4);
+    row(toggle, apps, pad, w / 2, rowHeight);
+    row(restore, apps, pad + w / 2, w - w / 2, rowHeight);
+    if (apps)
+      y += rowHeight;
+    row(permissions, expanded, pad, w * 2 / 5, rowHeight);
+    row(endData, expanded && !dataNotice.empty(), pad + w * 2 / 5, w - w * 2 / 5, rowHeight);
+    row(noData, expanded && dataNotice.empty(), pad + w * 2 / 5, w - w * 2 / 5, rowHeight);
+    if (expanded)
+      y += rowHeight;
+    const bool folder = expanded && !dataNotice.empty() && !localFolder.empty();
+    row(exchangeFolder, folder, pad, w, rowHeight);
+    if (folder)
+      y += rowHeight;
+    const bool info = expanded && details;
+    const auto grantHeight = info ? style.textHeight(grantsLabel, w - pad * 2) : 0;
+    if (info)
+      y += pad;
+    row(grantsLabel, info, pad * 2, w - pad * 2, grantHeight);
+    y += grantHeight;
+    const int height = y + (expanded ? pad : 0);
+    RECT rect{};
+    if (suggested)
+      rect = *suggested;
+    else
+      GetWindowRect(panel, &rect);
+    RECT work{};
+    if (!placedByUser && SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+      // Keep the local HD notice prominent on the physical display. Ordinary
+      // sessions use the compact lower corner until someone drags the panel.
+      rect.left = active ? work.left + (work.right - work.left - panelWidth) / 2
+                         : work.right - panelWidth - style.pixels(22);
+      // Local pointer movement itself can show the handoff hint. Keep
+      // Pause and Stop under the pointer while the hint appears or goes away.
+      const int space = expanded && control ? std::max(style.pixels(46), noticeHeight) : 0;
+      rect.top = active ? work.top + style.pixels(10)
+                        : work.bottom - (height - noticeHeight + space) - style.pixels(22);
+    }
+    place({rect.left, rect.top}, height);
+    if (displayUpdate || suggested || lastShape.cx != panelWidth || lastShape.cy != height) {
+      style.corners(panel, panelWidth, height);
+      lastShape = {panelWidth, height};
+    }
+    // A title, permission or application-list change leaves the capture
+    // setting intact. Reassert it when the display configuration changes.
+    if (displayUpdate || privatePanel != active) {
+      if (SetWindowDisplayAffinity(panel, active ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE))
+        privatePanel = active;
+      else if (active)
+        privatePanel = false;
+    }
+    InvalidateRect(panel, nullptr, FALSE);
   }
   zeph::ControlGate &gate;
   bool receiveActivity = false;
@@ -493,15 +609,74 @@ class SharingPanel {
     auto self =
         reinterpret_cast<SharingPanel *>(GetWindowLongPtrW(h, GWLP_USERDATA));
     if (self && msg == WM_DRAWITEM && l &&
-        self->style.draw(*reinterpret_cast<const DRAWITEMSTRUCT *>(l)))
+        self->style.draw(*reinterpret_cast<const DRAWITEMSTRUCT *>(l),
+            self->desktopAway || self->gate.paused(), self->gate.explicitPause(), self->expanded))
       return TRUE;
-    if (self && msg == WM_CTLCOLORSTATIC)
+    if (self && msg == WM_NOTIFY && self->tips && l) {
+      auto info = reinterpret_cast<NMTTDISPINFOW *>(l);
+      if (info->hdr.hwndFrom == self->tips && info->hdr.code == TTN_GETDISPINFOW) {
+        HWND child = reinterpret_cast<HWND>(info->hdr.idFrom);
+        if (child == self->pauseButton || child == self->fold || child == self->stopButton)
+          GetWindowTextW(child, info->szText, int(std::size(info->szText)));
+        return 0;
+      }
+    }
+    if (self && msg == WM_DPICHANGED && self->list && l) {
+      self->style.setDpi(HIWORD(w));
+      for (HWND child = GetWindow(h, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
+        SendMessageW(child, WM_SETFONT, WPARAM(self->style.font()), TRUE);
+      self->arrange(reinterpret_cast<const RECT *>(l));
+      return 0;
+    }
+    if (self && msg == WM_ERASEBKGND) {
+      RECT client{};
+      GetClientRect(h, &client);
+      auto dc = reinterpret_cast<HDC>(w);
+      auto brush = self->style.background(dc);
+      FillRect(dc, &client, brush ? brush : GetSysColorBrush(COLOR_WINDOW));
+      return TRUE;
+    }
+    if (self && (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORLISTBOX))
       if (auto fill = self->style.background(reinterpret_cast<HDC>(w)))
         return reinterpret_cast<LRESULT>(fill);
     if (msg == WM_MOUSEACTIVATE)
       return MA_NOACTIVATE;
-    if (self && msg == WM_DISPLAYCHANGE)
+    // Drag only the local heading. Avoid a modal system move loop on
+    // the worker thread so transport and the stop control stay live.
+    if (self && msg == WM_LBUTTONDOWN && short(HIWORD(l)) < self->headHeight) {
+      self->offset = {short(LOWORD(l)), short(HIWORD(l))};
+      SetCapture(h);
+      return 0;
+    }
+    if (self && GetCapture() == h && (msg == WM_LBUTTONUP || msg == WM_MOUSEMOVE)) {
+      POINT pt{};
+      RECT r{};
+      if (msg == WM_MOUSEMOVE && (w & MK_LBUTTON) && GetCursorPos(&pt) && GetWindowRect(h, &r)) {
+        self->placedByUser = true;
+        self->place({pt.x - self->offset.x, pt.y - self->offset.y}, r.bottom - r.top);
+      } else
+        ReleaseCapture();
+      return 0;
+    }
+    if (self && msg == WM_DISPLAYCHANGE) {
       self->sampled = false;
+      // This is a synchronous broadcast. Never wait on the compositor or
+      // rearrange child controls inside the monitor change itself.
+      self->displayChanged = true;
+      return 0;
+    }
+    if (self && msg == WM_COMMAND && HIWORD(w) == BN_CLICKED) {
+      if (LOWORD(w) == 7 && HWND(l) == self->fold) {
+        self->expanded = !self->expanded;
+        self->arrange();
+        return 0;
+      }
+      if (LOWORD(w) == 8 && HWND(l) == self->permissions) {
+        self->details = !self->details;
+        self->arrange();
+        return 0;
+      }
+    }
     if (self && msg == WM_WTSSESSION_CHANGE) {
       // A lock followed by an unlock between polls ends continuity unless the
       // personal owner session is actively bridged through the SYSTEM helper.
@@ -516,12 +691,13 @@ class SharingPanel {
     if (self && msg == WM_COMMAND && HIWORD(w) == BN_CLICKED &&
         !self->moved.empty()) {
       if (LOWORD(w) == 3 && HWND(l) == self->restore) {
-        self->restoreNow = true;
+        self->restoreNow = std::wstring{};
         return 0;
       }
       if (LOWORD(w) == 4 && HWND(l) == self->toggle) {
-        self->expanded = !self->expanded;
-        self->arrange();
+        const auto index = SendMessageW(self->list, LB_GETCURSEL, 0, 0);
+        if (index >= 0 && size_t(index) < self->moved.size())
+          self->restoreNow = std::next(self->moved.begin(), index)->first;
         return 0;
       }
     }
@@ -577,26 +753,30 @@ public:
     return !PeekMessageW(&event, panel, WM_INPUT, WM_INPUT, PM_NOREMOVE);
   }
   const char *activitySource() const { return lastOrigin; }
-  bool takeRestore() {
-    bool old = restoreNow;
-    restoreNow = false;
-    return old;
+  std::optional<std::wstring> takeRestore() {
+    return std::exchange(restoreNow, std::nullopt);
   }
   bool takeRevoke() { return std::exchange(revokeRequested, false); }
   void data(const std::filesystem::path &folder, const std::wstring &notice,
-            bool shared, ShareAccess next) {
-    if (access != next) {
+            bool shared, ShareAccess next, uint32_t grants) {
+    const bool grantsChanged = currentGrants != grants;
+    const bool accessChanged = access != next;
+    if (grantsChanged)
+      showPermissions(grants);
+    if (accessChanged) {
       access = next;
-      EnableWindow(pauseButton, access == ShareAccess::Control);
+      EnableWindow(pauseButton, !desktopAway && access == ShareAccess::Control);
       update();
     }
-    if (localFolder == folder && dataNotice == notice)
+    if (!accessChanged && !(details && grantsChanged) &&
+        localFolder == folder && dataNotice == notice)
       return;
     localFolder = folder;
     SetWindowTextW(exchangeFolder,
                    shared ? tr(L"共享目录", L"共享目錄", L"Shared folder")
                           : tr(L"交换目录", L"交換目錄", L"Exchange"));
     dataNotice = notice;
+    SetWindowTextW(endData, dataNotice.c_str());
     arrange();
   }
   HWND clipboardOwner() const { return panel; }
@@ -611,33 +791,81 @@ public:
     update();
   }
   bool excluded() const { return privatePanel; }
-  void status(const std::wstring &value) {
-    if (value == moved)
+  void refreshDisplay() {
+    if (displayChanged)
+      arrange();
+  }
+  void status(std::map<std::wstring, std::wstring> value) {
+    if (value == moved || !panel)
       return;
-    moved = value;
+    std::wstring selected;
+    const auto index = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    if (index >= 0 && size_t(index) < moved.size())
+      selected = std::next(moved.begin(), index)->first;
+    moved = std::move(value);
+    SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    int selection = 0;
+    bool valid = true;
+    for (const auto &[key, name] : moved) {
+      auto label = std::wstring(tr(L"虚拟屏  ·  ", L"虛擬螢幕  ·  ", L"HD  ·  ")) + name;
+      auto added = SendMessageW(list, LB_ADDSTRING, 0, LPARAM(label.c_str()));
+      if (added < 0) {
+        valid = false;
+        break;
+      }
+      if (key == selected)
+        selection = int(added);
+    }
+    EnableWindow(toggle, valid);
+    SendMessageW(list, LB_SETCURSEL, selection, 0);
+    SendMessageW(list, WM_SETREDRAW, TRUE, 0);
     arrange();
-    std::cout << "layout=panel active=" << !value.empty()
+    InvalidateRect(list, nullptr, TRUE);
+    std::cout << "layout=panel active=" << !moved.empty()
               << " excluded=" << privatePanel << "\n";
   }
-  void update() {
-    SetWindowTextW(
-        pauseButton,
-        desktopAway ? tr(L"画面与输入已暂停", L"畫面與輸入已暫停", L"Screen and input paused")
-        : access == ShareAccess::View
-            ? tr(L"仅观看 · 共享中", L"僅檢視 · 分享中", L"View only · Live")
-        : access != ShareAccess::Control
-            ? tr(L"自定义 · 键鼠关闭", L"自訂 · 鍵鼠關閉", L"Custom · No input")
-        : gate.explicitPause()
-            ? tr(L"已暂停 · 交还操作", L"已暫停 · 交還操作", L"Resume control")
-        : gate.waitingForLink()
-            ? tr(L"网络延迟 · 保持暂停", L"網路延遲 · 保持暫停",
-                 L"Link slow · Pause")
-            : (gate.paused()
-                   ? tr(L"本机优先 · 保持暂停", L"本機優先 · 保持暫停",
-                        L"Keep paused")
-                   : tr(L"暂停远程操作", L"暫停遠端操作", L"Pause control")));
+  void setPeerName(const std::wstring &name) {
+    if (name.empty() || !panel)
+      return;
+    if (device != name) {
+      device = name;
+      update();
+    }
   }
-  void show(std::wstring_view theme, ShareAccess scope) {
+  void update() {
+    const bool control = access == ShareAccess::Control;
+    const auto status = desktopAway ? tr(L"共享已暂停", L"分享已暫停", L"Suspended")
+        : access == ShareAccess::View ? tr(L"仅观看", L"僅檢視", L"View only")
+        : !control ? tr(L"键鼠关闭", L"鍵鼠關閉", L"No input")
+        : gate.explicitPause() ? tr(L"操作已暂停", L"操作已暫停", L"Paused")
+        : gate.waitingForLink() ? tr(L"网络延迟", L"網路延遲", L"Link slow")
+        : gate.paused() ? tr(L"本机优先", L"本機優先", L"Local input")
+                        : tr(L"正在共享", L"正在分享", L"Sharing");
+    SetWindowTextW(title, (device + L"\n" + status).c_str());
+    InvalidateRect(title, nullptr, FALSE);
+    SetWindowTextW(pauseButton,
+        gate.explicitPause() ? tr(L"恢复操作", L"恢復操作", L"Resume")
+                             : tr(L"暂停操作", L"暫停操作", L"Pause"));
+    std::wstring message;
+    if (control && !desktopAway && !gate.explicitPause() && gate.paused())
+      message = gate.waitingForLink()
+          ? tr(L"网络尚未恢复，已暂停远程输入。", L"網路尚未恢復，已暫停遠端輸入。",
+               L"Remote input is paused until the network recovers.")
+          : tr(L"本机键鼠优先。停止操作后可交还控制。", L"本機鍵鼠優先。停止操作後可交還控制。",
+               L"Local input takes priority. Stop typing or moving the mouse to hand back control.");
+    if (pauseHint != message) {
+      pauseHint = std::move(message);
+      SetWindowTextW(hint, pauseHint.c_str());
+      arrange();
+    }
+  }
+  void show(std::wstring_view theme, uint32_t grants, const std::string &key) {
+    const auto scope = shareAccess(grants);
+    device = L"Zephpane";
+    if (key.size() >= 4 && key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+                               == std::string::npos)
+      device = L"Mac · " + std::wstring(key.end() - 4, key.end());
     remoteInputTag();
     traceMotion = traceLocalPriority();
     access = scope;
@@ -651,54 +879,61 @@ public:
     RECT area{};
     if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0))
       throw std::runtime_error("no work area for stop control");
-    int width = style.pixels(352);
-    int height = style.pixels(44);
+    auto header = style.header(expanded, access == ShareAccess::Control);
+    panelWidth = header.width;
+    headHeight = header.height;
     panel = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                            cls.lpszClassName, L"Zephpane", WS_POPUP,
-                            area.left + (area.right - area.left - width) / 2,
-                            area.top + style.pixels(10), width,
-                            height, nullptr, nullptr, cls.hInstance, nullptr);
+                            cls.lpszClassName, L"Zephpane", WS_POPUP | WS_CLIPCHILDREN,
+                            area.left + (area.right - area.left - panelWidth) / 2,
+                            area.top + style.pixels(10), panelWidth, headHeight,
+                            nullptr, nullptr, cls.hInstance, nullptr);
     if (!panel)
       throw std::runtime_error("cannot create stop control");
     SetWindowLongPtrW(panel, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-    pauseButton = CreateWindowExW(
-        0, L"BUTTON", tr(L"暂停远程操作", L"暫停遠端操作", L"Pause control"),
-        WS_CHILD | WS_VISIBLE | style.button(), 0, 0, width / 2, height, panel,
-        reinterpret_cast<HMENU>(2), cls.hInstance, nullptr);
-    HWND button = CreateWindowExW(
-        0, L"BUTTON",
-        tr(L"Zephpane · 结束共享", L"Zephpane · 結束共享", L"Stop sharing"),
-        WS_CHILD | WS_VISIBLE | style.button(), width / 2, 0, width - width / 2,
-        height, panel, reinterpret_cast<HMENU>(1), cls.hInstance, nullptr);
-    if (!button || !pauseButton)
-      throw std::runtime_error("cannot create stop button");
-    rowHeight = height;
-    panelWidth = width;
-    toggle = CreateWindowExW(
-        0, L"BUTTON", L"", WS_CHILD | style.button(), 0, height, width / 2,
-        height, panel, reinterpret_cast<HMENU>(4), cls.hInstance, nullptr);
-    restore = CreateWindowExW(
-        0, L"BUTTON", tr(L"全部放回原屏", L"全部還原", L"Restore all"),
-        WS_CHILD | style.button(), width / 2, height, width - width / 2, height,
-        panel, reinterpret_cast<HMENU>(3), cls.hInstance, nullptr);
-    list = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFT | SS_NOPREFIX,
-                           0, 2 * height, width, 2 * height, panel, nullptr,
-                           cls.hInstance, nullptr);
-    endData = CreateWindowExW(
-        0, L"BUTTON", L"", WS_CHILD | style.button(), 0, height, width, height,
-        panel, reinterpret_cast<HMENU>(5), cls.hInstance, nullptr);
-    exchangeFolder = CreateWindowExW(
-        0, L"BUTTON", tr(L"交换目录", L"交換目錄", L"Exchange"),
-        WS_CHILD | style.button(), 0, height, width / 2, height, panel,
-        reinterpret_cast<HMENU>(6), cls.hInstance, nullptr);
-    if (!list || !toggle || !restore || !endData || !exchangeFolder)
-      throw std::runtime_error("cannot create layout control");
-    for (auto item : {list, toggle, restore, endData, exchangeFolder, button,
-                      pauseButton})
-      SendMessageW(item, WM_SETFONT, WPARAM(style.font()), FALSE);
+    auto child = [&](LPCWSTR kind, LPCWSTR caption, int id, DWORD flags) {
+      HWND h = CreateWindowExW(0, kind, caption, WS_CHILD | flags, 0, 0, 0, 0, panel,
+                               reinterpret_cast<HMENU>(INT_PTR(id)), cls.hInstance, nullptr);
+      if (!h)
+        throw std::runtime_error("cannot create sharing control");
+      SendMessageW(h, WM_SETFONT, WPARAM(style.font()), FALSE);
+      return h;
+    };
+    auto button = [&](int id, LPCWSTR name) {
+      auto control = child(L"BUTTON", name, id, style.button());
+      style.track(control);
+      return control;
+    };
+    title = child(L"STATIC", L"", 10, SS_OWNERDRAW | SS_NOPREFIX);
+    pauseButton = button(2, L"");
+    stopButton = button(1, tr(L"结束共享", L"結束分享", L"Stop"));
+    fold = button(7, L"");
+    permissions = button(8, tr(L"本次权限", L"本次權限", L"Permissions"));
+    grantsLabel = child(L"STATIC", L"", 9, SS_LEFT | SS_NOPREFIX);
+    hint = child(L"STATIC", L"", 12, SS_LEFT | SS_NOPREFIX);
+    noData = child(L"STATIC", tr(L"无数据共享", L"無資料共享", L"No data shared"), 13,
+                   SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX);
+    toggle = button(4, tr(L"放回所选应用", L"還原選取的應用程式", L"Restore selected"));
+    restore = button(3, tr(L"全部放回原屏", L"全部還原", L"Restore all"));
+    list = child(L"LISTBOX", L"", 11, LBS_NOINTEGRALHEIGHT | WS_VSCROLL);
+    endData = button(5, L"");
+    exchangeFolder = button(6, tr(L"交换目录", L"交換目錄", L"Exchange"));
+    tips = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, TOOLTIPS_CLASSW, nullptr,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+        CW_USEDEFAULT, panel, nullptr, cls.hInstance, nullptr);
+    if (tips) {
+      for (const auto item : {pauseButton, stopButton, fold}) {
+        TOOLINFOW tool{sizeof(tool)};
+        tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        tool.hwnd = panel;
+        tool.uId = reinterpret_cast<UINT_PTR>(item);
+        tool.lpszText = LPSTR_TEXTCALLBACKW;
+        SendMessageW(tips, TTM_ADDTOOLW, 0, LPARAM(&tool));
+      }
+    }
     EnableWindow(pauseButton, access == ShareAccess::Control);
+    showPermissions(grants);
     update();
-    style.corners(panel, width, height);
+    arrange();
     RAWINPUTDEVICE devices[] = {{1, 2, RIDEV_INPUTSINK, panel},
                                 {1, 6, RIDEV_INPUTSINK, panel}};
     receiveActivity =

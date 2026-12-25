@@ -4,9 +4,12 @@
 #include "build-id.h"
 #include "policy.h"
 #import <AppKit/AppKit.h>
+#include "CommandPopup.h"
 #import <Carbon/Carbon.h>
 #include <QClipboard>
+#include <QCursor>
 #include <QGuiApplication>
+#include <QScreen>
 #include <QTimer>
 
 bool zpHasExtendedDisplay() {
@@ -38,6 +41,13 @@ enum {
   MoreActions,
   CheckConnection,
   SendSas,
+  AddDevice,
+  TransferQueue,
+  PortRules,
+  HoldInput,
+  ResumeInput,
+  RevealDialog,
+  Assistance = 6,
   Transfer = 4
 };
 constexpr OSType hotkeySignature = 0x5a504e45;
@@ -58,13 +68,19 @@ bool systemShortcutAvailable(UInt32 code, UInt32 mods) {
 }
 } // namespace
 
-@interface ZephMenu : NSObject <NSMenuDelegate>
+@interface ZephMenu : NSObject <NSMenuDelegate> {
+  QVariantList panelControls;
+}
 @property(nonatomic, assign) DesktopShell *shell;
 @property(nonatomic, strong) NSPopover *panel;
 @property(nonatomic, strong) NSMenu *commandMenu;
 @property(nonatomic, strong) NSScrollView *scroll;
+@property(nonatomic, weak) NSScrollView *panelBody;
+@property(nonatomic) CGFloat panelHeightLimit;
 @property(nonatomic, weak) NSTextField *summary;
 @property(nonatomic, weak) NSTextField *pictureLabel;
+@property(nonatomic, weak) NSTextField *finderState;
+@property(nonatomic, weak) NSButton *transferButton;
 @end
 @implementation ZephMenu
 - (void)answerPicture:(NSButton *)sender {
@@ -157,6 +173,12 @@ bool systemShortcutAvailable(UInt32 code, UInt32 mods) {
                     @"Show windows and take over"),
            BringBack);
     } else {
+      if (v.canHoldInput()) {
+        if (v.inputHeld())
+          item(tr(@"恢复控制", @"恢復控制", @"Resume control"), ResumeInput);
+        else
+          item(tr(@"暂停操作", @"暫停操作", @"Pause input"), HoldInput);
+      }
       if (v.localStartMenu().activeSession())
         item(shortcutLabel(tr(@"Windows 开始菜单", @"Windows 開始功能表", @"Windows Start"), "start"), WindowsStart);
       else if (v.fusion())
@@ -191,6 +213,9 @@ bool systemShortcutAvailable(UInt32 code, UInt32 mods) {
     menu.itemArray.lastObject.state = v.privacyOn() ? NSControlStateValueOn : NSControlStateValueOff;
     menu.itemArray.lastObject.toolTip = v.privacyReason().toNSString();
     item(tr(@"文件", @"檔案", @"Files"), Transfer);
+    item(tr(@"传输队列", @"傳輸佇列", @"Transfer queue"), TransferQueue);
+    if (v.grants() & zeph::Forward)
+      item(tr(@"端口转发", @"連接埠轉送", @"Port forwarding"), PortRules);
     const auto clip = qobject_cast<DataControls *>(v.sharing())->clip();
     const auto offer = clip.value("finderOffer").toString();
     const auto job = clip.value("finderJob").toString();
@@ -283,6 +308,7 @@ struct DesktopShell::Native {
   QElapsedTimer lastMenuPress;
   int filePhase{}, pendingFiles{}, copyPercent{-1};
   bool showingLaunch{};
+  QString transferHint;
   QTimer clearFileHint;
   static OSStatus hotkey(EventHandlerCallRef, EventRef event, void *context) {
     auto *shell = static_cast<DesktopShell *>(context);
@@ -381,6 +407,20 @@ void DesktopShell::attach(QWindow *window) {
   if (!window || QGuiApplication::platformName() != "cocoa")
     return;
   main = window;
+  // A Finder drop can happen in another Space, including a full-screen
+  // workspace. Keep the non-activating card with the user, not the main UI.
+  if (auto *card = window->findChild<QWindow *>("transferProgressWindow")) {
+    connect(card, &QWindow::visibleChanged, card, [card](bool visible) {
+      if (!visible)
+        return;
+      NSView *content = (__bridge NSView *)reinterpret_cast<void *>(card->winId());
+      NSWindow *receipt = content.window;
+      receipt.hidesOnDeactivate = NO;
+      receipt.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace |
+                                   NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                   NSWindowCollectionBehaviorIgnoresCycle;
+    });
+  }
   checkOtherViewer();
   NSView *view = (__bridge NSView *)reinterpret_cast<void *>(window->winId());
   NSWindow *w = view.window;
@@ -505,6 +545,7 @@ void DesktopShell::attach(QWindow *window) {
     [native->delegate.panel performClose:nil];
   });
   connect(&model, &Viewer::trayChanged, this, queuePanel);
+  connect(&model, &Viewer::catalogChanged, this, queuePanel);
   connect(&model, &Viewer::changed, this, queuePanel);
   connect(&model, &Viewer::devicesChanged, this, queuePanel);
   connect(model.sound(), &SoundCenter::controlsChanged, this, queuePanel);
@@ -527,8 +568,10 @@ void DesktopShell::attach(QWindow *window) {
   // filename-free menu bar hint without activating any window.
   auto clearHint = [this] {
     native->showingLaunch = false;
-    native->status.button.title = @"";
-    native->status.length = NSSquareStatusItemLength;
+    const auto &progress = native->transferHint;
+    native->status.length = progress.isEmpty() ? NSSquareStatusItemLength : NSVariableStatusItemLength;
+    native->status.button.imagePosition = progress.isEmpty() ? NSImageOnly : NSImageLeft;
+    native->status.button.title = progress.isEmpty() ? @"" : progress.toNSString();
   };
   native->clearFileHint.setSingleShot(true);
   connect(&native->clearFileHint, &QTimer::timeout, this, clearHint);
@@ -548,9 +591,10 @@ void DesktopShell::attach(QWindow *window) {
     };
     NSString *text =
         reason == "hd-fallback" ? model.hdIssue().toNSString() :
+        reason == "privacy-busy" ? tr(@"正在等待 Windows 确认", @"正在等候 Windows 確認", @"Waiting for Windows") :
         reason == "privacy-on" ? tr(@"隐私屏已开启", @"隱私螢幕已開啟", @"Privacy on") :
         reason == "privacy-off" ? tr(@"隐私屏已关闭", @"隱私螢幕已關閉", @"Privacy off") :
-        reason == "privacy-hotkey" ? tr(@"Ctrl+Alt+P 已占用，无法开启", @"Ctrl+Alt+P 已使用，無法開啟", @"Ctrl+Alt+P is in use") :
+        reason == "privacy-hotkey" ? tr(@"旧版主机需要空闲快捷键，请更新 Windows 端", @"舊版主機需要可用的快捷鍵，請更新 Windows 端", @"Update the Windows host to turn on privacy without a shortcut") :
         reason == "privacy-no-monitor" ? tr(@"没有物理屏可遮挡", @"沒有實體螢幕可遮蔽", @"No physical display") :
         reason == "privacy-unsupported" ? tr(@"当前系统不支持隐私屏", @"目前系統不支援隱私螢幕", @"Privacy screen unavailable") :
         reason == "privacy-denied" ? tr(@"请在交还操作后重试", @"請在交還操作後重試", @"Retry after control returns") :
@@ -561,6 +605,8 @@ void DesktopShell::attach(QWindow *window) {
         reason == "display-no-mode" ? tr(@"无兼容模式，保留原分辨率", @"無相容模式，保留原解析度", @"No compatible resolution") :
         reason == "display-timeout" ? tr(@"未收到显示状态", @"未收到顯示狀態", @"Display not confirmed") :
         tr(@"显示设置未更改", @"顯示設定未變更", @"Display unchanged");
+    if (reason.startsWith("privacy-") || reason == "display-timeout")
+      model.surfaceNotice(0, QString::fromNSString(text));
     showHint([@" " stringByAppendingString:text], false);
   });
   auto *documents = qobject_cast<DocumentCenter *>(model.documents());
@@ -581,6 +627,23 @@ void DesktopShell::attach(QWindow *window) {
     showHint(message, opening);
     native->showingLaunch = true;
   });
+  auto *transfers = qobject_cast<TransferCenter *>(model.transfers());
+  connect(transfers, &TransferCenter::changed, this, [this, transfers, clearHint] {
+    auto label = transfers->menuProgress(model.preferences().value("language").toString(), true);
+    if (!label.isEmpty())
+      label.prepend(' ');
+    if (label == native->transferHint)
+      return;
+    const bool owned = [native->status.button.title isEqualToString:native->transferHint.toNSString()];
+    native->transferHint = label;
+    if (native->delegate.panel.shown)
+      [native->delegate refreshSummary];
+    // Do not erase a concurrent result or privacy warning. Its timer will
+    // reveal the current progress again if a transfer is still running.
+    if (!native->showingLaunch && !native->clearFileHint.isActive() &&
+        (owned || !label.isEmpty()))
+      clearHint();
+  });
   connect(documents, &DocumentCenter::directResult, this,
           [this, showHint](const QString &phase) {
     if (!phase.startsWith("paste") && !phase.startsWith("drop"))
@@ -589,11 +652,7 @@ void DesktopShell::attach(QWindow *window) {
     const bool en = lang == "en", tw = lang == "zh-Hant";
     if (phase == "dropSending")
       showHint(en ? @" Sending to window…" : tw ? @" 傳至視窗…" : @" 正在拖入…", true);
-    else if (phase.startsWith("dropProgress")) {
-      auto percent = phase.mid(12).toInt();
-      showHint([NSString stringWithFormat:en ? @" Sending %d%%" : tw ? @" 正在傳送 %d%%" : @" 正在传送 %d%%",
-                                         percent], true);
-    } else if (phase == "dropDelivered")
+    else if (phase == "dropDelivered")
       showHint(en ? @" Delivered" : tw ? @" 已送達" : @" 已送达", false);
     else if (phase == "dropCopy")
       showHint(en ? @" Saved a copy" : tw ? @" 已另存副本" : @" 已另存副本", false);
@@ -611,6 +670,7 @@ void DesktopShell::attach(QWindow *window) {
       showHint(en ? @" Check paste" : tw ? @" 請確認貼上結果" : @" 请确认粘贴结果", false);
   });
   auto *sharing = qobject_cast<DataControls *>(model.sharing());
+  connect(sharing, &DataControls::clipboardChanged, this, queuePanel);
   connect(sharing, &DataControls::clipboardChanged, this,
           [this, sharing, documents, clearHint, showHint] {
     if (documents->pastingFiles() || documents->droppingFiles())
@@ -688,6 +748,18 @@ void DesktopShell::attach(QWindow *window) {
   connect(&model.localStartMenu(), &StartMenuBridge::shortcutChanged,
           this, &DesktopShell::configure);
   connect(&model, &Viewer::showWorkspace, this, &DesktopShell::show);
+  connect(&model, &Viewer::desktopDestination, this, [this](const QString &target) {
+    if (target == "panel") {
+      auto button = native->status.button;
+      if (button.window && native->delegate) {
+        [native->delegate presentPanel:button anchor:button.bounds];
+        return;
+      }
+      show(Home);
+    } else {
+      reveal();
+    }
+  });
   configure();
   emit changed();
 }
@@ -754,6 +826,13 @@ void DesktopShell::showQuickPanel(QPointF anchor) {
   [native->delegate presentPanel:view anchor:NSMakeRect(anchor.x(), y, 1, 1)];
 }
 
+QRect DesktopShell::transferArea() const {
+  // The workspace can be hidden or on another monitor during a Finder drop.
+  auto *screen = QGuiApplication::screenAt(QCursor::pos());
+  if (!screen)
+    screen = main ? main->screen() : QGuiApplication::primaryScreen();
+  return screen ? screen->availableGeometry() : QRect{};
+}
 void DesktopShell::reveal() {
   if (!main)
     return;
@@ -769,9 +848,88 @@ void DesktopShell::show(int page) {
   reveal();
   emit navigate(page);
 }
+QVariantList DesktopShell::localApplications() const {
+  // Only displayed on the local application-scope tab. Never publish a
+  // running app name through the paired session, recent list or shortcuts.
+  QVariantList result;
+  if (QGuiApplication::platformName() != "cocoa")
+    return result;
+  QStringList titles;
+  QMap<QString, QString> icons;
+  for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+    if (app.activationPolicy != NSApplicationActivationPolicyRegular || app.terminated ||
+        !app.localizedName.length || [app.bundleIdentifier hasPrefix:@"org.zephpane."])
+      continue;
+    const auto title = QString::fromNSString(app.localizedName);
+    if (titles.contains(title))
+      continue;
+    titles << title;
+    // Render a small local-only thumbnail. Avoid materializing all the sizes
+    // of a multi-resolution bundle icon in the QML list.
+    @autoreleasepool {
+      NSImage *image = app.icon;
+      if (!image)
+        continue;
+      NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc]
+          initWithBitmapDataPlanes:nullptr pixelsWide:64 pixelsHigh:64
+          bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+          colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+      NSGraphicsContext *target = bitmap ? [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap] : nil;
+      if (!target)
+        continue;
+      [NSGraphicsContext saveGraphicsState];
+      NSGraphicsContext.currentContext = target;
+      [image drawInRect:NSMakeRect(0, 0, 64, 64) fromRect:NSZeroRect
+              operation:NSCompositingOperationCopy fraction:1.];
+      [NSGraphicsContext restoreGraphicsState];
+      NSData *png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+      if (png.length)
+        icons[title] = "data:image/png;base64," +
+                       QString::fromNSString([png base64EncodedStringWithOptions:0]);
+    }
+  }
+  titles.sort(Qt::CaseInsensitive);
+  for (const auto &title : titles)
+    result << QVariantMap{{"label", title}, {"live", true}, {"art", icons.value(title)}};
+  return result;
+}
 void DesktopShell::copyText(const QString &value) {
   if (!value.isEmpty())
     QGuiApplication::clipboard()->setText(value);
+}
+bool DesktopShell::copyAgentConfig(const QString &key) {
+  // Read only live credentials. Mark this local configuration so our
+  // clipboard channel never forwards it to the remote desktop.
+  for (const auto &item : model.clients()) {
+    const auto client = item.toMap();
+    if (key.isEmpty() || client["key"] != key)
+      continue;
+    const auto value = client["configuration"].toString();
+    if (value.isEmpty())
+      return false;
+    NSPasteboardItem *record = [NSPasteboardItem new];
+    if (![record setString:value.toNSString() forType:NSPasteboardTypeString] ||
+        ![record setString:@"1" forType:@"org.nspasteboard.ConcealedType"])
+      return false;
+#ifdef ZP_VIEWER_BINARY
+    // The headless sandbox has no pasteboard service. Exercise the same
+    // payload and exclusion marker locally; AppKit tests use a private board.
+    if (qEnvironmentVariableIntValue("ZP_TEST_MEMORY_BOARD") &&
+        !qEnvironmentVariableIsSet("ZP_TEST_PRIVATE_BOARD"))
+      return [[record stringForType:NSPasteboardTypeString] isEqualToString:value.toNSString()] &&
+             [record.types containsObject:@"org.nspasteboard.ConcealedType"];
+    NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+#else
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+#endif
+    [board clearContents];
+    const bool copied = [board writeObjects:@[record]];
+#ifdef ZP_VIEWER_BINARY
+    [board releaseGlobally];
+#endif
+    return copied;
+  }
+  return false;
 }
 void DesktopShell::exitApp() {
   model.disconnectHost();
@@ -779,6 +937,19 @@ void DesktopShell::exitApp() {
 }
 void DesktopShell::invoke(int command) {
   switch (command) {
+  case RevealDialog:
+    if (!model.showPendingDialog())
+      show(Home);
+    break;
+  case AddDevice:
+    show(Home);
+    emit openDevicePicker();
+    break;
+  case TransferQueue:
+  case PortRules:
+    show(Transfer);
+    emit openFileTab(command == TransferQueue ? 1 : 3);
+    break;
   case CheckConnection:
     reveal();
     model.checkConnection();
@@ -808,6 +979,10 @@ void DesktopShell::invoke(int command) {
       model.hidePreview();
     else
       model.showDesktop({}, true, false);
+    break;
+  case HoldInput:
+  case ResumeInput:
+    model.holdInput(command == HoldInput);
     break;
   case Pause:
     model.pauseAgents(!model.agentsPaused());

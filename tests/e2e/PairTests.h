@@ -14,6 +14,8 @@ void ViewerTests::sleepIntent() {
   for (const auto how : {Manual, Help, Cancel, Revoked, Retry, Expired, Hd}) {
     QTemporaryDir profile;
     Viewer v(profile);
+    QVERIFY(v.prefs.value("recoverPersonal").toBool());
+    QVERIFY(!v.prefs.value("recoverLink").toBool());
     v.epoch = 10;
     v.remembered = v.confirmedPair = v.persistentKey = true;
     v.personalPair = how != Help;
@@ -51,7 +53,7 @@ void ViewerTests::sleepIntent() {
     if (how == Hd)
       QCOMPARE(v.recovery->hdTarget, QString("virtual-A"));
     if (how == Retry) {
-      QVERIFY(v.retryWakeConnection());
+      QVERIFY(v.retryUnanswered());
       QVERIFY(v.recovery && v.recovery->retries == 1 && !v.recovery->attempted);
     }
     if (how == Expired) {
@@ -74,7 +76,7 @@ void ViewerTests::retryReceipt() {
   for (bool watch : {false, true}) {
     Viewer v;
     v.timer.stop();
-    v.prefs["recoverLink"] = true;
+    v.prefs["recoverPersonal"] = true;
     v.prefs["rememberDevices"] = true;
     v.accountDomain = "fixture";
     v.keyHint = "this-mac";
@@ -99,7 +101,7 @@ void ViewerTests::retryReceipt() {
     v.settings.setValue(record, changed);
     QVERIFY(!v.sameGrant(attempt));
     v.settings.setValue(record, saved);
-    v.prefs["recoverLink"] = false;
+    v.prefs["recoverPersonal"] = false;
     QVERIFY(!v.sameGrant(attempt));
     attempt.afterDesktop = true;
     QCOMPARE(v.sameGrant(attempt), !watch);
@@ -107,7 +109,7 @@ void ViewerTests::retryReceipt() {
     QVERIFY(!v.sameGrant(attempt));
     attempt.view = "desktop";
     attempt.afterDesktop = false;
-    v.prefs["recoverLink"] = true;
+    v.prefs["recoverPersonal"] = true;
     v.recovery = attempt;
     v.recovery->issuing = v.recovery->attempted = true;
     const QVariantMap connect{{"op", "connect"}, {"host", "office"},
@@ -232,6 +234,15 @@ void ViewerTests::retryReceipt() {
   auto once = invitation;
   once["assistExtended"] = true;
   ask(once, knownRights & ~agentRights);
+  auto limited = once;
+  limited["onceLimit"] = standard | ClipText;
+  ask(limited, standard | ClipText);
+  QVERIFY(validOneUse(standard | ClipText));
+  QVERIFY(!validOneUse(standard | ClipFile));
+  QVERIFY(!validOneUse(standard | Inspect));
+  QVERIFY(!validOneUse((1ull << 34) | standard));
+  limited["onceLimit"] = standard | Inspect;
+  QVERIFY(!v.prepareAccountConnection(limited));
   QVERIFY(!v.accountExtended);
   ask(invitation, standard);
   once["watch"] = true;
@@ -288,6 +299,28 @@ void ViewerTests::deviceHome() {
   auto unlinked = v.deviceHome();
   QCOMPARE(unlinked["local"].toList().first().toMap().value("nameTag").toString(), lan.left(6).toUpper());
   QCOMPARE(unlinked["remote"].toList().first().toMap().value("nameTag").toString(), QString(6, 'H'));
+  auto peer = host;
+  peer["device"] = "HHHHHHJJ" + QString(16, 'Y');
+  peer["binding"] = QString(64, 'B');
+  v.accountInfo["devices"] = QVariantList{host, peer};
+  const auto twins = v.deviceHome()["remote"].toList();
+  QCOMPARE(twins.size(), 2);
+  QCOMPARE(twins[0].toMap().value("nameTag").toString(), "HHHHHHHH");
+  QCOMPARE(twins[1].toMap().value("nameTag").toString(), "HHHHHHJJ");
+  for (const auto &key : {QString("old1"), QString("old2")})
+    v.settings.setValue("devices/" + key, QVariantMap{{"key", key}, {"name", "Old PC"}});
+  QSet<QString> legacy;
+  for (const auto &item : v.devices()) {
+    const auto row = item.toMap();
+    if (row.value("name") == "Old PC") {
+      QVERIFY(row.value("nameTag").toString().startsWith('#'));
+      QVERIFY(!row.value("trusted").toBool() && row.value("fingerprint").toString().isEmpty());
+      legacy.insert(row.value("nameTag").toString());
+    }
+  }
+  QCOMPARE(legacy.size(), 2);
+  v.settings.remove("devices/old1");
+  v.settings.remove("devices/old2");
   accountGrant["routeProof"] = QString::fromStdString(card::sign(other, pair.toStdString()));
   QVERIFY(separate());
   const auto proof = QString::fromStdString(card::sign(original, pair.toStdString()));
@@ -336,6 +369,20 @@ void ViewerTests::deviceHome() {
   QVERIFY(named.value("pinned").toBool());
   QCOMPARE(v.settings.value(local).toMap(), lanGrant);
   QCOMPARE(v.settings.value(receipt).toMap(), accountGrant);
+  // A quick-panel choice made during direct LAN control supersedes a
+  // stale account card only when the two identities actually match.
+  QVERIFY(!v.selectDeviceView("../invalid", "hd"));
+  QVERIFY(!v.selectDeviceView(pair, "other"));
+  QVERIFY(v.selectDeviceView(pair, "standard"));
+  QCOMPARE(v.deviceHome()["remote"].toList().first().toMap()["defaultView"], "standard");
+  v.settings.setValue("deviceViews/" + id,
+                      QVariantMap{{"view","hd"},{"at",QDateTime::currentMSecsSinceEpoch() + 1}});
+  QCOMPARE(v.deviceHome()["remote"].toList().first().toMap()["defaultView"], "hd");
+  accountGrant["routeProof"] = QString::fromStdString(card::sign(other, pair.toStdString()));
+  QCOMPARE(update()["remote"].toList().first().toMap()["defaultView"], "standard");
+  accountGrant["routeProof"] = proof;
+  v.settings.remove("deviceViews");
+  update();
   v.editDevice("../invalid", "name", true);
   QVERIFY(!v.settings.contains("serviceCards/../invalid"));
   host["binding"] = QString(64, 'B');
@@ -377,13 +424,21 @@ void ViewerTests::deviceHome() {
   v.loginRetry.start(30000);
   QVERIFY(v.busy() && v.canBrowseLan());
   QVERIFY(!v.menuDevices().isEmpty());
+  v.accountInfo["login"] = "tester";
+  v.accountInfo["code"] = "secret";
+  v.accountInfo["devices"] = QVariantList{host};
   v.parkLobby();
+  QCOMPARE(v.account().value("state").toString(), "parked");
+  QCOMPARE(v.account().value("login").toString(), "tester");
+  QVERIFY(!v.account().contains("code") && !v.account().contains("devices"));
   QVERIFY(!v.busy() && !v.selfHosted() && v.lobby.retry && !v.loginRetry.isActive());
   v.restoreLobby();
   QVERIFY(!v.lobby && !v.busy());
+  QVERIFY(v.account().isEmpty());
   const auto viewing = v.menuDevices();
   QCOMPARE(viewing.size(), 1);
   QVERIFY(!viewing.first().control && viewing.first().desktop);
+  QVERIFY(v.libraryDevices().isEmpty());
   v.openMenuDevice(viewing.first().id, false, false);
   QVERIFY(!v.busy() && !v.needsLanAddress());
   v.openMenuDevice(viewing.first().id, true, true);
@@ -395,6 +450,9 @@ void ViewerTests::deviceHome() {
   const auto cards = v.menuDevices();
   QCOMPARE(cards.size(), 1);
   QVERIFY(cards.first().control && cards.first().bothViews);
+  QCOMPARE(v.libraryDevices().size(), 1);
+  QCOMPARE(cards.first().profile, id);
+  QVERIFY(!v.connectLibrary(cards.first().id, "unlisted"));
   lanGrant["trustScope"] = uint32_t(zeph::Fusion | zeph::Input);
   v.settings.setValue(local, lanGrant);
   QCOMPARE(v.devices().first().toMap().value("savedViews").toStringList(), QStringList{"standard"});
@@ -424,6 +482,26 @@ void ViewerTests::deviceHome() {
   QCOMPARE(online.size(), 1);
   QCOMPARE(online.first().id, pair + "/");
   QVERIFY(online.first().control);
+  // No LAN announcement yet after Stop. Keep the app suggestions only for
+  // an account card linked to this exact launch-capable LAN grant.
+  v.libraryCache[id] = QVariantList{QVariantMap{{"title", "Calculator"}}};
+  auto suggestions = [&]() {
+    update();
+    for (const auto &choice : v.libraryDevices())
+      if (choice.toMap().value("id") == pair + "/")
+        return choice.toMap().value("items").toList().size();
+    return qsizetype(-1);
+  };
+  QCOMPARE(suggestions(), 0);
+  lanGrant["personal"] = true;
+  lanGrant["trustScope"] = uint32_t(personalRights);
+  QCOMPARE(suggestions(), 1);
+  lanGrant["trustScope"] = uint32_t(Fusion | Input);
+  QCOMPARE(suggestions(), 0);
+  lanGrant["trustScope"] = uint32_t(personalRights);
+  accountGrant["routeProof"] = QString::fromStdString(card::sign(other, pair.toStdString()));
+  QCOMPARE(suggestions(), 0);
+  accountGrant["routeProof"] = proof;
   host["paused"] = true;
   update();
   QVERIFY(v.menuDevices().isEmpty());
@@ -436,15 +514,15 @@ void ViewerTests::desktopReconnectProtocol() {
   using namespace zeph;
   if (QGuiApplication::platformName() != "offscreen")
     QSKIP("Protocol fixture uses the offscreen platform only");
-  enum Outcome { WakeFusion, DesktopOk, FusionOk, Follow, Revoked, DifferentView, LockedDesktop,
+  enum Outcome { NetworkHd, SilentHd, RenewData, WakeFusion, DesktopOk, FusionOk, Follow, Revoked, DifferentView, LockedDesktop,
                  LockedFusion, LockedRevoked, LockedExpired, LockedDismissed,
                  LockedDuringWait, LockedMalformed, BeforeDesktop, BeforeFusion,
                  BeforeRevoked, BeforeMissingAlias, BeforeWatch };
-  for (const auto outcome : {WakeFusion, DesktopOk, FusionOk, Follow, Revoked, DifferentView, LockedDesktop,
+  for (const auto outcome : {NetworkHd, SilentHd, RenewData, WakeFusion, DesktopOk, FusionOk, Follow, Revoked, DifferentView, LockedDesktop,
                              LockedFusion, LockedRevoked, LockedExpired, LockedDismissed,
                              LockedDuringWait, LockedMalformed, BeforeDesktop, BeforeFusion,
                              BeforeRevoked, BeforeMissingAlias, BeforeWatch}) {
-    const bool fusion = outcome == WakeFusion || outcome == FusionOk || outcome == LockedFusion || outcome == BeforeFusion;
+    const bool fusion = outcome == NetworkHd || outcome == SilentHd || outcome == WakeFusion || outcome == FusionOk || outcome == LockedFusion || outcome == BeforeFusion;
     const bool before = outcome >= BeforeDesktop;
     const bool watch = outcome == BeforeWatch;
     const QString view = fusion ? "standard" : "desktop";
@@ -463,7 +541,7 @@ void ViewerTests::desktopReconnectProtocol() {
     const auto id = QString::fromLatin1(QCryptographicHash::hash(
         ("lan:" + key).toUtf8(), QCryptographicHash::Sha256).toHex().left(32));
     const auto record = "devices/" + id;
-    const uint32_t scope = standard | Layout;
+    const uint32_t scope = standard | Layout | (outcome == RenewData ? dataRights : 0);
     const QVariantMap receipt{{"trusted", true}, {"personal", true}, {"key", id},
         {"publicKey", key}, {"keyHint", hint}, {"trustSince", qint64(utcSeconds())},
         {"trustScope", scope}, {"trustDays", -1}};
@@ -533,6 +611,63 @@ void ViewerTests::desktopReconnectProtocol() {
       }
       QVERIFY(v.recovery);
       v.timer.stop();
+    } else if (outcome == NetworkHd || outcome == SilentHd) {
+      v.timer.stop();
+      v.movedDisplay = "virtual-fixture";
+      v.requestedView = "hd";
+      v.prefs["recoverPersonal"] = false;
+      QVERIFY(!v.beginReconnect("ICE disconnected"));
+      v.prefs["recoverPersonal"] = true;
+      QVERIFY(!v.beginReconnect("account-closed"));
+      QVERIFY(!v.beginReconnect("peer closed"));
+      if (outcome == SilentHd) {
+        v.checkPulse(1000, 1, 0, 1500);
+        v.checkPulse(2500);
+        QVERIFY(!v.beginReconnect({}, 10499));
+        v.manualPause = true;
+        QVERIFY(!v.beginReconnect({}, 10500));
+        v.manualPause = false;
+        v.sources[42] = {{"epoch", qint64(v.epoch)}, {"secureDialog", true}};
+        QVERIFY(!v.beginReconnect({}, 10500));
+        v.sources.remove(42);
+        QVERIFY(v.beginReconnect({}, 10500));
+      } else {
+        QVERIFY(v.beginReconnect("ICE disconnected"));
+      }
+      QVERIFY(v.recovery && !v.recovery->afterSleep && v.recovery->retryTransport());
+      for (int i = 1; i <= 3; ++i) {
+        QVERIFY(v.retryUnanswered());
+        QCOMPARE(v.recovery->retries, unsigned(i));
+        QCOMPARE(v.recovery->hdTarget, "virtual-fixture");
+      }
+      QVERIFY(!v.retryUnanswered());
+    } else if (outcome == RenewData) {
+      v.timer.stop();
+      v.prefs["recoverPersonal"] = false;
+      QVERIFY(!v.renewSessionData());
+      auto transition = reset;
+      transition["rights"] = int(scope & ~dataRights);
+      const auto change = [&](int sequence, bool secure) {
+        transition["epoch"] = sequence;
+        transition["revision"] = sequence;
+        transition["secureDesktop"] = secure;
+        v.receive(transition);
+      };
+      change(2, false); // Revocation outside of a desktop switch.
+      QVERIFY(!v.renewSessionData() && !v.beforeSecureRights);
+      transition["rights"] = int(scope);
+      change(3, false);
+      transition["rights"] = int(scope & ~dataRights);
+      change(4, true);
+      QVERIFY(v.secureDesktop() && !v.renewSessionData());
+      change(5, false);
+      QVERIFY(v.canRenewData() && !v.recovery && !v.beginReconnect("ICE disconnected"));
+      v.settings.remove(record);
+      QVERIFY(!v.renewSessionData() && v.connected());
+      v.settings.setValue(record, receipt);
+      QVERIFY(v.renewSessionData() && !v.canRenewData());
+      QVERIFY(v.recovery && v.recovery->userRenewal && v.recovery->interrupted.items.isEmpty());
+      QCOMPARE(v.recovery->rights, scope);
     } else if (outcome == WakeFusion) {
       v.timer.stop();
       v.workspaceWillSleep();
@@ -620,12 +755,14 @@ void ViewerTests::desktopReconnectProtocol() {
       QCOMPARE(std::count(received.cbegin(), received.cend(), expected), 1);
     }
     QVERIFY(!v.peer && !v.desktopPause && !v.rights && !v.epoch && !v.activationOp);
-    QCOMPARE(v.recovery->afterDesktop, outcome != WakeFusion);
+    QCOMPARE(v.recovery->afterDesktop, outcome > WakeFusion);
     QVERIFY(!v.recovery->attempted && v.sameGrant(*v.recovery));
     QCOMPARE(v.recovery->key, key);
     QCOMPARE(v.recovery->scope, scope);
     QCOMPARE(v.recovery->alias, alias);
-    QCOMPARE(v.recovery->view, view);
+    const bool recoveringHd = outcome == NetworkHd || outcome == SilentHd;
+    const auto nextView = recoveringHd ? QString("hd") : view;
+    QCOMPARE(v.recovery->view, nextView);
 
     // The LAN picker deliberately rejects loopback. Supply only the local
     // address here, then run the real authentication and grant checks again.
@@ -636,13 +773,13 @@ void ViewerTests::desktopReconnectProtocol() {
     port.close();
     host = std::make_unique<Peer>(true, next.toStdString(), machine);
     v.recovery->attempted = v.recovery->issuing = true;
-    v.loadConnection(next, key, false, view);
+    v.loadConnection(next, key, false, nextView);
     QVERIFY(v.recovery && v.peer);
     v.recovery->issuing = false;
     v.timer.start();
     QTRY_VERIFY_WITH_TIMEOUT((poll(), !received.isEmpty()), 5000);
     QVERIFY(received.front()["personal"].toBool() && received.front()["quick"].toBool());
-    QCOMPARE(received.front()["view"].toString(), view);
+    QCOMPARE(received.front()["view"].toString(), nextView);
     for (const auto &name : {"manual", "background", "transferView", "preview",
                              "layout", "inputVersion", "viewOnly", "trustDays",
                              "trustScope", "mode", "personal", "device"}) {
@@ -667,7 +804,9 @@ void ViewerTests::desktopReconnectProtocol() {
       continue;
     }
     QVERIFY(v.connected() && v.trusted() && v.isFusion == fusion);
-    QCOMPARE(v.reselectAfterDesktop, outcome != WakeFusion);
+    QCOMPARE(v.reselectAfterDesktop, outcome > WakeFusion);
+    if (recoveringHd)
+      QCOMPARE(v.plannedDisplay, "virtual-fixture");
     QVERIFY(v.reselectAfterLink && v.agents.empty());
     QVERIFY(!v.documentCenter.requestingFiles() && !v.activationOp);
     QCOMPARE(v.rights, scope);
@@ -680,6 +819,23 @@ void ViewerTests::desktopReconnectGuards() {
   v.timer.stop();
   v.epoch = 2;
   v.revision = 3;
+  v.sources[1] = {{"app", ":Zephpane:WindowsChooser"}, {"systemDialog", true},
+                  {"epoch", 2}, {"track", 7}, {"dialogForeground", true}};
+  QVERIFY(!v.hasPendingDialog());
+  v.isFusion = true;
+  v.sources[2] = v.sources[1];
+  v.sources[2]["dialogForeground"] = false;
+  QCOMPARE(v.pendingDialogId(), 1);
+  v.sources[3] = {{"app", "zephpane.uac"}, {"secureDialog", true}, {"epoch", 2}, {"track", 9}};
+  QCOMPARE(v.pendingDialogId(), 3);
+  QVERIFY(!v.showPendingDialog()); // No running helper. Never open a new one.
+  v.sources[3]["epoch"] = 1;
+  v.sources[1]["restricted"] = true;
+  QCOMPARE(v.pendingDialogId(), 2);
+  v.sources[2]["blankPopup"] = true;
+  QVERIFY(!v.hasPendingDialog());
+  v.sources.clear();
+  v.isFusion = false;
   const auto ticket = QUuid::createUuid().toString().toUpper();
   const QJsonObject reply{{"type", "desktopReconnect"}, {"epoch", 2},
                           {"revision", 4}, {"ticket", ticket}};

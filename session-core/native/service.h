@@ -14,6 +14,7 @@ void zp_service_free(Service *);
 void zp_service_forget_login(const Service *);
 bool zp_service_command(const Service *, bool, const uint8_t *, size_t);
 bool zp_service_valid(const Service *);
+bool zp_service_network_lost(const Service *);
 int zp_service_poll(const Service *, uint8_t *, size_t);
 }
 
@@ -201,7 +202,8 @@ private:
 public:
   std::vector<Event> pump(Peer &peer) {
     auto fail = [this]() {
-      reason = "account-closed";
+      reason = !host && attached && owner && !temp && zp_service_network_lost(handle.get())
+                   ? "network" : "account-closed";
       return std::vector<Event>{{Event::Fault, reason}};
     };
     if (!attached || !reason.empty() || !zp_service_valid(handle.get()))

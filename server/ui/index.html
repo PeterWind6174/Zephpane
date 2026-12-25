@@ -11,17 +11,23 @@
 <body>
   <header>
     <div class="brand">
-      <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
-        <defs><linearGradient id="a" x2="1" y2="1">
-          <stop stop-color="#0473ed"/><stop offset="1" stop-color="#00b3b7"/>
-        </linearGradient></defs>
-        <rect x="1" y="1" width="38" height="38" rx="11" fill="url(#a)"/>
-        <path d="M10 12h20L10 28h20" fill="none" stroke="white" stroke-linejoin="round" stroke-width="3.6"/>
-        <path d="M10 18h6M24 22h6" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"/>
+      <svg viewBox="0 0 64 64" width="36" height="36" aria-hidden="true">
+        <defs>
+          <linearGradient id="a" x1="0" x2=".65" y2="1">
+            <stop stop-color="#05a0ff"/><stop offset=".6" stop-color="#104dfe"/><stop offset="1" stop-color="#092382"/>
+          </linearGradient>
+          <linearGradient id="b" x1=".4" y1=".1" x2=".6" y2="1">
+            <stop stop-color="white"/><stop offset=".65" stop-color="#49e8ff"/><stop offset="1" stop-color="#16bede"/>
+          </linearGradient>
+        </defs>
+        <rect width="64" height="64" rx="15" fill="url(#a)"/>
+        <path d="M11 23v-5a6 6 0 0 1 6-6h32a5 5 0 0 1 5 5c0 3-1 5-4 7L25 42h29v5a5 5 0 0 1-5 5H14a5 5 0 0 1-4-5q0-4 5-8l24-16Z" fill="url(#b)"/>
+        <path d="M17 18h9" stroke="#2391ef" stroke-width="1.8" stroke-linecap="round"/>
       </svg>
       Zephpane <small id="edition"></small>
     </div>
     <div class="tools">
+      <span id="identity" hidden></span>
       <select id="locale" aria-label="Language / 语言 / 語言">
         <option value="zh-Hans">简体中文</option>
         <option value="zh-Hant">繁體中文</option>

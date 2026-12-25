@@ -2,6 +2,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QWindow>
+#include <QVariantList>
 #include <memory>
 
 class Viewer;
@@ -29,12 +30,17 @@ public:
   void invoke(int command);
   Viewer &viewer() { return model; }
   Q_INVOKABLE void reveal();
+  Q_INVOKABLE QRect transferArea() const;
   Q_INVOKABLE void showQuickPanel(QPointF anchor);
+  Q_INVOKABLE QVariantList localApplications() const;
   Q_INVOKABLE void copyText(const QString &value);
+  Q_INVOKABLE bool copyAgentConfig(const QString &key);
   Q_INVOKABLE void exitApp();
 signals:
   void changed();
   void navigate(int section);
+  void openDevicePicker();
+  void openFileTab(int tab);
 
 private:
   struct Native;

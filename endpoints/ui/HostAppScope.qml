@@ -3,16 +3,17 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-Popup {
+ZPopup {
     id: editor
     required property Design d
     readonly property var store: d.session.scope
     readonly property var info: store.item
     property bool agent: false
-    function edit(forAgent: bool) {
+    function edit(forAgent, name) {
         if (visible || !d.session.editApps()) return
         agent = forAgent
-        query.clear()
+        query.text = name || ""
+        store.search(query.text)
         open()
     }
     function step(direction: int) {
@@ -41,7 +42,7 @@ Popup {
         function onFinished(saved: bool) { if (editor.visible) editor.close() }
         function onListChanged() { list.positionViewAtBeginning() }
     }
-    background: Rectangle { radius: 16; color: editor.d.panel; border.color: editor.d.line }
+    popupDesign: editor.d
     component Setting: ZToggle {
         required property string option
         property string pressedTicket: ""
@@ -55,6 +56,7 @@ Popup {
     contentItem: ColumnLayout {
         spacing: 14
         PanelTitle {
+            framed: true
             d: editor.d; glyph: "shield"
             text: d.t("应用范围","應用程式範圍","App permissions")
             ZButton {

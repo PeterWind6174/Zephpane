@@ -9,6 +9,7 @@
 #include <QUrl>
 #include <QUuid>
 #include <algorithm>
+#include <chrono>
 #include <utility>
 using namespace zeph;
 namespace {
@@ -22,6 +23,34 @@ TransferCenter::TransferCenter() {
   tick.setInterval(100);
   connect(&tick, &QTimer::timeout, this, &TransferCenter::process);
   update();
+}
+QString TransferCenter::menuProgress(const QString &language, bool compact) const {
+  if (!info.value("open").toBool())
+    return {};
+  const auto tr = [&](const char *zh, const char *tw, const char *en) {
+    return QString::fromUtf8(language == "en" ? en : language == "zh-Hant" ? tw : zh);
+  };
+  const auto finishing = [&] { return tr("正在完成…", "正在完成…", "Finishing…"); };
+  // Directory listings share the same transfer engine. Neither their names
+  // nor a successful staging write are user-visible delivery results.
+  if (!info.value("payload").toBool())
+    return info.value("saving").toInt() > 0 ? finishing() : QString{};
+  const bool down = info.value("down").toBool();
+  QString label = compact ? (down ? QStringLiteral("↓") : QStringLiteral("↑"))
+                          : (down ? tr("接收", "接收", "Receiving") : tr("发送", "傳送", "Sending"));
+  if (info.value("paused").toBool())
+    return tr("传输已暂停", "傳輸已暫停", "Paused");
+  const auto total = info.value("total").toULongLong();
+  const auto bytes = info.value("bytes").toULongLong();
+  if (total && bytes >= total)
+    return finishing();
+  if (info.value("waiting").toBool())
+    return tr("等待传输…", "等待傳輸…", "Waiting…");
+  if (info.value("batchSize").toInt() > 1)
+    label += QStringLiteral(" %1/%2").arg(info.value("batchIndex").toInt())
+                                      .arg(info.value("batchSize").toInt());
+  return label + (total ? QStringLiteral(" %1%").arg(std::min(99, int(100.0 * bytes / total)))
+                        : QStringLiteral("…"));
 }
 void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
                           int version, bool selected, bool recycle,
@@ -49,7 +78,7 @@ void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
   if (connection == peer && grant == allowed && canEdit == edit &&
       canCompare == compare && canRestore == restores && folder == root &&
       selectedFolder == selected && canRecycle == recycle && places == locations &&
-      supportsNewFolder == (version >= 6))
+      supportsNewFolder == (version >= 6) && supportsCopyRestore == (version >= 7))
     return;
   close();
   connection = peer;
@@ -61,11 +90,15 @@ void TransferCenter::bind(Peer *peer, uint32_t bits, bool edit, QString root,
   selectedFolder = selected;
   places = std::move(locations);
   supportsNewFolder = version >= 6;
+  supportsCopyRestore = version >= 7;
   canRecycle = recycle;
   update();
 }
 void TransferCenter::close() {
   tick.stop();
+  retired = {};
+  confirming.clear();
+  windowBatch.clear();
   emit closed();
   if (exchange)
     exchange->revoke();
@@ -76,17 +109,23 @@ void TransferCenter::close() {
   allowed = 0;
   canEdit = canCompare = canRestore = selectedFolder = canRecycle = false;
   mutationId = previewId = 0;
-  supportsNewFolder = false;
+  supportsNewFolder = supportsCopyRestore = false;
+  copies.clear();
+  paneCopies.clear();
+  retries.clear();
+  restoringTickets.clear();
   preview = {};
   removal.clear();
   backups.clear();
   documentRoots.clear();
   clearReview();
   cap = lastError = 0;
+  lastFinished.clear();
   originals.clear();
   pastePending.clear();
   panes[0] = {};
   panes[1] = {};
+  waiting.clear();
   recent.clear();
   emit listsChanged();
   update();
@@ -146,15 +185,34 @@ bool TransferCenter::browse(bool remote, QString target) {
   return pane.request;
 }
 int TransferCenter::copyItems(bool fromHost, QStringList selection) {
-  if (!exchange || syncId || !(allowed & (fromHost ? FileSend : FileReceive)) ||
-      selection.size() > 256)
+  return submitCopies(fromHost, selection, true);
+}
+int TransferCenter::submitCopies(bool fromHost, const QStringList &selection,
+                                 bool explicitCopy) {
+  if (!exchange || syncId || mutationId || !(allowed & (fromHost ? FileSend : FileReceive)) ||
+      selection.isEmpty() || selection.size() > 256)
     return 0;
+  // A second outage must retain the previous decisions plus the new batch.
+  if (explicitCopy && waiting.size() + copies.size() + selection.size() > Exchange::maxQueued) {
+    lastError = ZP_FILE_BUSY;
+    update();
+    return 0;
+  }
   auto &source = panes[fromHost];
   auto &dest = panes[!fromHost];
   if (source.request || dest.request)
     return 0;
-  dismissSync();
+  // A refresh can finish while the pointer is over the opposite pane.
+  // Never silently turn a stale selection into a partial batch.
   QSet<QString> wanted(selection.begin(), selection.end());
+  if (wanted.size() != selection.size())
+    return 0;
+  QSet<QString> missing = wanted;
+  for (const auto &entry : std::as_const(source.entries))
+    missing.remove(entry.toMap()["path"].toString());
+  if (!missing.isEmpty())
+    return 0;
+  dismissSync();
   int submitted = 0;
   for (const auto &entry : std::as_const(source.entries)) {
     auto row = entry.toMap();
@@ -165,8 +223,16 @@ int TransferCenter::copyItems(bool fromHost, QStringList selection) {
                 name.toStdString(),
                 below(dest.directory, leaf(name)).toStdString(),
                 row["folder"].toBool()};
-    if (exchange->submit(job))
+    if (auto id = exchange->submit(job)) {
+      // Only individual copies from the file browser may be retried. Never
+      // replay a writeback, drag, folder merge or an implicit clipboard job.
+      if (explicitCopy) {
+        paneCopies.insert(id);
+        if (!job.directory)
+          copies.insert(id, job);
+      }
       ++submitted;
+    }
   }
   lastError = submitted == selection.size() ? 0 : ZP_FILE_BUSY;
   update();
@@ -193,7 +259,7 @@ bool TransferCenter::paste(bool fromHost, const QStringList &paths) {
 bool TransferCenter::hasWork() const {
   if (!exchange || !exchange->active())
     return false;
-  return exchange->progress().hasWork() || mutationId || syncId ||
+  return exchange->progress().hasWork() || !confirming.isEmpty() || mutationId || syncId ||
          !pastePending.isEmpty();
 }
 bool TransferCenter::idle() const {
@@ -315,10 +381,96 @@ void TransferCenter::limit(int kib) {
     exchange->limit(cap);
   update();
 }
-bool TransferCenter::restore(QString ticket) {
+bool TransferCenter::retry(QString ticket) {
+  if (!idle() || !retries.contains(ticket))
+    return false;
+  if (waiting.size() >= Exchange::maxQueued &&
+      std::ranges::none_of(waiting, [&](const auto &r) {
+        return r.toMap().value("retry") == ticket;
+      }))
+    return false;
+  const auto job = retries.value(ticket);
+  if (!(allowed & (job.op == FileOp::Download ? FileSend : FileReceive)))
+    return false;
+  const auto id = exchange->submit(job);
+  if (!id)
+    return false;
+  copies.insert(id, job);
+  paneCopies.insert(id);
+  dismissSync();
+  forgetTicket(ticket);
+  lastError = 0;
+  update();
+  return true;
+}
+bool TransferCenter::dismissInterrupted(QString ticket) {
+  if (ticket.isEmpty() || !waiting.removeIf([&](const auto &entry) {
+        return entry.toMap().value("retry") == ticket;
+      }))
+    return false;
+  retries.remove(ticket);
+  emit listsChanged();
+  return true;
+}
+TransferCenter::Interrupted TransferCenter::interrupted() const {
+  if (!exchange && waiting.isEmpty())
+    return retired;
+  if (selectedFolder || !allowed || folder.isEmpty())
+    return {};
+  Interrupted result{folder, places, allowed, cap};
+  // Only ordinary single-file browser copies have IDs in copies. Keep
+  // content identity once known, so a changed source is never resumed.
+  const auto hints = exchange ? exchange->interruptedCopies() : std::vector<InterruptedCopy>{};
+  for (const auto &hint : hints) {
+    auto found = copies.constFind(hint.id);
+    if (found == copies.cend())
+      continue;
+    auto job = found.value();
+    if (!hint.digest.empty() && job.expected.empty())
+      job.expected = hint.digest;
+    result.items.append({std::move(job), hint.bytes, hint.total, hint.committing});
+  }
+  // Another brief outage must not erase a pending decision from the first.
+  for (const auto &entry : waiting) {
+    const auto row = entry.toMap();
+    const auto ticket = row.value("retry").toString();
+    if (retries.contains(ticket))
+      result.items.append({retries.value(ticket), row.value("bytes").toULongLong(),
+                           row.value("total").toULongLong(), row.value("committing").toBool()});
+  }
+  return result;
+}
+void TransferCenter::offerInterrupted(Interrupted saved) {
+  if (!connection || selectedFolder || !allowed || saved.items.isEmpty() ||
+      saved.root != folder || saved.locations != places || saved.grant != allowed ||
+      !waiting.isEmpty() || !recent.isEmpty())
+    return;
+  // Reissue only local UI tickets. No listing or transfer starts here.
+  for (auto &item : saved.items) {
+    const auto &job = item.job;
+    const bool down = job.op == FileOp::Download;
+    if ((!down && job.op != FileOp::Upload) || job.directory || job.selection ||
+        !job.dropTicket.empty() || !job.base.empty() || job.clipboardBudget ||
+        !job.recycleKey.empty() || !(allowed & (down ? FileSend : FileReceive)))
+      continue;
+    const auto ticket = QUuid::createUuid().toString(QUuid::Id128);
+    waiting.append(QVariantMap{{"name", str(job.source)}, {"retry", ticket},
+                               {"destination", str(job.target)}, {"down", down},
+                               {"bytes", qint64(item.bytes)}, {"total", qint64(item.total)},
+                               {"sha", str(job.expected)}, {"interrupted", true},
+                               {"committing", item.committing}});
+    retries.insert(ticket, std::move(item.job));
+  }
+  limit(saved.rate);
+  emit listsChanged();
+}
+bool TransferCenter::restore(QString ticket, bool asCopy) {
   if (!idle() || !backups.contains(ticket))
     return false;
   auto job = backups.value(ticket);
+  if (asCopy && !supportsCopyRestore && job.op != FileOp::RestoreLocal)
+    return false;
+  job.asCopy = asCopy;
   bool undo = job.op == FileOp::UndoRecycle;
   if (undo ? !canRecycle : !(canRestore && canEdit))
     return false;
@@ -326,6 +478,7 @@ bool TransferCenter::restore(QString ticket) {
   if (!id)
     return false;
   dismissSync();
+  restoringTickets.insert(id, ticket);
   if (undo)
     mutationId = id;
   else {
@@ -335,18 +488,19 @@ bool TransferCenter::restore(QString ticket) {
         if (r["restore"] == ticket)
           documentRoots.insert(id, r["directory"].toString());
       }
-    forgetTicket(ticket);
   }
   update();
   return true;
 }
 void TransferCenter::forgetTicket(const QString &ticket) {
-  if (ticket.isEmpty())
+  if (ticket.isEmpty() || dismissInterrupted(ticket))
     return;
   backups.remove(ticket);
+  retries.remove(ticket);
   for (auto &event : recent) {
     auto r = event.toMap();
-    if (r.value("restore") == ticket) {
+    if (r.value("restore") == ticket || r.value("retry") == ticket) {
+      r.remove("retry");
       r.remove("restore");
       event = r;
       break;
@@ -356,11 +510,59 @@ void TransferCenter::forgetTicket(const QString &ticket) {
 }
 void TransferCenter::clearHistory() {
   backups.clear();
+  retries.clear();
+  waiting.clear();
   recent.clear();
   emit listsChanged();
+  update();
+}
+void TransferCenter::Rate::observe(const FileProgress &p, qint64 now) {
+  if (!p.transferring() || !p.payload || p.paused) {
+    *this = {};
+    return;
+  }
+  // The verified prefix contributes to completion, not to throughput. Each
+  // directory item can have a distinct prefix in the same job.
+  const auto delivered = p.bytes - std::min(p.bytes, p.resumed);
+  if (id != p.id || delivered < lastBytes) {
+    *this = {p.id, delivered, delivered, now, now};
+    return;
+  }
+  if (delivered != lastBytes) {
+    lastBytes = delivered;
+    advanced = now;
+    if (waiting) {
+      sampled = now;
+      bytes = delivered;
+      waiting = false;
+    }
+  }
+  if (now - advanced >= 2000) {
+    perSecond = 0;
+    waiting = true;
+  } else if (now - sampled >= 400 && delivered > bytes) {
+    const double current = 1000.0 * (delivered - bytes) / (now - sampled);
+    perSecond = perSecond > 0 ? 0.65 * perSecond + 0.35 * current : current;
+    sampled = now;
+    bytes = delivered;
+  }
 }
 void TransferCenter::update() {
   auto p = exchange ? exchange->progress() : FileProgress{};
+  using namespace std::chrono;
+  rate.observe(p, duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+  auto receipt = lastFinished;
+  // Finder can finish two saves in the opposite order. While either file
+  // is being placed, show its own name and bytes rather than 100% on the
+  // faster file. A failed save takes priority over either progress card.
+  if (!confirming.isEmpty() && !receipt.value("status").toInt() &&
+      !receipt.value("delivering").toBool()) {
+    receipt = *std::max_element(confirming.cbegin(), confirming.cend(),
+        [](const QVariantMap &a, const QVariantMap &b) {
+          return a.value("seq").toLongLong() < b.value("seq").toLongLong();
+        });
+    receipt["seq"] = qint64(finishSeq);
+  }
   QVariantMap next{
       {"allowed", bool(allowed)},
       {"selectedFolder", selectedFolder},
@@ -373,6 +575,7 @@ void TransferCenter::update() {
       {"upload", bool(allowed & FileReceive)},
       {"writeback", canEdit},
       {"canRestore", canRestore},
+      {"restoreCopy", supportsCopyRestore},
       {"compare", canCompare && !places.contains(panes[1].directory)},
       {"syncing", bool(syncId)},
       {"open", bool(exchange && exchange->active())},
@@ -380,14 +583,30 @@ void TransferCenter::update() {
       {"remote", panes[1].directory},
       {"loading", bool(panes[0].request || panes[1].request)},
       {"active", p.transferring()},
+      {"payload", p.transferring() && p.payload},
+      {"id", qint64(p.id)},
+      {"down", p.down},
       {"bytes", qint64(p.bytes)},
       {"total", qint64(p.total)},
       {"resumed", qint64(p.resumed)},
+      {"bytesPerSecond", qint64(rate.perSecond)},
+      {"waiting", rate.waiting},
       {"pending", int(p.queuedTransfers)},
       {"paused", p.paused},
       {"name", p.transferring() ? str(p.name) : QString{}},
+      {"leaf", p.transferring() ? leaf(str(p.name)) : QString{}},
+      {"lastFinished", receipt},
+      {"saving", int(confirming.size())},
       {"limit", cap},
       {"error", lastError}};
+  if (p.payload && windowBatch.size() > 1) {
+    const auto index = windowBatch.indexOf(p.id);
+    if (index >= 0) {
+      next["batchId"] = qint64(windowBatch.front());
+      next["batchIndex"] = int(index + 1);
+      next["batchSize"] = int(windowBatch.size());
+    }
+  }
   if (next != info) {
     info = next;
     emit changed();
@@ -421,11 +640,49 @@ void TransferCenter::collect(int side, FileResult &r) {
                     {"origin", writable ? str(edit->remote) : QString{}}});
   }
 }
+void TransferCenter::waitForDelivery(quint64 id, const QString &token, int count, quint64 total) {
+  if (token.isEmpty() || lastFinished.value("id").toULongLong() != id ||
+      lastFinished.value("status").toInt())
+    return;
+  lastFinished.insert("delivering", true);
+  // The final acknowledgement covers all staged items. Show their total
+  // while waiting, too, without reporting success before that acknowledgement.
+  if (count > 1) {
+    lastFinished.insert("items", count);
+    lastFinished.insert("bytes", qint64(total));
+    lastFinished.remove("name");
+  }
+  confirming.insert(token, lastFinished);
+}
+void TransferCenter::finishDelivery(const QString &token, bool saved, bool savedCopy) {
+  auto receipt = confirming.take(token);
+  if (receipt.isEmpty())
+    return;
+  if (lastFinished.value("status").toInt()) {
+    // A subsequent error (including a cancelled batch) must remain visible.
+    update();
+    return;
+  }
+  lastFinished = std::move(receipt);
+  lastFinished.remove("delivering");
+  lastFinished.insert("seq", qint64(++finishSeq));
+  if (saved && savedCopy)
+    lastFinished.insert("savedCopy", true);
+  if (!saved) {
+    lastFinished.insert("status", ZP_FILE_IO);
+    lastFinished.insert("unconfirmed", true);
+  }
+  update();
+}
 void TransferCenter::process() {
   if (!exchange)
     return;
   if (!exchange->active()) {
+    // The file worker may observe the closed channel before the control
+    // channel reports its network fault. A new bind/close clears this copy.
+    auto snapshot = interrupted();
     close();
+    retired = std::move(snapshot);
     lastError = ZP_FILE_DENIED;
     update();
     return;
@@ -433,21 +690,51 @@ void TransferCenter::process() {
   auto events = exchange->results();
   bool refresh[2] = {};
   for (auto &r : events) {
+    // The first error closes a Finder gesture. Cleanup results for its
+    // remaining jobs must not hide that error or reopen a dismissed card.
+    if (!r.job.dropTicket.empty() && !windowBatch.contains(r.id))
+      continue;
     if (r.job.op == FileOp::PreviewRecycle && r.id != previewId)
       continue; // dismissal also discards a late cancel or error
     if (r.status)
       lastError = r.status;
-    if (!r.job.dropTicket.empty()) {
-      // Direct window drops are outside the exchange pane and never become
-      // editable originals or upload-history paths.
-      emit completed(r);
-      continue;
+    if (r.job.op == FileOp::Upload || r.job.op == FileOp::Download) {
+      const bool down = r.job.op == FileOp::Download;
+      const bool paneCopy = paneCopies.remove(r.id);
+      // Only an ordinary copy is final at this point. A Finder promise
+      // or native window drop still needs the recipient's own receipt.
+      const bool savedCopy = !r.status && r.conflict &&
+                             r.job.dropTicket.empty() && !r.job.selection;
+      QString title = leaf(str(savedCopy && !r.actual.empty() ? r.actual : r.job.target));
+      if (title.isEmpty())
+        title = leaf(str(r.job.source));
+      lastFinished = QVariantMap{
+          {"seq", qint64(++finishSeq)},
+          {"id", qint64(r.id)},
+          {"name", title},
+          {"down", down},
+          {"bytes", qint64(r.progress.bytes)},
+          {"status", r.status},
+          {"drop", !r.job.dropTicket.empty()},
+          {"promise", r.job.op == FileOp::Download && bool(r.job.selection)}};
+      if (paneCopy)
+        lastFinished["paneCopy"] = true;
+      if (savedCopy)
+        lastFinished["savedCopy"] = true;
+      if (!r.job.dropTicket.empty() && windowBatch.size() > 1 && windowBatch.contains(r.id))
+        lastFinished["batchId"] = qint64(windowBatch.front());
     }
-    if (r.job.op == FileOp::Download && r.job.selection) {
-      // A Finder promise lives outside both panes. Never create a writeback
-      // record, history path or a pane refresh for the private staging file.
-      lastError = r.status;
+    if (!r.job.dropTicket.empty() || (r.job.op == FileOp::Download && r.job.selection)) {
+      // A native destination owns the commit. Never publish a staging path
+      // or wait on a transfer whose recipient was cancelled before this tick.
+      if (r.job.dropTicket.empty())
+        lastError = r.status;
+      const auto before = finishSeq;
       emit completed(r);
+      if (!r.status && before == finishSeq && !lastFinished.value("delivering").toBool()) {
+        lastFinished.insert("status", ZP_FILE_IO);
+        lastFinished.insert("unconfirmed", true);
+      }
       continue;
     }
     if (r.job.op == FileOp::LocalList || r.job.op == FileOp::RemoteList) {
@@ -456,7 +743,7 @@ void TransferCenter::process() {
       if (remote == pasteFromHost && !pastePending.isEmpty()) {
         auto paths = std::exchange(pastePending, QStringList());
         if (!r.status)
-          copyItems(remote, paths);
+          submitCopies(remote, paths, false);
       }
       continue;
     }
@@ -490,6 +777,18 @@ void TransferCenter::process() {
     if (r.job.op == FileOp::Compare)
       continue;
     const auto selectedRoot = documentRoots.take(r.id);
+    const auto restoredTicket = restoringTickets.take(r.id);
+    if (!r.status)
+      forgetTicket(restoredTicket);
+    QString retry;
+    if (copies.remove(r.id) && r.status && r.status != ZP_FILE_DENIED &&
+        r.status != ZP_FILE_UNSAFE && r.status != ZP_FILE_INVALID && r.status != ZP_FILE_CHANGED) {
+      retry = QUuid::createUuid().toString(QUuid::Id128);
+      auto job = r.job;
+      if (job.expected.empty())
+        job.expected = r.digest;
+      retries.insert(retry, std::move(job));
+    }
     emit completed(r);
     bool restoring =
         r.job.op == FileOp::RestoreLocal || r.job.op == FileOp::RestoreRemote;
@@ -506,8 +805,6 @@ void TransferCenter::process() {
           return i.value().remote == r.actual;
         });
         refresh[0] = true;
-        if (recovered)
-          forgetTicket(str(r.job.recycleKey));
       } else if (!r.job.selection && restoring && !r.conflict) {
         if (down)
           originals.remove(str(r.actual));
@@ -553,6 +850,9 @@ void TransferCenter::process() {
         QVariantMap{{"name", str(r.job.source)},
                     {"directory", selectedRoot},
                     {"restore", ticket},
+                    {"retry", retry},
+                    {"destination", str(r.job.target)},
+                    {"asCopy", r.job.asCopy},
                     {"restored", restoring || recovered},
                     {"recycled", recycled},
                     {"recovered", recovered},
@@ -562,6 +862,7 @@ void TransferCenter::process() {
                     {"target", str(r.actual)},
                     {"down", down},
                     {"bytes", qint64(r.progress.bytes)},
+                    {"total", qint64(r.progress.total)},
                     {"resumed", qint64(r.progress.resumed)},
                     {"status", r.status},
                     {"conflict", r.conflict},
@@ -569,6 +870,7 @@ void TransferCenter::process() {
                     {"sha", str(r.digest)}});
     if (recent.size() > 64) {
       backups.remove(recent.last().toMap()["restore"].toString());
+      retries.remove(recent.last().toMap()["retry"].toString());
       recent.removeLast();
     }
   }

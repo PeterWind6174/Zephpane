@@ -4,6 +4,7 @@
 #include <chrono>
 #include <filesystem>
 #include <future>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -14,6 +15,11 @@ using DocumentLock = std::shared_ptr<CheckedDocument>;
 DocumentLock verifyDocument(const std::filesystem::path &root,
                             const std::string &name, const std::string &digest);
 bool supportsDocument(const App &app);
+bool notepadText(const std::filesystem::path &name);
+// Run on the caller's Shell STA. Recheck the live grant immediately before
+// the single invocation of the registered application.
+bool activateDocument(const App &app, const DocumentLock &doc,
+                      const std::function<bool()> &authorize);
 
 // The host is MTA, while Windows Shell handlers may require an STA. The
 // worker resolves the exact handler then pauses until the interactive host

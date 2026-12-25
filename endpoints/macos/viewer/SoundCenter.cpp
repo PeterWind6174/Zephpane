@@ -73,6 +73,12 @@ class Speaker {
 
 public:
   bool healthy() const { return !failed.load(); }
+  // Only decoded PCM still waiting for an output callback. This excludes
+  // AudioQueue and the output device; it is not an end-to-end latency.
+  int queuedMs() {
+    std::unique_lock guard(lock, std::try_to_lock);
+    return guard && queue && healthy() ? int(samples.size()) * 20 : -1;
+  }
 #ifdef ZP_FIXTURE_BINARY
   bool drained() const { return consumed.load(); }
   void failForTest() { failed = true; }
@@ -234,6 +240,7 @@ SoundCenter::SoundCenter() {
 }
 SoundCenter::~SoundCenter() { close(); }
 void SoundCenter::close() {
+  appliedDefault = false;
   systemWanted = true;
   clearStreams();
 }
@@ -253,7 +260,7 @@ void SoundCenter::clearStreams() {
 }
 void SoundCenter::bind(zeph::Peer *peer, uint32_t rights, quint64 generation,
                        bool isFusion, bool suspended, bool owner,
-                       const QJsonObject &status) {
+                       const QJsonObject &status, bool playOnConnect) {
   auto allowed = rights & (zeph::Audio | zeph::Fusion | zeph::Desktop);
   if (!peer || !(allowed & zeph::Audio) || suspended || !generation) {
     if (connection)
@@ -291,6 +298,12 @@ void SoundCenter::bind(zeph::Peer *peer, uint32_t rights, quint64 generation,
   fusion = isFusion;
   enabled = true;
   systemOwner = automatic;
+  // Only seed the first authorised mix. Suspend, resume and view changes
+  // keep the listener’s explicit selection for the rest of this connection.
+  if (systemOwner && !appliedDefault) {
+    systemWanted = playOnConnect;
+    appliedDefault = true;
+  }
   if (systemOwner)
     outputState(status);
   if ((!fusion || systemOwner) && (rights & zeph::Desktop))
@@ -471,6 +484,7 @@ void SoundCenter::refresh() {
                             {"low", c->low},
                             {"bytes", qint64(c->last.bytes)},
                             {"reception", c->reception()},
+                            {"queuedMs", c->speaker ? c->speaker->queuedMs() : -1},
                             {"heard", c->lastSignal.isValid()},
                             {"leftDb", c->left.db()},
                             {"rightDb", c->right.db()},

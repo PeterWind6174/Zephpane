@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-Popup {
+ZPopup {
     id: chooser
     required property Design d
     readonly property var api: d.session.documents
@@ -22,7 +22,7 @@ Popup {
     parent: Overlay.overlay; anchors.centerIn: Overlay.overlay
     width: 565; padding: 20; modal: true; focus: true
     closePolicy: Popup.CloseOnEscape
-    background: Rectangle { radius: 16; color: chooser.d.panel; border.color: chooser.d.line }
+    popupDesign: chooser.d
     function warning(): string {
         if (needsConnection) return d.t("将请求 Windows 临时允许接收文件。连接后再核对文件和打开方式，确认前不会发送。","將要求 Windows 暫時允許接收檔案。連線後再核對檔案和開啟方式，確認前不會傳送。","Ask Windows to allow files for this session. Review the files and app after connecting. Nothing is sent until you confirm.")
         switch (item.error) {
@@ -59,7 +59,7 @@ Popup {
     onClosed: api.dismiss()
     contentItem: ColumnLayout {
         spacing: 11
-        PanelTitle { d: chooser.d; glyph: "transfer"
+        PanelTitle { framed: true; d: chooser.d; glyph: "transfer"
             text: chooser.needsConnection ? d.t("连接至 ","連線至 ","Connect to ") + chooser.item.device
                   : chooser.offered ? d.t("发送到 ","傳送至 ","Send to ") + chooser.item.device : d.t("无法发送","無法傳送","Cannot send")
             hint: chooser.needsConnection ? chooser.item.app + "  ·  " + chooser.item.count + d.t(" 个项目"," 個項目",chooser.item.count === 1 ? " item" : " items")
@@ -96,20 +96,42 @@ Popup {
             ZText { d: chooser.d; text: d.t("打开方式","開啟方式","Open with") }
             ComboBox {
                 id: apps; objectName: "documentApplications"
+                implicitHeight: 36; leftPadding: 12; rightPadding: 34
                 Layout.fillWidth: true; textRole: "label"; valueRole: "id"; model: chooser.options
                 currentIndex: Math.max(0,chooser.options.findIndex(row => row.id === chooser.selected))
                 onActivated: index => chooser.selected = chooser.options[index].id
                 Accessible.name: chooser.d.t("Windows 应用","Windows 應用程式","Windows application")
-                background: Rectangle { radius: 7; color: chooser.d.faint; border.width: apps.visualFocus ? 2 : 1
+                indicator: Glyph {
+                    name: "down"; ink: chooser.d.quiet; size: 14
+                    x: apps.width - width - 12; y: (apps.height - height) / 2
+                    rotation: apps.popup.visible ? 180 : 0
+                }
+                background: Rectangle { radius: chooser.d.controlRadius; color: apps.hovered ? chooser.d.faint : chooser.d.panel; border.width: apps.visualFocus ? 2 : 1
                     border.color: apps.visualFocus ? chooser.d.accent : chooser.d.line }
-                contentItem: ZText { d: chooser.d; text: apps.displayText; leftPadding: 6; rightPadding: 20 }
+                contentItem: ZText { d: chooser.d; text: apps.displayText }
+                popup: ZPopup {
+                    popupDesign: chooser.d; menuSurface: true; padding: 6; margins: 8
+                    y: apps.height + 5; width: apps.width
+                    implicitHeight: Math.min(246, choices.contentHeight + 2 * padding)
+                    contentItem: ListView {
+                        id: choices; clip: true
+                        model: apps.popup.visible ? apps.delegateModel : null
+                        currentIndex: apps.highlightedIndex
+                        ScrollBar.vertical: ScrollBar {}
+                    }
+                }
                 delegate: ItemDelegate {
                     id: choice
                     required property int index
                     required property var modelData
-                    width: apps.width; highlighted: apps.highlightedIndex === index
-                    contentItem: ZText { d: chooser.d; text: choice.modelData.label }
-                    background: Rectangle { color: choice.highlighted ? chooser.d.active : chooser.d.panel }
+                    width: apps.popup.availableWidth; height: 35; leftPadding: 11; rightPadding: 11
+                    highlighted: apps.highlightedIndex === index
+                    contentItem: RowLayout {
+                        ZText { d: chooser.d; text: choice.modelData.label; Layout.fillWidth: true
+                            color: choice.highlighted || choice.index === apps.currentIndex ? d.accent : d.ink }
+                        Glyph { name: "tick"; ink: chooser.d.accent; size: 15; visible: choice.index === apps.currentIndex }
+                    }
+                    background: Rectangle { radius: 8; color: choice.highlighted ? chooser.d.active : chooser.d.panel }
                 }
             }
         }

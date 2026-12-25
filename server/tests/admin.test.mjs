@@ -60,7 +60,7 @@ test('embedded administration module exercises onboarding, invitation, nodes, re
   const context = vm.createContext({
     document: {
       documentElement: {}, getElementById: (id) => elements[id],
-      createElement: (tag) => new Element(tag),
+      createElement: (tag) => new Element(tag), createElementNS: (_ns, tag) => new Element(tag),
     },
     navigator: {language: 'zh-CN'}, window: new EventTarget(),
     localStorage: {getItem: (key) => state.get(key), setItem: (key, value) => state.set(key, value)},
@@ -90,6 +90,26 @@ test('embedded administration module exercises onboarding, invitation, nodes, re
   form.submit();
   await settle();
   assert.match(content.textContent, /在线设备/);
+  const network = context.fetch;
+  context.fetch = () => Promise.reject(new Error('network'));
+  click(content, '刷新');
+  await settle();
+  assert.match(content.textContent, /正在显示上次结果/);
+  context.fetch = network;
+  click(content, '刷新');
+  await settle();
+  assert.doesNotMatch(content.textContent, /正在显示上次结果/);
+  click(content, '分享配置');
+  const link = dialog.all('input')[0].value;
+  assert.equal(link, 'zephpane://server?v=1&origin=' + encodeURIComponent(info.origin) +
+    '&pin=' + info.public_key + '&mode=auto&node=');
+  assert.ok(!link.includes(values[2]));
+  click(dialog, '完成');
+  click(content, '立即备份');
+  await settle();
+  assert.match(dialog.textContent, /backup-.*sqlite/);
+  click(dialog, '完成');
+  assert.match(content.textContent, /本次登录已备份/);
   click(content, '用户');
   click(content, '邀请用户');
   await settle();
@@ -98,12 +118,21 @@ test('embedded administration module exercises onboarding, invitation, nodes, re
   assert.equal(invite.length, 32);
   click(dialog, '完成');
   assert.equal(dialog.textContent.includes(invite), false);
-  const account = await api('register', {login: 'tester', password: secret(), code: invite});
+  const memberPass = secret();
+  const account = await api('register', {login: 'tester', password: memberPass, code: invite});
   const device = new Device(info, '<img src=x onerror=alert(1)>');
   await device.enroll(account);
   click(content, '刷新');
   await settle();
-  click(content, '设备');
+  click(content, '概览');
+  click(content, '在线设备');
+  assert.equal(evaluate("filters.get('devices').state"), 'online');
+  click(content, '刷新');
+  await settle();
+  assert.equal(evaluate("filters.get('devices').state"), 'online');
+  assert.equal(content.all('button').find((b) => b.textContent.startsWith('在线 ')).attrs['aria-pressed'], 'true');
+  click(content, '全部');
+  assert.ok(!content.all('tbody')[0].all('tr')[0].hidden);
   assert.match(content.textContent, /<img src=x/);
   assert.equal(content.all('img').length, 0);
   click(content, '撤销设备');
@@ -127,6 +156,14 @@ test('embedded administration module exercises onboarding, invitation, nodes, re
     assert.doesNotMatch(content.textContent, /undefined|\[object Object\]/);
     assert.equal(context.document.documentElement.lang, code);
   }
+  const filter = content.all('input').find((item) => item.type === 'search');
+  assert.ok(filter);
+  filter.value = 'none-for-this-audit-search';
+  filter.dispatchEvent(new Event('input'));
+  click(content, '刷新');
+  await settle();
+  assert.equal(content.all('input').find((item) => item.type === 'search').value, filter.value);
+  assert.ok(content.all('tbody')[0].all('tr').every((item) => item.hidden));
   const dictionary = evaluate('({words, actions})');
   for (const labels of Object.values({...dictionary.words, ...dictionary.actions})) {
     assert.equal(labels.length, 3);
@@ -141,5 +178,19 @@ test('embedded administration module exercises onboarding, invitation, nodes, re
   logout.click();
   await settle();
   assert.match(content.textContent, /登录/);
+  assert.equal(evaluate('filters.size'), 0);
+  const signIn = content.all('form')[0];
+  const [username, password] = signIn.all('input');
+  username.value = 'tester';
+  password.value = memberPass;
+  signIn.submit();
+  await settle();
+  assert.match(content.textContent, /普通成员/);
+  assert.doesNotMatch(content.textContent, /立即备份|撤销设备|邀请用户/);
+  click(content, '分享配置');
+  assert.equal(dialog.all('input')[0].value, link);
+  click(dialog, '完成');
+  logout.click();
+  await settle();
   assert.deepEqual([...state.keys()], ['zp-language']);
 });

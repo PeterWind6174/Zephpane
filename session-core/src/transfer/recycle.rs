@@ -20,6 +20,7 @@ pub(super) struct Receipt {
     pub sha: CString,
     pub size: u64,
     state: State,
+    pub restored_copy: Option<CString>,
 }
 
 impl Receipt {
@@ -56,10 +57,19 @@ impl Receipt {
             sha: CString::new(hex(&digest)).unwrap(),
             size: stamp.size,
             state: State::Preview,
+            restored_copy: None,
         })
     }
 
     pub fn apply(&mut self, undo: bool) -> Result<()> {
+        self.move_item(undo, false)
+    }
+
+    pub fn recover_copy(&mut self) -> Result<()> {
+        self.move_item(true, true)
+    }
+
+    fn move_item(&mut self, undo: bool, copy: bool) -> Result<()> {
         self.grant.check(READ | CREATE | RECYCLE)?;
         let (parent, name) = split(&self.path);
         let (from, to) = match (&self.state, undo) {
@@ -81,7 +91,27 @@ impl Receipt {
             return Err(Error::Changed);
         }
         // Never replace another file, including one created after preview.
-        dir.move_exclusive(from, to, &file)?;
+        if copy {
+            // The peer can choose to keep both, never choose the new location.
+            for n in 1..=128 {
+                let leaf = receive::suffix(name, &format!("copy {n}"));
+                let path = join(parent, &leaf);
+                validate(&path)?;
+                match dir.move_exclusive(from, &leaf, &file) {
+                    Ok(()) => {
+                        self.restored_copy = Some(CString::new(path).unwrap());
+                        break;
+                    }
+                    Err(Error::Busy) => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            if self.restored_copy.is_none() {
+                return Err(Error::Busy);
+            }
+        } else {
+            dir.move_exclusive(from, to, &file)?;
+        }
         self.state = if undo { State::Restored } else { State::Stored };
         Ok(())
     }

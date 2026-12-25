@@ -13,18 +13,42 @@ PageFlow {
     property bool styled: false
     signal requestFiles()
     signal toast(string message)
+    readonly property string receipt: sessionInfo.receipt || ""
+    property var sample: ({})
+    readonly property bool previewing: !!sample.thumbnail || sample.sample !== undefined
+    function hideSample() {
+        autoHide.stop()
+        sample = {}
+    }
+    function showSample(expected: string) {
+        if (!expected || expected !== receipt || !visible) return
+        sample = d.session.drops.previewReceived(expected)
+        if (previewing) autoHide.restart()
+        else toast(d.t("内容已变化","內容已變更","Clipboard changed"))
+    }
+    onVisibleChanged: if (!visible) hideSample()
+    onReceiptChanged: hideSample()
+    Timer { id: autoHide; interval: 15000; onTriggered: pane.hideSample() }
+    Connections {
+        target: pane.Window.window
+        function onActiveChanged() { if (!pane.Window.window?.active) pane.hideSample() }
+    }
     function reset() {
-        formats = granted
-        styled = false
+        formats = sessionInfo.mode ? sessionInfo.formats & granted : granted
+        styled = !!(formats & 512) && !!sessionInfo.rich
     }
     onGrantedChanged: reset()
+    onSessionInfoChanged: if (sessionInfo.mode) reset()
     Component.onCompleted: reset()
     function apply(mode: int) {
-        if (!api.synchronize(formats ? mode : 0, formats, styled))
+        if (!api.synchronize(formats ? mode : 0, formats, styled)) {
+            reset()
             toast(d.t("暂时无法连接剪贴板","暫時無法連線剪貼簿","Clipboard channel unavailable"))
+        }
     }
     function allow(bit: int, value: bool) {
         formats = value ? formats | bit : formats & ~bit
+        if (!(formats & 512)) styled = false
         if (sessionInfo.mode) apply(sessionInfo.mode)
     }
     ZText { d: pane.d; Layout.fillWidth: true; muted: true; wrap: true
@@ -54,20 +78,56 @@ PageFlow {
             onPicked: value => pane.apply(value)
         }
         ZText { d: pane.d; Layout.fillWidth: true; muted: true; wrap: true
-            text: !pane.granted ? d.t("连接时在 Windows 分项允许剪贴板后，才能在此开启。","連線時在 Windows 個別允許剪貼簿後，才能在此開啟。","Allow individual clipboard types on Windows when connecting.")
+            text: pane.granted && !pane.formats
+                ? d.t("请先开启下方至少一种内容，再选择同步方向。","請先開啟下方至少一種內容，再選擇同步方向。","Enable at least one type below to choose a sync direction.")
+                : !pane.granted ? d.t("连接时在 Windows 分项允许剪贴板后，才能在此开启。","連線時在 Windows 個別允許剪貼簿後，才能在此開啟。","Allow individual clipboard types on Windows when connecting.")
              : d.t("只同步双方确认后新复制的内容。接收会替换系统剪贴板，已标为保密的内容会跳过。","只同步雙方確認後新複製的內容。接收會取代系統剪貼簿，已標為保密的內容會略過。","Only new copies after confirmation are shared. Incoming items replace the clipboard. Marked confidential items are skipped.") }
     }
-    Rectangle {
-        visible: !!pane.sessionInfo.canDrag
-        Layout.fillWidth: true; implicitHeight: 49; color: pane.d.active; radius: 10
-        objectName: "receivedDrag"
-        ZText { d: pane.d; anchors.fill: parent; anchors.margins: 10; color: d.accent; strong: true
-            text: d.t("从这里拖出刚接收的文字或图片","從此處拖出剛接收的文字或圖片","Drag the latest received text or image from here") }
-        HoverHandler { cursorShape: Qt.OpenHandCursor }
-        DragHandler {
-            target: null
-            onActiveChanged: if (active && !pane.d.session.drops.dragReceived())
-                pane.toast(pane.d.t("内容已变化","內容已變更","Clipboard changed"))
+    Box {
+        d: pane.d
+        gap: 10
+        visible: pane.granted > 0
+        PanelTitle {
+            d: pane.d
+            glyph: "copy"
+            text: d.t("最近内容","最近內容","Latest item")
+            ZButton {
+                d: pane.d; small: true; visible: !!pane.receipt
+                objectName: "previewReceived"
+                property string selectedReceipt: ""
+                text: pane.previewing ? d.t("收起","收起","Hide") : d.t("预览","預覽","Preview")
+                onPressed: selectedReceipt = pane.receipt
+                onClicked: pane.previewing ? pane.hideSample() : pane.showSample(selectedReceipt)
+            }
+        }
+        ZText {
+            d: pane.d; muted: true; wrap: true; Layout.fillWidth: true
+            visible: !pane.receipt
+            text: pane.sessionInfo.mode & 2
+                ? d.t("收到文字或图片后，可以在此预览或拖出。仅保留当前剪贴板内容。","收到文字或圖片後，可在此預覽或拖出。僅保留目前的剪貼簿內容。","Preview or drag the latest text or image received from Windows. No history is kept.")
+                : d.t("开启 Windows → Mac 或双向同步后可预览收到的内容。","開啟 Windows → Mac 或雙向同步後可預覽收到的內容。","Enable Windows → Mac or both ways to preview incoming items.")
+        }
+        ClipboardSample { d: pane.d; item: pane.sample; visible: pane.previewing }
+        Rectangle {
+            visible: !!pane.receipt
+            Layout.fillWidth: true; implicitHeight: 42; color: pane.d.active; radius: 10
+            objectName: "receivedDrag"
+            ZText { d: pane.d; anchors.fill: parent; anchors.margins: 10; color: d.accent; strong: true
+                text: d.t("从这里拖出刚接收的文字或图片","從此處拖出剛接收的文字或圖片","Drag the latest received text or image from here") }
+            HoverHandler { cursorShape: Qt.OpenHandCursor }
+            DragHandler {
+                target: null
+                property string selectedReceipt: ""
+                onCentroidChanged: {
+                    if (!active && centroid.pressedButtons === Qt.NoButton) selectedReceipt = ""
+                    else if (!active && !selectedReceipt) selectedReceipt = pane.receipt
+                }
+                onActiveChanged: {
+                    if (active && (selectedReceipt !== pane.receipt || !pane.d.session.drops.dragReceived()))
+                        pane.toast(pane.d.t("内容已变化","內容已變更","Clipboard changed"))
+                    if (!active) selectedReceipt = ""
+                }
+            }
         }
     }
     Box {

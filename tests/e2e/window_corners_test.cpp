@@ -96,10 +96,144 @@ int main() {
         return 9;
     }
   }
+  // One-line Explorer address suggestions have a very deep bottom
+  // shadow. Preserve all opaque pixels, even when the text itself is black.
+  for (int scale : {1, 2}) {
+    const int sw = 600 * scale, sh = 66 * scale;
+    std::vector<uint8_t> row(sw * sh * 4, 0);
+    for (int y = 3 * scale; y < sh - 19 * scale; ++y)
+      for (int x = 11 * scale; x < sw - 11 * scale; ++x)
+        row[(y * sw + x) * 4 + 3] = 255;
+    auto shape = WindowCorners::measure(row.data(), sw, sh, 4 * sw);
+    if (WindowCorners::decode(shape, sw, sh).insets() !=
+        std::array{11 * scale, 3 * scale, 11 * scale, 19 * scale})
+      return 11;
+    if (!WindowCorners::decode("!00190019", 600, 66).empty())
+      return 12;
+  }
   for (auto bad : {"!0C0", "!0G000000", "!FF000000", "!0C000A10W000",
                    "!0C000A1010002000", "!00000000?"})
     if (!WindowCorners::decode(bad, w, h).empty())
       return 10;
+  // Menu blank-space transparent bands (>64px) and Win11 Acrylic half-black
+  // semi-transparent interiors must trim cleanly and composite onto solid
+  // light/dark surfaces without black holes.
+  {
+    constexpr int mw = 360, mh = 420;
+    std::vector<uint8_t> menu(mw * mh * 4, 0);
+    // Visible menu starts at top=96 (empty command-bar band > 64px),
+    // bottom=18, left=14, right=14.
+    for (int y = 96; y < mh - 18; ++y) {
+      for (int x = 14; x < mw - 14; ++x) {
+        uint8_t *px = &menu[(y * mw + x) * 4];
+        if (y < 240) {
+          // Opaque light menu header
+          px[0] = 248; px[1] = 248; px[2] = 248; px[3] = 255;
+        } else {
+          // Semi-transparent Acrylic lower half (premultiplied dark text over transparent)
+          px[0] = 20; px[1] = 20; px[2] = 20; px[3] = 180;
+        }
+      }
+    }
+    auto encoded = WindowCorners::measure(menu.data(), mw, mh, mw * 4, true);
+    auto shape = WindowCorners::decode(encoded, mw, mh);
+    if (shape.empty() || shape.insets() != std::array{14, 96, 14, 18})
+      return 13;
+    std::vector<uint8_t> scratch;
+    int outStride = 0;
+    const uint8_t *composited = WindowCorners::compositeMenuBackdrop(
+        menu.data(), mw, mh, mw * 4, encoded, true, scratch, outStride);
+    const uint8_t *lower = composited + size_t(300) * outStride + 100 * 4;
+    if (!composited || lower[3] != 255 || lower[0] < 80 || lower[1] < 80 || lower[2] < 80)
+      return 14;
+    if (WindowCorners::isBlankPopup(menu.data(), mw, mh, mw * 4))
+      return 15;
+  }
+  // Completely transparent popup (e.g. Win11 empty Explorer command bar) must
+  // be detected as blank, and a small floating pill (e.g. Copy Ctrl+C) with
+  // heavy soft drop shadow (alpha ~75, combined trim > 50%) must trim cleanly.
+  {
+    std::vector<uint8_t> emptyBar(320 * 56 * 4, 0);
+    for (int y = 0; y < 56; ++y)
+      for (int x = 0; x < 320; ++x)
+        emptyBar[(y * 320 + x) * 4 + 3] = 24; // faint shadow only
+    if (!WindowCorners::isBlankPopup(emptyBar.data(), 320, 56, 320 * 4))
+      return 16;
+
+    constexpr int pw = 180, ph = 104;
+    std::vector<uint8_t> pill(pw * ph * 4, 0);
+    // Soft shadow (alpha 72) in a halo around the pill
+    for (int y = 10; y < ph - 10; ++y)
+      for (int x = 10; x < pw - 10; ++x)
+        pill[(y * pw + x) * 4 + 3] = 72;
+    // Actual white pill: left=24, right=24, top=20, bottom=36 (56/104 = 53.8%)
+    for (int y = 20; y < ph - 36; ++y)
+      for (int x = 24; x < pw - 24; ++x) {
+        uint8_t *px = &pill[(y * pw + x) * 4];
+        px[0] = 255; px[1] = 255; px[2] = 255; px[3] = 255;
+      }
+    auto encoded = WindowCorners::measure(pill.data(), pw, ph, pw * 4, true);
+    auto shape = WindowCorners::decode(encoded, pw, ph);
+    if (shape.empty() || shape.insets() != std::array{24, 20, 24, 36})
+      return 17;
+  }
+  // A full command bar, then isolated icons on a transparent acrylic body.
+  // The edge RGB sent to the codec must not introduce a black border.
+  {
+    constexpr int w = 400, h = 520, stride = 4 * w;
+    std::vector<uint8_t> src(stride * h), scratch;
+    for (int y = 12; y < 68; ++y)
+      for (int x = 14; x < w - 14; ++x)
+        std::fill_n(src.data() + y * stride + x * 4, 4, 255);
+    for (int y = 110; y < 490; ++y) {
+      src[y * stride + 41 * 4 + 3] = 99;
+      src[y * stride + 45 * 4 + 3] = 255;
+    }
+    auto shape = WindowCorners::measure(src.data(), w, h, stride, true);
+    if (WindowCorners::decode(shape, w, h).insets() != std::array{14, 12, 14, 30})
+      return 21;
+    int pitch = 0;
+    auto rgb = WindowCorners::compositeMenuBackdrop(
+        src.data(), w, h, stride, shape, true, scratch, pitch);
+    if (!rgb || rgb[0] != 249 || rgb[3] || rgb[pitch * 130 + 45 * 4] ||
+        rgb[pitch * 130 + 46 * 4] != 249 || src[0] || src[pitch * 130 + 46 * 4 + 3])
+      return 22;
+  }
+  // A standalone transparent flyout may have no opaque background at all.
+  // Text must survive blank detection without becoming its own backdrop.
+  for (const bool light : {false, true}) {
+    constexpr int mw = 320, mh = 240, stride = mw * 4 + 28;
+    std::vector<uint8_t> pixels(stride * mh), scratch;
+    auto paint = [&](int x, int y, uint8_t color) {
+      auto p = pixels.data() + y * stride + x * 4;
+      p[0] = p[1] = p[2] = color;
+      p[3] = 255;
+    };
+    for (int y = 44; y < 202; ++y)
+      for (int x = 43; x < 54; x += 3)
+        paint(x, y, light ? 31 : 235);
+    if (WindowCorners::isBlankPopup(pixels.data(), mw, mh, stride))
+      return 18;
+    for (int y = 8; y < 220; y += 30)
+      for (int x = 8; x < 290; x += 40)
+        paint(x, y, light ? 31 : 235);
+    int pitch = 0;
+    auto result = WindowCorners::compositeMenuBackdrop(
+        pixels.data(), mw, mh, stride, {}, light, scratch, pitch);
+    if (result[0] != (light ? 249 : 44) || result[3] != 255 ||
+        result[pitch * 44 + 43 * 4] != (light ? 31 : 235))
+      return 19;
+    // Even a one-pixel transparent stripe between opaque sections must
+    // be painted. The application's own opaque surface wins over OS theme.
+    for (int y = 0; y < mh; ++y)
+      if (y != 13)
+        for (int x = 0; x < mw; ++x)
+          paint(x, y, light ? 248 : 40);
+    result = WindowCorners::compositeMenuBackdrop(
+        pixels.data(), mw, mh, stride, {}, !light, scratch, pitch);
+    if (result[pitch * 13] != (light ? 249 : 44) || result[pitch * 13 + 3] != 255)
+      return 20;
+  }
   std::cout << "Transparent source runs 1..32, asymmetric corners, alpha, "
-               "shadow insets, stride and invalid metadata OK\n";
+               "shadow insets, menu backdrop, stride and invalid metadata OK\n";
 }

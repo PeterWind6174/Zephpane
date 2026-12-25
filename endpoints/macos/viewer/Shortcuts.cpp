@@ -14,6 +14,8 @@
 #include <QXmlStreamWriter>
 #include <CommonCrypto/CommonDigest.h>
 #include <unistd.h>
+#include <stdio.h>
+#include <sys/stat.h>
 
 namespace {
 QString token(QString name) {
@@ -312,6 +314,9 @@ QVariantList Viewer::shortcuts() const {
     const auto build = validShortcut(key) ? shortcutBuild(path) : ShortcutBuild::Invalid;
     row["exists"] = build != ShortcutBuild::Invalid;
     row["outdated"] = build == ShortcutBuild::Other;
+    const QFileInfo bundle(path.chopped(qstrlen(target)));
+    row["repairable"] = build == ShortcutBuild::Other ||
+                        (!bundle.exists() && !bundle.isSymLink());
     row.remove("app");
     out.append(row);
   }
@@ -341,15 +346,60 @@ QString Viewer::createShortcut(QString app) {
       const auto build = shortcutBuild(path);
       if (build == ShortcutBuild::Current)
         return key;
-      // Never overwrite an older app. Open its management row so removal
-      // remains a separate, confirmed action before the user recreates it.
+      // Updating a shortcut is a distinct action in the management sheet.
       emit shortcutsChanged();
       emit shortcutRequested(key);
       return {};
     }
   }
-  auto path = root + "/" + filename(row);
-  if (QFileInfo(path).exists() || QFileInfo(path).isSymLink())
+  return saveShortcut(row, app, false);
+}
+
+bool Viewer::revealShortcut(QString key) {
+  const auto root = shortcutRoot();
+  if (root.isEmpty() || !ordinary(QFileInfo(root)) ||
+      (!key.isEmpty() && !validShortcut(key)))
+    return false;
+#ifdef ZP_VIEWER_BINARY
+  return root.startsWith(bundles.path() + "/Applications/");
+#else
+  // Only reveal a known local path. Never launch a bundle supplied by a peer.
+  QStringList args;
+  if (key.isEmpty())
+    args << root;
+  else
+    args << "-R" << shortcutFile(key).chopped(qstrlen(target));
+  return QProcess::startDetached("/usr/bin/open", args);
+#endif
+}
+
+bool Viewer::repairShortcut(QString key) {
+  if (creatingShortcut() || shortcutFile(key).isEmpty())
+    return false;
+  // No network operation. Reuse the stored device and app identifiers, even
+  // when a different PC is connected. Check live permissions at launch time.
+  const auto row = settings.value("shortcuts/" + key).toMap();
+  QString app;
+  if (connected() && row["device"] == deviceKey())
+    for (auto it = apps.cbegin(); it != apps.cend(); ++it)
+      if (token(it.key()) == row["app"]) {
+        app = it.key();
+        break;
+      }
+  return saveShortcut(row, app, true) == key;
+}
+
+QString Viewer::saveShortcut(const QVariantMap &row, const QString &app, bool repairing) {
+  const auto key = row["key"].toString(), dev = row["device"].toString();
+  const auto root = shortcutRoot();
+  if (root.isEmpty() || !QDir().mkpath(root) || !ordinary(QFileInfo(root)))
+    return {};
+  const auto path = root + "/" + filename(row);
+  const auto destination = QFile::encodeName(path);
+  struct stat original{};
+  const bool replacing = ::lstat(destination.constData(), &original) == 0;
+  if (replacing && (!repairing || !S_ISDIR(original.st_mode) || !validShortcut(key) ||
+                    shortcutBuild(shortcutFile(key)) != ShortcutBuild::Other))
     return {};
   auto staging = std::make_shared<QTemporaryDir>(root + "/.creating-XXXXXX");
   if (!staging->isValid())
@@ -363,18 +413,34 @@ QString Viewer::createShortcut(QString app) {
   auto *watcher = new QFutureWatcher<bool>(this);
   connect(watcher, &QFutureWatcher<bool>::finished, this,
           [this, watcher, staging, bundle, root, path, key, dev, app, row, prior,
-           session, generation] {
+           session, generation, repairing, replacing, original, destination] {
     const bool prepared = !watcher->isCanceled() && watcher->result();
     watcher->deleteLater();
     // Re-check the live connection and local record only on the viewer
     // thread. A disconnect, changed profile or new file wins over this job.
     const QFileInfo output(path);
-    const bool saved = prepared && session == keyRequest && generation == epoch &&
+    const bool live = session == keyRequest && generation == epoch &&
         connected() && deviceKey() == dev && isFusion && !hiddenView &&
-        (rights & zeph::Fusion) && apps.contains(app) &&
+        (rights & zeph::Fusion) && apps.contains(app);
+    const bool ready = prepared && (repairing || live) &&
         settings.value("shortcuts/" + key) == prior && root == shortcutRoot() &&
-        ordinary(QFileInfo(root)) && ordinary(QFileInfo(staging->path())) &&
-        !output.exists() && !output.isSymLink() && QDir().rename(bundle, path);
+        ordinary(QFileInfo(root)) && ordinary(QFileInfo(staging->path()));
+    bool saved = false;
+    if (ready && replacing) {
+      struct stat now{};
+      // Exchange a verified stale launcher with its signed replacement. The
+      // new app is complete before the old one leaves the Dock's target path.
+      saved = validShortcut(key) && shortcutBuild(shortcutFile(key)) == ShortcutBuild::Other &&
+          ::lstat(destination.constData(), &now) == 0 && now.st_dev == original.st_dev &&
+          now.st_ino == original.st_ino &&
+          ::renamex_np(QFile::encodeName(bundle).constData(), destination.constData(), RENAME_SWAP) == 0;
+#ifndef ZP_VIEWER_BINARY
+      if (saved && !QFile::moveToTrash(bundle))
+        staging->setAutoRemove(false); // Keep the old launcher if Trash is unavailable.
+#endif
+    } else if (ready && !output.exists() && !output.isSymLink()) {
+      saved = ::renamex_np(QFile::encodeName(bundle).constData(), destination.constData(), RENAME_EXCL) == 0;
+    }
     if (saved) {
       settings.setValue("shortcuts/" + key, row);
       settings.sync();

@@ -62,14 +62,31 @@ struct Source {
   RECT rect{};
   UINT dpi = 96;
   bool primary = false, menu = false, systemDialog = false;
+  int dialogCaptionPixels{};
 };
-inline bool sameWindowTarget(const Source &before, const Source &after) {
+// Report only a real non-client title on a classic dialog. DWM capture can
+// exclude the ordinary resize frame, so measure from the capture rectangle.
+inline int nativeDialogTitle(std::wstring_view cls, LONG_PTR style, UINT dpi,
+                             LONG clientY, const RECT &capture) {
+  if (cls != L"#32770" || (style & WS_CAPTION) != WS_CAPTION ||
+      (style & (WS_CHILD | WS_MINIMIZE | WS_MAXIMIZE)) || dpi < 48 || dpi > 768 ||
+      clientY >= capture.bottom || capture.right <= capture.left)
+    return 0;
+  const auto height = int64_t(clientY) - capture.top;
+  return height >= MulDiv(14, int(dpi), 96) && height <= MulDiv(48, int(dpi), 96)
+             ? int(height) : 0;
+}
+// A visible frame may survive a DPI transition. A capture handle must not.
+inline bool sameWindowIdentity(const Source &before, const Source &after) {
   return before.window && after.window == before.window &&
          before.pid == after.pid && before.app == after.app &&
-         before.display == after.display && before.dpi == after.dpi &&
          before.owner == after.owner && before.menu == after.menu &&
          before.systemDialog == after.systemDialog &&
          !IsRectEmpty(&before.rect) && !IsRectEmpty(&after.rect);
+}
+inline bool sameWindowTarget(const Source &before, const Source &after) {
+  return sameWindowIdentity(before, after) &&
+         before.display == after.display && before.dpi == after.dpi;
 }
 inline bool sameWindowGrid(const Source &before, const Source &after) {
   return sameWindowTarget(before, after) &&
@@ -89,6 +106,16 @@ void checkWindowImage(App &, const std::wstring &,
                       const std::set<std::wstring> &);
 void matchExplorer(std::map<std::wstring, App> &apps, const std::wstring &exe);
 bool interactiveDesktop();
+// An owned XAML flyout can have a one-pixel WS_BORDER. WS_CAPTION is a
+// combination of two bits. Treating either bit as a full caption bypasses
+// backdrop composition and turns transparent margins black in video.
+inline bool popupBackdropStyle(LONG_PTR style, LONG_PTR extra) {
+  if ((style & WS_CHILD) ||
+      ((style & WS_CAPTION) == WS_CAPTION && !(extra & WS_EX_TOOLWINDOW)))
+    return false;
+  return (style & WS_POPUP) ||
+         (extra & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
+}
 inline bool passivePopupStyle(LONG_PTR style, LONG_PTR extra) {
   return (style & WS_POPUP) && !(style & WS_CHILD) &&
          (extra & WS_EX_NOACTIVATE);
@@ -99,7 +126,17 @@ bool shellChrome(std::wstring_view cls, std::wstring_view image);
 bool systemSelector(std::wstring_view cls, std::wstring_view image,
                     LONG_PTR style, LONG_PTR extra, int width, int height,
                     bool enabled, bool foreground, bool hiddenOwner);
-bool ownsForegroundPopup(const Source &source);
+bool ownsForegroundPopup(HWND window, HWND owner, DWORD pid);
+inline bool ownsForegroundPopup(const Source &s) {
+  return ownsForegroundPopup(s.window, s.owner, s.pid);
+}
+// A nonactivating popup keeps the keyboard on its existing foreground
+// owner. Never route text, paste, or arbitrary shortcuts via this exception.
+inline bool popupEscape(const Source &s, HWND focus, std::wstring_view action,
+                        uint64_t key) {
+  return action == L"key" && key == VK_ESCAPE && focus && focus == s.owner &&
+         !s.systemDialog && ownsForegroundPopup(s);
+}
 bool activeOwnedDialog(const Source &source);
 inline bool ribbonPopupStyle(LONG_PTR style, LONG_PTR extra) {
   return (style & WS_POPUP) && !(style & WS_CHILD) &&

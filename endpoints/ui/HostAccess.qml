@@ -104,7 +104,10 @@ PageFlow {
         default: return ui.t("由 Mac 控制这台 Windows 电脑。两种连接方式都共享当前桌面，本机键鼠优先。","由 Mac 控制這部 Windows 電腦。兩種連線方式皆共享目前桌面，本機鍵鼠優先。","A Mac can control this PC using either connection method. You share the current desktop and local input takes priority.")
         }
     }
-    signal page(int value)
+    signal scopeRequested()
+    signal folderRequested()
+    signal localPriorityRequested()
+    signal checkRequested()
     function focusAddress() {
         if (!occupied) {
             advanced = true
@@ -292,6 +295,11 @@ PageFlow {
     Box {
         d: access.ui; visible: !access.s.busy || access.s.idleStandby || access.phase === "retrying"
         PanelTitle { d: access.ui; glyph: "shield"; text: d.t("无人值守","無人值守","Unattended access") }
+        RemoteAccessSwitch {
+            objectName: "accessAllowRemote"; d: access.ui; Layout.fillWidth: true
+            caption: d.t("开启后等待连接，仍需账号或配对授权。","開啟後等待連線，仍需帳號或配對授權。",
+                         "Accept requests from authorized accounts and paired devices.")
+        }
         ZText {
             d: access.ui; Layout.fillWidth: true; muted: true; wrap: true
             text: access.s.server.hasLogin
@@ -303,8 +311,19 @@ PageFlow {
                 : access.phase === "retrying"
                 ? d.t("正在尝试恢复待命，当前无法连接。","正在嘗試恢復待命，目前無法連線。","Trying to resume standby. Connections are unavailable.")
                 : access.s.standby
-                ? d.t("已开启。可在设备页查看或撤销已保存的权限。","已啟用。可在裝置頁查看或撤銷已儲存的權限。","Enabled. Review or revoke saved access in Devices.")
+                ? d.t("已开启。可在「权限管理」中查看或撤销已保存的权限。","已啟用。可在「權限管理」中查看或撤銷已儲存的權限。","Enabled. Review or revoke saved access in Permissions.")
                 : d.t("配对时保留「记住这台 Mac」，下次就能直接连接。","配對時保留「記住這部 Mac」，下次就能直接連線。","Keep this Mac remembered during pairing to connect directly next time.")
+        }
+        ZToggle {
+            objectName: "allowPrivacy"
+            d: access.ui; Layout.fillWidth: true
+            enabled: !access.occupied || access.s.idleAccess
+            text: d.t("允许本人设备开启隐私屏","允許本人裝置開啟隱私螢幕","Allow privacy screen for my devices")
+            caption: d.t("只允许本人控制时手动遮挡实体屏。每次连接时默认不遮挡。",
+                         "僅允許本人控制時手動遮蔽實體螢幕。每次連線時預設不遮蔽。",
+                         "Only personal control sessions can blank the physical display. Each session starts with the display visible.")
+            on: !!access.s.local.allowPrivacy
+            onUpdateValue: value => access.s.setPreference("allowPrivacy", value)
         }
         ZToggle {
             objectName: "confirmEach"
@@ -371,10 +390,14 @@ PageFlow {
             onClicked: access.exitRequested()
         }
     }
+    HostSystem {
+        d: access.ui
+        onCheckRequested: access.checkRequested()
+    }
     RowLayout {
         visible: !access.occupied
-        ZButton { d: access.ui; quiet: true; glyph: "grid"; text: d.t("应用范围","應用程式範圍","App scope"); onClicked: access.page(1) }
-        ZButton { d: access.ui; quiet: true; glyph: "folder"; text: d.windowsFolder; onClicked: access.page(4) }
-        ZButton { d: access.ui; quiet: true; glyph: "prefs"; text: d.t("本机优先","本機優先","Local control"); onClicked: access.page(3) }
+        ZButton { d: access.ui; quiet: true; glyph: "grid"; text: d.t("应用范围","應用程式範圍","App scope"); onClicked: access.scopeRequested() }
+        ZButton { d: access.ui; quiet: true; glyph: "folder"; text: d.windowsFolder; onClicked: access.folderRequested() }
+        ZButton { d: access.ui; quiet: true; glyph: "prefs"; text: d.t("本机优先","本機優先","Local control"); onClicked: access.localPriorityRequested() }
     }
 }

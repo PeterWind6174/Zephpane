@@ -400,15 +400,25 @@ void QuickAccount::update(const QJsonObject &event) {
     view["device"] = device;
     if (state == "online") {
       view["relayState"] = event["relayState"].toString();
-      const auto code = event["assist"].toObject()["code"].toString();
-      if (token(code, 12))
+      const auto assist = event["assist"].toObject();
+      const auto code = assist["code"].toString();
+      if (token(code, 12)) {
         view["code"] = code;
+        view["assistUntil"] = assist["until"].toInteger();
+      }
+      QVariantList devices;
       for (const auto &row : event["devices"].toArray()) {
         auto item = row.toObject();
         const auto id = item["device"].toString();
         const auto identity = item["public_key"].toString();
         if (id == device || identity == key || !token(id, 18) || !token(identity, 32))
           continue;
+        if (item["state"] != "pending" && item["state"] != "active")
+          continue;
+        devices.append(QVariantMap{{"device", id}, {"public_key", identity},
+            {"name", item["name"].toString().simplified().left(96)},
+            {"state", item["state"].toString()}, {"paused", item["paused"].toBool()},
+            {"online", item["online"].toBool()}});
         if (item["state"] == "pending" && pending.isEmpty()) {
           pending = id;
           view["pendingKey"] = identity;
@@ -420,6 +430,7 @@ void QuickAccount::update(const QJsonObject &event) {
             members.insert(binding);
         }
       }
+      view["devices"] = devices;
     } else if (state == "request") {
       const auto incoming = event["incoming"].toObject();
       const auto identity = incoming["public_key"].toString();
@@ -448,6 +459,18 @@ void QuickAccount::update(const QJsonObject &event) {
     roster = std::move(members);
     // Do not discard a review or rotate its ticket for a display-only change.
     Q_EMIT rosterChanged();
+  }
+  // A display-only roster refresh must not invalidate an unrelated decision.
+  // The selected ID, key and state are checked against the new list on submit.
+  if (state == "online" && pendingDevice == pending && shown != view &&
+      submitted != "approve" && submitted != "revoke") {
+    auto updated = shown;
+    updated["devices"] = view.value("devices");
+    if (updated == view) {
+      shown = std::move(updated);
+      Q_EMIT changed();
+      return;
+    }
   }
   // An unrelated node becoming available must not re-enable an approval
   // or change the identity on a pressed confirmation button.
@@ -519,6 +542,10 @@ QJsonObject QuickAccount::command(const QString &action,
       answer["limit"] = shown.value("watchLimit").toInt();
     return answer;
   }
+  // The service replaces the previous code in the same operation.
+  // A held Generate button still cannot rotate an already displayed code.
+  if (action == "refresh_assist" && shown.value("state") == "online" && shown.contains("code"))
+    return {{"op", "assist"}};
   if (shown.value("state") == "online" &&
       action == (shown.contains("code") ? "cancel_assist" : "assist"))
     return {{"op", action}};
@@ -532,10 +559,32 @@ bool QuickAccount::decide(const QString &action, const QString &ticket) {
     renew();
     return true;
   }
-  if ((action == "accept" || action == "allowHd" || action == "assist") &&
+  if ((action == "accept" || action == "allowHd" || action == "assist" || action == "refresh_assist") &&
       (!canAccept || !canAccept()))
     return false;
-  const auto next = command(action, ticket);
+  return submit(action, command(action, ticket));
+}
+QJsonObject QuickAccount::deviceCommand(const QString &action, const QString &device,
+                                        const QString &publicKey, const QString &ticket) const {
+  if (!editing || revision != ticket || waiting() || checking ||
+      shown.value("state") != "online" || !request.isEmpty() ||
+      (action != "approve" && action != "revoke") ||
+      device == shown.value("device") || publicKey == shown.value("key"))
+    return {};
+  const auto devices = shown.value("devices").toList();
+  for (const auto &value : devices) {
+    const auto row = value.toMap();
+    if (row.value("device") == device && row.value("public_key") == publicKey &&
+        (row.value("state") == "pending" || (action == "revoke" && row.value("state") == "active")))
+      return {{"op", action}, {"device", device}, {"key", publicKey}};
+  }
+  return {};
+}
+bool QuickAccount::reviewDevice(const QString &action, const QString &device,
+                                const QString &publicKey, const QString &ticket) {
+  return submit(action, deviceCommand(action, device, publicKey, ticket));
+}
+bool QuickAccount::submit(const QString &action, const QJsonObject &next) {
   if (next.isEmpty() || !client)
     return false;
   try {

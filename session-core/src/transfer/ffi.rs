@@ -335,6 +335,18 @@ pub(super) extern "C" fn zp_recycle_apply(
 }
 
 #[unsafe(no_mangle)]
+pub(super) extern "C" fn zp_recycle_copy(receipt: Option<&mut recycle::Receipt>) -> i32 {
+    status(receipt.ok_or(Error::Invalid).and_then(|r| r.recover_copy()))
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn zp_recycle_actual(receipt: Option<&recycle::Receipt>) -> *const c_char {
+    receipt
+        .and_then(|r| r.restored_copy.as_ref())
+        .map_or(ptr::null(), |path| path.as_ptr())
+}
+
+#[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn zp_recycle_free(receipt: *mut recycle::Receipt) {
     if !receipt.is_null() {
         // SAFETY: exactly one owned pointer from zp_recycle_prepare.

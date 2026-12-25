@@ -18,6 +18,7 @@ public:
     std::wstring pin;
     bool savePersonal{}, localOnly{};
     uint32_t fixedScope{};
+    bool oneUse{};
   };
   struct Decision {
     uint32_t scope{};
@@ -56,13 +57,20 @@ public:
   }
   void confirm(uint64_t id, bool persistent, bool watch, uint64_t now,
                bool returning = false, bool hd = false,
-               bool documents = false) {
+               bool documents = false, uint32_t onceLimit = 0) {
     std::lock_guard guard(lock);
     if (id && request.id == id && !answer && !request.confirmed) {
+      if (onceLimit && (watch || !zeph::validOneUse(onceLimit)))
+        return;
       request.confirmed = true;
       request.offerTrust &= persistent;
       request.watch = watch;
       request.returning = returning && request.offerTrust;
+      if (onceLimit) {
+        request.oneUse = true;
+        request.maximum = zeph::sanitize(request.maximum & onceLimit);
+        request.offerTrust = false;
+      }
       request.maximum = zeph::sessionScope(request.maximum, watch);
       // Display only. Requesting HD never grants Layout or changes defaults.
       request.hd = hd && !watch && zeph::granted(request.maximum, zeph::Layout);

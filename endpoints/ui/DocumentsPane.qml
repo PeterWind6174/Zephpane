@@ -31,6 +31,10 @@ ColumnLayout {
     }
     RowLayout {
         PanelTitle { d: panel.d; glyph: "doc"; text: d.t("本次文档","本次文件","Session documents") }
+        ZButton {
+            d: panel.d; small: true; primary: true; glyph: "plus"; visible: panel.center.canSend
+            text: d.t("发送文档…","傳送文件…","Send documents…"); onClicked: panel.center.sendDocuments()
+        }
         ZButton { d: panel.d; small: true; text: d.t("返回文件","返回檔案","Back to files"); onClicked: panel.center.tab = 0 }
     }
     ZText { d: panel.d; wrap: true; px: 12; muted: true; Layout.fillWidth: true
@@ -78,11 +82,11 @@ ColumnLayout {
         }
         ZText { d: panel.d; visible: !items.count; anchors.centerIn: parent; muted: true
             text: d.t("尚未发送文档","尚未傳送文件","No documents sent") }
-        Popup {
+        ZPopup {
             id: update
             property var row: ({})
             parent: Overlay.overlay; anchors.centerIn: Overlay.overlay; width: 510; modal: true; padding: 21
-            background: Rectangle { color: panel.d.panel; border.color: panel.d.line; radius: 16 }
+            popupDesign: panel.d
             onClosed: row = ({})
             Connections {
                 target: panel.api

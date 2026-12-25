@@ -5,7 +5,7 @@ import QtQuick.Layouts
 
 // The controller supplies a local, expiring ticket. The answer is validated
 // against the original offer on the host even if this form goes stale.
-Popup {
+ZPopup {
     id: gate
     required property Design d
     readonly property var s: d.session
@@ -39,7 +39,7 @@ Popup {
     padding: 22; modal: true; focus: true
     closePolicy: Popup.NoAutoClose
     onOpened: reject.forceActiveFocus()
-    background: Rectangle { radius: 17; color: gate.d.panel; border.color: gate.d.line }
+    popupDesign: gate.d
     function clean(bits: int): int {
         if (!(bits & 2) || !(bits & 4)) bits &= ~(8 | 65536)
         if (!(bits & 4)) bits &= ~64
@@ -67,6 +67,7 @@ Popup {
         if (!(scope & 16384)) ports.clear()
         invalid = false
     }
+    property bool detailedRequest: false
     function sync() {
         if (!offer.ticket) {
             ticket = ""
@@ -75,7 +76,8 @@ Popup {
         }
         if (offer.ticket !== ticket) {
             ticket = offer.ticket
-            remember = details = invalid = documents = writeback = recycle = false
+            remember = invalid = documents = writeback = recycle = false
+            details = !!offer.oneUse
             extra = 0
             duration = 30
             ports.clear()
@@ -85,6 +87,8 @@ Popup {
         } else if (scope & ~maximum || ((scope & 256) && !canOfferHandoff)) {
             select(scope)
         }
+        if (offer.oneUse && !detailedRequest) details = true
+        detailedRequest = !!offer.oneUse
         if (!canRemember) remember = false
     }
     function deny() {
@@ -113,6 +117,7 @@ Popup {
         d: gate.d; objectName: "permission" + bit
         Layout.fillWidth: true
         on: !!(gate.scope & bit)
+        visible: !gate.offer.oneUse || !!(gate.maximum & bit)
         enabled: !!(gate.clean((gate.scope | bit) & gate.maximum) & bit)
         onUpdateValue: value => gate.select(value ? gate.scope | bit : gate.scope & ~bit)
     }
@@ -209,6 +214,12 @@ Popup {
                 id: body
                 width: scroll.width - (scroll.contentHeight > scroll.height ? 12 : 0)
                 spacing: 10
+                ZText {
+                    d: gate.d; visible: !!gate.offer.oneUse
+                    Layout.fillWidth: true; wrap: true; muted: true; px: 12
+                    text: d.t("仅限这次连接，原有授权不变。","僅限這次連線，原有授權不變。","This session only. Saved access stays unchanged.") +
+                          (d.savedExtras(gate.maximum) ? " " + d.t("对方还申请了","對方還申請了","Also requested") + " · " + d.savedExtras(gate.maximum) : "")
+                }
                 ZChoice {
                     d: gate.d; objectName: "consentPreset"; spread: true
                     Layout.fillWidth: true; visible: !gate.watch && !!(gate.maximum & 4)
@@ -275,17 +286,20 @@ Popup {
                     Permission { bit: 8192; text: d.t("在本机新建文件","在本機新增檔案","Add files on this PC") }
                     Permission { bit: 2048; text: d.t("剪贴板文件","剪貼簿檔案","Clipboard files") }
                     ZToggle {
+                        visible: !gate.offer.oneUse || !!(gate.maximum & 8192)
                         d: gate.d; enabled: gate.canOpen; on: gate.documents; Layout.fillWidth: true
                         text: d.t("打开收到的文档","開啟收到的文件","Open received documents")
                         onUpdateValue: value => gate.documents = value
                     }
                     ZToggle {
                         objectName: "permissionWriteback"
+                        visible: !gate.offer.oneUse || (gate.maximum & 12288) === 12288
                         d: gate.d; enabled: gate.canEdit; on: gate.writeback; Layout.fillWidth: true
                         text: d.t("允许写回","允許寫回","Write back changes")
                         onUpdateValue: value => gate.writeback = value
                     }
                     ZToggle {
+                        visible: !gate.offer.oneUse || (gate.maximum & 12288) === 12288
                         d: gate.d; enabled: gate.canEdit; on: gate.recycle; Layout.fillWidth: true
                         text: d.t("可恢复移除","可還原移除","Recoverable removal")
                         onUpdateValue: value => gate.recycle = value

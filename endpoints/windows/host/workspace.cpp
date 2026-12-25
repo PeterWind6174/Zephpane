@@ -134,8 +134,12 @@ bool normalize(std::wstring &text) {
 } // namespace
 
 ScopeCatalog scopeApplications(const HostOptions &working) {
-  auto catalog = applications();
-  auto rows = windows(catalog, {});
+  return scopeLibrary(working, nullptr);
+}
+ScopeCatalog scopeLibrary(const HostOptions &working, ScopeArtwork *images) {
+  auto *icons = images ? &images->icons : nullptr;
+  auto catalog = applications(icons);
+  auto rows = windows(catalog, {}, icons);
   ScopeCatalog apps;
   std::set<std::wstring> added, keys, paths;
   auto picked = [&](auto &path) {
@@ -154,7 +158,7 @@ ScopeCatalog scopeApplications(const HostOptions &working) {
     paths.insert(real->path);
     apps.push_back({s.app, entry.name, real->path, true,
                     real->content.window != nullptr, picked(real->path),
-                    entry.legacyId});
+                    entry.legacyId, !entry.launch.empty()});
   }
   for (const auto &[id, a] : catalog)
     if (!a.launch.empty() && keys.insert(id).second)
@@ -164,7 +168,7 @@ ScopeCatalog scopeApplications(const HostOptions &working) {
                       false,
                       false,
                       a.listedIn(working.hide) || a.listedIn(working.noLaunch),
-                      a.legacyId});
+                      a.legacyId, true});
   // Keep grants for removed apps visible and revocable, with no ability to
   // grant new access via arbitrary paths or an unverified old selection.
   for (auto source :
@@ -188,6 +192,8 @@ ScopeCatalog scopeApplications(const HostOptions &working) {
       return a.configured;
     return lower(a.label) < lower(b.label);
   });
+  if (images)
+    images->apps = std::move(catalog);
   return apps;
 }
 

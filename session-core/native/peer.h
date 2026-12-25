@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 namespace zeph {
@@ -86,6 +87,10 @@ struct PeerStartup {
       slot = elapsed();
   }
 };
+// Counters from the pump thread, excluding the initial handshake.
+struct NegotiationStats {
+  uint64_t messages{}, compact{}, plainBytes{}, wireBytes{}, largestControl{};
+};
 struct ServiceRoute {
   Bytes32 realm{}, remoteDevice{}, remoteFingerprint{};
   MediaIdentity local;
@@ -106,12 +111,17 @@ public:
   bool acceptSignal(const std::string &sdp);
   const std::string &remoteKey() const;
   void allowLinkRecovery();
+  void allowCompactDescription();
+  const NegotiationStats &negotiationStats() const;
   ~Peer();
   // Install once per authenticated peer. The callback runs on WebRTC's
   // thread and must only signal a wakeup. Notifications may be coalesced.
   // Continue polling normally to check authorization and process messages.
   bool onControlReady(std::function<void()> wake);
   bool controlPending() const;
+  void noteInteraction();
+  // File flow control only. Does not change heartbeat deadlines or grants.
+  void noteDelayedControl();
   // Viewer only. The first decoded frame in an empty batch signals the
   // normal event loop. Never access the peer from the decoder callback.
   bool onVideoReady(std::function<void()> wake);
@@ -127,7 +137,13 @@ public:
                bool interactive = false);
   // Authoritative only for scheduling a first capture, never for access.
   bool videoReady(uint64_t track) const;
-  bool configureVideo(uint64_t track, unsigned fps, unsigned kbps, bool sharp);
+  bool configureVideo(uint64_t track, unsigned fps, unsigned kbps, bool sharp,
+                      bool background = false);
+  // Repeat with the latest desired limits until a result arrives. Pending
+  // changes never count as applied and cannot survive removal of the track.
+  std::optional<bool> updateVideo(uint64_t track, unsigned fps, unsigned kbps,
+                                  bool background);
+  bool updatingVideo(uint64_t track) const;
   // The foreground monitor can request a new report without copying the
   // previous full snapshot. Only takeSendDelay consumes a fresh sample.
   std::vector<StreamStats> statistics(bool snapshot = true);
@@ -142,6 +158,8 @@ public:
   // Direct or TURN UDP outside the private-host policy. Retain WAN rates.
   bool nonLocalUdp() const;
   uint64_t controlBuffered() const;
+  // Reception::Kind flags during a local interval, or no sample available.
+  std::optional<unsigned> receptionDuring(uint64_t begin, uint64_t end) const;
   void nativeFrames(bool receive);
   bool pushP010(uint64_t track, int width, int height, const uint16_t *planes, int stride);
   void repeat(uint64_t track, bool preview = false);

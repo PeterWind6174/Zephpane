@@ -1,6 +1,8 @@
 #include "Viewer.h"
 #include "build-id.h"
+#include "window-corners.h"
 #include "policy.h"
+#include "reception.h"
 #include <IOKit/ps/IOPSKeys.h>
 #include <IOKit/ps/IOPowerSources.h>
 #include <QDesktopServices>
@@ -45,8 +47,20 @@ void Viewer::checkConnection() {
                    {"accountOnline", accountInfo.value("state") == "online"},
                    {"peerBuild", peerBuild}, {"protocol", peerProtocol},
                    {"route", routeKind()}};
-  if (live && routeKind().contains("relay"))
-    data["relayRtt"] = videoView.value("controlMs", -1);
+  const auto caps = zeph::videoCapabilities();
+  data["avc"] = caps.avc;
+  data["hevc"] = caps.hevc;
+  data["main10"] = caps.main10;
+  if (live) {
+    data["input"] = bool(rights & zeph::Input);
+    data["layout"] = bool(rights & zeph::Layout);
+    data["virtualScreen"] = std::any_of(displayInfo.cbegin(), displayInfo.cend(), [](const auto &row) {
+      return row["virtualScreen"].toBool() && (!row["primary"].toBool() || row["nativeCanvas"].toBool());
+    });
+    data["sound"] = soundCenter.listening();
+    if (routeKind().contains("relay"))
+      data["relayRtt"] = videoView.value("controlMs", -1);
+  }
   const bool discover = canBrowseLan() && !live;
   if (discover && !diagnostic.running()) {
     checkSawHost = false;
@@ -69,6 +83,8 @@ void Viewer::checkConnection() {
     diagnostic.retire();
 }
 void Viewer::startConnection() {
+  sessionLimit = 0;
+  dropCenter.clearReceipts();
   sleepIntent.reset();
   refreshPower();
   pictureChange = QDeadlineTimer(0);
@@ -118,6 +134,23 @@ void Viewer::stopConnection() {
       (!milestones.contains("background") || milestones.contains("display"))) {
     lastDiagnostics = diagnostics();
     archivedRoute = routeKind();
+    // Keep only scalar, non-identifying summaries of the last five interactive
+    // sessions in memory. The full report still expires at the next connect.
+    if (milestones.contains("display") && !agentLink && !onSecureDesktop) {
+      QVariantMap item{{"route", archivedRoute}, {"fusion", isFusion && !isPreview},
+                       {"durationMs", connectionClock.elapsed()},
+                       {"firstFrame", milestones.value("display")}};
+      if (videoView.value("route").toString() == archivedRoute) {
+        item["delay"] = videoView.value("controlMs", -1);
+        item["fps"] = videoView.value("peakShownRate", -1);
+        if (videoView.value("hasRate").toBool())
+          item["mbps"] = videoView.value("mbps");
+      }
+      sessionSummaries.prepend(item);
+      if (sessionSummaries.size() > 5)
+        sessionSummaries.removeLast();
+      emit sessionHistoryChanged();
+    }
   }
   connectionClock.invalidate();
   recent = {};
@@ -135,11 +168,23 @@ void Viewer::dismissStartup() {
   emit startupChanged();
   emit changed();
 }
+void Viewer::clearSessionHistory() {
+  dropCenter.clearReceipts();
+  sessionSummaries.clear();
+  emit sessionHistoryChanged();
+  if (!connectionClock.isValid() && hasLastDiagnostics())
+    forgetDiagnostics();
+}
 void Viewer::forgetDiagnostics() {
+  dropCenter.clearReceipts();
   if (connectionClock.isValid() || lastDiagnostics.isEmpty())
     return;
   lastDiagnostics.clear();
   archivedRoute.clear();
+  if (!sessionSummaries.isEmpty()) {
+    sessionSummaries.clear();
+    emit sessionHistoryChanged();
+  }
   milestones.clear();
   remoteMilestones.clear();
   emit startupChanged();
@@ -149,13 +194,6 @@ void Viewer::cancelOpening() {
   if (!opening())
     return;
   recordStage("cancelled");
-  if (recovery && !recovery->attempted && service && !peer) {
-    // No new request has left the device. Leave the authenticated lobby alone.
-    stopConnection();
-    note = "已取消自动重连";
-    emit changed();
-    return;
-  }
   endSession();
 }
 void Viewer::recordStage(const QString &key) {
@@ -192,6 +230,22 @@ QString Viewer::routeKind() const {
       R"(\A(?:host|srflx|prflx|relay)(?:\+(?:host|srflx|prflx|relay))?/(?:tcp|udp|tls)\z)");
   const auto kind = path.section(' ', 0, 0);
   return valid.match(kind).hasMatch() ? kind : QStringLiteral("unknown");
+}
+QJsonObject Viewer::desktopMetrics() const {
+  // Only the currently selected path and the measured payload rate. Do not
+  // forward track titles, endpoints or encoder limits to the desktop strip.
+  if (!connected() || (isFusion && !isPreview) || onSecureDesktop || hiddenView ||
+      !prefs.value("desktopStatus").toBool())
+    return {};
+  const auto route = routeKind();
+  const bool sampled = videoView.value("route").toString() == route &&
+                       !viewerPulse.waiting() && !linkPaused();
+  return {{"type", "desktopMetrics"}, {"viewerGeneration", viewerGeneration},
+          {"epoch", qint64(epoch)}, {"route", route}, {"local", localNetwork()},
+          {"delay", sampled ? videoView.value("controlMs", -1).toDouble() : -1.},
+          {"mbps", sampled && videoView.value("hasRate").toBool()
+                       ? videoView.value("mbps").toDouble() : -1.},
+          {"codec", sampled ? videoView.value("pictureLabel").toString() : QString{}}};
 }
 void Viewer::updateConnectionSummary() {
   QStringList parts;
@@ -267,6 +321,7 @@ void Viewer::selectedRoute(const QString &value) {
       videoView["controlMs"] = -1;
       videoView["peakShownRate"] = -1;
       videoView.remove("stillVisible");
+      videoView.remove("hasRate");
     }
   }
   const auto kind = routeKind();
@@ -321,10 +376,14 @@ void Viewer::clearVideo(bool all) {
     detail->clear();
   if (all) {
     probeWaitMs = 0;
+    probeReception.reset();
     probeAtMs = -1;
+    probeHostStep.clear();
+    probeHostMs = 0;
     pendingPower.reset();
     powerTime.invalidate();
     localControlHolds = manualControlHolds = 0;
+    localDialogMoves = 0;
     detail.reset();
     series.clear();
     routeHistory.clear();
@@ -506,12 +565,12 @@ void Viewer::updateInterest(const QJsonObject &row, int level) {
   }
   if (level < 2)
     delays.remove(track);
-  if (!level || (old == 1 && level > 1)) {
+  if (!level) {
+    // A covered window (level 1) continues to receive frames. Keep the
+    // confirmed still until the host invalidates it or the track retires.
     held.remove(track);
     if (detail)
       detail->forget(track);
-  }
-  if (!level) {
     retiredForWake.insert(track);
     if (pointerTarget && pointerTarget == row["id"].toInt()) {
       localAction("clearPointer", pointerTarget);
@@ -524,11 +583,24 @@ void Viewer::updateInterest(const QJsonObject &row, int level) {
       agent->second->displayed.remove(track);
     }
   }
-  send({{"action", "visibility"},
-        {"id", row["id"]},
-        {"geometry", row["geometry"]},
-        {"track", track},
-        {"level", level}});
+  sendInterest(row, level);
+  // A minimized track is deliberately never displayed again. If the remote
+  // missed the old subscription, request the replacement just once.
+  if (!old && level > 0 && retiredForWake.contains(track))
+    QTimer::singleShot(1600, this, [this, row, generation = viewerGeneration] {
+      retryWake(row, generation);
+    });
+}
+void Viewer::sendInterest(const QJsonObject &row, int level) {
+  QJsonObject update{{"action", "visibility"},
+                     {"id", row["id"]},
+                     {"geometry", row["geometry"]},
+                     {"track", row["track"]},
+                     {"level", level}};
+  const auto serial = held.value(row["track"].toInteger());
+  if (level >= 2 && serial > 0)
+    update["stillSerial"] = serial;
+  send(update);
 }
 bool Viewer::permitsStill(uint64_t track, int width, int height) const {
   if (!peer || !supportsMedia || hiddenView || retiredForWake.contains(track) ||
@@ -597,6 +669,8 @@ void Viewer::mediaEvent(const QJsonObject &j) {
   if (type == "report") {
     if (controlProbe && j["op"].toInteger() == qint64(controlProbe)) {
       lastControlMs = controlTime.elapsed();
+      if (lastControlMs >= 200)
+        peer->noteDelayedControl();
       controlAge.start();
       if (auto *b = recentSample())
         b->controlPeakMs = std::max(b->controlPeakMs, lastControlMs);
@@ -718,7 +792,7 @@ void Viewer::mediaEvent(const QJsonObject &j) {
             "lost",         "efficient", "configured",  "avc",      "fallback",
             "delayReports", "advanced", "hdr", "mapped", "screenHDR",
             "colorFailed", "peakNits", "displayBits", "chroma", "displayHz", "streamCeiling",
-            "poolLimited", "wideLimit"})
+            "poolLimited", "wideLimit", "yielding", "stillRetries"})
         if (raw[k].isDouble() || raw[k].isBool())
           row[k] = raw[k].toVariant();
       // Optional, numeric sender diagnostics only. Older hosts omit them.
@@ -820,6 +894,21 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       row["displayHDR"] = displayState.value(id).edr;
       row["viewerHz"] = displayState.value(id).hz;
       row["edrCapable"] = displayState.value(id).edrCapable;
+      const auto meta = sources.value(source);
+      if (meta["popupSurface"].toBool() || meta["menu"].toBool()) {
+        row["popup"] = true;
+        row["passivePopup"] = meta["passivePopup"].toBool() || meta["menu"].toBool();
+        row["blankPopup"] = meta["blankPopup"].toBool();
+        row["outlinePending"] = meta["outlinePending"].toBool();
+        const auto shape = zeph::WindowCorners::decode(
+            meta["frameInsets"].toString().toStdString(),
+            meta["width"].toInt(), meta["height"].toInt());
+        const auto &[left, top, right, bottom] = shape.insets();
+        row["trimLeft"] = left;
+        row["trimTop"] = top;
+        row["trimRight"] = right;
+        row["trimBottom"] = bottom;
+      }
       previousStats[id] = row;
       row["label"] = sources.value(source)["title"].toString().left(120);
       rows.append(row);
@@ -835,6 +924,7 @@ void Viewer::mediaEvent(const QJsonObject &j) {
                        {"macMB", double(resident()) / 1048576.},
                        {"controlMs", lastControlMs},
                        {"mbps", total * 8 / 1e6},
+                       {"hasRate", hasRate},
                        {"streams", rows.size()},
                        {"busyStreams", busyStreams},
                        {"peakShownRate", shownRate},
@@ -859,10 +949,18 @@ void Viewer::mediaEvent(const QJsonObject &j) {
     // Only a presented track can claim a codec or HDR. Prefer the key
     // window over background streams, and actual RTP stats over requests.
     QVariantMap main;
+    int hardware = 0, shared = 0;
     for (const auto &entry : rows) {
       const auto row = entry.toMap();
-      if (!row.value("shown").toLongLong() || row.value("interest").toInt() < 1)
+      // A short-lived popup runs on its own lightweight stream. It must
+      // never describe the encoding of the document or trigger a warning.
+      if (!row.value("shown").toLongLong() || row.value("interest").toInt() < 1 ||
+          row.value("popup").toBool())
         continue;
+      if (row.value("avc").toBool())
+        ++hardware;
+      else if (row.value("poolLimited").toBool())
+        ++shared;
       if (main.isEmpty() || row.value("interest").toInt() > main.value("interest").toInt())
         main = row;
     }
@@ -875,6 +973,11 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       format = main.value("pictureCodec").toString();
     const bool en = prefs.value("language") == "en";
     const bool tw = prefs.value("language") == "zh-Hant";
+    if (isFusion && shared) {
+      videoView["poolSummary"] = (en ? QStringLiteral("%1 hardware streams · %2 temporarily using software")
+                                  : tw ? QStringLiteral("%1 路硬編 · %2 路暫用軟編")
+                                       : QStringLiteral("%1 路硬编 · %2 路暂用软编")).arg(hardware).arg(shared);
+    }
     auto chroma = main.value("chroma").toInt();
     QStringList description;
     if (!format.isEmpty()) {
@@ -885,7 +988,9 @@ void Viewer::mediaEvent(const QJsonObject &j) {
                          : (en ? "Software" : tw ? "軟編" : "软编"));
       description << (main.value("displayHDR").toBool() ? "HDR" :
           main.value("mapped").toBool() || main.value("hdr").toBool() ? "HDR → SDR" : "SDR");
-      if (main.value("fallback").toBool() || main.value("colorFailed").toBool() ||
+      if (isFusion && main.value("poolLimited").toBool() && !hw)
+        description << (en ? "Hardware busy" : tw ? "硬編已滿" : "硬编已满");
+      else if (main.value("fallback").toBool() || main.value("colorFailed").toBool() ||
           (chroma && chroma != prefs.value("chroma").toInt()) ||
           (prefs.value("codec") == "hevc" && format != "HEVC") ||
           (prefs.value("codec") == "avc" && format != "H.264"))
@@ -895,6 +1000,13 @@ void Viewer::mediaEvent(const QJsonObject &j) {
     videoView["screenHDR"] = main.value("screenHDR").toBool();
     videoView["pictureLabel"] = description.join(" · ");
     videoView["effectiveFps"] = main.value("target", j["fps"].toInt());
+    // Update the existing label in place. Sending a full agent config on
+    // every stats tick would also rebuild the monitor and keyboard menus.
+    if (auto it = agents.find(""); it != agents.end()) {
+      auto metrics = desktopMetrics();
+      if (!metrics.isEmpty())
+        write(*it->second, QJsonDocument(metrics).toJson(QJsonDocument::Compact));
+    }
     evaluatePicture(j, main, format);
     emit videoChanged();
   }
@@ -1074,7 +1186,17 @@ void Viewer::evaluatePicture(const QJsonObject &report, const QVariantMap &strea
     const bool missing = report.contains("encodeAvc") &&
         !(report["encodeAvc"].toBool() && zeph::videoCapabilities().avc) &&
         !(report["encodeHevc"].toBool() && zeph::videoCapabilities().hevc);
-    if (missing || avc || hevc || fallback)
+    if (isFusion && stream.value("poolLimited").toBool()) {
+      // Sharing a finite encoder pool is normal in automatic mode. A
+      // manual choice still gets an explicit, window-specific explanation.
+      const auto reason = say("硬件编码通道已用满。这个窗口暂用 VP8，其他窗口的硬编不受影响。",
+                              "硬體編碼通道已用滿。這個視窗暫用 VP8，其他視窗的硬編不受影響。",
+                              "All hardware encoders are busy. Only this window switches to VP8. Other hardware streams continue.");
+      if (avc || hevc)
+        explain("pool", reason);
+      else if (choice == "auto")
+        reasons << reason;
+    } else if (missing || avc || hevc || fallback)
       explain("encoder", say("当前画面无法使用%1硬件编解码。已切换到 VP8 软件编码。",
                              "目前畫面無法使用%1硬體編解碼。已切換到 VP8 軟體編碼。",
                              "Hardware %1encoding or decoding is unavailable for this view. Using software VP8.")
@@ -1118,20 +1240,45 @@ void Viewer::evaluatePicture(const QJsonObject &report, const QVariantMap &strea
 QVariantMap Viewer::video() const {
   auto view = videoView;
   if (!view.isEmpty()) {
+    if (!peerBuild.isEmpty())
+      view["peerBuild"] = peerBuild;
     view["localControlHolds"] = localControlHolds;
     view["manualControlHolds"] = manualControlHolds;
+    view["localDialogMoves"] = localDialogMoves;
+    if (peer) {
+      const auto &stats = peer->negotiationStats();
+      view["negotiationMessages"] = qint64(stats.messages);
+      view["negotiationCompressed"] = qint64(stats.compact);
+      view["negotiationPlainBytes"] = qint64(stats.plainBytes);
+      view["negotiationWireBytes"] = qint64(stats.wireBytes);
+      view["largestControlBytes"] = qint64(stats.largestControl);
+    }
   }
   if (!view.isEmpty() && !routeHistory.isEmpty())
     view["routeHistory"] = routeHistory;
   if (!view.isEmpty() && viewerPulse.enabled()) {
     const auto &stats = viewerPulse.stats();
     view["controlTimeouts"] = qint64(stats.timeouts);
+    view["controlInterruptions"] = qint64(stats.interruptions);
+    view["controlQuietProbes"] = qint64(stats.quietProbes);
+    view["controlQuietAcks"] = qint64(stats.quietAcks);
+    view["controlRecoveries"] = qint64(stats.recovered);
     view["maxProbeGapMs"] = qint64(stats.maxGapMs);
     if (stats.sendGapMs && stats.arrivalGapMs) {
       view["probeSendGapMs"] = qint64(stats.sendGapMs);
       view["probeArrivalGapMs"] = qint64(stats.arrivalGapMs);
       view["probeDispatchMs"] = qint64(stats.dispatchMs);
       view["probeWaitMs"] = qint64(probeWaitMs);
+      if (stats.bunchedProbes)
+        view["probeBunched"] = qint64(stats.bunchedProbes);
+      if (probeReception) {
+        view["probePacketsInGap"] = bool(*probeReception & zeph::Reception::Packet);
+        view["probeFramesInGap"] = bool(*probeReception & zeph::Reception::Picture);
+      }
+      if (probeHostMs) {
+        view["probeHostMs"] = probeHostMs;
+        view["probeHostStep"] = probeHostStep;
+      }
       if (probeAtMs >= 0)
         view["maxProbeAtMs"] = probeAtMs;
     }

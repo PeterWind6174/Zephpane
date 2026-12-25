@@ -25,6 +25,7 @@
 #include "api/video_codecs/video_encoder_factory_template_libvpx_vp8_adapter.h"
 #include "avc.h"
 #include "chroma.h"
+#include "compact-description.h"
 #include "frame-pacing.h"
 #include "ice-gathering.h"
 #include "ice-routing.h"
@@ -36,9 +37,11 @@
 #include "media/sctp/dcsctp_transport.h"
 #include "media/sctp/sctp_transport_factory.h"
 #include "modules/audio_device/include/audio_device_default.h"
+#include "net/dcsctp/public/packet_observer.h"
 #include "p2p/base/port.h"
 #include "pc/video_track_source.h"
 #include "peer.h"
+#include "reception.h"
 #ifdef __APPLE__
 #include "rtc-sockets.h"
 #endif
@@ -61,6 +64,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 #if defined(_M_X64)
 #include <emmintrin.h>
 #endif
@@ -83,17 +87,39 @@ public:
     return std::make_unique<DesktopTrials>();
   }
 };
+// Observe arrival before SCTP reassembly. No packet inspection, logging,
+// new messages, timers, locks or callbacks to the UI on the network thread.
+class ReceptionObserver final : public dcsctp::PacketObserver {
+  std::shared_ptr<Reception> timing;
+  std::unique_ptr<dcsctp::PacketObserver> next;
+public:
+  ReceptionObserver(std::shared_ptr<Reception> t, std::unique_ptr<dcsctp::PacketObserver> n)
+      : timing(std::move(t)), next(std::move(n)) {}
+  void OnSentPacket(dcsctp::TimeMs t, w::ArrayView<const uint8_t> data) override {
+    if (next)
+      next->OnSentPacket(t, data);
+  }
+  void OnReceivedPacket(dcsctp::TimeMs t, w::ArrayView<const uint8_t> data) override {
+    timing->note(Reception::Packet);
+    if (next)
+      next->OnReceivedPacket(t, data);
+  }
+};
 // Inject timing at the socket factory, leaving the pinned WebRTC transport,
 // congestion control and reliable delivery intact on LAN, P2P and TURN.
 class InteractiveSocketFactory final : public dcsctp::DcSctpSocketFactory {
   bool external;
+  std::shared_ptr<Reception> timing;
 public:
-  explicit InteractiveSocketFactory(bool service) : external(service) {}
+  InteractiveSocketFactory(bool service, std::shared_ptr<Reception> t)
+      : external(service), timing(std::move(t)) {}
   std::unique_ptr<dcsctp::DcSctpSocketInterface> Create(
       absl::string_view name, dcsctp::DcSctpSocketCallbacks &callbacks,
       std::unique_ptr<dcsctp::PacketObserver> observer,
       const dcsctp::DcSctpOptions &defaults) override {
     const auto options = interactiveSctpOptions(defaults, external);
+    if (timing)
+      observer = std::make_unique<ReceptionObserver>(timing, std::move(observer));
     if (std::getenv("ZP_TRACE"))
       std::cerr << (external ? "service" : "direct")
                 << " SCTP RTO floor " << *defaults.rto_min << " -> "
@@ -105,13 +131,14 @@ public:
 class InteractiveTransportFactory final : public w::SctpTransportFactory {
   w::Thread *network;
   bool external;
+  std::shared_ptr<Reception> timing;
 public:
-  InteractiveTransportFactory(w::Thread *thread, bool service)
-      : SctpTransportFactory(thread), network(thread), external(service) {}
+  InteractiveTransportFactory(w::Thread *thread, bool service, std::shared_ptr<Reception> t)
+      : SctpTransportFactory(thread), network(thread), external(service), timing(std::move(t)) {}
   std::unique_ptr<w::SctpTransportInternal> CreateSctpTransport(
       const w::Environment &env, w::DtlsTransportInternal *channel) override {
     return std::make_unique<w::DcSctpTransport>(
-        env, network, channel, std::make_unique<InteractiveSocketFactory>(external));
+        env, network, channel, std::make_unique<InteractiveSocketFactory>(external, timing));
   }
 };
 bool readySsl() {
@@ -197,14 +224,14 @@ protected:
   }
 };
 struct Inbox {
+  std::shared_ptr<Reception> reception;
   std::mutex mutex;
   std::condition_variable ended;
   bool terminal{};
   struct Entry {
     char type;
     std::string data;
-    uint64_t arrivalMs = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
+    uint64_t arrivalMs = Reception::now();
   };
   std::deque<Entry> queue;
   std::map<uint64_t, Frame> latest;
@@ -290,6 +317,8 @@ struct Sink : w::VideoSinkInterface<w::VideoFrame> {
                              f.bgra.data(), f.width * 4, f.width, f.height))
         return;
     }
+    if (inbox->reception)
+      inbox->reception->note(Reception::Picture);
     std::unique_lock lock(inbox->mutex);
     const bool wake = inbox->latest.empty() && bool(inbox->videoReady);
     f.backlogMs = backlog.observe(video.rtp_timestamp(), w::TimeMillis());
@@ -331,6 +360,17 @@ struct BinaryPort final : DataPort, w::DataChannelObserver {
   std::atomic<bool> accepting{}, broken{};
   bool realtime = false;
   size_t queued = 0, maxBuffered = 256 * 1024;
+  std::atomic<int64_t> inputUntil{};
+  std::atomic<int64_t> slowUntil{};
+  std::atomic<bool> localInput{};
+  Burst fileBurst() const override {
+    const auto slow = slowUntil.load(std::memory_order_relaxed);
+    if (slow && w::TimeMillis() < slow)
+      return {maxPacket / 2, 4, 24 * 1024};
+    const auto until = inputUntil.load(std::memory_order_relaxed);
+    return until && w::TimeMillis() < until
+               ? inputBurst(localInput.load(std::memory_order_relaxed)) : Burst{};
+  }
   void create(PC &pc, Stream feature) {
     w::DataChannelInit init;
     init.negotiated = true;
@@ -417,7 +457,7 @@ struct BinaryPort final : DataPort, w::DataChannelObserver {
       return Delivery::Busy;
     if (st != w::DataChannelInterface::kOpen)
       return Delivery::Closed;
-    if (wire->buffered_amount() >= maxBuffered)
+    if (wire->buffered_amount() >= std::min(maxBuffered, fileBurst().buffered))
       return Delivery::Busy;
     if (accepting &&
         wire->Send(w::DataBuffer(
@@ -546,6 +586,53 @@ public:
     data->delivered(std::move(result), sending);
   }
 };
+// Both mid() and GetStats() go through signaling-thread proxies. Resolve
+// them there in one turn instead of making the input loop wait once per
+// window. The owner snapshots ref-counted handles, never the live map.
+struct StatsRequest {
+  w::scoped_refptr<PC> connection;
+  std::shared_ptr<MediaSample> data;
+  bool sending{};
+  std::vector<std::pair<uint64_t, w::scoped_refptr<w::RtpTransceiverInterface>>> tracks;
+
+  void collect() {
+    std::map<std::string, uint64_t> ids;
+    for (auto &[track, transceiver] : tracks)
+      if (auto mid = transceiver->mid())
+        ids[*mid] = track;
+    tracks.clear();
+    connection->GetStats(
+        w::make_ref_counted<StatsReport>(std::move(data), sending, std::move(ids)).get());
+    connection = nullptr;
+  }
+};
+struct SenderLimits {
+  unsigned fps, kbps;
+  bool lan, background;
+  bool operator==(const SenderLimits &) const = default;
+  bool valid() const {
+    return fps && fps <= 1000 && kbps >= 128 && kbps <= 64000;
+  }
+  bool apply(w::RtpParameters &params) const {
+    if (params.encodings.empty())
+      return false;
+    for (auto &en : params.encodings) {
+      en.min_bitrate_bps = senderMinimum(lan, kbps, background);
+      en.bitrate_priority = background ? .5 : 1.;
+      en.max_bitrate_bps = int(kbps * 1000);
+      en.max_framerate = fps;
+    }
+    // Retain text detail across pointer bursts and brief Wi-Fi jitter.
+    params.degradation_preference = w::DegradationPreference::MAINTAIN_RESOLUTION;
+    return true;
+  }
+};
+struct SenderUpdate {
+  SenderLimits limits;
+  w::scoped_refptr<w::RtpTransceiverInterface> transceiver;
+  enum State { Pending, Applied, Failed };
+  std::atomic<State> state{Pending};
+};
 struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
 #ifdef _WIN32
   // Never depend on Rust's optional TCP signaling socket to start Winsock.
@@ -580,12 +667,14 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     w::scoped_refptr<w::RtpTransceiverInterface> transceiver;
     VideoCodec codec{};
     bool offered{}, answered{};
+    std::shared_ptr<SenderUpdate> update;
   };
   Handshake auth;
   bool failed = false;
   std::atomic<bool> finishing{};
   std::map<uint64_t, Publication> publications;
   std::shared_ptr<MediaSample> media = std::make_shared<MediaSample>();
+  std::shared_ptr<StatsRequest> statsRequest;
   std::map<std::string, std::unique_ptr<Sink>> sinks; // signaling thread
   bool host, initial = true, waiting = false, dirty = false;
   using Clock = std::chrono::steady_clock;
@@ -593,6 +682,8 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   ice::Gathering gathering;
   ice::Interruption interruption;
   bool linkRecovery{};
+  bool compactDescriptions{}, receivedCompact{};
+  NegotiationStats negotiation;
   PeerStartup startup;
   bool localPair = false, streamRelay = false, udpRelay = false, directUdp = false;
   bool external = false, receivedSignal = false, forcedRelay = false;
@@ -623,7 +714,9 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
     deps.worker_thread = worker.get();
     deps.signaling_thread = signaling.get();
     deps.socket_factory = network->socketserver();
-    deps.sctp_factory = std::make_unique<InteractiveTransportFactory>(network.get(), external);
+    if (!host)
+      q->reception = std::make_shared<Reception>();
+    deps.sctp_factory = std::make_unique<InteractiveTransportFactory>(network.get(), external, q->reception);
     // These two pacer trials are registered in both pinned libraries. Limit
     // them to this factory. Leave FEC negotiation and bandwidth policy alone.
     deps.env = w::CreateEnvironment(std::make_unique<DesktopTrials>());
@@ -694,6 +787,11 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       setLocal();
   }
   ~Impl() {
+    // Cancel a queued request before Close. An already running request
+    // owns its handles and finishes on the same thread as Close.
+    statsRequest.reset();
+    for (auto &[_, pub] : publications)
+      pub.update.reset();
     if (finishing) {
       // No event pumping or nested UI dispatch during shutdown. The observer
       // lives on WebRTC's signaling thread. Never hold this mutex in Close().
@@ -715,10 +813,21 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       worker->BlockingCall([this] { avcRuntime.reset(); });
 #endif
   }
+  void paceTransfers() {
+    const auto until = w::TimeMillis() + 400;
+    for (auto stream : {Stream::Files, Stream::Detail}) {
+      auto &port = ports[static_cast<size_t>(stream)];
+      port.localInput.store(stream == Stream::Files && localPair && directUdp,
+                            std::memory_order_relaxed);
+      port.inputUntil.store(until, std::memory_order_relaxed);
+    }
+  }
   void setLocal() {
     const auto now = Clock::now();
     if (initial)
       startup.mark(startup.gather);
+    else
+      paceTransfers();
     gathering.begin(initial, forcedRelay,
                     now + std::chrono::seconds(external ? 8 : 5));
     if (initial && external)
@@ -820,6 +929,8 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
       q->put('A', std::move(s));
     else if (s[0] == 'S')
       q->put('S', s.substr(1));
+    else if (s[0] == 'Z' && b.binary)
+      q->put('Z', std::move(s));
     else if (s[0] == '{')
       q->put('C', std::move(s));
     else
@@ -845,16 +956,32 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
   void OnRemoveTrack(w::scoped_refptr<w::RtpReceiverInterface> r) override {
     sinks.erase(r->id());
   }
-  bool send(const std::string &s) {
+  bool send(const std::string &s, bool binary = false) {
     if (s.size() <= 256 * 1024 &&
         channel->state() == w::DataChannelInterface::kOpen &&
-        channel->Send(w::DataBuffer(s)))
+        channel->Send(binary ? w::DataBuffer(w::CopyOnWriteBuffer(s.data(), s.size()), true)
+                             : w::DataBuffer(s)))
       return true;
     std::cerr << "control channel send-failed state=" << int(channel->state())
               << " bytes=" << s.size()
               << " buffered=" << channel->buffered_amount()
-              << " sdp=" << s.starts_with("S") << "\n";
+              << " sdp=" << (s.starts_with("S") || binary) << "\n";
     return false;
+  }
+  void countDescription(size_t plain, size_t wire, bool compact) {
+    ++negotiation.messages;
+    negotiation.compact += compact;
+    negotiation.plainBytes += plain + 1;
+    negotiation.wireBytes += wire;
+  }
+  bool sendDescription(const std::string &sdp) {
+    // Only the host makes offers. An old host ignores the viewer capability
+    // and must continue to receive ordinary text answers.
+    auto msg = description::encode(sdp, compactDescriptions && (host || receivedCompact));
+    if (msg.empty() || !send(msg, msg.front() == 'Z'))
+      return false;
+    countDescription(sdp.size(), msg.size(), msg.front() == 'Z');
+    return true;
   }
   std::chrono::steady_clock::time_point proofDeadline =
       std::chrono::steady_clock::time_point::max();
@@ -919,10 +1046,24 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         }
         continue;
       }
-      if ((type == 'C' || type == 'S') && !auth.complete())
+      if ((type == 'C' || type == 'S' || type == 'Z') && !auth.complete())
         return fail("premature data");
-      if (type == 'S' && !auth.sameCertificate(s))
-        return fail("certificate changed");
+      if (type == 'Z' || type == 'S') {
+        const bool zipped = type == 'Z';
+        const auto wireSize = s.size() + (zipped ? 0 : 1);
+        if (zipped) {
+          if (initial || !compactDescriptions)
+            return fail("unexpected compressed SDP");
+          s = description::decodeCompact(s);
+          if (s.empty())
+            return fail("invalid compressed SDP");
+          type = 'S';
+          receivedCompact = true;
+        }
+        if (!auth.sameCertificate(s))
+          return fail("certificate changed");
+        countDescription(s.size(), wireSize, zipped);
+      }
       if (type == 'T' || type == 'U')
         startup.mark(startup.relay);
       if (type == 'P') {
@@ -948,8 +1089,11 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
         if (!pc->SetBitrate(settings).ok())
           std::cerr << "WebRTC using default send rate\n";
       }
-      if (type == 'C')
+      if (type == 'C') {
+        negotiation.largestControl =
+            std::max<uint64_t>(negotiation.largestControl, s.size());
         events.push_back({Event::Control, std::move(s), arrivalMs});
+      }
       if (type == 'S' && !initial)
         remote(s);
       if (type == 'R') {
@@ -985,7 +1129,7 @@ struct Peer::Impl : w::PeerConnectionObserver, w::DataChannelObserver {
                 ? zp_signal_send(signal.get(),
                                  reinterpret_cast<const uint8_t *>(desc.data()),
                                  desc.size())
-                : send("S" + desc);
+                : sendDescription(desc);
         if (!ok)
           events.push_back({Event::Fault, "SDP delivery failed"});
       }
@@ -1061,6 +1205,11 @@ bool Peer::controlPending() const {
   std::lock_guard lock(p->q->mutex);
   return !p->q->queue.empty();
 }
+void Peer::noteInteraction() { p->paceTransfers(); }
+void Peer::noteDelayedControl() {
+  p->ports[static_cast<size_t>(Stream::Files)].slowUntil.store(
+      w::TimeMillis() + 1500, std::memory_order_relaxed);
+}
 bool Peer::onControlReady(std::function<void()> wake) {
   if (!wake || p->failed || !p->auth.complete())
     return false;
@@ -1112,6 +1261,8 @@ void Peer::discardFrame(uint64_t track) {
   }
 }
 void Peer::allowLinkRecovery() { p->linkRecovery = true; }
+void Peer::allowCompactDescription() { p->compactDescriptions = true; }
+const NegotiationStats &Peer::negotiationStats() const { return p->negotiation; }
 bool Peer::localNetwork() const { return p->localPair; }
 bool Peer::streamRelay() const { return p->streamRelay; }
 bool Peer::udpRelay() const { return p->udpRelay; }
@@ -1119,28 +1270,64 @@ bool Peer::udpPath() const { return p->directUdp || p->udpRelay; }
 bool Peer::nonLocalUdp() const { return !localNetwork() && udpPath(); }
 const PeerStartup &Peer::startup() const { return p->startup; }
 uint64_t Peer::controlBuffered() const { return p->channel->buffered_amount(); }
+std::optional<unsigned> Peer::receptionDuring(uint64_t begin, uint64_t end) const {
+  const auto &timing = p->q->reception;
+  return timing ? timing->during(begin, end) : std::nullopt;
+}
 bool Peer::configureVideo(uint64_t track, unsigned fps, unsigned kbps,
-                          bool sharp) {
+                          bool sharp, bool background) {
   auto it = p->publications.find(track);
-  if (it == p->publications.end() || !fps || fps > 1000 || kbps < 128 ||
-      kbps > 64000)
+  const SenderLimits limits{fps, kbps, p->localPair, background};
+  if (it == p->publications.end() || !limits.valid())
     return false;
   auto sender = it->second.transceiver->sender();
   if (!sender)
     return false;
   auto params = sender->GetParameters();
-  if (params.encodings.empty())
+  return limits.apply(params) && sender->SetParameters(params).ok();
+}
+bool Peer::updatingVideo(uint64_t track) const {
+  auto it = p->publications.find(track);
+  return it != p->publications.end() && it->second.update &&
+         it->second.update->state.load() == SenderUpdate::Pending;
+}
+std::optional<bool> Peer::updateVideo(uint64_t track, unsigned fps, unsigned kbps,
+                                      bool background) {
+  const SenderLimits limits{fps, kbps, p->localPair, background};
+  auto it = p->publications.find(track);
+  if (p->failed || !limits.valid() || it == p->publications.end())
     return false;
-  for (auto &en : params.encodings) {
-    en.min_bitrate_bps =
-        p->localPair ? std::min(220000, int(kbps * 500)) : 50000;
-    en.max_bitrate_bps = int(kbps * 1000);
-    en.max_framerate = fps;
+  auto &update = it->second.update;
+  if (update) {
+    auto result = update->state.load();
+    if (result == SenderUpdate::Pending)
+      return std::nullopt;
+    auto completed = std::exchange(update, {});
+    if (completed->limits == limits)
+      return result == SenderUpdate::Applied;
+    // The focus or display changed in flight. Only submit the newest plan.
   }
-  params.degradation_preference =
-      sharp ? w::DegradationPreference::MAINTAIN_RESOLUTION
-            : w::DegradationPreference::MAINTAIN_FRAMERATE;
-  return sender->SetParameters(params).ok();
+  update = std::make_shared<SenderUpdate>();
+  update->limits = limits;
+  update->transceiver = it->second.transceiver;
+  // GetParameters is a signaling proxy too. Keep its transaction together
+  // with SetParametersAsync, with no references to the host or live map.
+  p->signaling->PostTask([weak = std::weak_ptr(update)] {
+    auto job = weak.lock();
+    if (!job)
+      return;
+    auto sender = job->transceiver->sender();
+    auto params = sender ? sender->GetParameters() : w::RtpParameters{};
+    if (!sender || !job->limits.apply(params)) {
+      job->state = SenderUpdate::Failed;
+      return;
+    }
+    sender->SetParametersAsync(params, [weak](w::RTCError result) {
+      if (auto done = weak.lock())
+        done->state = result.ok() ? SenderUpdate::Applied : SenderUpdate::Failed;
+    });
+  });
+  return std::nullopt;
 }
 double Peer::takeSendDelay(uint64_t track, SendWindow &window,
                            FrameClock::time_point now) {
@@ -1152,13 +1339,18 @@ std::vector<StreamStats> Peer::statistics(bool snapshot) {
   std::vector<StreamStats> result;
   if (!p->media->request(snapshot ? &result : nullptr))
     return result;
-  std::map<std::string, uint64_t> ids;
-  for (auto &[track, pub] : p->publications)
-    if (auto m = pub.transceiver->mid())
-      ids[*m] = track;
-  p->pc->GetStats(
-      w::make_ref_counted<StatsReport>(p->media, p->host, std::move(ids))
-          .get());
+  auto request = std::make_shared<StatsRequest>();
+  request->connection = p->pc;
+  request->data = p->media;
+  request->sending = p->host;
+  request->tracks.reserve(p->publications.size());
+  for (const auto &[track, pub] : p->publications)
+    request->tracks.emplace_back(track, pub.transceiver);
+  p->statsRequest = request;
+  p->signaling->PostTask([weak = std::weak_ptr(request)] {
+    if (auto queued = weak.lock())
+      queued->collect();
+  });
   return result;
 }
 bool Peer::publish(uint64_t id, VideoCodec codec, bool interactive) {
@@ -1227,6 +1419,7 @@ void Peer::remove(uint64_t id) {
   auto i = p->publications.find(id);
   if (i == p->publications.end())
     return;
+  i->second.update.reset();
   i->second.transceiver->StopStandard();
   p->publications.erase(i);
   p->dirty = true;

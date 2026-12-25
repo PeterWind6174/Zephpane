@@ -20,7 +20,7 @@ struct End final : DcSctpSocketCallbacks {
     }
     void Stop() override { owner.timers.erase(this); }
   };
-  int now{}, delay{3}, drop{}, received{}, gap{}, last{};
+  int now{}, delay{3}, drop{}, received{}, gap{}, last{}, resume{}, online{};
   std::mt19937 random{42};
   std::map<Timer *, std::pair<int, TimeoutID>> timers;
   std::deque<std::pair<int, std::vector<uint8_t>>> wire;
@@ -31,6 +31,7 @@ struct End final : DcSctpSocketCallbacks {
     return std::uniform_int_distribution<uint32_t>(a, b - 1)(random);
   }
   void SendPacket(webrtc::ArrayView<const uint8_t> bytes) override {
+    if (now < resume) return;
     if (drop) { --drop; return; }
     wire.emplace_back(now + delay, std::vector<uint8_t>(bytes.begin(), bytes.end()));
   }
@@ -41,7 +42,7 @@ struct End final : DcSctpSocketCallbacks {
   }
   void OnError(ErrorKind, absl::string_view s) override { throw std::runtime_error(std::string(s)); }
   void OnAborted(ErrorKind k, absl::string_view s) override { OnError(k, s); }
-  void OnConnected() override {}
+  void OnConnected() override { online = now; }
   void OnClosed() override {}
   void OnConnectionRestarted() override {}
   void OnStreamsResetFailed(webrtc::ArrayView<const StreamID>, absl::string_view) override {}
@@ -61,32 +62,45 @@ struct End final : DcSctpSocketCallbacks {
     }
   }
 };
-int run(DcSctpOptions options, int drops, int delay, bool older = false) {
+int run(DcSctpOptions options, int drops, int delay, bool older = false, int pause = 0,
+        int period = 300, int initialLoss = 0) {
   End a, b;
   a.delay = b.delay = delay;
   b.random.seed(91);
   a.socket = DcSctpSocketFactory().Create("sender", a, nullptr, options);
   b.socket = DcSctpSocketFactory().Create("receiver", b, nullptr, older ? DcSctpOptions{} : options);
+  a.resume = b.resume = initialLoss;
   a.socket->Connect();
-  for (int t = 1; t <= 16000; ++t) {
+  int sent = 0;
+  for (int t = 1; t <= 16000 + pause + initialLoss; ++t) {
     a.now = b.now = t;
     a.step(b);
     b.step(a);
-    if (t == 6000) a.drop = drops;
-    if (t >= 1200 && t <= 10200 && t % 300 == 0) {
-      std::vector<uint8_t> msg(140, uint8_t(t / 300 - 3));
+    const int elapsed = t - initialLoss;
+    if (elapsed == 6000) {
+      a.drop = drops;
+      a.resume = b.resume = t + pause;
+    }
+    if (initialLoss && t >= 35000 && !a.online)
+      throw std::runtime_error("INIT did not recover before the 35 s session deadline");
+    if (elapsed >= 1200 && elapsed <= 10200 && elapsed % period == 0 &&
+        (!initialLoss || (a.online && b.online))) {
+      std::vector<uint8_t> msg(140, uint8_t(++sent));
       if (a.socket->Send(DcSctpMessage(StreamID(0), PPID(51), std::move(msg)), {}) != SendStatus::kSuccess)
         throw std::runtime_error("send failed");
     }
   }
-  if (b.received != 31 || a.drop) throw std::runtime_error("incomplete delivery");
+  if (initialLoss)
+    std::cout << "initial loss=" << initialLoss << " connected=" << a.online
+              << " ms delivered=" << b.received << "/" << sent << std::endl;
+  if (!sent || b.received != sent || a.drop) throw std::runtime_error("incomplete delivery");
   const auto stats = a.socket->GetMetrics();
-  if (!stats || (!drops && stats->rtx_packets_count))
+  if (!stats || (!drops && !pause && !initialLoss && stats->rtx_packets_count))
     throw std::runtime_error("unnecessary retransmit");
   return b.gap;
 }
 } // namespace
-int main() {
+int main() try {
   const auto tuned = zeph::interactiveSctpOptions({}, false);
   const auto service = zeph::interactiveSctpOptions({}, true);
   if (*service.rto_min != 100 || *service.rto_initial != 320 ||
@@ -106,4 +120,23 @@ int main() {
   for (int delay : {3, 37, 50, 120})
     if (run(tuned, 0, delay, true) != 300 || run(tuned, 0, delay) != 300 ||
         run(service, 0, delay, true) != 300 || run(service, 0, delay) != 300) return 2;
+  // A time-limited outage drops a variable number of retransmissions.
+  // The last heartbeat preceded it by 300 ms. Count only the extra wait.
+  for (int pause : {400, 800, 1200, 1800, 2400, 3100, 11900}) {
+    const int local = run(tuned, 0, 3, false, pause) - pause - 300;
+    const int wide = run(service, 0, 32, false, pause) - pause - 300;
+    const int relay = run(service, 0, 32, false, pause, 500) - pause - 500;
+    std::cout << "pause=" << pause << " extra LAN=" << local << " service=" << wide
+              << " relay cadence=" << relay << "\n";
+    if (std::min({local, wide, relay}) < 0 || std::max({local, wide, relay}) > 600) return 5;
+  }
+  // Lose the first INIT, several INITs and almost the whole setup window.
+  // The connection clock is virtual. The older peer retains its own timers.
+  for (int down : {1, 800, 2100, 32000}) {
+    if (run(tuned, 0, 3, true, 0, 300, down) != 300 ||
+        run(service, 0, 32, true, 0, 500, down) != 500) return 6;
+  }
+} catch (const std::exception &error) {
+  std::cerr << error.what() << "\n";
+  return 7;
 }

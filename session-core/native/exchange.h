@@ -62,20 +62,32 @@ struct FileJob {
   std::shared_ptr<ClipboardBudget> clipboardBudget;
   // Set only by a real window drop. The remote root is never a peer path.
   std::string dropTicket;
+  // Version 7 recovery only. The destination picks an unused name.
+  bool asCopy{};
 };
 struct FileProgress {
   uint64_t id{}, bytes{}, total{}, resumed{}, files{};
   unsigned pending{};
   bool paused{};
+  bool down{};
   std::string name;
   // Pane refreshes also run on the file worker. Keep their raw request
   // IDs for cancellation but don't count them as user transfers.
   unsigned queuedTransfers{};
   bool listing{}, awaitingResult{};
+  bool payload{}; // Upload/download only. Folder creation and undo have no byte stream.
+  bool committing{}; // A lost reply can leave a fully written copy at the destination.
   bool transferring() const { return id && !listing; }
   bool hasWork() const {
     return transferring() || queuedTransfers || awaitingResult;
   }
+};
+// A point-in-time view of outstanding payloads. No handles, paths, tickets,
+// or completed jobs can escape the exchange through this snapshot.
+struct InterruptedCopy {
+  uint64_t id{}, bytes{}, total{};
+  std::string digest;
+  bool committing{};
 };
 struct FileResult {
   uint64_t id{};
@@ -94,6 +106,7 @@ class Exchange {
   std::unique_ptr<Impl> p;
 
 public:
+  static constexpr unsigned maxQueued = 512;
   // Grant is host-relative: FileSend=Windows to Mac. Viewer requests only.
   Exchange(DataPort &wire, bool host, uint32_t rights, const std::string &root,
            bool allowWriteback = false, bool allowRecycle = false,
@@ -107,7 +120,7 @@ public:
   // normal upload, list, writeback or download cannot refer to this grant.
   bool beginDrop(const std::string &ticket, const std::string &directory,
                  const std::vector<FileEntry> &items);
-  std::vector<std::string> takeDrop(const std::string &ticket);
+  std::vector<std::string> takeDrop(const std::string &ticket, std::string *singleDigest = nullptr);
   void cancelDrop();
   // A paste is confined to a fresh host-created subdirectory. Return only
   // direct children that match the complete, authenticated batch.
@@ -120,6 +133,7 @@ public:
   void cancel(uint64_t id);
   void limit(unsigned kibPerSecond);
   FileProgress progress() const;
+  std::vector<InterruptedCopy> interruptedCopies() const;
   std::vector<FileResult> results();
   void revoke();
   bool active() const;
