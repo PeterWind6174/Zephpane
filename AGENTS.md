@@ -17,7 +17,7 @@
 
 ## 验证与交付
 
-- Mac 日常联测统一按[固定应用与授权流程](docs/10-computer-use.md)执行。只从 `~/Applications/Zephpane.app` 启动测试实例。用 `python3 scripts/develop-mac.py` 的 `status`、`prepare`、`switch` 校验、归档和换版，保留固定 Apple Development 签名身份与整个 `rollback/`。勿从 `build/`、`dist/`、DMG 或临时目录另开同名副本。发行包单独验包。
+- Mac 日常联测统一按[固定应用与授权流程](docs/10-computer-use.md)执行。只从 `~/Applications/Zephpane.app` 启动测试实例。用 `python3 scripts/develop-mac.py` 的 `status`、`prepare`、`switch` 校验、归档和换版，保护固定 Apple Development 签名身份、代理清单和 `rollback/`。按[稳定版保留规则](docs/10-computer-use.md#稳定版保留规则)保留当前开发版和一套经实测的双端回退包。勿从 `build/`、`dist/`、DMG 或临时目录另开同名副本。发行包单独验包。
 - 需要 Computer Use 时，在用户在场期间一次核对预计使用的应用与设备身份。局域网配对和自建账号分别核对，复用已获准的范围，只申请新增或失效项。换版后按完整路径重新取得控制对象。新授权受阻时记录该项，继续已授权工作。用户设有确认点时停在确认点。
 - macOS 开发机与 Windows 测试机位于同一局域网。从 Mac 使用 `ssh win` 登录 Windows，该 SSH 别名经中继服务器转发。联测需要局域网 IP 时，可在 Windows 会话运行 `ipconfig` 查看当前联网网卡；地址按需查询。Zephpane 的直连或中继路径以该次 WebRTC 实际选中的连接为准。
 - 按改动影响选择测试。跨端结果写明两端平台、控制方向和视图模式；缺少设备或环境时，注明已验证的部分和待测项。

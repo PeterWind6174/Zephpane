@@ -1,6 +1,6 @@
 # 10 · 固定开发应用、授权与回退
 
-2026-12-25 · v2.1 · Mac 控制 Windows 11 · 开发机日常流程
+2026-12-25 · v2.2 · Mac 控制 Windows 11 · 开发机日常流程
 
 **日常只启动 `~/Applications/Zephpane.app`。** 发布包独立留在 `dist/`，开发版在 `rollback/` 归档。既有开发机优先复用已经批准的应用。离屏编译、单测及验包无需打开另一个桌面实例。
 
@@ -15,6 +15,14 @@
 
 [脚本入口](../scripts/develop-mac.py)与[可复制命令](../BUILD.md#mac-固定开发应用与回退)。首装时如只有一个有效的 Apple Development 身份，脚本可记录其指纹。已存在应用或历史包时，缺失的本机配置应从可信备份恢复。不要用空文件覆盖，也不要临时换为 ad hoc 签名。签名失败、应用仍在运行、缺少旧包或校验不通过时，保留现版，先查原因。
 
+## 稳定版保留规则
+
+常备当前开发版和一套能稳定连接、可供对照的双端回退包。选择功能较新、实际使用中问题较少的版本。版本号随验证结果更新。
+
+1. 新版完成 Mac 控制 Windows 的真实连接、常用操作、断开和重连后，对照已知问题。如果出现影响连接或日常使用的新回归，继续保留原稳定版。
+2. 更换基线前，确认新基线的 Mac 签名归档、同构建号 Windows 安装包及校验清单齐全，且两端有可用的恢复路径。Windows 的 `Previous` 只代表紧邻的上一版，连续试装后可能不同于选定的稳定版。此时保留独立安装包，不能盲目执行 `Rollback`。
+3. 新基线确认可用后再清理被替代的旧包。保留在用版的归档、签名身份、代理清单和锁文件。不要整目录删除 `rollback/`。当前版本和回退命令见[试用指南](25-release-tryout.md#回退)。
+
 ## 固定哪些内容
 
 | 对象 | 保存位置或标识 | 用途 |
@@ -22,7 +30,7 @@
 | 主程序和 Windows 开始 | `org.zephpane.viewer`、`org.zephpane.start` | 保持名称和路径。开始菜单在主包的 `Contents/Helpers/ZephpaneStart.app` |
 | 窗口代理 | `org.zephpane.agent.<摘要>` | 已登记代理打包在 `Contents/Helpers/Zephpane-<摘要>.app`，由签名包内的 `Contents/Resources/WindowHelpers.json` 选用 |
 | 证书和窗口清单 | `rollback/identity`、`rollback/agents.json` | 指纹、摘要、显示名与辅助窗口标志。私钥留在钥匙串。清单不包含密码、凭据或系统授权本身 |
-| 完整开发包 | `rollback/<构建号>/Zephpane-mac-arm64.zip` 与 `SHA256SUMS` | 每个构建首次安装前保存并校验。整个 `rollback/` 仅留本机，清理缓存、旧包及工作树时保护该目录 |
+| 完整开发包 | `rollback/<构建号>/Zephpane-mac-arm64.zip` 与 `SHA256SUMS` | 每个构建首次安装前保存并校验。`rollback/` 仅留本机，常规缓存清理跳过该目录。旧归档按下方规则单独整理 |
 | 归档前暂存 | `build/fixed/` | 不作唯一备份。若打包完成但归档中断，可用 `python3 scripts/develop-mac.py archive <构建号>` 校验并收录已有的开发 ZIP |
 
 [设备绑定](../endpoints/macos/viewer/Pairing.cpp)有局域网配对和自建服务两种来源。同一台机器可能对应两组应用身份。自建账号连接也可能走直连，网络线路以本次 WebRTC 实选路径为准。[窗口代理](../endpoints/macos/viewer/Viewer.cpp)的标识计算如下。

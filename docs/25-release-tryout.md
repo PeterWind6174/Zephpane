@@ -1,6 +1,6 @@
 # Zephpane 试用与回退
 
-2026-12-25 · v1.40 · Mac → Windows 11 · [phase1-bf80422f371f](../dist/phase1-bf80422f371f/) · [校验值](../dist/phase1-bf80422f371f/SHA256SUMS)
+2026-12-25 · v1.41 · Mac → Windows 11 · [phase1-bf80422f371f](../dist/phase1-bf80422f371f/) · [校验值](../dist/phase1-bf80422f371f/SHA256SUMS)
 
 **两台开发机已换版，直接连接即可。** Mac 只打开 `~/Applications/Zephpane.app`。在「设备」点自己的 Windows 电脑旁的「控制」。不用重新安装或重新配对。
 
@@ -25,7 +25,7 @@
 
 ### 回退
 
-先保存、断开并退出。此次双端前一版是 `phase1-c522f4855c1f`。开发 Mac 在项目根目录按[固定应用流程](10-computer-use.md#每次换版)用 `python3 scripts/develop-mac.py switch phase1-c522f4855c1f` 还原。Windows 用管理员 PowerShell 查看状态。只在 `Previous` 与目标一致时执行回退。本地保留[前一版安装包](../dist/phase1-c522f4855c1f/)和[独立底盘](../dist/phase1-f4da4653b514/)。后文历史版本号只记录当次测试，不代表现有归档。
+先保存、断开并退出。此次双端前一版是 `phase1-c522f4855c1f`。开发 Mac 在项目根目录按[固定应用流程](10-computer-use.md#每次换版)用 `python3 scripts/develop-mac.py switch phase1-c522f4855c1f` 还原。Windows 用管理员 PowerShell 查看状态。只在 `Previous` 与目标一致时执行回退。本次选用[该版安装包](../dist/phase1-c522f4855c1f/)作为连接回退基线。第 21 轮局域网标准融合联测未发生控制超时，主动断开后账号仍在线。后续按[稳定版保留规则](10-computer-use.md#稳定版保留规则)更新。后文历史版本号只记录当次测试，不代表现有归档。
 
 ```powershell
 $manager = "$env:ProgramFiles\Zephpane\Manage-ZephpaneService.ps1"
