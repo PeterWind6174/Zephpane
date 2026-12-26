@@ -196,12 +196,8 @@ typedef NS_ENUM(NSInteger, ZPChromeRole) {
     NSMenuItem *start = [NSMenuItem new];
     start.tag = NSInteger(DeskKey::Start);
     start.action = @selector(desktopKey:);
-    [self.window makeFirstResponder:self];
-    if ([self validateMenuItem:start])
-      [self desktopKey:start];
-    else
-      [self showFeedback:word(self.config, @"请先点选桌面，再打开开始菜单",
-                              @"請先點選桌面，再開啟開始功能表", @"Click the desktop first.")];
+    start.representedObject = self;
+    [self desktopKey:start];
   } else if (sender == self.diagButton) {
     auto details = [NSMenuItem new];
     details.representedObject = @"details";

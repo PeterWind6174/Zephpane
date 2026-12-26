@@ -34,18 +34,70 @@ struct RowHit {
     }
   }
 };
+struct TabCandidate {
+  HWND pane{};
+  HWND tab{};
+  bool pointMatchesPane{};
+  bool pointMatchesTab{};
+};
+// Pick the single active Explorer tab view without relying on IShellWindows
+// enumeration order. Return -1 whenever multiple tabs conflict or remain
+// ambiguous so a drop or drag selection is aborted instead of hitting the
+// wrong tab.
+inline int pickActiveTab(const std::vector<TabCandidate> &candidates, HWND topTab,
+                         bool hasPoint) {
+  if (candidates.empty())
+    return -1;
+  if (candidates.size() == 1)
+    return 0;
+  auto uniqueMatch = [&](auto pred) {
+    int found = -1;
+    for (int i = 0; i < int(candidates.size()); ++i) {
+      if (!pred(candidates[i]))
+        continue;
+      if (found >= 0)
+        return -2; // ambiguous
+      found = i;
+    }
+    return found;
+  };
+  if (hasPoint) {
+    const int byPane = uniqueMatch([](const TabCandidate &c) { return c.pointMatchesPane; });
+    if (byPane == -2)
+      return -1;
+    if (byPane >= 0) {
+      if (topTab && candidates[byPane].tab && candidates[byPane].tab != topTab)
+        return -1;
+      return byPane;
+    }
+    const int byTab = uniqueMatch([](const TabCandidate &c) { return c.pointMatchesTab; });
+    if (byTab == -2)
+      return -1;
+    if (byTab >= 0) {
+      if (topTab && candidates[byTab].tab && candidates[byTab].tab != topTab)
+        return -1;
+      return byTab;
+    }
+  }
+  if (!topTab)
+    return -1;
+  const int byTop = uniqueMatch([topTab](const TabCandidate &c) { return c.tab == topTab; });
+  return byTop >= 0 ? byTop : -1;
+}
 struct Target {
   std::filesystem::path directory;
   bool explorer{};
   const wchar_t *problem{};
   bool subfolder{};
   RECT row{}; // Screen coordinates of the matched row, never a pathname.
+  HWND pane{};
   bool contains(POINT cursor) const {
     return subfolder && PtInRect(&row, cursor);
   }
   bool sameFolder(const Target &other) const {
     return explorer && other.explorer && !directory.empty() && !problem && !other.problem &&
-           directory == other.directory && subfolder == other.subfolder;
+           directory == other.directory && subfolder == other.subfolder &&
+           (!pane || !other.pane || pane == other.pane);
   }
 };
 using Active = std::shared_ptr<std::atomic_bool>;
@@ -60,4 +112,7 @@ enum class Intent { Drop, CurrentFolder, Preview };
 std::future<Target> resolve(HWND window, DWORD pid, POINT point, Active active, Intent intent);
 std::future<bool> deliver(HWND window, DWORD pid, POINT point,
                           std::vector<std::filesystem::path> files, Active active);
+// Bounded MTA UIA lookup used only when WM_NCHITTEST reports HTCAPTION on a
+// left press. Distinguishes custom-chrome buttons/tabs from blank drag strips.
+LRESULT refineCaption(HWND window, DWORD pid, POINT point);
 } // namespace windowdrop

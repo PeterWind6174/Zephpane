@@ -121,6 +121,8 @@
   [self showCommands:menu anchor:sender width:218 drawer:NO];
 }
 - (void)openKeyboardMenu:(NSButton *)sender {
+  if (self.window.isKeyWindow && self.window.firstResponder != self)
+    [self.window makeFirstResponder:self];
   auto tr = [&](NSString *cn, NSString *tw, NSString *en) { return word(self.config, cn, tw, en); };
   auto menu = [[NSMenu alloc] initWithTitle:tr(@"键盘与输入法", @"鍵盤與輸入法", @"Keyboard & input")];
   auto add = [&](DeskKey key, NSString *name, NSString *icon, NSString *hint = nil) {
@@ -203,6 +205,8 @@
 }
 - (void)openTools:(id)sender {
   if ([self.config[@"secureDesktop"] boolValue]) return;
+  if (self.window.isKeyWindow && self.window.firstResponder != self)
+    [self.window makeFirstResponder:self];
   auto tr = [&](NSString *zh, NSString *tw, NSString *en) { return word(self.config, zh, tw, en); };
   auto root = [[NSMenu alloc] initWithTitle:tr(@"更多操作", @"更多操作", @"More actions")];
   NSMenu *menu = root;

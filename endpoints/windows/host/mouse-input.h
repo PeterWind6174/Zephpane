@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <cwchar>
+#include <cwctype>
+#include <string_view>
 #include <windows.h>
 
 namespace zeph {
@@ -72,6 +74,63 @@ inline bool captionControl(LRESULT hit) {
 inline bool captionPassThrough(LRESULT hit) {
   return hit == HTCLIENT || hit == HTTRANSPARENT || hit == HTNOWHERE;
 }
+// Refine an HTCAPTION hit on custom-chrome title bars (Windows Terminal XAML
+// Islands, Office NetUI, WinUI 3) using UIA control metadata. Returns:
+//   HTMINBUTTON / HTMAXBUTTON for window minimize / maximize-restore buttons,
+//   HTCLIENT for interactive controls (close, tab, new tab, close tab, edit),
+//   HTCAPTION for non-interactive labels/containers (keep searching or drag).
+inline LRESULT classifyCaptionControl(int controlType, std::wstring_view autoId,
+                                      std::wstring_view name) {
+  auto eqI = [](std::wstring_view a, std::wstring_view b) {
+    if (a.size() != b.size())
+      return false;
+    for (size_t i = 0; i < a.size(); ++i)
+      if (std::towlower(a[i]) != std::towlower(b[i]))
+        return false;
+    return true;
+  };
+  constexpr int kButton = 50000;
+  constexpr int kCheckBox = 50002;
+  constexpr int kComboBox = 50003;
+  constexpr int kEdit = 50004;
+  constexpr int kHyperlink = 50005;
+  constexpr int kListItem = 50007;
+  constexpr int kMenuItem = 50011;
+  constexpr int kRadioButton = 50013;
+  constexpr int kTabItem = 50019;
+  constexpr int kSplitButton = 50031;
+  if (controlType == kButton) {
+    if (eqI(autoId, L"Minimize") || eqI(autoId, L"MinimizeButton") ||
+        eqI(autoId, L"WindowMinimize") || eqI(name, L"最小化") ||
+        eqI(name, L"最小化窗口") || eqI(name, L"Minimize") ||
+        eqI(name, L"Minimize Window") || eqI(name, L"將視窗最小化"))
+      return HTMINBUTTON;
+    if (eqI(autoId, L"Maximize") || eqI(autoId, L"MaximizeButton") ||
+        eqI(autoId, L"Restore") || eqI(autoId, L"RestoreButton") ||
+        eqI(autoId, L"MaximizeRestore") || eqI(autoId, L"Maximize-Restore") ||
+        eqI(autoId, L"WindowMaximize") || eqI(name, L"最大化") ||
+        eqI(name, L"向下还原") || eqI(name, L"还原") ||
+        eqI(name, L"向下還原") || eqI(name, L"還原") ||
+        eqI(name, L"Maximize") || eqI(name, L"Restore") ||
+        eqI(name, L"Restore Down"))
+      return HTMAXBUTTON;
+    return HTCLIENT;
+  }
+  switch (controlType) {
+  case kTabItem:
+  case kMenuItem:
+  case kSplitButton:
+  case kEdit:
+  case kComboBox:
+  case kCheckBox:
+  case kHyperlink:
+  case kListItem:
+  case kRadioButton:
+    return HTCLIENT;
+  default:
+    return HTCAPTION;
+  }
+}
 struct CaptionResult {
   LRESULT root{HTCLIENT}, child{HTCLIENT};
   bool responsive{true}, ribbon{};
@@ -81,8 +140,9 @@ struct CaptionResult {
   LRESULT effective() const {
     if (!responsive || child == HTERROR)
       return HTERROR;
-    if (ribbon && root == HTCAPTION && child == HTCLIENT)
-      return HTCLIENT;
+    if (ribbon && root == HTCAPTION && child != HTCAPTION &&
+        child != HTTRANSPARENT && child != HTNOWHERE)
+      return child;
     if (captionPassThrough(root) && child == HTCAPTION)
       return HTCAPTION;
     return root;

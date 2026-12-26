@@ -7,8 +7,12 @@
 #include <wrl/client.h>
 #include "catalog.h"
 #include "documents.h"
+#include "mouse-input.h"
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <optional>
 #include <semaphore>
 #include <string>
 #include <thread>
@@ -46,15 +50,47 @@ bool folder(const fs::path &path) {
   return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) &&
          !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
 }
+// Locate the direct ShellTabWindowClass container inside a CabinetWClass frame.
+HWND shellTabAncestor(HWND root, HWND child) {
+  for (HWND cur = child; cur && cur != root; cur = GetParent(cur)) {
+    wchar_t cls[64]{};
+    if (GetClassNameW(cur, cls, int(std::size(cls))) &&
+        !_wcsicmp(cls, L"ShellTabWindowClass") && GetParent(cur) == root)
+      return cur;
+  }
+  return nullptr;
+}
+// Windows 11 keeps multiple ShellTabWindowClass children under one
+// CabinetWClass frame and raises the active tab to the top of the child
+// Z-order. Find the foremost visible tab with a non-empty rect.
+HWND foremostShellTab(HWND root) {
+  for (HWND tab = FindWindowExW(root, nullptr, L"ShellTabWindowClass", nullptr);
+       tab; tab = FindWindowExW(root, tab, L"ShellTabWindowClass", nullptr)) {
+    RECT r{};
+    if (IsWindowVisible(tab) && GetWindowRect(tab, &r) &&
+        r.right > r.left && r.bottom > r.top)
+      return tab;
+  }
+  return nullptr;
+}
 // Explorer on Windows 11 can publish several IWebBrowser2 objects with the
-// same HWND. Ignore inactive tab views, including the previous tab's folder.
-fs::path activeFolder(HWND window, HWND &content, ComPtr<IFolderView2> *selected = nullptr) {
+// same HWND, and inactive tabs may still report IsWindowVisible(pane) == TRUE.
+// Match by hit-tested pane/tab ancestor plus Z-order foremost ShellTabWindowClass.
+fs::path activeFolder(HWND window, HWND &content, ComPtr<IFolderView2> *selected = nullptr,
+                      std::optional<POINT> at = std::nullopt) {
   ComPtr<IShellWindows> windows;
   long count{};
   if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL,
                                IID_PPV_ARGS(&windows))) || !windows ||
       FAILED(windows->get_Count(&count)))
     return {};
+  struct Entry {
+    HWND pane{};
+    HWND tab{};
+    ComPtr<IFolderView2> view;
+    fs::path path;
+  };
+  std::vector<Entry> entries;
   for (long i = 0; i < count && i < 128; ++i) {
     VARIANT index{};
     index.vt = VT_I4;
@@ -82,14 +118,35 @@ fs::path activeFolder(HWND window, HWND &content, ComPtr<IFolderView2> *selected
     wchar_t buffer[32768]{};
     const auto found = SHGetPathFromIDListEx(pidl, buffer, DWORD(std::size(buffer)), GPFIDL_DEFAULT);
     CoTaskMemFree(pidl);
-    if (found && folder(buffer)) {
-      content = pane;
-      if (selected)
-        *selected = current;
-      return buffer;
+    if (found && folder(buffer))
+      entries.push_back({pane, shellTabAncestor(window, pane), current, buffer});
+  }
+  if (entries.empty())
+    return {};
+  HWND hit{};
+  HWND hitTab{};
+  bool hasPoint = false;
+  if (at && MonitorFromPoint(*at, MONITOR_DEFAULTTONULL)) {
+    hit = WindowFromPoint(*at);
+    if (hit && GetAncestor(hit, GA_ROOT) == window) {
+      hasPoint = true;
+      hitTab = shellTabAncestor(window, hit);
     }
   }
-  return {};
+  std::vector<TabCandidate> candidates;
+  candidates.reserve(entries.size());
+  for (const auto &e : entries) {
+    const bool matchesPane = hasPoint && (hit == e.pane || IsChild(e.pane, hit));
+    const bool matchesTab = hasPoint && hitTab && e.tab == hitTab;
+    candidates.push_back({e.pane, e.tab, matchesPane, matchesTab});
+  }
+  const int chosen = pickActiveTab(candidates, foremostShellTab(window), hasPoint);
+  if (chosen < 0)
+    return {};
+  content = entries[chosen].pane;
+  if (selected)
+    *selected = entries[chosen].view;
+  return entries[chosen].path;
 }
 std::wstring itemAt(HWND view, POINT point, RECT *area = nullptr) {
   RECT rect{};
@@ -103,7 +160,7 @@ std::wstring itemAt(HWND view, POINT point, RECT *area = nullptr) {
       FAILED(automation->ElementFromPoint(point, &item)) ||
       FAILED(automation->get_ControlViewWalker(&walker)) || !walker)
     return {};
-  for (int i = 0; i < 10 && item; ++i) {
+  for (int i = 0; i < 16 && item; ++i) {
     CONTROLTYPEID type{};
     item->get_CurrentControlType(&type);
     if (type == UIA_ListItemControlTypeId || type == UIA_DataItemControlTypeId) {
@@ -385,7 +442,7 @@ std::future<std::vector<fs::path>> selection(HWND window, DWORD pid, POINT origi
       return {};
     HWND pane{};
     ComPtr<IFolderView2> view;
-    auto parent = activeFolder(window, pane, &view);
+    auto parent = activeFolder(window, pane, &view, origin);
     if (parent.empty() || !view || !current())
       return {};
     // A press may precede Explorer updating its selection by one turn.
@@ -395,12 +452,12 @@ std::future<std::vector<fs::path>> selection(HWND window, DWORD pid, POINT origi
       return {};
     auto label = itemAt(pane, origin);
     if (label.empty() && current())
-      label = rowUnderPoint(pane, origin, true).label;
+      label = rowUnderPoint(pane, origin, false).label;
     if (label.empty() || !current())
       return {};
     // Click selection and IFolderView2 are not updated atomically. A
     // previous selection is never a fallback for the pressed row.
-    const auto until = Clock::now() + 75ms;
+    const auto until = Clock::now() + 180ms;
     for (;;) {
       ComPtr<IShellItemArray> selected;
       DWORD count{};
@@ -422,7 +479,7 @@ std::future<std::vector<fs::path>> selection(HWND window, DWORD pid, POINT origi
         if (path.parent_path() != parent || attrs == INVALID_FILE_ATTRIBUTES ||
             (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)))
           return {};
-        if (path.filename().native() == label)
+        if (path.filename().native() == label || path.stem().native() == label)
           pressedItem = true;
         else if (!pressedItem) {
           value = nullptr;
@@ -465,9 +522,11 @@ std::future<Target> resolve(HWND window, DWORD pid, POINT point, Active active, 
       return {};
     if (!explorer(window))
       return intent == Intent::Preview ? Target{} : Target{staging(), false};
+    const std::optional<POINT> at =
+        intent == Intent::CurrentFolder ? std::nullopt : std::optional<POINT>(point);
     HWND pane{};
     ComPtr<IFolderView2> view;
-    auto parent = activeFolder(window, pane, &view);
+    auto parent = activeFolder(window, pane, &view, at);
     if (parent.empty())
       return {{}, true, L"folder"};
     if (!active->load() || GetForegroundWindow() != window)
@@ -497,10 +556,10 @@ std::future<Target> resolve(HWND window, DWORD pid, POINT point, Active active, 
     }
     HWND currentPane{};
     if (!active->load() || !sameWindow(window, pid) || GetForegroundWindow() != window ||
-        activeFolder(window, currentPane) != parent || pane != currentPane)
+        activeFolder(window, currentPane, nullptr, at) != parent || pane != currentPane)
       return {{}, true, L"changed"};
     const bool subfolder = target != parent;
-    return {std::move(target), true, nullptr, subfolder, row};
+    return {std::move(target), true, nullptr, subfolder, row, pane};
   });
 }
 std::future<bool> deliver(HWND window, DWORD pid, POINT point, std::vector<fs::path> files,
@@ -512,5 +571,120 @@ std::future<bool> deliver(HWND window, DWORD pid, POINT point, std::vector<fs::p
       return false;
     return legacyDrop(window, hit, point, files) || oleDrop(window, pid, point, files, active);
   });
+}
+
+LRESULT refineCaption(HWND window, DWORD pid, POINT point) {
+  static_assert(UIA_ButtonControlTypeId == 50000);
+  static_assert(UIA_CheckBoxControlTypeId == 50002);
+  static_assert(UIA_ComboBoxControlTypeId == 50003);
+  static_assert(UIA_EditControlTypeId == 50004);
+  static_assert(UIA_HyperlinkControlTypeId == 50005);
+  static_assert(UIA_ListItemControlTypeId == 50007);
+  static_assert(UIA_MenuItemControlTypeId == 50011);
+  static_assert(UIA_RadioButtonControlTypeId == 50013);
+  static_assert(UIA_TabItemControlTypeId == 50019);
+  static_assert(UIA_SplitButtonControlTypeId == 50031);
+  if (!window || !pid)
+    return HTCAPTION;
+  struct Probe {
+    std::mutex mu;
+    std::condition_variable cv, done;
+    uint64_t seq{}, completed{};
+    HWND win{};
+    DWORD pid{};
+    POINT pt{};
+    LRESULT answer{HTCAPTION};
+    Probe() {
+      std::thread([this] {
+        if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)))
+          return;
+        ComPtr<IUIAutomation> uia;
+        ComPtr<IUIAutomationTreeWalker> walker;
+        ComPtr<IUIAutomationCacheRequest> cache;
+        if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation8, nullptr,
+                                       CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))) &&
+            uia) {
+          uia->get_ControlViewWalker(&walker);
+          if (SUCCEEDED(uia->CreateCacheRequest(&cache)) && cache) {
+            cache->AddProperty(UIA_ControlTypePropertyId);
+            cache->AddProperty(UIA_ProcessIdPropertyId);
+            cache->AddProperty(UIA_AutomationIdPropertyId);
+            cache->AddProperty(UIA_NamePropertyId);
+          }
+        }
+        for (;;) {
+          uint64_t job{};
+          HWND w{};
+          DWORD p{};
+          POINT ptLocal{};
+          {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] { return seq != completed; });
+            job = seq;
+            w = win;
+            p = pid;
+            ptLocal = pt;
+          }
+          LRESULT res = HTCAPTION;
+          if (uia && walker && cache && IsWindow(w)) {
+            ComPtr<IUIAutomationElement> cur;
+            if (SUCCEEDED(uia->ElementFromPointBuildCache(ptLocal, cache.Get(), &cur)) && cur) {
+              for (int depth = 0; depth < 5 && cur; ++depth) {
+                int elemPid{};
+                CONTROLTYPEID type{};
+                if (FAILED(cur->get_CachedProcessId(&elemPid)) || DWORD(elemPid) != p ||
+                    FAILED(cur->get_CachedControlType(&type)))
+                  break;
+                if (type == UIA_WindowControlTypeId || type == UIA_TitleBarControlTypeId)
+                  break;
+                BSTR aid{}, nm{};
+                cur->get_CachedAutomationId(&aid);
+                cur->get_CachedName(&nm);
+                std::wstring_view aidView = aid ? std::wstring_view(aid, SysStringLen(aid)) : std::wstring_view{};
+                std::wstring_view nameView = nm ? std::wstring_view(nm, SysStringLen(nm)) : std::wstring_view{};
+                const LRESULT classified = zeph::classifyCaptionControl(int(type), aidView, nameView);
+                if (aid)
+                  SysFreeString(aid);
+                if (nm)
+                  SysFreeString(nm);
+                if (classified != HTCAPTION) {
+                  res = classified;
+                  break;
+                }
+                if (type == UIA_PaneControlTypeId)
+                  break;
+                ComPtr<IUIAutomationElement> parent;
+                if (FAILED(walker->GetParentElementBuildCache(cur.Get(), cache.Get(), &parent)))
+                  break;
+                cur = std::move(parent);
+              }
+            }
+          }
+          {
+            std::lock_guard<std::mutex> lk(mu);
+            answer = res;
+            completed = job;
+          }
+          done.notify_all();
+        }
+      }).detach();
+    }
+    LRESULT query(HWND w, DWORD p, POINT point) {
+      std::unique_lock<std::mutex> lk(mu);
+      if (seq != completed)
+        return HTCAPTION; // previous probe still hung; never block host input
+      const uint64_t job = ++seq;
+      win = w;
+      pid = p;
+      pt = point;
+      answer = HTCAPTION;
+      cv.notify_one();
+      if (!done.wait_for(lk, 45ms, [&] { return completed == job; }))
+        return HTCAPTION;
+      return answer;
+    }
+  };
+  static Probe *probe = new Probe();
+  return probe->query(window, pid, point);
 }
 } // namespace windowdrop

@@ -1,6 +1,28 @@
 # 32 · Mac 控制 Windows 人工验收交接
 
-2026-12-25 · v1.1 · 双端基线 `phase1-bf80422f371f` · 对应本地代码提交 `e0521a5`。请保留后续工作区改动。
+2026-12-26 · v1.5 · 双端稳定版 `phase1-2a2c734aa810`（回退基线 `phase1-bf80422f371f`，本机紧邻上一版 `phase1-d62f00ce6e23`）。
+
+## 2026-12-26 修复验收完成（`phase1-2a2c734aa810`）
+
+用户现场实测确认第 **1～4 项**、临时整屏开始菜单防黑框以及 Windows 共享浮窗重排残影修复**全部通过**；双端正式发行包 [phase1-2a2c734aa810](../dist/phase1-2a2c734aa810/) 已通过 8 项摘要、`check_packages.py --inspect-release` 与 Windows 安装/卸载自检，双端旧产物已按[稳定版保留规则](10-computer-use.md#稳定版保留规则)动态更新清理（保留当前稳定版 `phase1-2a2c734aa810`、紧邻回退版 `phase1-d62f00ce6e23` 与完整发行回退基线 `phase1-bf80422f371f`）。第 5 项（Word 首次 `Ctrl+D`）保留轻量诊断供后续跟进。
+
+- **修复 Windows 共享浮窗动态重排截断与残影**（[sharing.h](../endpoints/windows/host/sharing.h) & [sharing-style.h](../endpoints/windows/host/sharing-style.h)）：在 `SharingPanel::arrange()` 中改为先计算最终高度并调整父窗口大小（加 `SWP_NOCOPYBITS`）及圆角区域，再一次性重排子控件，最后以 `RedrawWindow(..., RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW)` 完整擦除旧背景并重绘子按钮；窗口类补齐 `CS_HREDRAW | CS_VREDRAW` 并在创建后按 `GetDpiForWindow` 同步 DPI。未改动 `elevatedInputHook`、`lockBoundary` 与任何界面样式。
+
+以下为同日已通过实测的前两步修复（`phase1-d62f00ce6e23` / `phase1-13c865f184f3`）：
+
+- **过滤 Windows 11 开始菜单/搜索及系统壳浮窗**（[catalog.cpp](../endpoints/windows/host/catalog.cpp)）：在 `shellChrome()` 补全 `searchhost.exe`、`searchapp.exe`、`searchui.exe`、`widgets.exe`、`widgetservice.exe`、`tabtip.exe`、`lockapp.exe`、`screenclippinghost.exe`、`peopleexperiencehost.exe`、`cortana.exe` 以及 Win11 壳窗口类（`xamlexplorerhostislandwindow`、`toplevelwindowforoverflowxamlisland`、`multitaskingviewframe`、`shell_inputswitchtoplevelwindow`、`tasklistthumbnailwnd`、`foregroundstaging` 与 `explorer.exe` 托管的 XAML/CoreWindow 壳窗）；新增 `owner` 为壳窗口（如任务栏/开始/搜索宿主）时的弹窗过滤以及空 `ApplicationFrameWindow` 拦截，避免在融合模式或临时整屏下被捕获为黑框，同时保留「打开方式」、文件选择器与资源管理器菜单正常捕获。
+
+以下记录上一步在 `phase1-13c865f184f3` 完成并已通过用户现场复验的第 1～4 项修复：
+
+1. **阻止 Windows 反向拖出误投后方窗口**：Mac 端 [Agent.mm](../endpoints/macos/viewer/Agent.mm) 在融合资源管理器出界拖动与松手时（含 `problem == "selection"`）一律拦截窗外普通 `move`/`up` 并走 `blur` (`finderDrag`) 安全取消；Windows 端 [main.cpp](../endpoints/windows/host/main.cpp) 放宽 `finderOutside` 与 `blur` 取消判定（先发 `VK_ESCAPE` 再释放左键）并禁止融合资源管理器左键拖动投影到后方其他窗口；[file-drop.cpp](../endpoints/windows/host/file-drop.cpp) 放宽 `selection()` 选区同步并绑定点击点所在标签。
+2. **修复 Finder 拖入多标签资源管理器误投第 1 标签**：[file-drop.h](../endpoints/windows/host/file-drop.h) / [file-drop.cpp](../endpoints/windows/host/file-drop.cpp) 重写 `activeFolder()`，改为结合松手点祖先链（`pane`/`ShellTabWindowClass`）与 Z-order 最顶层可见 `ShellTabWindowClass` 交叉匹配，冲突或歧义时中止而不盲选第 0 项；`Target::sameFolder()` 同时校验 `pane` 句柄。
+3. **修复 Word、Excel、Windows Terminal 标题栏及 Terminal 标签按钮**：[mouse-input.h](../endpoints/windows/host/mouse-input.h) 修正 `CaptionResult::effective()` 不再将 `NetUIHWND` 返回的 `HTCLOSE`/`HTMINBUTTON`/`HTMAXBUTTON` 落回 `HTCAPTION`；新增限时 MTA UIA 标题栏控件分辨（[file-drop.cpp](../endpoints/windows/host/file-drop.cpp) `refineCaption` + [mouse-input.h](../endpoints/windows/host/mouse-input.h) `classifyCaptionControl`），在 `HTCAPTION` 命中时将最小化/最大化-还原按钮精准归为 `HTMINBUTTON`/`HTMAXBUTTON`，将关闭、Terminal 新建/关闭标签、标签页、搜索框等交互控件透传为 `HTCLIENT`，空白标题区保持 Mac 本地拖动。
+4. **修复整屏两处「Windows 开始」无响应**：Windows [main.cpp](../endpoints/windows/host/main.cpp) 新增整屏白名单原子热键 `desktopShortcut`（`start`/`switch`/`tasks`，不依赖已聚焦普通窗口，单屏自动确保光标在当前观看屏上，完整保留仅观看/暂停/交接选定限制）；Mac [Viewer.cpp](../endpoints/macos/viewer/Viewer.cpp)、[Agent.mm](../endpoints/macos/viewer/Agent.mm)、[DesktopChrome.h](../endpoints/macos/viewer/DesktopChrome.h) 与 [DesktopCommands.h](../endpoints/macos/viewer/DesktopCommands.h) 统一工具栏与自绘弹窗焦点恢复及校验。
+5. **测试验证**：Windows `host_test.exe` 通过（含多标签筛选、`CaptionResult`、UIA 控件分类）；Mac `viewer_qml`、`appkit_shortcuts`、`appkit_surface`、`viewer_noninteractive` 4/4 通过（含窗外 `selection` 拦截与整屏两处开始入口）；固定签名代理 32/32 匹配，安全桌面/服务保护区零改动。
+
+---
+
+以下保留 2026-12-25 原始人工验收交接基线（`phase1-bf80422f371f` / 提交 `e0521a5`）：
 
 本次只读核对代码、版本和文件元数据，未复现、修复或回归。下列现象来自用户实测，代码分支可确认，触发原因仍待取证。与 [31 的历史记录](31-daily-use.md) 有差异时，以本次人工验收为准。
 

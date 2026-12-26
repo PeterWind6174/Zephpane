@@ -426,7 +426,7 @@ class SharingPanel {
       at.y = std::clamp(at.y, r.top, std::max(r.top, r.bottom - height));
     }
     SetWindowPos(panel, nullptr, at.x, at.y, panelWidth, height,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
   }
   void arrange(const RECT *suggested = nullptr) {
     if (!panel)
@@ -438,55 +438,56 @@ class SharingPanel {
     headHeight = header.height;
     rowHeight = style.pixels(40);
     const int pad = style.pixels(8), w = panelWidth - 2 * pad;
-    int y = pad;
-    auto row = [&](HWND child, bool visible, int x, int width, int h) {
-      if (visible)
-        SetWindowPos(child, nullptr, x, y, width, h,
-                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-      else
-        ShowWindow(child, SW_HIDE);
+    struct ChildSlot {
+      HWND hwnd;
+      bool visible;
+      int x, y, width, height;
     };
+    ChildSlot slots[16]{};
+    int slotCount = 0;
+    auto push = [&](HWND child, bool visible, int x, int cy, int width, int h) {
+      if (slotCount < 16)
+        slots[slotCount++] = {child, visible, x, cy, width, h};
+    };
+    int y = pad;
     const int head = headHeight - pad * 2;
-    row(title, true, 0, header.title, head);
-    row(pauseButton, control, header.pause, header.action, head);
-    row(stopButton, true, header.stop, header.action, head);
-    row(fold, true, header.fold, header.chevron, head);
+    push(title, true, 0, y, header.title, head);
+    push(pauseButton, control, header.pause, y, header.action, head);
+    push(stopButton, true, header.stop, y, header.action, head);
+    push(fold, true, header.fold, y, header.chevron, head);
     y = headHeight;
     SetWindowTextW(fold, expanded ? tr(L"收起", L"收起", L"Less")
                                   : tr(L"展开", L"展開", L"More"));
     const bool notice = expanded && !pauseHint.empty();
     const int noticeHeight = notice ? style.textHeight(hint, w - 2 * pad) : 0;
-    if (notice) {
-      row(hint, true, pad * 2, w - 2 * pad, noticeHeight);
+    push(hint, notice, pad * 2, y, w - 2 * pad, noticeHeight);
+    if (notice)
       y += noticeHeight;
-    } else {
-      ShowWindow(hint, SW_HIDE);
-    }
     const bool active = !moved.empty();
     const bool apps = active && expanded;
     const int listHeight = int(std::min<size_t>(moved.size(), 4)) *
         int(std::max<LRESULT>(1, SendMessageW(list, LB_GETITEMHEIGHT, 0, 0))) + style.pixels(6);
-    row(list, apps, pad * 2, w - 2 * pad, listHeight);
+    push(list, apps, pad * 2, y, w - 2 * pad, listHeight);
     if (apps)
       y += listHeight + style.pixels(4);
-    row(toggle, apps, pad, w / 2, rowHeight);
-    row(restore, apps, pad + w / 2, w - w / 2, rowHeight);
+    push(toggle, apps, pad, y, w / 2, rowHeight);
+    push(restore, apps, pad + w / 2, y, w - w / 2, rowHeight);
     if (apps)
       y += rowHeight;
-    row(permissions, expanded, pad, w * 2 / 5, rowHeight);
-    row(endData, expanded && !dataNotice.empty(), pad + w * 2 / 5, w - w * 2 / 5, rowHeight);
-    row(noData, expanded && dataNotice.empty(), pad + w * 2 / 5, w - w * 2 / 5, rowHeight);
+    push(permissions, expanded, pad, y, w * 2 / 5, rowHeight);
+    push(endData, expanded && !dataNotice.empty(), pad + w * 2 / 5, y, w - w * 2 / 5, rowHeight);
+    push(noData, expanded && dataNotice.empty(), pad + w * 2 / 5, y, w - w * 2 / 5, rowHeight);
     if (expanded)
       y += rowHeight;
     const bool folder = expanded && !dataNotice.empty() && !localFolder.empty();
-    row(exchangeFolder, folder, pad, w, rowHeight);
+    push(exchangeFolder, folder, pad, y, w, rowHeight);
     if (folder)
       y += rowHeight;
     const bool info = expanded && details;
     const auto grantHeight = info ? style.textHeight(grantsLabel, w - pad * 2) : 0;
     if (info)
       y += pad;
-    row(grantsLabel, info, pad * 2, w - pad * 2, grantHeight);
+    push(grantsLabel, info, pad * 2, y, w - pad * 2, grantHeight);
     y += grantHeight;
     const int height = y + (expanded ? pad : 0);
     RECT rect{};
@@ -506,10 +507,21 @@ class SharingPanel {
       rect.top = active ? work.top + style.pixels(10)
                         : work.bottom - (height - noticeHeight + space) - style.pixels(22);
     }
+    // Resize the parent window and its rounded region *before* repositioning
+    // child controls so newly lowered buttons are never clipped to the old height.
     place({rect.left, rect.top}, height);
     if (displayUpdate || suggested || lastShape.cx != panelWidth || lastShape.cy != height) {
-      style.corners(panel, panelWidth, height);
+      style.corners(panel, panelWidth, height, FALSE);
       lastShape = {panelWidth, height};
+    }
+    for (int i = 0; i < slotCount; ++i) {
+      const auto &s = slots[i];
+      if (s.visible)
+        SetWindowPos(s.hwnd, nullptr, s.x, s.y, s.width, s.height,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS |
+                         SWP_NOREDRAW | SWP_SHOWWINDOW);
+      else
+        ShowWindow(s.hwnd, SW_HIDE);
     }
     // A title, permission or application-list change leaves the capture
     // setting intact. Reassert it when the display configuration changes.
@@ -519,7 +531,8 @@ class SharingPanel {
       else if (active)
         privatePanel = false;
     }
-    InvalidateRect(panel, nullptr, FALSE);
+    RedrawWindow(panel, nullptr, nullptr,
+                 RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
   }
   zeph::ControlGate &gate;
   bool receiveActivity = false;
@@ -871,6 +884,7 @@ public:
     access = scope;
     style.configure(theme);
     WNDCLASSW cls{};
+    cls.style = CS_HREDRAW | CS_VREDRAW;
     cls.lpfnWndProc = dispatch;
     cls.hInstance = GetModuleHandleW(nullptr);
     cls.lpszClassName = L"ZephpaneSharing";
@@ -889,6 +903,8 @@ public:
                             nullptr, nullptr, cls.hInstance, nullptr);
     if (!panel)
       throw std::runtime_error("cannot create stop control");
+    if (const UINT winDpi = GetDpiForWindow(panel); winDpi > 0)
+      style.setDpi(int(winDpi));
     SetWindowLongPtrW(panel, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     auto child = [&](LPCWSTR kind, LPCWSTR caption, int id, DWORD flags) {
       HWND h = CreateWindowExW(0, kind, caption, WS_CHILD | flags, 0, 0, 0, 0, panel,

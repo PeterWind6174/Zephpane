@@ -951,6 +951,7 @@ private:
   bool onSecureDesktop{};
   quint32 beforeSecureRights{};
   bool sasSupported{};
+  bool desktopShortcutSupported{};
   int remainingDesktopSeconds{};
   void updateDesktopSeconds();
   bool canResumeDesktop() const;

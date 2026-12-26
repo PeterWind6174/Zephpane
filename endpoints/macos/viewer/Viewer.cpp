@@ -336,6 +336,7 @@ void Viewer::closeSession(bool staySignedIn) {
   onSecureDesktop = false;
   beforeSecureRights = 0;
   sasSupported = false;
+  desktopShortcutSupported = false;
   agentLink.reset();
   broker.revoke();
   cancelAutomation("disconnected", false);
@@ -464,7 +465,7 @@ quint64 Viewer::send(QJsonObject j) {
   if (!firstInput && presented) {
     const auto action = j["action"].toString();
     if (action == "down" || action == "text" || action == "key" ||
-        action == "wheel" || action == "activate") {
+        action == "desktopShortcut" || action == "wheel" || action == "activate") {
       firstInput = sequence;
       recordStage("input");
     }
@@ -475,10 +476,11 @@ quint64 Viewer::send(QJsonObject j) {
   if (id && sources.contains(id)) {
     const auto action = j["action"].toString();
     if (action == "move" || action == "down" || action == "wheel" ||
-        action == "key" || action == "zoom" || action == "text")
+        action == "key" || action == "desktopShortcut" || action == "zoom" || action == "text")
       peer->noteInteraction();
     if (controlWakes && (action == "down" || action == "wheel" || action == "key" ||
-                         action == "zoom" || action == "text" || action == "activate"))
+                         action == "desktopShortcut" || action == "zoom" ||
+                         action == "text" || action == "activate"))
       activeMedia.setRemainingTime(1400);
     if (action == "down" || (action == "key" && j["down"].toBool()))
       releaseOnPause.insert(id);
@@ -834,6 +836,7 @@ QJsonObject Viewer::agentConfiguration(const QString &app) const {
   j["canControl"] = bool(rights & zeph::Input);
   j["secureDesktop"] = onSecureDesktop;
   j["sas"] = sasSupported;
+  j["desktopShortcut"] = desktopShortcutSupported;
   j["hdrMode"] = prefs.value("hdr").toString();
   j["canReceiveFiles"] = !onSecureDesktop && bool(rights & zeph::FileReceive);
   j["windowDrop"] = documentCenter.acceptsWindowDrop();
@@ -2251,7 +2254,7 @@ void Viewer::readAgent(Agent &a) {
     // actions, launches and session management have separate viewer checks.
     static const QSet<QString> inputActions{
         "blur", "activate", "followFocus", "down", "up",
-        "move", "wheel",    "zoom",        "key",  "text", "pasteRequest"};
+        "move", "wheel",    "zoom",        "key",  "desktopShortcut", "text", "pasteRequest"};
     const bool reclaim = action == "retake" && canRetake() &&
         !row["restricted"].toBool() && visibleSource(row) &&
         j["gesture"].toInteger() > 0 && j["button"].toInt(-1) == 0;
@@ -2952,6 +2955,7 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
       recordStage("granted");
     }
     separatePointer = j["pointerVersion"].toInt() == 1;
+    desktopShortcutSupported = j["desktopShortcutVersion"].toInt() >= 1;
     ignoreInputThrough = sequence;
     desktopRefusal.clear();
     // Remember only a transition witnessed in this connection. An ordinary
@@ -3312,7 +3316,7 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
           note = rejected;
       } else if (!needsTarget() &&
                  (action == "down" || action == "activate" ||
-                  action == "text" || action == "key") &&
+                  action == "text" || action == "key" || action == "desktopShortcut") &&
                  (note == rejected || showingCause() ||
                   note == "已交还操作，请重新点击目标" ||
                   note == "窗口激活未确认，请重新选择"))

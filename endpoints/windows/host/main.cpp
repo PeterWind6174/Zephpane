@@ -1643,6 +1643,7 @@ class Host {
       num(j, L"trayVersion", 1);
 #endif
     num(j, L"pointerVersion", separatePointer ? 1 : 0);
+    num(j, L"desktopShortcutVersion", 1);
     num(j, L"protocol", 2);
     num(j, L"mediaVersion", 2);
     num(j, L"pictureVersion", 1);
@@ -2797,16 +2798,32 @@ class Host {
       // Cancel Explorer's own pending move before lifting the remote button.
       // A regular blur, a stale gesture or another app cannot send Escape.
       std::optional<FinderDrag> pending;
-      if (j.GetNamedBoolean(L"finderDrag", false) && beforeInjection(j) && finderDrag &&
-          finderDrag->gesture == number(j, L"gesture") && finderDrag->id == l.id &&
-          inputSource == l.id && focus == h && buttons.matches(pointerEdge(j)) &&
-          drag.crossing != Clock::time_point{} && canDragToFinder(l) && focused()) {
-        if ((finderDrag->identified || drag.captured) && !keys.contains(VK_ESCAPE)) {
+      const bool finderBlur =
+          j.GetNamedBoolean(L"finderDrag", false) && beforeInjection(j) &&
+          inputSource == l.id && focus == h && canDragToFinder(l) && focused();
+      const bool gestureMatch =
+          finderBlur &&
+          (buttons.matches(pointerEdge(j)) ||
+           (finderDrag && finderDrag->gesture == number(j, L"gesture") &&
+            finderDrag->id == l.id));
+      if (gestureMatch) {
+        bool hasCapture = drag.captured;
+        if (!hasCapture) {
+          GUITHREADINFO info{sizeof(info)};
+          const DWORD thread = GetWindowThreadProcessId(focus, nullptr);
+          hasCapture = thread && GetGUIThreadInfo(thread, &info) && info.hwndCapture;
+        }
+        const bool activeDrag =
+            (finderDrag && finderDrag->identified) || hasCapture ||
+            drag.crossing != Clock::time_point{} || drag.moves > 0;
+        if (activeDrag && !keys.contains(VK_ESCAPE)) {
           INPUT escape[]{zeph::keyInput(VK_ESCAPE, true), zeph::keyInput(VK_ESCAPE, false)};
           if (sendRemoteInput(2, escape) == 1)
             keyEvent(VK_ESCAPE, false);
         }
-        if (!finderDrag->offered && finderDrag->selection.valid()) {
+        if (finderDrag && finderDrag->gesture == number(j, L"gesture") &&
+            finderDrag->id == l.id && !finderDrag->offered &&
+            finderDrag->selection.valid()) {
           pending = std::exchange(finderDrag, std::nullopt);
           pending->released = true;
           pending->deadline = Clock::now() + 1200ms;
@@ -3005,17 +3022,29 @@ class Host {
         return refuse(IsWindowEnabled(h) ? L"foreground" : L"modal-owner");
       }
       // Once the Mac pointer leaves Explorer it is no longer over a
-      // Windows drop target. Do not project it onto an unrelated folder.
-      if (action == L"move" && dragging && finderDrag && !finderDrag->released &&
-          finderDrag->gesture == edge.gesture && finderDrag->id == l.id &&
-          j.GetNamedBoolean(L"finderOutside", false) &&
-          zeph::outsideDragThreshold(drag.origin, point)) {
+      // Windows drop target. Do not project it onto an unrelated folder or
+      // window behind Explorer, even if the clamped exit point is near the edge.
+      if (action == L"move" && dragging && h && canDragToFinder(l) &&
+          buttons.contains(0) &&
+          (j.GetNamedBoolean(L"finderOutside", false) || !PtInRect(&s.rect, point))) {
         if (drag.crossing == Clock::time_point{})
           drag.crossing = Clock::now();
         return true;
       }
       HWND leaf = WindowFromPoint(point);
       HWND hit = GetAncestor(leaf, GA_ROOT);
+      if (dragging && h && canDragToFinder(l) && buttons.contains(0) &&
+          hit != h && (action == L"move" || action == L"up")) {
+        if (action == L"up") {
+          if (!keys.contains(VK_ESCAPE)) {
+            INPUT escape[]{zeph::keyInput(VK_ESCAPE, true), zeph::keyInput(VK_ESCAPE, false)};
+            if (sendRemoteInput(2, escape) == 1)
+              keyEvent(VK_ESCAPE, false);
+          }
+          release("finder-outside");
+        }
+        return action == L"move";
+      }
       if (!hit || panel.owns(hit) || (!dragging && h && hit != h)) {
         release("hit-changed");
         return refuse(L"hit-changed");
@@ -3054,9 +3083,21 @@ class Host {
       if (h && action == L"down" && !which && !s.menu && !passive &&
           !(l.restricted.value_or(false) && canElevateHuman())) {
         const auto probe = zeph::captionAt(h, leaf, point);
-        const auto hitCode = probe.effective();
-        std::cout << "hit-test source=" << l.id << " root=" << probe.root
-                  << " child=" << probe.child << " effective=" << hitCode
+        auto hitCode = probe.effective();
+        LRESULT uiaCode = hitCode;
+        if (hitCode == HTCAPTION) {
+          uiaCode = windowdrop::refineCaption(h, s.pid, point);
+          if (uiaCode != HTCAPTION)
+            hitCode = uiaCode;
+        }
+        wchar_t rootCls[64]{}, leafCls[64]{};
+        GetClassNameW(h, rootCls, int(std::size(rootCls)));
+        GetClassNameW(leaf, leafCls, int(std::size(leafCls)));
+        std::cout << "hit-test source=" << l.id << " rootCls=" << to_string(rootCls)
+                  << " leafCls=" << to_string(leafCls)
+                  << " pt=" << point.x << "," << point.y
+                  << " root=" << probe.root << " child=" << probe.child
+                  << " uia=" << uiaCode << " effective=" << hitCode
                   << " gesture=" << number(j, L"gesture") << "\n";
         if (!probe.responsive)
           return refuse(L"hit-timeout");
@@ -3077,7 +3118,7 @@ class Host {
             return refuse(L"press-in-progress");
           arm(l.id, h);
           ribbonTap = {};
-          if (probe.ribbonCaption() && edge.gesture &&
+          if (hitCode == HTCAPTION && probe.ribbonCaption() && edge.gesture &&
               number(j, L"count") == 1 && keys.empty() && !pointerKeys.any() &&
               !j.GetNamedBoolean(L"shift", false) &&
               !j.GetNamedBoolean(L"ctrl", false))
@@ -3371,6 +3412,47 @@ class Host {
       }
       return true;
     }
+    if (action == L"desktopShortcut") {
+      // Whole-desktop system shortcuts (Start, Alt+Tab, Win+Tab) do not need
+      // an already-focused ordinary window, while still enforcing desktop
+      // return selection, pause, and view-only boundaries.
+      if (h || !beforeInjection(j) || !buttons.empty() || !keys.empty() ||
+          pointerKeys.any() || automation.writing() || !interactiveDesktop())
+        return refuse(L"input-changed");
+      const auto kind = std::wstring(j.GetNamedString(L"shortcut", L""));
+      WORD mod = 0, key = 0;
+      if (kind == L"start") {
+        mod = VK_CONTROL;
+        key = VK_ESCAPE;
+      } else if (kind == L"switch") {
+        mod = VK_MENU;
+        key = VK_TAB;
+      } else if (kind == L"tasks") {
+        mod = VK_LWIN;
+        key = VK_TAB;
+      } else {
+        return false;
+      }
+      if (kind == L"start" && !allScreens && s.rect.right > s.rect.left &&
+          s.rect.bottom > s.rect.top) {
+        POINT cur{};
+        if (!GetCursorPos(&cur) || !PtInRect(&s.rect, cur)) {
+          POINT safe{(s.rect.left + s.rect.right) / 2,
+                     s.rect.top + (s.rect.bottom - s.rect.top) * 3 / 5};
+          INPUT move{};
+          if (zeph::pointerMove(safe, move))
+            sendRemoteInput(1, &move);
+        }
+      }
+      INPUT batch[] = {zeph::keyInput(mod, true), zeph::keyInput(key, true),
+                       zeph::keyInput(key, false), zeph::keyInput(mod, false)};
+      const auto sent = sendRemoteInput(4, batch);
+      if (sent == 2)
+        keyEvent(key, false);
+      if (sent && sent < 4)
+        keyEvent(mod, false);
+      return sent == 4;
+    }
     // A click on a nonactivating surface belongs to the child until
     // mouse-up. AppKit keeps the keyboard on its owner. Allow just Escape
     // from that exact foreground owner while the captured menu still exists.
@@ -3419,6 +3501,20 @@ class Host {
         return refuse(L"unpaired-up");
       if (!keyEvent(WORD(vk), down))
         return false;
+      if (down && (vk == VK_ESCAPE || vk == 'D') && focusedExecutable(L"winword.exe")) {
+        GUITHREADINFO gi{sizeof(gi)};
+        const DWORD tid = GetWindowThreadProcessId(focus, nullptr);
+        wchar_t actCls[64]{}, focCls[64]{};
+        if (tid && GetGUIThreadInfo(tid, &gi)) {
+          if (gi.hwndActive)
+            GetClassNameW(gi.hwndActive, actCls, int(std::size(actCls)));
+          if (gi.hwndFocus)
+            GetClassNameW(gi.hwndFocus, focCls, int(std::size(focCls)));
+        }
+        std::cout << "word-focus vk=" << vk << " ctrl=" << keys.contains(VK_CONTROL)
+                  << " activeCls=" << to_string(actCls)
+                  << " focusCls=" << to_string(focCls) << "\n";
+      }
       if (vk == VK_ESCAPE) {
         dismissal = {};
         if (down && fusion && (ownerEscape || s.menu) && buttons.empty() &&
@@ -5343,12 +5439,14 @@ class Host {
           if (ok && action == L"layout" && layoutCommand.source == id && layoutCommand.op == op)
             return; // finishLayoutChange sends the result once the window settles.
           if (ok && (action == L"move" || action == L"zoom" || action == L"down" ||
-                     action == L"key" || action == L"text" || action == L"wheel"))
+                     action == L"key" || action == L"text" || action == L"wheel" ||
+                     action == L"desktopShortcut"))
             peer.noteInteraction();
           if (!ok && edge && !inputFailure)
             inputFailure = L"pointer-invalid";
           if (ok && (action == L"down" || action == L"key" ||
-                     action == L"text" || action == L"wheel")) {
+                     action == L"text" || action == L"wheel" ||
+                     action == L"desktopShortcut")) {
             auto &l = it->second;
             const auto now = Clock::now();
             // Wake once at the start of a burst. Continual wheels and key

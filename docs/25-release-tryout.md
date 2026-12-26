@@ -1,10 +1,28 @@
 # Zephpane 试用与回退
 
-2026-12-25 · v1.41 · Mac → Windows 11 · [phase1-bf80422f371f](../dist/phase1-bf80422f371f/) · [校验值](../dist/phase1-bf80422f371f/SHA256SUMS)
+2026-12-26 · v1.45 · Mac → Windows 11 · [phase1-2a2c734aa810](../dist/phase1-2a2c734aa810/) · [校验值](../dist/phase1-2a2c734aa810/SHA256SUMS)
 
-**两台开发机已换版，直接连接即可。** Mac 只打开 `~/Applications/Zephpane.app`。在「设备」点自己的 Windows 电脑旁的「控制」。不用重新安装或重新配对。
+**两台开发机已换版至 `phase1-2a2c734aa810` 并完成实测验证，直接连接即可。** Mac 只打开 `~/Applications/Zephpane.app`。在「设备」点自己的 Windows 电脑旁的「控制」。不用重新安装或重新配对。
 
-## 本轮复核
+## 本轮已验证项（`phase1-2a2c734aa810`）
+
+用户已完成真机验收并通过以下全部修复（详见[32 号验收交接](32-acceptance-handoff.md)）：
+
+- 双向跨应用拖放：多标签资源管理器精准落盘与反向拖出，窗外拖动与取消不再误投后方窗口；
+- Word、Excel、Windows Terminal 融合标题栏按钮及 Terminal 标签新建/关闭按钮；
+- 整屏工具栏与「更多操作」两处「Windows 开始」菜单入口；
+- 融合模式开启临时整屏后打开 Windows 开始菜单不再被融合模式捕获为黑框；
+- Windows 共享浮窗在「本机优先」提示及高清虚拟屏多应用迁入时的底部截断与重影错位。
+
+| 编号 | 复核操作 | 预期表现 |
+| --- | --- | --- |
+| 1 | 融合资源管理器叠在空白记事本上方，拖临时文本文件到 Mac 桌面（并试一次快速拖出或拖空白处出界） | 文件一次落地 Mac 桌面且内容一致；若选区未就绪或取消，两端均不卡键，**后方记事本内容始终不变** |
+| 2 | Windows 资源管理器开 3 个临时目录标签，分别切到第 3、2、1 标签，从 Finder 拖文件到空白区和子文件夹，并从第 3 标签拖回 Finder | 每次仅写入当前激活标签对应目录（其他标签零新增）；从第 3 标签反向拖出正常落地 |
+| 3 | 融合模式下打开空 Word、空 Excel、空 Windows Terminal，分别点最小化、最大化、关闭，以及 Terminal 新建标签 `+`、关闭标签 `×`、拖动空白标题栏 | 各按钮一次生效（最小化缩到 Dock、最大化适配屏幕、关闭退出、Terminal 标签增删正常），空白标题栏仍可顺畅拖动 |
+| 4 | 融合切整屏后（不先点远端应用），分别点底部/顶部控制条的「Windows 开始」图标和「更多操作 → Windows 开始菜单」 | 两处均一次弹出 Windows 开始菜单，按 `Esc` 可正常关闭且无残留 `Ctrl` |
+
+<details>
+<summary>2026-12-25 `phase1-bf80422f371f` 原复核清单</summary>
 
 已实测局域网连接、「设备」「应用」和菜单栏三处弹窗入口、普通安装向导拖动与取消、Excel 和 Word 弹窗关闭后连续使用快捷键、文件页双向拖放和重名结果直达队列、独立收发进度窗、暂停与继续、同名文件另存副本、通过菜单同时发送两份文件并核对总计 36 MiB、12 扇窗口首次还原、10 窗中 9 个静止窗口恢复原图及断开保留登录。以下请用临时文件。本机项目里的 `build/night31/manual-drag` 已备好 24 MiB 样例和空接收目录。
 
@@ -17,15 +35,17 @@
 | 高清还原 | 若平时在高清下改动过窗口大小，切回标准后检查有无意外缩小。仍有未还原提示时可点「重试还原」。 |
 | 恢复 | 若恰遇短暂掉线，观察是否恢复原视图并需重新核验。文件页按提示继续原任务，别重复投递。主动断开后不应重连。无需特意断网或重启。 |
 
-最新结果见[人工验收交接](32-acceptance-handoff.md)，历次联测见[第 31 号记录](31-daily-use.md)。当前融合拖放可能写入非活动标签或误投到后方窗口。重要文件请先使用「文件」页传输并核对实际目录。
+最新结果见[人工验收交接](32-acceptance-handoff.md)，历次联测见[第 31 号记录](31-daily-use.md)。
+
+</details>
 
 ## 安装与回退
 
-其他机器可用 [Mac DMG](../dist/phase1-bf80422f371f/mac/Zephpane-phase1-bf80422f371f-mac-arm64.dmg)、[Windows 安装向导](../dist/phase1-bf80422f371f/windows/ZephpaneSetup-phase1-bf80422f371f.exe)、[独立卸载器](../dist/phase1-bf80422f371f/windows/ZephpaneUninstall-phase1-bf80422f371f.exe)或[便携 ZIP](../dist/phase1-bf80422f371f/windows/Zephpane-phase1-bf80422f371f-win-x64.zip)。Mac 未公证，Windows 未签名。安装和便携版请勿同时运行。
+其他机器可用 [Mac DMG](../dist/phase1-2a2c734aa810/mac/Zephpane-phase1-2a2c734aa810-mac-arm64.dmg)、[Windows 安装向导](../dist/phase1-2a2c734aa810/windows/ZephpaneSetup-phase1-2a2c734aa810.exe)、[独立卸载器](../dist/phase1-2a2c734aa810/windows/ZephpaneUninstall-phase1-2a2c734aa810.exe)或[便携 ZIP](../dist/phase1-2a2c734aa810/windows/Zephpane-phase1-2a2c734aa810-win-x64.zip)。Mac 未公证，Windows 未签名。安装和便携版请勿同时运行。
 
 ### 回退
 
-先保存、断开并退出。此次双端前一版是 `phase1-c522f4855c1f`。开发 Mac 在项目根目录按[固定应用流程](10-computer-use.md#每次换版)用 `python3 scripts/develop-mac.py switch phase1-c522f4855c1f` 还原。Windows 用管理员 PowerShell 查看状态。只在 `Previous` 与目标一致时执行回退。本次选用[该版安装包](../dist/phase1-c522f4855c1f/)作为连接回退基线。第 21 轮局域网标准融合联测未发生控制超时，主动断开后账号仍在线。后续按[稳定版保留规则](10-computer-use.md#稳定版保留规则)更新。后文历史版本号只记录当次测试，不代表现有归档。
+先保存、断开并退出。此次双端紧邻上一版为 `phase1-d62f00ce6e23`，独立发行回退基线为 [phase1-bf80422f371f](../dist/phase1-bf80422f371f/)（均保留在 Mac `rollback/` 与 Windows 对应发布目录）。开发 Mac 在项目根目录按[固定应用流程](10-computer-use.md#每次换版)用 `python3 scripts/develop-mac.py switch phase1-d62f00ce6e23`（或 `phase1-bf80422f371f`）还原。Windows 用管理员 PowerShell 查看状态，只在 `Previous` 与目标一致时执行 `Rollback`；跨版回到 `phase1-bf80422f371f` 时使用对应安装包。后续按[稳定版保留规则](10-computer-use.md#稳定版保留规则)更新。后文历史版本号只记录当次测试，不代表现有归档。
 
 ```powershell
 $manager = "$env:ProgramFiles\Zephpane\Manage-ZephpaneService.ps1"

@@ -1458,8 +1458,38 @@ static int surfaceProbe() {
     auto frame = view.floating.frame;
     options[@"privacyOn"] = @YES;
     options[@"theme"] = @"dark";
+    options[@"desktopShortcut"] = @YES;
     [view configure:[options copy]];
     if (!NSEqualRects(frame, view.floating.frame) || !zpDarkAppearance(view.floating)) return 221;
+    // Start button and More -> Windows Start menu must work even if another
+    // view held firstResponder before clicking the chrome.
+    view.ready = YES;
+    [desktop makeFirstResponder:desktop];
+    view.sent = [NSMutableArray array];
+    [NSApp sendAction:view.startMenuButton.action to:view.startMenuButton.target from:view.startMenuButton];
+    if (view.sent.count != 1 ||
+        ![view.sent.lastObject[@"action"] isEqual:@"desktopShortcut"] ||
+        ![view.sent.lastObject[@"args"][@"shortcut"] isEqual:@"start"] ||
+        desktop.firstResponder != view)
+      return 251;
+    [view.sent removeAllObjects];
+    [desktop makeFirstResponder:desktop];
+    [NSApp sendAction:view.moreButton.action to:view.moreButton.target from:view.moreButton];
+    auto morePop = view.commandPopup;
+    if (!morePop) return 252;
+    ZPCommandRow *startRow = nil;
+    for (ZPCommandRow *r in morePop.rows) {
+      if (r.item.action == @selector(desktopKey:) && r.item.tag == NSInteger(DeskKey::Start)) {
+        startRow = r;
+        break;
+      }
+    }
+    if (!startRow || !startRow.enabled) return 253;
+    [morePop invoke:startRow];
+    if (view.commandPopup || view.sent.count != 1 ||
+        ![view.sent.lastObject[@"action"] isEqual:@"desktopShortcut"] ||
+        ![view.sent.lastObject[@"args"][@"shortcut"] isEqual:@"start"])
+      return 254;
     [desktop makeFirstResponder:view];
     view.sent = [NSMutableArray array];
     for (NSButton *b in @[view.screenMenuButton, view.modeButton, view.keyboardButton,
@@ -2071,6 +2101,41 @@ static int surfaceProbe() {
         chain.presentsWithTransaction || s.pixels.contents ||
         ![s installFrame:video width:540 height:400] || s.videoLayer != chain)
       return 250;
+  }
+  // Outward drag from a Fusion Explorer window with problem == "selection"
+  // must never leak ordinary remote move/up events onto background Windows apps.
+  {
+    NSMutableDictionary *explorerMeta = [s.meta mutableCopy];
+    explorerMeta[@"finderDrag"] = @YES;
+    [s update:explorerMeta];
+    [s frameData:[NSMutableData dataWithLength:540 * 400 * 4] width:540 height:400];
+    s.config = @{@"canControl": @YES, @"paused": @NO, @"inputVersion": @4,
+                 @"viewerGeneration": @1};
+    [s.sent removeAllObjects];
+    [s mouseDown:event(down, 120, 200, 0)];
+    [s offerFinderFiles:@{@"id": explorerMeta[@"id"], @"gesture": @(s.gesture),
+                          @"problem": @"selection", @"epoch": explorerMeta[@"epoch"],
+                          @"track": explorerMeta[@"track"], @"geometry": explorerMeta[@"geometry"],
+                          @"inputVersion": @4, @"viewerGeneration": @1}];
+    [s.sent removeAllObjects];
+    [s mouseDragged:event(drag, -40, 200, 0)];
+    [s mouseDragged:event(drag, -80, 200, 0)];
+    // Only the single clamped finderOutside notice may be sent, never a plain outside move.
+    for (NSDictionary *pkt in s.sent) {
+      if ([pkt[@"action"] isEqual:@"move"] && ![pkt[@"args"][@"finderOutside"] boolValue])
+        return 255;
+    }
+    [s.sent removeAllObjects];
+    [s mouseUp:event(up, -80, 200, 0)];
+    BOOL sawBlur = NO, sawUp = NO;
+    for (NSDictionary *pkt in s.sent) {
+      if ([pkt[@"action"] isEqual:@"blur"] && [pkt[@"args"][@"finderDrag"] boolValue])
+        sawBlur = YES;
+      if ([pkt[@"action"] isEqual:@"up"])
+        sawUp = YES;
+    }
+    if (!sawBlur || sawUp || s.pointerHeld)
+      return 256;
   }
   moved[@"track"] = @0;
   [s update:[moved copy]];

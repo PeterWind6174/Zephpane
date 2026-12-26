@@ -3308,15 +3308,16 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
     if (outsideDrag) {
       if ([self startFinderDrag:e])
         return;
-      if (![finderOffer[@"problem"] isEqual:@"selection"]) {
-        if (firstOutside) {
-          [self notifyFinderExit:point];
-          if ([finderOffer[@"problem"] isEqual:@"preparing"])
-            [self showFeedback:word(self.config, @"正在读取选中项，稍候松开",
-                @"正在讀取選取項目，稍後放開", @"Reading selection. Keep holding.")];
-        }
-        return;
+      // Never leak an outward drag from Fusion Explorer as ordinary remote
+      // pointer movement onto whatever Windows window lies behind it, even
+      // when selection lookup returned "selection" or is still pending.
+      if (firstOutside) {
+        [self notifyFinderExit:point];
+        if ([finderOffer[@"problem"] isEqual:@"preparing"])
+          [self showFeedback:word(self.config, @"正在读取选中项，稍候松开",
+              @"正在讀取選取項目，稍後放開", @"Reading selection. Keep holding.")];
       }
+      return;
     }
   }
   if (self.pressedButtons & 1)
@@ -3356,8 +3357,17 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       });
       return;
     }
-    if ([why isEqual:@"selection"])
+    if ([why isEqual:@"selection"]) {
+      // Cancel the Windows Explorer drag safely instead of sending a mouse-up
+      // outside Explorer bounds onto a background Windows application.
+      if (!outsideDrag)
+        [self notifyFinderExit:point];
+      const auto gesture = self.gesture;
+      [self action:@"blur" extras:@{@"finderDrag": @YES, @"gesture": @(gesture)}];
+      [self clearInteraction];
       [self reportMissedDrag:why];
+      return;
+    }
   }
   finderOffer = nil;
   outsideDrag = nil;
@@ -3683,9 +3693,15 @@ static zk::Chord chord(NSEvent *e) {
          ![self.meta[@"restricted"] boolValue] && !self.issued.width && !self.desired.width;
 }
 - (BOOL)canUseDesktopKeys {
+  const BOOL responderReady =
+      self.window.firstResponder == self ||
+      (self.commandPopup && self.window.firstResponder == self.commandPopup);
   return [self canType] && [self isDesktop] && self.window.isKeyWindow &&
-         self.window.firstResponder == self && !self.pointerHeld &&
-         !self.localDrag;
+         responderReady && !self.pointerHeld && !self.localDrag;
+}
+- (BOOL)canUseOverlayDesktopKeys {
+  return [self canType] && [self isDesktop] && self.window &&
+         !self.pointerHeld && !self.localDrag;
 }
 - (void)centerOnMac:(id)sender {
   if ([self isDesktop] || self.window.parentWindow || self.window.miniaturized ||
@@ -3721,8 +3737,12 @@ static zk::Chord chord(NSEvent *e) {
   item.state = (key != DeskKey::Default && key == deskKey)
                    ? NSControlStateValueOn
                    : NSControlStateValueOff;
-  return key == DeskKey::Default ? [self isDesktop]
-                                 : [self canUseDesktopKeys] && !self.held.count;
+  if (key == DeskKey::Default)
+    return [self isDesktop];
+  const BOOL overlayItem = [item isKindOfClass:ZPCommandItem.class] ||
+                           item.representedObject == self;
+  return (overlayItem ? [self canUseOverlayDesktopKeys] : [self canUseDesktopKeys]) &&
+         !self.held.count;
 }
 - (void)releaseDesktopKeys {
   if (![self isDesktop])
@@ -3731,9 +3751,20 @@ static zk::Chord chord(NSEvent *e) {
   [self clearInteraction];
 }
 - (void)desktopKey:(NSMenuItem *)sender {
-  if (![self validateMenuItem:sender])
+  if ([self isDesktop] && self.window) {
+    if (!self.window.isKeyWindow)
+      [self.window makeKeyWindow];
+    if (self.window.firstResponder != self)
+      [self.window makeFirstResponder:self];
+  }
+  if (![self validateMenuItem:sender]) {
+    if (DeskKey(sender.tag) == DeskKey::Start)
+      [self showFeedback:word(self.config, @"请先点选桌面，再打开开始菜单",
+                              @"請先點選桌面，再開啟開始功能表", @"Click the desktop first.")];
     return;
+  }
   auto key = DeskKey(sender.tag);
+  NSString *shortcut = nil;
   int modifier = 0;
   int vk = 9;
   switch (key) {
@@ -3750,13 +3781,16 @@ static zk::Chord chord(NSEvent *e) {
     [self showTools];
     return;
   case DeskKey::Start:
+    shortcut = @"start";
     modifier = 17;
     vk = 27;
     break;
   case DeskKey::Switch:
+    shortcut = @"switch";
     modifier = 18;
     break;
   case DeskKey::Tasks:
+    shortcut = @"tasks";
     modifier = 91;
     break;
   default:
@@ -3764,6 +3798,10 @@ static zk::Chord chord(NSEvent *e) {
   }
   if (self.hasMarkedText)
     return;
+  if (shortcut && [self.config[@"desktopShortcut"] boolValue]) {
+    [self action:@"desktopShortcut" extras:@{@"shortcut" : shortcut}];
+    return;
+  }
   [self key:modifier down:YES];
   [self key:vk down:YES];
   [self key:vk down:NO];

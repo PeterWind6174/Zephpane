@@ -428,9 +428,25 @@ bool shellChrome(std::wstring_view cls, std::wstring_view image) {
          cls.starts_with(L"imecandidate") || cls.starts_with(L"sysshadow") ||
          cls.find(L"toast") != cls.npos || cls == L"notifyiconoverflowwindow" ||
          cls == L"windows.ui.input.inputsite.windowclass" ||
+         cls == L"xamlexplorerhostislandwindow" ||
+         cls == L"toplevelwindowforoverflowxamlisland" ||
+         cls == L"multitaskingviewframe" ||
+         cls == L"shell_inputswitchtoplevelwindow" ||
+         cls == L"shell_inputswitchdismissoverlaywindow" ||
+         cls == L"tasklistthumbnailwnd" || cls == L"foregroundstaging" ||
+         (image == L"explorer.exe" &&
+          (cls == L"windows.ui.core.corewindow" ||
+           cls == L"winuidesktopwin32windowclass" ||
+           cls == L"windows.ui.composition.desktopwindowcontentbridge" ||
+           cls == L"microsoft.ui.content.desktopchildsitebridge")) ||
          image == L"textinputhost.exe" || image == L"inputapp.exe" ||
          image == L"shellexperiencehost.exe" || image == L"shellexperiencehostbroker.exe" ||
          image == L"startmenuexperiencehost.exe" ||
+         image == L"searchhost.exe" || image == L"searchapp.exe" ||
+         image == L"searchui.exe" || image == L"widgets.exe" ||
+         image == L"widgetservice.exe" || image == L"tabtip.exe" ||
+         image == L"lockapp.exe" || image == L"screenclippinghost.exe" ||
+         image == L"peopleexperiencehost.exe" || image == L"cortana.exe" ||
          (image == L"shellhost.exe" && !shellPicker(cls)) ||
          image == L"ctfmon.exe" || image == L"chxsmartscreen.exe";
 }
@@ -555,6 +571,17 @@ static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
   auto image = basename(actual);
   if (actual.empty() || shellChrome(name, image) || excludedImage(actual, d.rules))
     return TRUE;
+  // Never capture a transient popup/host owned by Windows shell chrome
+  // (e.g. taskbar, Start menu, Search, quick settings or notification hosts).
+  if (s.owner && !desktopOwned) {
+    wchar_t ownerCls[256]{};
+    GetClassNameW(s.owner, ownerCls, 256);
+    DWORD ownerPid{};
+    GetWindowThreadProcessId(s.owner, &ownerPid);
+    const auto ownerPath = ownerPid == s.pid ? actual : windowImage(ownerPid);
+    if (shellChrome(lower(ownerCls), basename(ownerPath)))
+      return TRUE;
+  }
   // ApplicationFrameHost can contain the selector. Only inspect the single
   // visible CoreWindow child. Keep the frame as capture and input target.
   std::wstring contentPath;
@@ -566,6 +593,10 @@ static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
         return TRUE;
       if (chooserProcess(basename(contentPath)))
         image = basename(contentPath);
+    } else if (!content.pid && !chooserProcess(image)) {
+      // An empty ApplicationFrameWindow with no resolved UWP content (e.g.
+      // Start/shell backdrop) renders as a black box in Fusion.
+      return TRUE;
     }
   }
   const bool picker = !s.menu && systemSelector(name, image, style, extra,

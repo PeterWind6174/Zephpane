@@ -102,11 +102,11 @@ public:
   HFONT font() const {
     return label ? label : static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
   }
-  void corners(HWND window, int width, int height) const {
+  void corners(HWND window, int width, int height, BOOL redraw = TRUE) const {
     if (!surface)
       return;
     HRGN shape = CreateRoundRectRgn(0, 0, width + 1, height + 1, pixels(34), pixels(34));
-    if (shape && !SetWindowRgn(window, shape, TRUE))
+    if (shape && !SetWindowRgn(window, shape, redraw))
       DeleteObject(shape); // a successful SetWindowRgn transfers ownership
   }
   HBRUSH background(HDC dc) const {

@@ -22,10 +22,10 @@ Zephpane 是开发中的跨平台远程桌面项目。当前主线是从 Mac 控
 
 **本机开发和验收**统一从 `~/Applications/Zephpane.app` 启动。换版、在场授权与回退见[固定应用流程](docs/10-computer-use.md)。下列发行包供单独安装或分发，开发机上避免同时打开第二份 Zephpane。
 
-当前试用版为 [phase1-bf80422f371f](dist/phase1-bf80422f371f/)，Mac 和 Windows 开发机已同步。开发 Mac 继续使用[固定应用和原签名](docs/10-computer-use.md)。另见[安装与回退](docs/25-release-tryout.md)、[校验值](dist/phase1-bf80422f371f/SHA256SUMS)和[最新人工验收与已知问题](docs/32-acceptance-handoff.md)。
+当前试用版为 [phase1-2a2c734aa810](dist/phase1-2a2c734aa810/)，Mac 和 Windows 开发机已同步。开发 Mac 继续使用[固定应用和原签名](docs/10-computer-use.md)。另见[安装与回退](docs/25-release-tryout.md)、[校验值](dist/phase1-2a2c734aa810/SHA256SUMS)和[最新人工验收与修复记录](docs/32-acceptance-handoff.md)。
 
-- **Mac**　从 [DMG](dist/phase1-bf80422f371f/mac/Zephpane-phase1-bf80422f371f-mac-arm64.dmg) 拖入「应用程序」，也可打开 [Zephpane.app](dist/phase1-bf80422f371f/mac/Zephpane.app) 或解压 [ZIP](dist/phase1-bf80422f371f/mac/Zephpane-mac-arm64.zip)。仅适用于 Apple Silicon，使用 Apple Development 签名，未公证。首次连接旧配对时请留意钥匙串提示。若超时，先处理提示再重试。「仅连接这一次」需 Windows 确认，无法使用本人设备专属功能。
-- **Windows 11 x64**　退出便携版后，核对摘要并双击[安装向导](dist/phase1-bf80422f371f/windows/ZephpaneSetup-phase1-bf80422f371f.exe)。可安装、升级、修复或卸载。另有[独立卸载程序](dist/phase1-bf80422f371f/windows/ZephpaneUninstall-phase1-bf80422f371f.exe)。两份 EXE 均未签名。安装版注册自动启动服务和本程序的本地子网规则。首次安装默认关闭接入，可在完成页或「设备」中主动开启「允许本机被控」。[便携版](dist/phase1-bf80422f371f/windows/Zephpane-phase1-bf80422f371f-win-x64.zip) 解压后运行 `Start-Host.cmd`，请勿与安装版同时运行。安装版可在 Windows 设置页选择「清理旧版本缓存」，保留当前版和上一版。
+- **Mac**　从 [DMG](dist/phase1-2a2c734aa810/mac/Zephpane-phase1-2a2c734aa810-mac-arm64.dmg) 拖入「应用程序」，也可打开 [Zephpane.app](dist/phase1-2a2c734aa810/mac/Zephpane.app) 或解压 [ZIP](dist/phase1-2a2c734aa810/mac/Zephpane-mac-arm64.zip)。仅适用于 Apple Silicon，使用 Apple Development 签名，未公证。首次连接旧配对时请留意钥匙串提示。若超时，先处理提示再重试。「仅连接这一次」需 Windows 确认，无法使用本人设备专属功能。
+- **Windows 11 x64**　退出便携版后，核对摘要并双击[安装向导](dist/phase1-2a2c734aa810/windows/ZephpaneSetup-phase1-2a2c734aa810.exe)。可安装、升级、修复或卸载。另有[独立卸载程序](dist/phase1-2a2c734aa810/windows/ZephpaneUninstall-phase1-2a2c734aa810.exe)。两份 EXE 均未签名。安装版注册自动启动服务和本程序的本地子网规则。首次安装默认关闭接入，可在完成页或「设备」中主动开启「允许本机被控」。[便携版](dist/phase1-2a2c734aa810/windows/Zephpane-phase1-2a2c734aa810-win-x64.zip) 解压后运行 `Start-Host.cmd`，请勿与安装版同时运行。安装版可在 Windows 设置页选择「清理旧版本缓存」，保留当前版和上一版。
 - **新版入口**　点头像或「设置 → 账号」管理自建服务。同账号设备自动出现，点「连接设置」可为单台设备选择线路和视图。临时协助与连接体检各有独立页面。整屏工具栏可折叠，状态条可隐藏。用工具栏切换显示器、打开键盘菜单或调整画质，按 Esc 收起菜单。窄窗口中的部分操作移至「更多」。融合时用 Mac 菜单栏面板。Windows 安装向导和自建管理台已更新，线上实例需自行升级后才会显示新版管理台。
 - **连接**　首次就近配对，在 Windows 点「添加设备」，在 Mac 选附近设备并输入六位码，或在 Windows 点允许。以后在「我的设备」中选控制或观看。登录账号后仍可发现附近设备，Windows 专用和公用网络都支持本地子网直连。访客 Wi-Fi 若隔离客户端，跨网可经账号服务协商点对点连接或中继。断开远控保留有效的账号登录，返回设备列表失败时自动重试。临时协助按次授权，Agent 默认关闭。
 - **快捷面板**　左击 Mac 菜单栏 Zephpane 图标或主窗口上方的连接状态，切换融合与整屏、声音、帧率、色度和 HDR，也能唤起可识别的 Windows 托盘应用。右击菜单栏图标保留完整命令。显示器和编解码能力会限制实际画质。
@@ -34,8 +34,8 @@ Zephpane 是开发中的跨平台远程桌面项目。当前主线是从 Mac 控
 - **意外中断**　在「设置 → 接入设置 → 连接恢复」管理本人的设备。短时重连会重新核验设备和授权，优先恢复原视图。控制暂停时不会重放旧的键鼠事件。「详细诊断」区分连接中断、心跳缺失与回执缺失。
 - **合盖与开盖**　Mac 进入系统睡眠时断开，唤醒后仅为已验证的「我的设备」短时重试原视图。主动断开不会触发重连，Windows 不会因此锁屏。外接显示器保持 Mac 唤醒时不会触发睡眠流程。
 - **文件**　从 Finder 拖到融合资源管理器，或将一份文本拖到记事本。双向拖放可在浮窗和 Mac 菜单栏查看进度，↑ 发送，↓ 接收。多项投递会等待各自的保存结果。关闭浮窗不会取消传输，投递时若同名文件保留两份，浮窗会标明原文件并提示「已另存副本」。点「查看队列」可打开主窗口。文件页已经显示进度时不会重复弹窗。从资源管理器拖出时，如果系统还在准备文件，可从出现的提示上继续拖到访达，也可点提示选择保存目录。双栏文件列表支持在两侧之间拖放，按 Esc 取消拖动。复制结束后，底部会短暂显示实际保存的文件名。点击结果可进入传输队列。「文件 → 传输队列」显示批次进度及投递结果。多项发送全部完成后显示总项数和总大小。文件页的复制中断后，重连并按提示核验原文件。若提示未确认送达，请先检查目标目录。拖入应用、粘贴和写回不会自动重放。也可在远端按 `⌘C`，待菜单栏提示后到访达按 `⌘V`。
-- **自建**　参照[部署指南](server/deploy/README.md)，从 [Linux x64 包](dist/phase1-bf80422f371f/server/zephpane-server-0.1.0-x86_64-unknown-linux-musl.tar.gz) 选择 systemd 或 Docker Compose。两端在账号服务器地址栏粘贴向导生成的 `zephpane://` 链接，核对地址与公钥再登录。
-- **回退**　双端当前的连接回退基线为 [phase1-c522f4855c1f](dist/phase1-c522f4855c1f/)。开发 Mac 按[固定路径换版](docs/10-computer-use.md#每次换版)，Windows 先按[试用指南](docs/25-release-tryout.md#回退)核对 `Previous`。后续按[稳定版保留规则](docs/10-computer-use.md#稳定版保留规则)更新回退基线。本地发行包、开发签名归档和构建目录不随 Git 分发。
+- **自建**　参照[部署指南](server/deploy/README.md)，从 [Linux x64 包](dist/phase1-2a2c734aa810/server/zephpane-server-0.1.0-x86_64-unknown-linux-musl.tar.gz) 选择 systemd 或 Docker Compose。两端在账号服务器地址栏粘贴向导生成的 `zephpane://` 链接，核对地址与公钥再登录。
+- **回退**　双端当前的独立发行回退基线为 [phase1-bf80422f371f](dist/phase1-bf80422f371f/)（本机紧邻上一版 `phase1-d62f00ce6e23`）。开发 Mac 按[固定路径换版](docs/10-computer-use.md#每次换版)，Windows 先按[试用指南](docs/25-release-tryout.md#回退)核对 `Previous`。后续按[稳定版保留规则](docs/10-computer-use.md#稳定版保留规则)更新回退基线。本地发行包、开发签名归档和构建目录不随 Git 分发。
 
 [构建与启动](BUILD.md) · [历次结果](tests/e2e/RESULTS.md) · [文档索引](docs/README.md)
 

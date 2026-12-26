@@ -1,5 +1,6 @@
 #include "../../endpoints/windows/host/catalog.h"
 #include "../../endpoints/windows/host/capture-lifetime.h"
+#include "../../endpoints/windows/host/file-drop.h"
 #include "../../endpoints/windows/host/input-follow.h"
 #include "../../endpoints/windows/host/key-input.h"
 #include "../../endpoints/windows/host/mouse-input.h"
@@ -115,6 +116,57 @@ static bool pointerPlan() {
     if (CaptionResult{root, HTCAPTION}.effective() != root ||
         CaptionResult{root, HTCAPTION, false}.effective() != HTERROR)
       return false;
+  // Office NetUI child controls must refine an HTCAPTION frame hit for close,
+  // min/max and client controls without swallowing clicks as drags.
+  if (CaptionResult{HTCAPTION, HTCLIENT, true, true}.effective() != HTCLIENT ||
+      CaptionResult{HTCAPTION, HTCLOSE, true, true}.effective() != HTCLOSE ||
+      CaptionResult{HTCAPTION, HTMINBUTTON, true, true}.effective() != HTMINBUTTON ||
+      CaptionResult{HTCAPTION, HTMAXBUTTON, true, true}.effective() != HTMAXBUTTON ||
+      CaptionResult{HTCAPTION, HTTRANSPARENT, true, true}.effective() != HTCAPTION ||
+      CaptionResult{HTCAPTION, HTCAPTION, true, true}.effective() != HTCAPTION)
+    return false;
+  // Custom-chrome UIA caption refinement (Windows Terminal / Office / WinUI 3).
+  if (classifyCaptionControl(50000, L"Minimize", L"最小化") != HTMINBUTTON ||
+      classifyCaptionControl(50000, L"", L"Minimize") != HTMINBUTTON ||
+      classifyCaptionControl(50000, L"Maximize", L"最大化") != HTMAXBUTTON ||
+      classifyCaptionControl(50000, L"", L"向下还原") != HTMAXBUTTON ||
+      classifyCaptionControl(50000, L"Close", L"关闭") != HTCLIENT ||
+      classifyCaptionControl(50000, L"AddButton", L"新建标签页") != HTCLIENT ||
+      classifyCaptionControl(50000, L"CloseButton", L"关闭标签页") != HTCLIENT ||
+      classifyCaptionControl(50000, L"", L"最小化功能区") != HTCLIENT ||
+      classifyCaptionControl(50019, L"", L"Windows PowerShell") != HTCLIENT ||
+      classifyCaptionControl(50004, L"", L"搜索") != HTCLIENT ||
+      classifyCaptionControl(50037, L"", L"") != HTCAPTION ||
+      classifyCaptionControl(50033, L"", L"") != HTCAPTION ||
+      classifyCaptionControl(50020, L"", L"文档1 - Word") != HTCAPTION)
+    return false;
+  // Multi-tab Explorer active view selection: never fall back to tab 0.
+  {
+    using namespace windowdrop;
+    HWND tab1 = reinterpret_cast<HWND>(uintptr_t(0x101));
+    HWND tab2 = reinterpret_cast<HWND>(uintptr_t(0x102));
+    HWND tab3 = reinterpret_cast<HWND>(uintptr_t(0x103));
+    HWND pane1 = reinterpret_cast<HWND>(uintptr_t(0x201));
+    HWND pane2 = reinterpret_cast<HWND>(uintptr_t(0x202));
+    HWND pane3 = reinterpret_cast<HWND>(uintptr_t(0x203));
+    std::vector<TabCandidate> tabs{
+        {pane1, tab1, false, false},
+        {pane2, tab2, false, false},
+        {pane3, tab3, true, true},
+    };
+    if (pickActiveTab(tabs, tab3, true) != 2 ||
+        pickActiveTab(tabs, tab3, false) != 2 ||
+        pickActiveTab(tabs, tab2, false) != 1 ||
+        pickActiveTab(tabs, tab1, false) != 0 ||
+        pickActiveTab(tabs, tab1, true) != -1 ||  // hit tab3 vs topTab tab1 conflict
+        pickActiveTab(tabs, nullptr, false) != -1) // no topTab & no hit: abort
+      return false;
+    Target a{L"C:\\Users\\Test\\Downloads", true, nullptr, false, {}, pane3};
+    Target b{L"C:\\Users\\Test\\Downloads", true, nullptr, false, {}, pane1};
+    Target c{L"C:\\Users\\Test\\Downloads", true, nullptr, false, {}, pane3};
+    if (a.sameFolder(b) || !a.sameFolder(c))
+      return false;
+  }
   if (captionControl(HTCLOSE) || captionControl(HTCLIENT) ||
       !captionControl(HTCAPTION))
     return false;
@@ -376,7 +428,18 @@ int main(int argc, char **argv) {
       systemSelector(L"tool", L"app.exe", WS_POPUP, WS_EX_TOOLWINDOW, 500, 400, true, true, true) ||
       systemSelector(L"#32770", L"app.exe", WS_POPUP, 0, 100, 60, true, true, false) ||
       !shellChrome(L"workerw", {}) || !shellChrome(L"progman", {}) ||
-      !shellChrome(L"shell_traywnd", {}) || !shellChrome(L"ime", {}))
+      !shellChrome(L"shell_traywnd", {}) || !shellChrome(L"ime", {}) ||
+      !shellChrome(L"windows.ui.core.corewindow", L"searchhost.exe") ||
+      !shellChrome(L"windows.ui.core.corewindow", L"startmenuexperiencehost.exe") ||
+      !shellChrome(L"windows.ui.core.corewindow", L"explorer.exe") ||
+      !shellChrome(L"xamlexplorerhostislandwindow", L"explorer.exe") ||
+      !shellChrome(L"toplevelwindowforoverflowxamlisland", L"explorer.exe") ||
+      !shellChrome(L"multitaskingviewframe", L"explorer.exe") ||
+      !shellChrome(L"foregroundstaging", L"explorer.exe") ||
+      systemSelector(L"windows.ui.core.corewindow", L"searchhost.exe", WS_POPUP,
+                     WS_EX_TOOLWINDOW, 640, 720, true, true, true) ||
+      systemSelector(L"xamlexplorerhostislandwindow", L"explorer.exe", WS_POPUP,
+                     WS_EX_TOOLWINDOW, 640, 720, true, true, true))
     return 120;
   // Build the actual events without sending input to any live desktop.
   if (!popupBackdropStyle(WS_POPUP | WS_BORDER, WS_EX_NOACTIVATE) ||
