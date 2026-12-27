@@ -12,10 +12,12 @@ const locales={'zh-hans':'简体中文','zh-hant':'繁體中文',en:'English'};
 const pages=['','guide','compatibility','download','privacy'];
 const tr=JSON.parse(readFileSync(here+'src/zh-hant.json','utf8'));
 const site=new URL(process.env.SITE_URL || 'http://127.0.0.1:4173/');
+const cover=new URL('/media/fusion.jpg',site).href;
 const locations=[];
 for(const [lang,language] of Object.entries(locales)){
   const en=lang==='en';
   const t=(cn,eng)=>en?eng:lang==='zh-hant'?(tr[cn]??cn):cn;
+  const coverAlt=t('Mac 桌面上并排的 Windows 记事本、文件资源管理器和访达','Windows Notepad and File Explorer alongside Finder on a Mac');
   for(const name of pages){
     const route=(key,page=name)=>'/'+key+'/'+(page?page+'/':'');
     const href=page=>route(lang,page);
@@ -34,10 +36,14 @@ for(const [lang,language] of Object.entries(locales)){
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${title}</title>
 <meta name="description" content="${description}">
+<meta property="og:site_name" content="Zephpane">
+<meta property="og:type" content="website">
 <meta property="og:title" content="${title}">
 <meta property="og:description" content="${description}">
 <meta property="og:url" content="${canonical}">
-<meta property="og:image" content="${new URL('/media/mac.webp',site)}">
+<meta property="og:image" content="${cover}">
+<meta property="og:image:alt" content="${coverAlt}">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="${canonical}">
 ${alternatives}
 <link rel="icon" href="/media/zephpane.svg">

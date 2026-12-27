@@ -1,5 +1,11 @@
 # Zephpane 官网
 
+[访问官网](https://zephpane.ditch-raga-4j.workers.dev/) · [窗口融合演示](https://zephpane.ditch-raga-4j.workers.dev/zh-hans/#fusion) · [部署记录](../docs/34-website-plan.md#公开站点与发布验收)
+
+推送到 `main` 的改动涉及 `website/` 时，Cloudflare Workers Builds 会自动构建并发布官网。仅修改仓库根目录的 README 或 `docs/` 时，官网保持当前版本。
+
+## 本地预览
+
 从仓库根目录执行下列命令。构建使用 Node.js 自带模块，不需要安装前端框架。
 
 ```sh
@@ -32,6 +38,7 @@ node website/tests/smoke.mjs firefox
 
 ## 素材与许可
 
+- [窗口融合示意图](public/media/fusion.jpg)供 GitHub README 和三语网页分享卡片共用。取自官网的融合演示，搭配[原型](../prototype/Zephpane.html)的蓝色壁纸和 Dock，在 1200 × 630 的视口中排列窗口，以 1.5 倍像素密度截图。
 - [品牌图标](../endpoints/ui/marks/Ribbon.svg)来自本项目 `2e43b47` 的 endpoints 模块，沿用 [PolyForm Noncommercial 1.0.0](../LICENSES/PolyForm-Noncommercial-1.0.0.txt)。项目其他原创内容见[仓库许可](../LICENSE)。
 - 三张设备页为 2026-12-27 工作区[原型](../prototype/Zephpane.html)场景 `#mac`、`#win`、`#linux` 的 2 倍截图，移除了原型导航、用户信息和网络地址，导出为 WebP。壁纸来自 `wallpaper('blue')`，示例应用图标来自 `appIcon`。该原型快照的 SHA-256 为 `3f621a7bf21e2f26477de339666cb6a24805a8059bceccda74bce0cfcd50c1d5`。
 - 标题字体为本地 WOFF2 字符子集，来自 [Noto Serif SC 2.003](https://github.com/google/fonts/tree/main/ofl/notoserifsc) 和 [Fraunces 1.000](https://github.com/google/fonts/tree/main/ofl/fraunces)，均按 SIL OFL 1.1 分发。保留 [Noto 许可](public/fonts/NotoSerifSC-OFL.txt) 和 [Fraunces 许可](public/fonts/Fraunces-OFL.txt)。原始可变字体的 SHA-256 分别为 `050080d9255a86808f2945bffac582b31ef32bc36411ce29563b4961670c66f9` 和 `177ff6c0f14e5550a3c624247cd1189611d4eb65d000b14944c63d967958abbb`。
