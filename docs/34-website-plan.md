@@ -1,6 +1,14 @@
 # 34 · Zephpane 官网内容与实施计划
 
-2026-12-27 · v1.3 · 已合入 main，三语下载入口与第一版对应。站点尚未部署。
+2026-12-27 · v1.5 · 官网已上线，已通过 main 分支的实际推送验证 Cloudflare 自动部署。
+
+## 公开站点与发布验收
+
+- [Zephpane 官网](https://zephpane.ditch-raga-4j.workers.dev/)使用独立的 Cloudflare Workers 静态站点 `zephpane` 和专用构建令牌。首发对应 [main 的 6f44244](https://github.com/PeterWind6174/Zephpane/commit/6f44244038cfa646e8f8cf0f208e594b97b6f872)，构建 `fe53a676`，生产版本 `127d5250`。未更改其他站点或账号子域。
+- 在 Cloudflare 的「设置 → 构建 → 生产」中连接 `PeterWind6174/Zephpane`，生产分支 `main`，根目录 `/`，包含路径仅 `website/*`，排除路径为空。预览分支构建关闭。首次构建由控制台发起。
+- 构建命令为 `SITE_URL=https://zephpane.ditch-raga-4j.workers.dev/ node website/build.mjs`。部署命令为 `mkdir -p build/zephpane && cd build/zephpane && npx --yes cf@1.4.0 deploy ../website`。工作目录名指定 Worker 名称，仅发布 `build/website/`。切换域名时同步更新 `SITE_URL` 并重新构建。
+- 首发通过公网逐项核对 38 个文件，内容均与本地生产构建一致。用 `PREVIEW_URL=https://zephpane.ditch-raga-4j.workers.dev node website/tests/smoke.mjs edge` 检查了 15 个语言页面、9 个下载弹窗、首屏动效和交互降级。三个发行包与校验清单跟随重定向后均返回 HTTP 200。
+- 2026-12-27 推送[三语分享预览 abd979c](https://github.com/PeterWind6174/Zephpane/commit/abd979cedcb16a145cfb21d2eb8275da7fab5ab6)后，[Workers Builds 自动检查](https://github.com/PeterWind6174/Zephpane/runs/161064217787)在 25 秒内成功完成，构建号 `e541a463`。首页分享图已切换到 [fusion.jpg](https://zephpane.ditch-raga-4j.workers.dev/media/fusion.jpg)，公网 39 个文件均与本地构建逐字节一致，Edge 公网回归通过。两次发布前后，原博客首页的 SHA-256 均保持一致。
 
 ## 第一版合并与下载
 
@@ -127,4 +135,4 @@
 
 - 玻璃按 Zephpane 丝带塑形。静置时在标题右侧小范围漂移，鼠标移动时可越过文字。手机采用上下排布。展开后的蓝色壁纸和应用图标取自项目原型，记事本、标题栏和 Dock 用独立图层演示。中文正文使用系统无衬线字体。标题使用本地 Noto Serif SC 和 Fraunces 子集。
 - 主要正文、按钮和选中态抽查的前景与背景对比度为 4.88∶1 至 7.11∶1。半透明叠层及所有动画帧尚未逐像素核对。浏览器尺寸模拟尚未覆盖实体手机和不同刷新率硬件。
-- 三张设备图沿用已脱敏的简中原型。繁中以自动转换配合术语调整生成，正式发布前还需母语校对。产品展示包含完整版规划。第一版下载地址与说明已补齐。对外部署官网前还需指定正式站点域名。
+- 三张设备图沿用已脱敏的简中原型。繁中以自动转换配合术语调整生成，仍待母语校对。产品展示包含完整版规划。第一版下载地址与说明已补齐，当前使用免费的 workers.dev 域名。

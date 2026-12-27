@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="228" height="58" viewBox="0 0 228 58">
+  <title>下载 Windows 版 · Windows 11 x64 · EXE</title>
+  <defs>
+    <linearGradient id="blue" x2="1" y2=".65">
+      <stop stop-color="#1176ee"/><stop offset="1" stop-color="#0643c4"/>
+    </linearGradient>
+  </defs>
+  <rect width="228" height="58" rx="14" fill="url(#blue)"/>
+  <g fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="17" y="17" width="28" height="19" rx="2.5"/>
+    <path d="M31 36v5m-7 0h14M203 21v12m-5-5 5 5 5-5m-13 6v3h16v-3"/>
+  </g>
+  <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
+    <text x="60" y="25" font-size="16" font-weight="600" fill="#fff">下载 Windows 版</text>
+    <text x="60" y="43" font-size="11.5" fill="#ecf6ff">Windows 11 x64 · EXE</text>
+  </g>
+</svg>
