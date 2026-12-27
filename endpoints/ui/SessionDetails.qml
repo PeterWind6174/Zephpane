@@ -12,6 +12,38 @@ ZPopup {
     readonly property bool live: s.connected && !s.secureDesktop && stats.fps !== undefined
     readonly property bool archived: !s.connected && s.hasLastDiagnostics
     readonly property var rows: live ? stats.rows || [] : []
+    // Prefer the foreground window, including its still image. A menu or a
+    // hidden player may have completely different network and frame rates.
+    readonly property string observation: {
+        if (!live) return ""
+        if (stats.waitingForReply) return "reply"
+        const visibleRows = rows.filter(r => r.interest >= 2 && !r.popup && r.visibleHere !== false)
+        const focus = visibleRows.filter(r => r.interest >= 3)
+        const current = focus.length ? focus : visibleRows
+        if (!current.length) return ""
+        const moving = current.filter(r => !r.fixed)
+        if (!moving.length) return "still"
+        if (moving.some(r => r.limited === "bandwidth")) return "bandwidth"
+        if (moving.some(r => r.limited === "cpu")) return "cpu"
+        if (moving.some(r => r.lost >= 0.03 && r.lost <= 1)) return "loss"
+        if (moving.some(r => r.activityKind === 4)) return "pressure"
+        if (moving.some(r => r.activityKind === 6)) return "metered"
+        if (moving.some(r => r.activityKind === 5)) return "battery"
+        return ""
+    }
+    function explain(key: string): string {
+        switch (key) {
+        case "reply": return d.t("正在等待控制回复，恢复前请避免重复点击。","正在等候控制回覆，恢復前請避免重複點擊。","Waiting for a control reply. Avoid repeated clicks until input resumes.")
+        case "still": return d.t("当前画面静止，已补齐原图。移动窗口时会恢复刷新。","目前畫面靜止，已補齊原圖。移動視窗時會恢復更新。","The still image is at full detail. Frames resume when the window changes.")
+        case "bandwidth": return d.t("当前画面受带宽限制，可先暂停其他大文件传输。","目前畫面受頻寬限制，可先暫停其他大型檔案傳輸。","Bandwidth is limiting video. Try pausing other large transfers.")
+        case "cpu": return d.t("发送端的处理能力限制了画面，可尝试降低帧率。","傳送端的處理能力限制了畫面，可嘗試降低影格率。","Processing on the remote PC is limiting video. Try a lower frame rate.")
+        case "loss": return d.t("当前画面有丢包。如果持续卡顿，请检查两端网络。","目前畫面有封包遺失。若持續卡頓，請檢查兩端網路。","Video packets are being lost. If stuttering persists, check both connections.")
+        case "pressure": return d.t("画面正在排队，已临时降低发送量以保持操作响应。","畫面正在排隊，已暫時降低傳送量以維持操作反應。","Video is queued. The sender is reducing traffic to keep controls responsive.")
+        case "metered": return d.t("低数据模式已开启，自动画质会优先节省流量。","低數據模式已開啟，自動畫質會優先節省流量。","Low Data Mode is on. Automatic quality prioritizes saving data.")
+        case "battery": return d.t("Mac 正在使用电池，自动画质会降低功耗。","Mac 正在使用電池，自動畫質會降低耗電量。","Your Mac is on battery. Automatic quality is saving power.")
+        }
+        return ""
+    }
     readonly property var history: visible ? s.recentSessions : []
     readonly property var receipts: visible && !s.secureDesktop ? s.drops.receipts : []
     readonly property real audioQueue: {
@@ -24,6 +56,11 @@ ZPopup {
     }
     property int page: 0
     property string expandedTrack: ""
+    function fromRequest(key: string): string {
+        const timing = s.startup
+        if (typeof timing[key] !== "number") return "—"
+        return number((timing.priorMs || 0) + timing[key], " ms")
+    }
     function availableRate(row): string {
         if (!(row.bytesRate >= 0 || row.detailBytesRate >= 0)) return "—"
         const bytes = Math.max(0, row.bytesRate || 0) + Math.max(0, row.detailBytesRate || 0)
@@ -161,6 +198,11 @@ ZPopup {
                             ctx.stroke()
                         }
                     }
+                    ZText {
+                        d: diag.d; muted: true; wrap: true; px: 12; Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: diag.explain(diag.observation)
+                    }
                 }
                 Box {
                     d: diag.d; inset: 16
@@ -226,9 +268,10 @@ ZPopup {
                 Box {
                     d: diag.d; inset: 16; visible: diag.s.connected
                     PanelTitle { d: diag.d; glyph: "time"; text: d.t("从发起连接开始计时","從發起連線開始計時","Time since connection request") }
-                    Field { name: diag.d.t("授权完成","授權完成","Granted"); value: diag.number(diag.s.startup.granted," ms") }
-                    Field { name: diag.d.t("传输通道就绪","傳輸通道就緒","Transport ready"); value: diag.number(diag.s.startup.route," ms") }
-                    Field { name: diag.d.t("首帧显示","第一幀顯示","First frame"); value: diag.number(diag.s.startup.display," ms") }
+                    Field { visible: !!diag.s.startup.priorMs; name: diag.d.t("等待与重试","等候與重試","Wait and retry"); value: diag.number(diag.s.startup.priorMs, " ms") }
+                    Field { name: diag.d.t("授权完成","授權完成","Granted"); value: diag.fromRequest("granted") }
+                    Field { name: diag.d.t("传输通道就绪","傳輸通道就緒","Transport ready"); value: diag.fromRequest("route") }
+                    Field { name: diag.d.t("首帧显示","第一幀顯示","First frame"); value: diag.fromRequest("display") }
                 }
                 ZText {
                     d: diag.d; visible: !diag.live; muted: true; wrap: true; Layout.fillWidth: true
@@ -332,6 +375,20 @@ ZPopup {
                                 value: diag.number(track.modelData.capturedRate,"",1) + " / " + diag.number(track.modelData.encodedRate," fps",1)
                             }
                             Field {
+                                visible: !!track.modelData.windowRate && !!track.modelData.interest
+                                name: diag.d.t("当前窗口策略","目前視窗策略","Window policy")
+                                value: diag.d.streamActivity(track.modelData.activityKind) + "  ·  " +
+                                       diag.number(track.modelData.streamCeiling || track.modelData.windowRate, " fps") + "  ·  " +
+                                       diag.number(track.modelData.windowKbps, " kbps")
+                            }
+                            Field {
+                                visible: track.modelData.appRate !== undefined && !!track.modelData.interest
+                                name: diag.d.t("应用帧率偏好","應用程式影格率偏好","App frame rate")
+                                value: track.modelData.appRate > 0
+                                       ? diag.number(track.modelData.appRate, " fps")
+                                       : diag.d.t("自动","自動","Auto")
+                            }
+                            Field {
                                 objectName: "encoderTarget" + track.index
                                 readonly property string reason: diag.d.streamLimit(track.modelData)
                                 visible: !!track.modelData.interest && !track.modelData.fixed &&
@@ -396,11 +453,41 @@ ZPopup {
                         d: diag.d; inset: 16; gap: 9
                         PanelTitle {
                             d: diag.d; glyph: entry.modelData.fusion ? "fusion" : "pc"
-                            text: diag.mode(entry.modelData.fusion) + "  ·  " + d.routeSummary(entry.modelData.route)
-                            hint: (entry.index === 0 ? d.t("最近一次","最近一次","Most recent") + "   " : "") + diag.elapsed(entry.modelData.durationMs)
+                            text: (entry.modelData.hd ? d.t("高清融合","高畫質融合","HD Fusion") : diag.mode(entry.modelData.fusion)) + "  ·  " + d.routeSummary(entry.modelData.route)
+                            hint: (entry.index === 0 ? d.t("最近一次","最近一次","Most recent") + "   " : "") +
+                                  Qt.formatDateTime(new Date(entry.modelData.endedAt), "MM/dd hh:mm") + "   ·   " + diag.elapsed(entry.modelData.durationMs)
                         }
                         Field { name: diag.d.t("首帧显示","第一幀顯示","First frame"); value: diag.number(entry.modelData.firstFrame," ms") }
+                        ZText {
+                            d: diag.d; muted: true; px: 12; Layout.fillWidth: true; wrap: true
+                            text: d.startBreakdown(entry.modelData)
+                            visible: !!text
+                        }
+                        Field {
+                            visible: entry.modelData.replies > 0
+                            name: diag.d.t("控制延迟 · 中位 / P95","控制延遲 · 中位 / P95","Control RTT · median / P95")
+                            value: diag.number(entry.modelData.medianMs," ms") + "  /  " + diag.number(entry.modelData.p95Ms," ms")
+                        }
+                        Field {
+                            name: diag.d.t("响应 / 超时 / 路径切换","回應 / 逾時 / 路徑切換","Replies / timeouts / path changes")
+                            value: [entry.modelData.replies, entry.modelData.timeouts, entry.modelData.routeChanges].join("  /  ")
+                        }
                         Field { name: diag.d.t("结束时延迟与码率","結束時延遲與位元率","Final RTT and bitrate"); value: diag.number(entry.modelData.delay," ms") + "  ·  " + diag.number(entry.modelData.mbps," Mbps",2) }
+                        ZText {
+                            d: diag.d; strong: true; px: 12; Layout.fillWidth: true
+                            visible: !!entry.modelData.pathSections
+                            text: d.t("路径变化 · 最近 8 段","路徑變化 · 最近 8 段","Path changes · last 8 segments")
+                        }
+                        Repeater {
+                            model: entry.modelData.pathSections ?? []
+                            Field {
+                                required property var modelData
+                                name: "+" + diag.elapsed(modelData.atMs) + "   " + diag.d.routeSummary(modelData.route)
+                                value: (modelData.replies ? diag.number(modelData.medianMs, " ms") + "  /  P95 " +
+                                         diag.number(modelData.p95Ms, " ms") : "—") +
+                                       (modelData.timeouts ? diag.d.t("  超时 ","  逾時 ","  Timeouts ") + modelData.timeouts : "")
+                            }
+                        }
                     }
                 }
                 ZText {

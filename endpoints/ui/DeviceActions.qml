@@ -20,6 +20,8 @@ ZButton {
     signal inspect()
     signal rename(string value)
     signal pin()
+    signal groupRequested()
+    property bool groupable: editable
     signal check()
     signal remove()
     small: true; quiet: true; glyph: "more"; selected: menu.visible
@@ -61,7 +63,8 @@ ZButton {
             }
             MenuAction {
                 text: d.t("设备分组","裝置群組","Device groups"); glyph: "group"
-                onChosen: d.unavailable(text)
+                visible: more.groupable
+                onChosen: more.groupRequested()
             }
             MenuAction {
                 objectName: more.objectName + "Rename"
@@ -107,7 +110,7 @@ ZButton {
         ZInput {
             id: field
             objectName: more.objectName + "Name"
-            d: more.d; maximumLength: 48; Layout.fillWidth: true
+            d: more.d; maximumLength: d.hostSide ? 42 : 48; Layout.fillWidth: true
             placeholderText: d.t("设备名称","裝置名稱","Device name")
             Accessible.name: placeholderText
             onAccepted: nameSheet.apply()

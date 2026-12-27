@@ -58,6 +58,7 @@ impl Device {
 
 pub struct Grant {
     pub id: String,
+    release_digest: String,
     pub proof: Proof,
     pub expires: i64,
     pub renew_until: i64,
@@ -379,17 +380,22 @@ impl Service {
         }
         let id = random::<18>()?;
         let expires = (at + GRANT_TTL).min(renew_until);
+        // A download pass is short-lived and separate from the device
+        // authorization exchanged between peers. Never put it in that proof.
+        let download = zeroize::Zeroizing::new(random::<32>()?);
         let proof = self.store.issuer.sign(json!({
             "v":1,"kind":"device","instance":self.store.issuer.id,"user":d.user,
             "device":d.id,"public_key":d.key,"grant":id,"issued":at,"expires":expires,
             "renew_until":renew_until
         }))?;
         let reply = json!({"state":"active","device":d.id,"grant":id,"expires":expires,
+            "download":download.as_str(),
             "renew_until":renew_until,"authorization":proof});
         self.grants.insert(
             d.id.clone(),
             Grant {
                 id,
+                release_digest: hash(download.as_bytes()),
                 proof,
                 expires,
                 renew_until,
@@ -399,6 +405,21 @@ impl Service {
         Ok(reply)
     }
 
+    pub fn allow_download(&self, pass: &str, at: i64) -> Result<()> {
+        let (id, secret) = pass.split_once('.').ok_or(AUTH)?;
+        if id.len() != 24 || secret.len() != 43 {
+            return Err(AUTH);
+        }
+        let grant = self.grants.get(id).ok_or(AUTH)?;
+        if grant.expires <= at || !matches_hash(secret, &grant.release_digest) {
+            return Err(AUTH);
+        }
+        let device = Device::by_id(&self.store.db, id)?;
+        if device.state != "active" || device.paused {
+            return Err(DENIED);
+        }
+        Ok(())
+    }
     pub fn revoke(&mut self, id: &str, owner: Option<&str>, at: i64) -> Result<()> {
         let d = Device::by_id(&self.store.db, id)?;
         if owner.is_some_and(|user| user != d.user) {

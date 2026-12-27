@@ -1,5 +1,6 @@
 """Operator checks for a local Zephpane installation. Never log credentials."""
 import base64
+from contextlib import contextmanager
 import hashlib
 import hmac
 import http.client
@@ -80,11 +81,11 @@ class Endpoint:
         ca = root / "ca.pem"
         self.context = ssl.create_default_context(cafile=str(ca) if ca.exists() else None)
 
-    def request(self, path, body=None, ws=False, token=None):
+    def request(self, path, body=None, ws=False, token=None, timeout=4):
         # Connect locally even behind NAT, still verifying the advertised name,
         # certificate chain and the service public key. Do not follow redirects.
         c = http.client.HTTPSConnection(self.url.hostname, self.url.port or 443,
-                                        timeout=4, context=self.context)
+                                        timeout=timeout, context=self.context)
         headers = {"Host": self.url.netloc, "Content-Type": "application/json"}
         if token:
             headers["Authorization"] = "Bearer " + token
@@ -93,10 +94,10 @@ class Endpoint:
             headers.update({"Upgrade": "websocket", "Connection": "Upgrade",
                             "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": key})
         try:
-            raw = socket.create_connection((self.cfg["bind"], c.port), timeout=4)
+            raw = socket.create_connection((self.cfg["bind"], c.port), timeout=timeout)
             c.sock = self.context.wrap_socket(raw, server_hostname=self.url.hostname)
-            c.request("POST" if body else "GET", path,
-                      json.dumps(body).encode() if body else None, headers)
+            c.request("POST" if body is not None else "GET", path,
+                      json.dumps(body).encode() if body is not None else None, headers)
             with c.getresponse() as r:
                 if ws:
                     accept = b64(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
@@ -131,16 +132,29 @@ class Endpoint:
         pin = (self.root / "public_key").read_text().strip()
         return "zephpane://server?v=1&origin=" + quote(self.origin, safe="") + "&pin=" + pin + "&mode=auto&node=home"
 
+    @contextmanager
+    def login(self, account, password, setup=False):
+        body = {"login": account, "password": password}
+        if setup:
+            secret = self.root / "store" / "instance" / "setup.key"
+            session = self.request("/v1/setup", {**body, "code": secret.read_text().strip()})
+        else:
+            session = self.request("/v1/login", body)
+        token = session.get("token")
+        require(token, "登录失败")
+        try:
+            yield token
+        finally:
+            self.request("/v1/logout", {}, token=token)
+
     def check(self, account, password, setup=False):
         info = self.inspect()
         print("✓ HTTPS 证书与实例公钥")
-        body = {"login": account, "password": password}
-        if info["setup"]:
-            require(setup, "尚未初始化管理员，请再运行 up")
-            secret = self.root / "store" / "instance" / "setup.key"
-            self.request("/v1/setup", {**body, "code": secret.read_text().strip()})
-        token = self.request("/v1/login", body).get("token")
-        require(token, "登录失败")
+        require(not info["setup"] or setup, "尚未初始化管理员，请再运行 up")
+        with self.login(account, password, setup=info["setup"]) as token:
+            self.check_node(account, setup, token)
+
+    def check_node(self, account, setup, token):
         print("✓ 账号登录")
         self.request("/v1/ws", ws=True)
         print("✓ WebSocket 升级")

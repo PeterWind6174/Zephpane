@@ -113,6 +113,10 @@ Item {
         function onDirectResult(phase: string) {
             if (phase === "conflict")
                 dataPage.toast(dataPage.d.t("已保留原件和冲突副本，可在传输队列查看位置。","已保留原檔和衝突副本，可在傳輸佇列查看位置。","Both versions were kept. See Transfers for the conflict copy."))
+            else if (phase === "manualReturn")
+                dataPage.toast(dataPage.d.t("无法确认文档已关闭，请在「文件 → 文档」手动取回。","無法確認文件已關閉，請在「檔案 → 文件」手動取回。","Couldn’t confirm the document was closed. Retrieve it in Files → Documents."))
+            else if (phase === "openFailed")
+                dataPage.toast(dataPage.d.t("文件已送达，Windows 未能打开。请到「文件 → 文档」查看。","檔案已送達，Windows 未能開啟。請到「檔案 → 文件」查看。","File sent, but Windows could not open it. Check Files → Documents."))
             else if (phase === "savedWindows")
                 dataPage.toast(dataPage.d.t("已写回 Windows，可在传输队列恢复备份。","已寫回 Windows，可在傳輸佇列回復備份。","Saved to Windows. You can restore the backup in Transfers."))
             else if (phase === "writebackError")
@@ -141,15 +145,10 @@ Item {
     signal floatProgress()
     signal toast(string text)
     function windowsPath(path: string): string {
-        const parts = path.split("/")
-        if (!info.locations?.includes(parts[0])) return d.windowsFolder + "/" + path
-        parts[0] = parts[0] === "@home" ? d.t("用户目录","使用者目錄","Home") : parts[0].slice(-1) + ":"
-        return parts.join("/")
+        return d.windowsPath(path)
     }
     function bytes(n: real): string {
-        let i = 0
-        while (n >= 1024 && i < 4) { n /= 1024; ++i }
-        return n.toFixed(i ? 1 : 0) + " " + ["B","KiB","MiB","GiB","TiB"][i]
+        return d.fileSize(n)
     }
     function reason(n: int): string {
         switch (n) {
@@ -228,6 +227,7 @@ Item {
     }
     ZSheet {
         id: inspection
+        objectName: "transferInspection"
         d: dataPage.d; glyph: "transfer"; title: d.t("传输详情","傳輸詳細資料","Transfer details")
         property var record: ({})
         onClosed: record = ({})
@@ -245,6 +245,21 @@ Item {
         ZDetail { d: inspection.d; label: d.t("已续传","已續傳","Resumed from"); value: inspection.record.resumed ? dataPage.bytes(inspection.record.resumed) : "" }
         ZDetail { d: inspection.d; label: "SHA-256"; value: inspection.record.sha || ""; monospaced: true }
         actions: [
+            ZButton {
+                d: inspection.d; glyph: "folder"; objectName: "locateTransfer"
+                text: d.t("在文件中定位","在檔案中定位","Show in Files")
+                visible: !!inspection.record.target && !inspection.record.status && !inspection.record.interrupted &&
+                         !inspection.record.directory && !inspection.record.localEdit && !inspection.record.recycled &&
+                         (inspection.record.down || !!dataPage.info.download)
+                enabled: dataPage.info.open && !dataPage.info.loading && !dataPage.queueBusy && !dataPage.info.paused &&
+                         !dataPage.info.syncing && !dataPage.f.syncState.phase
+                onClicked: {
+                    const found = dataPage.f.locate(inspection.record)
+                    inspection.close()
+                    if (found) dataPage.tab = 0
+                    else dataPage.toast(d.t("无法定位，请刷新目录。","無法定位，請重新整理目錄。","Could not locate the item. Refresh the folder."))
+                }
+            },
             Item { Layout.fillWidth: true },
             ZButton { d: inspection.d; primary: true; text: d.t("完成","完成","Done"); onClicked: inspection.close() }
         ]
@@ -308,6 +323,11 @@ Item {
             filesOnly: dataPage.filesOnly
             compareEnabled: !!dataPage.info.open && !!dataPage.info.compare
             onPicked: value => dataPage.tab = value
+        }
+        PendingEditRow {
+            d: dataPage.d
+            active: dataPage.tab < 2
+            onReview: dataPage.tab = 6
         }
         RowLayout {
             visible: dataPage.waitingCopies > 0 && dataPage.tab < 2
@@ -427,7 +447,7 @@ Item {
                             + (record.modelData.total ? dataPage.bytes(record.modelData.bytes) + " / " + dataPage.bytes(record.modelData.total) + "   ·   " : "")
                             + dataPage.destination(record.modelData)
                           : record.modelData.status ? dataPage.reason(record.modelData.status)
-                          : (record.modelData.asCopy ? d.t("已另存为 ","已另存為 ","Saved a copy  ") : record.modelData.conflict ? d.t("冲突，另存为 ","衝突，另存為 ","Conflict copy  ") : d.t("已完成  ","已完成  ","Completed  ")) + (record.modelData.directory ? record.modelData.directory + "/" : "") + record.modelData.target
+                          : (record.modelData.asCopy ? d.t("已另存为 ","已另存為 ","Saved a copy  ") : record.modelData.conflict ? d.t("冲突，另存为 ","衝突，另存為 ","Conflict copy  ") : d.t("已完成  ","已完成  ","Completed  ")) + dataPage.destination(record.modelData)
                             + (record.modelData.backup ? d.t("   备份  ","   備份  ","   Backup  ") + record.modelData.backup : "") }
                 }
             }
@@ -552,10 +572,8 @@ Item {
                         if (job.waiting) parts.push(d.t("等待传输…","等待傳輸…","Waiting…"))
                         if (job.bytesPerSecond > 0) {
                             parts.push(dataPage.bytes(job.bytesPerSecond) + "/s")
-                            const seconds = Math.ceil((job.total - job.bytes) / job.bytesPerSecond)
-                            if (seconds > 2) parts.push(seconds >= 60
-                                ? d.t("约 %1 分钟","約 %1 分鐘","~%1 min").arg(Math.ceil(seconds / 60))
-                                : d.t("约 %1 秒","約 %1 秒","~%1 s").arg(seconds))
+                            const eta = d.transferEta(job)
+                            if (eta) parts.push(eta)
                         }
                         if (job.resumed) parts.push(d.t("已续传 ","已續傳 ","Resumed from ") + dataPage.bytes(job.resumed))
                         return parts.join("  ·  ")

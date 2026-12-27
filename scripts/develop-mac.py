@@ -1,5 +1,6 @@
 """Build, archive or atomically switch the fixed local Zephpane development app."""
 import argparse
+import base64
 import ctypes
 import fcntl
 import hashlib
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -17,6 +19,7 @@ ARCHIVE = ROOT / "rollback"
 APP = Path.home() / "Applications/Zephpane.app"
 ZIP = "Zephpane-mac-arm64.zip"
 CODE = "/usr/bin/codesign"
+STABLE = ARCHIVE / "stable.json"
 
 
 def check(condition, message):
@@ -91,9 +94,146 @@ def checked_archive(version):
     file = folder / ZIP
     check(file.is_file() and not file.is_symlink() and not folder.is_symlink(),
           "Missing rollback archive: " + version)
-    check((folder / "SHA256SUMS").read_text().strip() == f"{fingerprint(file)}  {ZIP}",
+    sums = folder / "SHA256SUMS"
+    check(not sums.is_symlink() and sums.is_file() and
+          sums.read_text().strip() == f"{fingerprint(file)}  {ZIP}",
           "Archive checksum mismatch: " + version)
     return file
+
+
+def stable_record(version):
+    archive = checked_archive(version)
+    release = ROOT / "dist" / version
+    manifest = release / "SHA256SUMS"
+    check(not release.is_symlink() and not manifest.is_symlink() and manifest.is_file(),
+          "Missing paired release checksums")
+    checksums = manifest.read_text().splitlines()
+    result = {"build": version, "development": fingerprint(archive)}
+    for relative in ("mac/" + ZIP, f"windows/ZephpaneSetup-{version}.exe"):
+        item = release / relative
+        check(not item.parent.is_symlink() and not item.is_symlink() and item.is_file(),
+              "Missing matching distribution file: " + relative)
+        digest = fingerprint(item)
+        check(checksums.count(f"{digest}  {relative}") == 1, "Bad checksum: " + relative)
+        result[relative] = digest
+    return result
+
+
+def pin_stable(version, cert):
+    record = stable_record(version)
+    with tempfile.TemporaryDirectory(dir=CACHE) as scratch:
+        run("/usr/bin/ditto", "-x", "-k", checked_archive(version), scratch)
+        bundle = Path(scratch) / APP.name
+        check(verify(bundle, cert) == version, "Unexpected archived version")
+        helper_status(bundle, cert, version, ARCHIVE / "agents.json")
+    with tempfile.TemporaryDirectory(dir=ARCHIVE) as scratch:
+        marker = Path(scratch) / STABLE.name
+        marker.write_text(json.dumps(record, indent=2) + "\n")
+        marker.replace(STABLE)
+    print("Stable pair:", version)
+
+
+def stable_build():
+    check(STABLE.is_file() and not STABLE.is_symlink(), "Pin a tested release first")
+    saved = json.loads(STABLE.read_text())
+    check(isinstance(saved, dict) and isinstance(saved.get("build"), str), "Invalid stable record")
+    check(stable_record(saved["build"]) == saved, "The pinned release has changed")
+    return saved["build"]
+
+
+def checked_distribution(version, cert):
+    """Retire only complete output of our normal distribution script."""
+    release = ROOT / "dist" / version
+    if not release.exists() and not release.is_symlink():
+        return None
+    contents = {
+        "mac": {ZIP, f"Zephpane-{version}-mac-arm64.dmg"},
+        "windows": {f"Zephpane-{version}-win-x64.zip", f"ZephpaneSetup-{version}.exe",
+                    f"ZephpaneUninstall-{version}.exe"},
+        "server": {"README.md", "zephpane-server-0.1.0-aarch64-apple-darwin.tar.gz",
+                   "zephpane-server-0.1.0-x86_64-unknown-linux-musl.tar.gz"},
+    }
+    check(not release.is_symlink() and {p.name for p in release.iterdir()} ==
+          {*contents, "SHA256SUMS"}, "Unexpected release contents: " + version)
+    sums = release / "SHA256SUMS"
+    check(not sums.is_symlink() and sums.is_file(), "Missing release manifest")
+    lines = sums.read_text().splitlines()
+    for platform, files in contents.items():
+        folder = release / platform
+        extra = {"Zephpane.app"} if platform == "mac" else set()
+        check(not folder.is_symlink() and {p.name for p in folder.iterdir()} == files | extra,
+              "Unexpected files in " + str(folder))
+        for name in files:
+            file = folder / name
+            check(not file.is_symlink() and file.is_file() and
+                  f"{fingerprint(file)}  {platform}/{name}" in lines, "Modified file: " + str(file))
+    bundle = release / "mac/Zephpane.app"
+    check(not bundle.is_symlink() and bundle.is_dir() and
+          (bundle / "Contents/Resources/ZephpaneVersion").read_text().strip() == version,
+          "Unexpected Mac bundle")
+    run(CODE, "--verify", "--deep", "--strict", "-R=" +
+        f'identifier "org.zephpane.viewer" and anchor apple generic and certificate leaf = H"{cert}"', bundle)
+    return release
+
+
+def checked_upload(stage, version, release, installed):
+    """Optional local stage only. The installed copy and the index must both survive."""
+    root = stage.absolute()
+    check(root.is_relative_to(ROOT / "build") and root == root.resolve() and
+          root.name == "releases" and root.is_dir(), "Use a local build/.../releases directory")
+    index = root / "stable.json"
+    check(not index.is_symlink() and index.is_file() and 0 < index.stat().st_size <= 16384,
+          "Missing local channel index")
+    # This is a veto only, not a source of either a path or deletion authority.
+    # The upload copies must independently match the already checked distribution.
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(json.loads(index.read_bytes())["payload"] + "=="))
+        check(payload["build"] == installed, "The local channel is not on the installed build")
+    except (KeyError, TypeError, ValueError) as error:
+        raise SystemExit("Unreadable local channel index") from error
+    folder = root / build_id(version)
+    if not folder.exists() and not folder.is_symlink():
+        return None
+    check(version != installed and release and folder.is_dir() and not folder.is_symlink() and
+          {p.name for p in folder.iterdir()} == {"mac", "windows"}, "Unexpected upload: " + version)
+    for name, source in (("mac", release / "mac" / ZIP),
+                         ("windows", release / "windows" / f"ZephpaneSetup-{version}.exe")):
+        copy = folder / name
+        check(not copy.is_symlink() and copy.is_file() and copy.stat().st_nlink == 1 and
+              fingerprint(copy) == fingerprint(source), "Modified upload: " + str(copy))
+    return folder
+
+
+def retire(versions, cert, apply, stage=None):
+    check(not (ROOT / "dist").is_symlink(), "Unexpected distribution root")
+    installed = verify(APP, cert)
+    stable = stable_build()
+    check(installed != stable, "Switch back to the development build before retiring versions")
+    current = checked_archive(installed)
+    stable_record(installed)
+    print("Keeping installed and stable:", installed, stable)
+    plan = []
+    for version in dict.fromkeys(versions):
+        check(version not in (installed, stable, "phase1-7fb30e09244c", "phase1-5b274cf47025"),
+              "Protected build: " + version)
+        archive = checked_archive(version)
+        check(archive.stat().st_mtime_ns < current.stat().st_mtime_ns, "Not older: " + version)
+        check({p.name for p in archive.parent.iterdir()} == {ZIP, "SHA256SUMS"},
+              "Unexpected rollback contents: " + version)
+        release = checked_distribution(version, cert)
+        if stage is not None:
+            upload = checked_upload(stage, version, release, installed)
+            if upload:
+                plan.append(upload)
+        if release:
+            plan.append(release)
+        plan.append(archive.parent)
+    # Finish checking the entire batch first. No globbing or implicit "all".
+    for path in plan:
+        print("Remove:" if apply else "Would remove:", path.relative_to(ROOT))
+    if apply:
+        for path in plan:
+            shutil.rmtree(path)
 
 
 def save(version, cert):
@@ -156,13 +296,23 @@ def switch(version, cert):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "archive", "switch", "status"))
+    parser.add_argument("action", choices=("prepare", "archive", "switch", "status", "pin-stable", "retire"))
     parser.add_argument("version", nargs="?", type=build_id)
+    parser.add_argument("additional", nargs="*", type=build_id, help="More builds to retire")
+    parser.add_argument("--apply", action="store_true", help="Actually remove the named old builds")
+    parser.add_argument("--staging", type=Path, metavar="build/releases",
+                        help="Also retire identical local upload copies from this release channel")
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build/round5-mac")
     parser.add_argument("--helpers", action="store_true",
                         help="Also verify installed window helper profiles and signatures during status")
+    parser.add_argument("--stable", action="store_true", help="Switch to the last pinned matching release")
     args = parser.parse_args()
+    check(args.action == "retire" or not (args.apply or args.additional or args.staging),
+          "Use retire to remove named builds")
+    check(args.action != "retire" or args.version, "Specify at least one build to retire")
     check(not args.helpers or args.action == "status", "--helpers requires status")
+    check(not args.stable or (args.action == "switch" and not args.version),
+          "Use switch --stable without a build ID")
     os.umask(0o077)
     os.chdir(ROOT)
     CACHE.mkdir(parents=True, exist_ok=True)
@@ -206,10 +356,18 @@ def main():
     elif args.action == "status":
         installed = verify(APP, cert) if APP.exists() else "none"
         print("Installed:", installed)
+        print("Stable pair:", stable_build() if STABLE.exists() else "not pinned")
         for folder in sorted(ARCHIVE.glob("phase1-*")):
             print("Available:", checked_archive(folder.name))
         if args.helpers:
             helper_status(APP, cert, installed, ARCHIVE / "agents.json")
+    elif args.action == "retire":
+        retire([args.version, *args.additional], cert, args.apply, args.staging)
+    elif args.stable:
+        switch(stable_build(), cert)
+    elif args.action == "pin-stable":
+        check(args.version, "Specify the tested build ID")
+        pin_stable(args.version, cert)
     else:
         check(args.version, "Specify the build ID")
         (save if args.action == "archive" else switch)(args.version, cert)

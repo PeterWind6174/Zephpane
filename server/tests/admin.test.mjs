@@ -90,6 +90,10 @@ test('embedded administration module exercises onboarding, invitation, nodes, re
   form.submit();
   await settle();
   assert.match(content.textContent, /在线设备/);
+  assert.match(content.textContent, /连接建立耗时/);
+  assert.match(content.textContent, /暂无样本/);
+  const sample = evaluate('connectionTimes({ended:3,accept:{count:2,median_ms:40,p95_ms:1100}})');
+  assert.match(sample.textContent, /2 \/ 3.*40 ms.*P95 1.10 s/);
   const network = context.fetch;
   context.fetch = () => Promise.reject(new Error('network'));
   click(content, '刷新');
@@ -109,7 +113,9 @@ test('embedded administration module exercises onboarding, invitation, nodes, re
   await settle();
   assert.match(dialog.textContent, /backup-.*sqlite/);
   click(dialog, '完成');
-  assert.match(content.textContent, /本次登录已备份/);
+  assert.match(content.textContent, /最近一次后台备份/);
+  assert.match(content.textContent, /运行程序 SHA-256/);
+  assert.match(content.textContent, /[a-f0-9]{64}/);
   click(content, '用户');
   click(content, '邀请用户');
   await settle();

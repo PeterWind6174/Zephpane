@@ -87,7 +87,7 @@ try {
     }
     $action = if ($existing) { 'Upgrade' } else { 'Install' }
     if ($existing) { $existing.Dispose() }
-    $status = & $manager -Action $action -ManifestHash $manifest -TestInstance:$TestInstance -NoStart:$NoStart -Wizard:$Wizard
+    $status = & $manager -Action $action -ManifestHash $manifest -VerifiedTools $pins -TestInstance:$TestInstance -NoStart:$NoStart -Wizard:$Wizard
     if ($status.Current -cne $build) { throw 'Unexpected installed build.' }
     if (!$NoStart -and $status.Service -ne 'Running') {
         $status = & $manager -Action Start -TestInstance:$TestInstance

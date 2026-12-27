@@ -4,6 +4,40 @@
 void ViewerTests::workspace() {
   Viewer v;
   v.timer.stop();
+  {
+    const auto lan = "lan-" + QString(32, 'a'), account = "account-" + QString(64, 'f');
+    auto &groups = v.groupBook;
+    QCOMPARE(groups.accountKey(QString(64, 'F')), account);
+    QVERIFY(groups.accountKey(QString(63, 'F') + "/").isEmpty());
+    QVERIFY(groups.accountKey("").isEmpty());
+    QVERIFY(groups.save("Office"));
+    QVERIFY(!groups.save(" office "));
+    QVERIFY(groups.save("Lab"));
+    QVERIFY(groups.move("Lab", -1));
+    QVERIFY(!groups.assign({lan, "unsafe/key"}, "Lab"));
+    QVERIFY(groups.nameFor(lan).isEmpty());
+    QVERIFY(groups.assign({lan, groups.accountKey(QString(64, 'F'))}, "Lab"));
+    QVERIFY(groups.save("研究", "Lab"));
+    const auto peer = "peer-" + QString(64, 'b');
+    QVERIFY(groups.setSortOrder("name"));
+    QVERIFY(!groups.setSortOrder("invalid"));
+    QVERIFY(!groups.editPeer(lan, "Mac", true));
+    QVERIFY(groups.editPeer(peer, "Office Mac", true));
+    DeviceGroups afterRestart;
+    afterRestart.bind(v.settings);
+    QCOMPARE(afterRestart.sortOrder(), "name");
+    QCOMPARE(afterRestart.localCards()[peer].toMap()["label"], "Office Mac");
+    QVERIFY(afterRestart.localCards()[peer].toMap()["pinned"].toBool());
+    groups.unassign(peer);
+    QVERIFY(groups.localCards().isEmpty());
+    QVERIFY(groups.setSortOrder("recent"));
+    QCOMPARE(afterRestart.names().front(), "研究");
+    QCOMPARE(afterRestart.nameFor(account), "研究");
+    QCOMPARE(afterRestart.nameFor(lan), "研究");
+    QVERIFY(groups.remove("研究"));
+    QVERIFY(groups.nameFor(account).isEmpty());
+    groups.reset();
+  }
   DesktopShell shell(v);
   QQmlApplicationEngine engine;
   QStringList warnings;
@@ -479,6 +513,18 @@ void ViewerTests::workspace() {
   QCOMPARE(launchRequest.size(), 0);
   v.requestShortcut(file);
   QCOMPARE(launchRequest.size(), 1);
+  QVERIFY(v.requestedApp().isEmpty());
+  {
+    const auto title = v.settings.value("shortcuts/" + shortcut).toMap()["title"].toString();
+    v.libraryRequest = {v.deviceKey(), ids["app"].toString(), title, QDeadlineTimer(3000), shortcut};
+    QVERIFY(v.matchesLaunchShortcut("A"));
+    const auto original = v.apps.value("A");
+    v.apps["A"]["title"] = "Other editor";
+    QVERIFY(!v.matchesLaunchShortcut("A"));
+    v.apps["A"] = original;
+    QVERIFY(!v.matchesLaunchShortcut("other"));
+    v.cancelLibraryLaunch();
+  }
   QTest::keyClick(w, Qt::Key_Escape);
   QVERIFY(v.agents.empty());
   QVERIFY(v.pendingActivation.isEmpty());
@@ -515,6 +561,8 @@ void ViewerTests::workspace() {
   QCOMPARE(v.appPreferences("B")["zoom"].toDouble(), 1.);
   v.appPreference("A", "zoom", QVariant());
   QCOMPARE(v.appPreferences("A")["zoom"].toDouble(), 1.);
+  v.appPreference("A", "windowRate", 60);
+  QCOMPARE(v.appPreferences("A")["windowRate"].toInt(), -1); // no personal trust
   shell.show(3);
   auto *preferences = w->findChild<QQuickItem *>("preferencesPage");
   QVERIFY(preferences);
@@ -587,6 +635,20 @@ void ViewerTests::workspace() {
     QVERIFY(QMetaObject::invokeMethod(preferences, "diagnostics", Q_ARG(int, 0)));
     auto *details = w->findChild<QObject *>("sessionDetails");
     QTRY_VERIFY(details && details->property("visible").toBool());
+    QTRY_COMPARE(details->property("observation").toString(), "bandwidth");
+    auto focused = track;
+    focused["interest"] = 3;
+    focused["fixed"] = true;
+    focused["track"] = 43;
+    v.videoView["rows"] = QVariantList{track, focused};
+    emit v.videoChanged();
+    QTRY_COMPARE(details->property("observation").toString(), "still");
+    focused["popup"] = true;
+    v.videoView["rows"] = QVariantList{track, focused};
+    emit v.videoChanged();
+    QTRY_COMPARE(details->property("observation").toString(), "bandwidth");
+    v.videoView["rows"] = QVariantList{track};
+    emit v.videoChanged();
     if (!directory.isEmpty())
       capture("overview");
     details->setProperty("page", 1);
@@ -704,6 +766,33 @@ void ViewerTests::workspace() {
   v.libraryRequest = {"unrelated", prior["key"].toString(), prior["title"].toString(), QDeadlineTimer(1200)};
   v.activateLibraryRequest();
   QVERIFY(v.requestedApp().isEmpty() && !v.launchOp && unlisted.count() == 1);
+  // An app can arrive before its windows. A launch should be held briefly
+  // and a user cancellation during that time must not be replayed.
+  v.libraryRequest = {v.deviceKey(), prior["key"].toString(), prior["title"].toString(),
+                      QDeadlineTimer(5000)};
+  const auto previousSources = v.sources;
+  v.sources.clear();
+  v.activateLibraryRequest();
+  QVERIFY(v.libraryRequest.windowGrace && !v.launchOp && !v.requestedApp().isEmpty());
+  v.cancelLibraryLaunch();
+  v.activateLibraryRequest();
+  QVERIFY(!v.launchOp && v.requestedApp().isEmpty() && !v.libraryRequest.windowGrace);
+  v.sources = previousSources;
+  // A desktop-first handshake may send a catalog before the requested
+  // Fusion view. A rejected or superseded switch must not launch later.
+  v.isFusion = false;
+  v.libraryRequest = {v.deviceKey(), prior["key"].toString(), prior["title"].toString(),
+                      QDeadlineTimer(5000)};
+  v.fusionIntent = Viewer::FusionIntent{14, QDeadlineTimer(5000)};
+  v.activateLibraryRequest();
+  QVERIFY(!v.requestedApp().isEmpty() && !v.launchOp && !v.libraryRequest.windowGrace);
+  v.stopPendingOpen(true);
+  v.stopPendingOpen(true);
+  QCOMPARE(unlisted.count(), 2);
+  QVERIFY(!v.fusionIntent && v.requestedApp().isEmpty());
+  v.isFusion = true;
+  v.activateLibraryRequest();
+  QVERIFY(!v.launchOp);
   v.remembered = v.personalPair = false;
   const auto key = v.enableAgent("Fixture", true, false, {1});
   QVERIFY(!key.isEmpty());
@@ -784,6 +873,28 @@ void ViewerTests::workspace() {
     QTest::mouseClick(w, Qt::LeftButton, {}, options->mapToScene(options->boundingRect().center()).toPoint());
     QTRY_VERIFY(!contextMenu->property("visible").toBool());
     QTRY_VERIFY(appSheet->property("visible").toBool());
+    auto *livePicture = w->findChild<QQuickItem *>("activeWindowPicture");
+    QVERIFY(livePicture);
+    const auto savedVideo = v.videoView;
+    const auto sendSample = [&](bool still, bool attached) {
+      QVariantList tracks{QVariantMap{{"source", 1}, {"track", 999}, {"interest", 3}, {"codec", "VP8"}},
+                          QVariantMap{{"source", 2}, {"track", 102}, {"interest", 3}, {"codec", "HEVC"}}};
+      if (attached)
+        tracks.append(QVariantMap{{"source", 1}, {"track", 101}, {"interest", 3}, {"activityKind", 3},
+                                  {"pictureCodec", "H.264"}, {"fixed", still},
+                                  {"streamCeiling", 60}, {"shownRate", 28.7}});
+      v.videoView = {{"fps", 120}, {"rows", tracks}};
+      emit v.videoChanged();
+    };
+    const auto summary = [&] { return livePicture->property("text").toString(); };
+    sendSample(false, true);
+    QTRY_VERIFY(summary().contains("H.264") && summary().contains("60 fps") && summary().contains("29 fps"));
+    sendSample(true, true);
+    QTRY_VERIFY(summary().contains("H.264") && !summary().contains("29 fps"));
+    sendSample(false, false);
+    QTRY_VERIFY(!summary().contains("H.264") && !summary().contains("VP8") && !summary().contains("HEVC"));
+    v.videoView = savedVideo;
+    emit v.videoChanged();
     capture("app-options");
     QTest::keyClick(w, Qt::Key_Escape);
     QTRY_VERIFY(!appSheet->property("visible").toBool());
@@ -933,6 +1044,254 @@ void ViewerTests::workspace() {
   v.rights = zeph::personalRights;
   v.isFusion = v.personalPair = v.remembered = true;
   v.catalogItem({{"app", "A"}, {"title", "Calculator"}, {"launchable", true}});
+  v.appPreference("A", "windowRate", 60);
+  v.appPreference("A", "windowRate", 47);
+  v.appPreference("A", "windowQuality", "office");
+  v.appPreference("A", "windowQuality", "custom");
+  v.appPreference("A", "launchView", "hd");
+  QCOMPARE(v.appPreferences("A")["windowRate"].toInt(), 60);
+  QCOMPARE(v.appPreferences("A")["windowQuality"].toString(), "office");
+  QCOMPARE(v.appPreferences("A")["launchView"].toString(), "hd");
+  QCOMPARE(v.appPreferences("B")["windowRate"].toInt(), -1);
+  QVERIFY(!v.agentConfiguration("A").contains("macOutput"));
+  {
+    QScopedValueRollback<decltype(v.sources)> keep(v.sources, {});
+    QScopedValueRollback<decltype(v.interest)> interests(v.interest, {});
+    for (int id : {20, 21, 22, 23}) {
+      v.sources[id] = {{"app", "A"}, {"id", id}, {"track", id + 70},
+                       {"epoch", id == 20 ? 38 : 39}, {"width", 650}, {"height", 450},
+                       {"popupSurface", id == 21}};
+      v.interest[id + 70] = id == 22 ? 1 : 3;
+    }
+    QCOMPARE(v.appOpenTarget("A", 0), 0);
+    v.appPreference("A", "launchAction", "reuse");
+    QVERIFY(!v.agentConfiguration("A").contains("launchAction"));
+    {
+      QScopedValueRollback<QVariantList> monitors(v.localOutputs,
+          {QVariantMap{{"key","A"},{"number",5}}, QVariantMap{{"key","B"},{"number",6}}});
+      QVariantMap window{{"app","A"},{"id",20},{"open",true},{"session","39"}};
+      QVERIFY(!v.moveMacWindow(window, "B")); // old epoch
+      window["id"] = 21;
+      QVERIFY(!v.moveMacWindow(window, "B")); // popup
+      window["id"] = 23;
+      QVERIFY(!v.moveMacWindow(window, "B")); // no local picture yet
+      QVERIFY(v.appPreferences("A").value("macOutput").toString().isEmpty());
+    }
+    v.appPreference("A", "launchAction", "invalid");
+    QCOMPARE(v.appOpenTarget("A", 0), 23);
+    v.sources[23]["restricted"] = true;
+    QCOMPARE(v.appOpenTarget("A", 0), 22);
+    v.appPreference("A", "launchAction", "new");
+    QCOMPARE(v.appOpenTarget("A", 22), 0);
+    QScopedValueRollback<bool> once(v.oneTimePair, true);
+    QCOMPARE(v.appOpenTarget("A", 22), 22);
+  }
+  v.restoreAppDefaults("A");
+  QCOMPARE(v.appPreferences("A")["launchAction"].toString(), "follow");
+  QCOMPARE(v.appPreferences("A")["windowQuality"].toString(), "follow");
+  QCOMPARE(v.appPreferences("A")["windowRate"].toInt(), -1);
+  QVERIFY(v.canSaveWorkspace());
+  const auto member = v.appKey("A").section('/', -1);
+  QVERIFY(!v.saveWorkspace("Design", {member, member}));
+  QVERIFY(!v.saveWorkspace("Design", {"unlisted"}));
+  QVERIFY(v.saveWorkspace("Design", {member}));
+  QVERIFY(!v.saveWorkspace("design", {member}));
+  QCOMPARE(v.workspaces().size(), 1);
+  QVERIFY(v.saveWorkspace("Office", {member}, "Design"));
+  QVERIFY(!v.restoreWorkspace("Design"));
+  const auto officeChoice = v.workspaces().front().toMap()["choice"].toString();
+  QVERIFY(!officeChoice.isEmpty());
+  {
+    QScopedValueRollback<bool> desktop(v.isFusion, false);
+    QVERIFY(!v.canSaveWorkspace() && v.canSwitchWorkspace());
+    const auto row = v.workspaces().front().toMap();
+    QVERIFY(row["switchView"].toBool() && row["choice"] != officeChoice);
+    QVERIFY(!v.restoreWorkspace("Office", {}, officeChoice));
+    QVERIFY(!v.restoreWorkspace("Office"));
+    QVERIFY(!v.saveWorkspace("Injected", {member}) && !v.removeWorkspace("Office"));
+    QScopedValueRollback<bool> readOnly(v.watchOnly, true);
+    QVERIFY(!v.canSwitchWorkspace() && v.workspaces().isEmpty());
+  }
+  {
+    QScopedValueRollback<quint64> stale(v.epoch, v.epoch + 1);
+    QVERIFY(!v.restoreWorkspace("Office", {}, officeChoice));
+  }
+  QVERIFY(v.restoreWorkspace("Office", {}, officeChoice));
+  QCOMPARE(v.workspaceProgress()["app"].toString(), "Calculator");
+  QCOMPARE(v.workspaceProgress()["done"].toInt(), 0);
+  QCOMPARE(v.workspaceProgress()["total"].toInt(), 1);
+  QVERIFY(!v.restoreWorkspace("Office"));
+  v.watchOnly = true;
+  QSignalSpy finishedSet(&v, &Viewer::workspaceResult);
+  v.workspaceTick();
+  QCOMPARE(finishedSet.count(), 1);
+  QCOMPARE(finishedSet.takeFirst().last().toInt(), 1);
+  QVERIFY(v.workspaceProgress().isEmpty());
+  QVERIFY(v.workspaces().isEmpty());
+  QVERIFY(!v.launchOp);
+  v.watchOnly = false;
+  QVERIFY(v.workspaceIssues().isEmpty());
+  {
+    // A renamed application must not be launched using a stale entry. Let
+    // the user retry just one item and keep the other failure visible.
+    const auto snapshot = v.apps;
+    v.apps.insert("other", {{"title","Notes"}, {"launchable", true}});
+    const auto other = v.appKey("other").section('/', -1);
+    QVERIFY(v.saveWorkspace("Pair", {member, other}));
+    auto *sheet = w->findChild<QObject *>("workspaceSheet");
+    QVERIFY(sheet && QMetaObject::invokeMethod(sheet, "manage"));
+    const auto pairSet = v.workspaces().first();
+    QVERIFY(QMetaObject::invokeMethod(sheet, "edit", Q_ARG(QVariant, pairSet)));
+    QVERIFY(QMetaObject::invokeMethod(sheet, "move", Q_ARG(QVariant, QVariant(1)),
+                                      Q_ARG(QVariant, QVariant(-1))));
+    const auto order = qvariant_cast<QJSValue>(sheet->property("picked")).toVariant().toStringList();
+    QCOMPARE(order, QStringList({other, member}));
+    QVERIFY(sheet->setProperty("showOrder", false));
+    QVERIFY(QMetaObject::invokeMethod(sheet, "clearOrUndo"));
+    QVERIFY(qvariant_cast<QJSValue>(sheet->property("picked")).toVariant().toList().isEmpty());
+    QVERIFY(QMetaObject::invokeMethod(sheet, "clearOrUndo"));
+    QCOMPARE(qvariant_cast<QJSValue>(sheet->property("picked")).toVariant().toStringList(), order);
+    QVERIFY(QMetaObject::invokeMethod(sheet, "close"));
+    QVERIFY(v.saveWorkspace("Pair", order, "Pair"));
+    QCOMPARE(v.workspaces().first().toMap()["keys"].toStringList(), order);
+    v.apps["A"]["title"] = "Another program";
+    v.apps.remove("other");
+    QVERIFY(v.saveWorkspace("Pair", {member, other}, "Pair", true));
+    QCOMPARE(v.workspaces().first().toMap()["names"].toStringList(), QStringList({"Calculator", "Notes"}));
+    QVERIFY(!v.saveWorkspace("Pair", {member, "unknown"}, "Pair"));
+    QVERIFY(v.restoreWorkspace("Pair"));
+    v.work.catalog = QDeadlineTimer(0);
+    v.workspaceTick();
+    v.work.next = QDeadlineTimer(0);
+    v.workspaceTick();
+    QCOMPARE(v.workspaceIssues().size(), 2);
+    QCOMPARE(v.workspaceIssues().first().toMap()["reason"].toString(), "missing");
+    QVERIFY(!v.launchOp && !v.retryWorkspaceApp("unrelated"));
+    QVERIFY(v.retryWorkspaceApp(other));
+    QCOMPARE(v.work.entries.size(), 1);
+    QCOMPARE(v.work.entries.front().toMap()["key"].toString(), other);
+    v.cancelWorkspace();
+    QCOMPARE(v.workspaceIssues().size(), 2);
+    QVERIFY(v.removeWorkspace("Pair"));
+    QVERIFY(v.workspaceIssues().isEmpty());
+    v.apps = snapshot;
+  }
+  QVERIFY(v.removeWorkspace("Office"));
+  QVERIFY(v.workspaces().isEmpty());
+  {
+    const auto roots = v.sources;
+    const QJsonArray frame{123, 0.25, 0.25, 720, 500};
+    v.sources[701] = {{"id", 701}, {"app", "A"}, {"width", 1400}, {"height", 900},
+                      {"track", 712}, {"geometry", 4}, {"epoch", qint64(v.epoch)}};
+    v.workspaceFrames[701] = {{"epoch", qint64(v.epoch)}, {"track", 712}, {"geometry", 4},
+                              {"macFrame", frame}};
+    const auto setsPath = "workspaces/" + v.deviceKey();
+    QVERIFY(v.saveWorkspace("Snap", {member}));
+    const auto entries = v.settings.value(setsPath).toList().first().toMap()["entries"].toList();
+    QCOMPARE(entries.first().toMap()["frames"].toMap()["0"].toList(), frame.toVariantList());
+    const QJsonArray moved{123, 0.5, 0.45, 640, 360};
+    v.workspaceFrames[701]["macFrame"] = moved;
+    QVERIFY(v.saveWorkspace("Keep", {member}, "Snap"));
+    QCOMPARE(v.settings.value(setsPath).toList().first().toMap()["entries"].toList(), entries);
+    QVERIFY(v.saveWorkspace("Snap", {member}, "Keep", true));
+    const auto revised = v.settings.value(setsPath).toList().first().toMap()["entries"].toList();
+    QCOMPARE(revised.first().toMap()["frames"].toMap()["0"].toList(), moved.toVariantList());
+    // Save a laptop arrangement, then a docked one. Returning to the first
+    // desk must use its own slots even while one window is minimized.
+    const auto originalDisplays = v.localOutputs;
+    v.localOutputs = {QVariantMap{{"key","laptop"},{"number",123}}};
+    QVERIFY(v.saveWorkspace("Desk", {member}));
+    auto desk = [&] { return v.workspaces().first().toMap(); };
+    QVERIFY(desk()["knownLayout"].toBool());
+    const auto single = v.localOutputs;
+    v.localOutputs.prepend(QVariantMap{{"key","monitor"},{"number",456}});
+    QVERIFY(!desk()["knownLayout"].toBool());
+    v.workspaceFrames[701]["macFrame"] = QJsonArray{456, 0.1, 0.3, 1000, 700};
+    QVERIFY(v.saveWorkspace("Desk", {member}, "Desk", true));
+    QCOMPARE(desk()["layoutCount"].toInt(), 2);
+    std::reverse(v.localOutputs.begin(), v.localOutputs.end());
+    QVERIFY(desk()["knownLayout"].toBool());
+    v.localOutputs = single;
+    v.workspaceFrames[701].remove("macFrame");
+    QVERIFY(v.saveWorkspace("Desk", {member}, "Desk", true));
+    const auto restored = v.settings.value(setsPath).toList().first().toMap()["entries"].toList().first().toMap();
+    QCOMPARE(restored["frames"].toMap()["0"].toList(), moved.toVariantList());
+    QCOMPARE(restored["outputs"].toMap()["0"].toString(), "laptop");
+    QCOMPARE(desk()["layoutCount"].toInt(), 2);
+    QVERIFY(v.removeWorkspace("Desk"));
+    v.localOutputs = originalDisplays;
+    v.workspaceFrames[701]["macFrame"] = moved;
+    QVERIFY(v.restoreWorkspace("Snap"));
+    v.work.frameWait.emplace(2000);
+    v.work.pendingFrames.insert(701);
+    auto receipt = v.sources.value(701);
+    receipt["serial"] = ++v.workspaceFrameSerial;
+    receipt["macFrame"] = moved;
+    receipt["left"] = 80;
+    receipt["top"] = 910;
+    const auto previousFrame = v.settings.value(v.savedFrameKey("A", 0));
+    receipt["ok"] = true;
+    v.workspaceReceipt("B", receipt);
+    QVERIFY(v.work.pendingFrames.contains(701));
+    ++v.workspaceFrameSerial;
+    v.workspaceReceipt("A", receipt);
+    QVERIFY(v.work.pendingFrames.contains(701));
+    receipt["serial"] = v.workspaceFrameSerial;
+    receipt["ok"] = false;
+    v.workspaceReceipt("A", receipt);
+    QVERIFY(v.work.pendingFrames.isEmpty() && v.work.refusedPlacement);
+    QCOMPARE(v.settings.value(v.savedFrameKey("A", 0)), previousFrame);
+    v.work.pendingFrames.insert(701);
+    receipt["ok"] = true;
+    v.workspaceReceipt("A", receipt);
+    QCOMPARE(v.settings.value(v.savedFrameKey("A", 0)).toMap()["bounds"].toList(),
+             moved.toVariantList());
+    receipt["macFrame"] = frame;
+    v.workspaceReceipt("A", receipt);
+    QCOMPARE(v.settings.value(v.savedFrameKey("A", 0)).toMap()["bounds"].toList(),
+             moved.toVariantList());
+    v.work.ticket = v.launchOp = 812;
+    v.cancelWorkspace();
+    QVERIFY(v.work.name.isEmpty() && !v.launchOp);
+    // Updating a visible sibling must not drop a minimized window's saved
+    // frame just because only the first snapshot has arrived.
+    v.sources[702] = v.sources[701];
+    v.sources[702]["id"] = 702;
+    v.sources[702]["track"] = 713;
+    v.workspaceFrames[702] = {{"epoch", qint64(v.epoch)}, {"track", 713},
+                              {"geometry", 4}, {"macFrame", frame}};
+    QVERIFY(v.saveWorkspace("Snap", {member}, "Snap", true));
+    v.workspaceFrames.remove(702);
+    v.workspaceFrames[701]["macFrame"] = frame;
+    QVERIFY(v.saveWorkspace("Snap", {member}, "Snap", true));
+    const auto updated = v.settings.value(setsPath).toList().first().toMap()["entries"]
+                             .toList().first().toMap()["frames"].toMap();
+    QCOMPARE(updated["0"].toList(), frame.toVariantList());
+    QCOMPARE(updated["1"].toList(), frame.toVariantList());
+    v.sources.remove(702);
+    v.placement.forget(702);
+    // A catalog track alone is not proof that a window is visible. Stop
+    // after a close during launch instead of creating another instance.
+    QVERIFY(v.restoreWorkspace("Snap"));
+    v.work.ticket = 813;
+    v.workspaceTick();
+    QCOMPARE(v.work.selectedWindow, 701);
+    QVERIFY(v.workspaceProgress()["waitingForPicture"].toBool());
+    v.sources[701]["track"] = 0;
+    v.work.next = QDeadlineTimer(0);
+    v.workspaceTick();
+    QVERIFY(v.work.frameWait && !v.launchOp);
+    v.sources.remove(701);
+    v.work.next = QDeadlineTimer(0);
+    v.workspaceTick();
+    QVERIFY(v.work.name.isEmpty() && !v.launchOp);
+    QCOMPARE(v.workspaceIssues().first().toMap()["reason"].toString(), "closed");
+    QVERIFY(v.removeWorkspace("Snap"));
+    v.workspaceFrames.clear();
+    v.placement.forget(701);
+    v.sources = roots;
+  }
+  QVERIFY(v.saveWorkspace("From Home", {member}));
   v.remember("A");
   emit v.changed();
   emit v.catalogChanged();
@@ -959,9 +1318,67 @@ void ViewerTests::workspace() {
   QVERIFY(homePage);
   homePage->setProperty("contentY", homePage->property("contentHeight").toInt() - homePage->height());
   capture("device-recent-apps");
+  auto *fromHome = w->findChild<QQuickItem *>("recentWorkspaces");
+  auto *savedSets = w->findChild<QObject *>("workspaceSheet");
+  QVERIFY(fromHome && savedSets);
+  auto *switchRecent = w->findChild<QQuickItem *>("chooseRecentDevice");
+  QVERIFY(switchRecent && !switchRecent->isVisible());
+  {
+    const QString another(64, 'D');
+    QString second;
+    {
+      QScopedValueRollback peer(v.peerKey, another);
+      second = v.deviceKey();
+    }
+    auto entry = card;
+    entry["name"] = "Office";
+    entry["key"] = second;
+    entry["publicKey"] = another;
+    entry["last"] = 1;
+    entry["hostEndpoint"] = "192.0.2.2:48730";
+    v.settings.setValue("devices/" + second, entry);
+    v.settings.setValue("workspaces/" + second, v.settings.value("workspaces/" + labKey));
+    v.presence[second] = {1, "192.0.2.2:48730", QDeadlineTimer(10000)};
+    emit v.devicesChanged();
+    QTRY_VERIFY(switchRecent->isVisible());
+    QTRY_COMPARE(recentStrip->property("deviceId").toString(), oldCard["id"].toString());
+    QVERIFY(QMetaObject::invokeMethod(switchRecent, "click"));
+    const auto alternate = [&] { return findItem(findItem, w->contentItem(), "pickLibraryDevice1"); };
+    QTRY_VERIFY(alternate() && alternate()->isVisible());
+    QVERIFY(QMetaObject::invokeMethod(alternate(), "click"));
+    QTRY_COMPARE(recentStrip->property("deviceId").toString(), "/" + second);
+    QVERIFY(!v.opening());
+    emit v.devicesChanged();
+    QVERIFY(QMetaObject::invokeMethod(fromHome, "click"));
+    QTRY_VERIFY(savedSets->property("opened").toBool());
+    QCOMPARE(savedSets->property("target").toString(), "/" + second);
+    v.presence.remove(second);
+    emit v.devicesChanged();
+    QTRY_VERIFY(!savedSets->property("visible").toBool());
+    QTRY_VERIFY(!switchRecent->isVisible());
+    QCOMPARE(recentStrip->property("deviceId").toString(), oldCard["id"].toString());
+    QVERIFY(!v.opening());
+    v.forget(second);
+  }
+  QTRY_VERIFY(fromHome->isVisible());
+  QVERIFY(QMetaObject::invokeMethod(fromHome, "click"));
+  QTRY_VERIFY(savedSets->property("opened").toBool());
+  QCOMPARE(savedSets->property("target").toString(), oldCard["id"].toString());
+  QVERIFY(homePage->isVisible() && !v.opening());
+  {
+    QScopedValueRollback cache(v.libraryCache);
+    v.libraryCache.clear();
+    auto cold = v.libraryDevices(true);
+    QCOMPARE(cold.size(), 1);
+    QCOMPARE(cold.first().toMap()["id"], oldCard["id"]);
+    QVERIFY(cold.first().toMap()["items"].toList().isEmpty());
+    QVERIFY(cold.first().toMap()["workspace"].toBool());
+  }
   v.presence.remove(labKey);
   emit v.devicesChanged();
   QTRY_VERIFY(!recentStrip->isVisible());
+  QTRY_VERIFY(!savedSets->property("visible").toBool());
+  QVERIFY(!v.opening());
   shell.show(1);
   card["trustScope"] = int(zeph::Fusion | zeph::Input);
   v.settings.setValue(record, card);

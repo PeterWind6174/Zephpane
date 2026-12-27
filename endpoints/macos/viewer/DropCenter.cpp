@@ -138,6 +138,8 @@ void DropCenter::receipt(int source, bool toMac, const QString &status,
       {"busy", {"正在处理上一次拖放，请稍候", "上次拖放仍在進行，請稍候", "Wait for the previous drop to finish"}},
       {"source", {"请检查本地文件、文件名和读取权限", "請檢查本機檔案、檔名和讀取權限", "Check the local files, names and read access"}},
       {"selection", {"请选中本地文件，拖出后再松开", "請選取本機檔案，拖出後再放開", "Select local files and drag outside before releasing"}},
+      {"unclearItem", {"无法区分所选文件。请在资源管理器中显示扩展名后重试", "無法區分選取的檔案。請在檔案總管顯示副檔名後重試", "Show file extensions in Explorer to distinguish the selected file."}},
+      {"unclearFolder", {"落点不明确。请打开目标目录，选「窗口 → 发送文件到此窗口」", "放置位置不明。請開啟目標資料夾，選「視窗 → 傳送檔案到此視窗」", "Open the folder, then choose Window → Send Files to This Window."}},
       {"scope", {"文件不在允许读取的目录内，请检查 Windows 文件权限", "檔案不在允許讀取的目錄內，請檢查 Windows 檔案權限", "Check which Windows folders are shared for reading"}},
       {"preparing", {"资源管理器仍在读取所选项目，请稍后重新拖出", "檔案總管仍在讀取所選項目，請稍後再拖出", "Explorer was still reading the selection. Drag again in a moment."}},
       {"wait", {"尚未取得文件，请等到显示文件图标后再松开", "尚未取得檔案，請等到出現檔案圖示再放開", "Wait for the file icon before releasing"}},
@@ -432,7 +434,7 @@ bool DropCenter::chooseDocuments() {
                                   generation = v.viewerGeneration](QList<QUrl> urls) {
     if (self && self->active() && self->fileActive() && self->v.epoch == epoch &&
         self->v.viewerGeneration == generation && (self->v.fileCenter.allowed & FileReceive))
-      self->v.documentCenter.preview(std::move(urls));
+      self->v.documentCenter.inspect(std::move(urls));
   });
 }
 bool DropCenter::revealFile(QString item) {
@@ -444,7 +446,7 @@ bool DropCenter::revealFile(QString item) {
 }
 bool DropCenter::reviewFile(QString item) {
   auto data = files({std::move(item)});
-  return data && (v.fileCenter.allowed & FileReceive) && v.documentCenter.preview(data->urls());
+  return data && (v.fileCenter.allowed & FileReceive) && v.documentCenter.inspect(data->urls());
 }
 bool DropCenter::dragFiles(QStringList items) {
   return sendToSystem(files(std::move(items)));
@@ -512,8 +514,10 @@ QJsonObject DropCenter::explorerOffer(const QJsonObject &j) {
   if (items.isEmpty()) {
     if (j["problem"] != "scope" && j["problem"] != "selection" && j["problem"] != "preparing")
       return {};
+    const bool unclear = j["problem"] == "selection" && j["unclearItem"].toBool();
     return {{"type", "finderOffer"}, {"id", id}, {"gesture", j["gesture"]},
-            {"problem", j["problem"]}, {"epoch", row["epoch"]}, {"track", row["track"]},
+            {"problem", unclear ? QJsonValue("unclearItem") : j["problem"]},
+            {"epoch", row["epoch"]}, {"track", row["track"]},
             {"geometry", row["geometry"]}, {"inputVersion", qint64(v.inputVersion)},
             {"viewerGeneration", v.viewerGeneration}};
   }

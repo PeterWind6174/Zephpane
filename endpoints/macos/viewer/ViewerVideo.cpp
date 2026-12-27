@@ -6,6 +6,7 @@
 #include <IOKit/ps/IOPSKeys.h>
 #include <IOKit/ps/IOPowerSources.h>
 #include <QDesktopServices>
+#include <QDateTime>
 #include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -91,7 +92,10 @@ void Viewer::startConnection() {
   shownNotices.clear();
   peerBuild.clear();
   peerProtocol = -1;
+  remoteRange = {};
   healthVersion = false;
+  canOfferRelease = false;
+  canStageRelease = false;
   diagnostic.retire();
   lockReturn.reset();
   closeStatsPreview();
@@ -104,21 +108,37 @@ void Viewer::startConnection() {
   const bool hadDiagnostics = hasLastDiagnostics();
   lastDiagnostics.clear();
   archivedRoute.clear();
+  controlHistory = {};
   recent = {};
   lastRecentReport = 0;
   connectionClock.start();
   milestones.clear();
   remoteMilestones.clear();
+  if (recovery && recovery->issuing && requestClock.isValid()) {
+    // Retain time waiting for a network and any earlier transport attempt.
+    // The peer's own clock and the timeout thresholds stay route-relative.
+    inheritRequest(requestClock);
+    if (recovery->routed) recordStage("autoRoute");
+  } else {
+    requestClock = connectionClock;
+  }
   firstInput = 0;
   recordStage("start");
   if (hadDiagnostics)
     emit videoChanged();
 }
+void Viewer::inheritRequest(const QElapsedTimer &origin) {
+  if (!origin.isValid() || !opening()) return;
+  requestClock = origin;
+  const auto previous = requestClock.msecsTo(connectionClock);
+  if (previous > 0) milestones["priorMs"] = previous;
+}
 void Viewer::stopConnection() {
+  stopPendingOpen(false);
+  if (recovery && recovery->linked && !scanning) closeDiscovery();
   sleepIntent.reset();
   lockReturn.reset();
   closeStatsPreview();
-  documentCenter.cancelOpening();
   recovery.reset();
   if (!connectionClock.isValid())
     return;
@@ -137,22 +157,51 @@ void Viewer::stopConnection() {
     // Keep only scalar, non-identifying summaries of the last five interactive
     // sessions in memory. The full report still expires at the next connect.
     if (milestones.contains("display") && !agentLink && !onSecureDesktop) {
+      const auto prior = milestones.value("priorMs").toLongLong();
+      const auto displayed = milestones.value("display").toLongLong();
       QVariantMap item{{"route", archivedRoute}, {"fusion", isFusion && !isPreview},
-                       {"durationMs", connectionClock.elapsed()},
-                       {"firstFrame", milestones.value("display")}};
+                       {"durationMs", prior + connectionClock.elapsed()},
+                       {"firstFrame", prior + displayed}};
+      if (prior) item["priorMs"] = prior;
       if (videoView.value("route").toString() == archivedRoute) {
         item["delay"] = videoView.value("controlMs", -1);
         item["fps"] = videoView.value("peakShownRate", -1);
         if (videoView.value("hasRate").toBool())
           item["mbps"] = videoView.value("mbps");
       }
+      controlHistory.summarize(item);
+      const auto grant = milestones.value("granted", -1).toLongLong();
+      if (grant >= 0 && displayed >= grant) {
+        item["grantMs"] = grant;
+        item["renderMs"] = displayed - grant;
+      }
+      item["resumed"] = milestones.contains("reconnect");
+      item["accountRetry"] = milestones.contains("autoRoute");
+      item["lanReturn"] = milestones.contains("nearbyReturn");
+      item["endedAt"] = QDateTime::currentMSecsSinceEpoch();
+      item["hd"] = isFusion && !isPreview && !movedDisplay.isEmpty();
+      // No disk history and no identity in the exportable diagnostics.
+      // Associate a summary only with an already trusted personal card.
+      QString owner;
+      if (remembered && personalPair && !oneTimePair && !peerKey.isEmpty() &&
+          prefs.value("rememberDevices").toBool() && !trustRecord().isEmpty() &&
+          settings.contains(trustRecord())) {
+        if (selfHosted() && !expectedBinding.isEmpty())
+          owner = groupBook.accountKey(expectedBinding);
+        else if (!selfHosted())
+          owner = "lan-" + deviceKey();
+      }
       sessionSummaries.prepend(item);
-      if (sessionSummaries.size() > 5)
+      sessionOwners.prepend(owner);
+      if (sessionSummaries.size() > 5) {
         sessionSummaries.removeLast();
+        sessionOwners.removeLast();
+      }
       emit sessionHistoryChanged();
     }
   }
   connectionClock.invalidate();
+  requestClock.invalidate();
   recent = {};
   lastRecentReport = 0;
   emit startupChanged();
@@ -168,9 +217,21 @@ void Viewer::dismissStartup() {
   emit startupChanged();
   emit changed();
 }
+QVariantMap Viewer::deviceSessions() const {
+  QVariantMap results;
+  for (qsizetype i = 0; i < sessionOwners.size() && i < sessionSummaries.size(); ++i) {
+    const auto &key = sessionOwners.at(i);
+    if (key.isEmpty()) continue;
+    auto rows = results.value(key).toList();
+    rows.append(sessionSummaries.at(i));
+    results[key] = rows;
+  }
+  return results;
+}
 void Viewer::clearSessionHistory() {
   dropCenter.clearReceipts();
   sessionSummaries.clear();
+  sessionOwners.clear();
   emit sessionHistoryChanged();
   if (!connectionClock.isValid() && hasLastDiagnostics())
     forgetDiagnostics();
@@ -183,6 +244,7 @@ void Viewer::forgetDiagnostics() {
   archivedRoute.clear();
   if (!sessionSummaries.isEmpty()) {
     sessionSummaries.clear();
+    sessionOwners.clear();
     emit sessionHistoryChanged();
   }
   milestones.clear();
@@ -328,6 +390,8 @@ void Viewer::selectedRoute(const QString &value) {
   // ICE may change while the two codes are still on screen. The periodic
   // video counters begin later, and are also reset between desktop and fusion.
   // Store only the validated candidate types, transport and relative time.
+  if (connectionClock.isValid())
+    controlHistory.route(kind, connectionClock.elapsed());
   if (kind != "unknown" &&
       (routeHistory.isEmpty() ||
        routeHistory.last().toMap().value("route").toString() != kind)) {
@@ -370,7 +434,7 @@ void Viewer::clearVideo(bool all) {
   videoView.clear();
   controlProbe = 0;
   lastControlMs = -1;
-  supportsMedia = supportsDelay = false;
+  supportsMedia = supportsDelay = supportsWindowPicture = false;
   delays.clear();
   if (detail)
     detail->clear();
@@ -534,7 +598,7 @@ void Viewer::configureVideo(bool refreshOnly) {
         {"kbps", qBound(256, prefs["bitrate"].toInt(), 64000)},
         {"detail",
          bool(detail) && (index != 5 || prefs["stillImages"].toBool())},
-        {"battery", battery}};
+        {"battery", battery}, {"lowData", lowDataMode}};
   addVideoChoices(media);
   if ((!refreshOnly || lastMediaOptions != media) && send(media))
     lastMediaOptions = media;
@@ -597,6 +661,14 @@ void Viewer::sendInterest(const QJsonObject &row, int level) {
                      {"geometry", row["geometry"]},
                      {"track", row["track"]},
                      {"level", level}};
+  const auto app = row["app"].toString();
+  if (appPictureAvailable() && isFusion && !app.isEmpty() && !row["menu"].toBool() &&
+      !row["restricted"].toBool() && !row["systemDialog"].toBool()) {
+    const auto prefix = appPresentationKey(app) + "/";
+    const int quality = pictureProfile(settings.value(prefix + "windowQuality").toString());
+    update["windowProfile"] = quality < 0 || quality == 5 ? 7 : quality;
+    update["windowRate"] = settings.value(prefix + "windowRate", 1).toInt();
+  }
   const auto serial = held.value(row["track"].toInteger());
   if (level >= 2 && serial > 0)
     update["stillSerial"] = serial;
@@ -651,7 +723,9 @@ void Viewer::mediaTick() {
     emit videoChanged();
   }
   if (!controlTime.isValid() ||
-      controlTime.elapsed() > (controlProbe ? 4000 : 1000)) {
+      controlTime.elapsed() > (controlProbe ? ControlHistory::timeoutMs : 1000)) {
+    if (controlProbe && controlTime.isValid() && !hiddenView && !onSecureDesktop)
+      controlHistory.observe(controlTime.elapsed());
     controlTime.start();
     controlProbe = send({{"action", "report"}});
   }
@@ -669,6 +743,8 @@ void Viewer::mediaEvent(const QJsonObject &j) {
   if (type == "report") {
     if (controlProbe && j["op"].toInteger() == qint64(controlProbe)) {
       lastControlMs = controlTime.elapsed();
+      if (!hiddenView && !onSecureDesktop)
+        controlHistory.observe(lastControlMs);
       if (lastControlMs >= 200)
         peer->noteDelayedControl();
       controlAge.start();
@@ -695,6 +771,13 @@ void Viewer::mediaEvent(const QJsonObject &j) {
     if (detail)
       detail->clear();
   } else if (type == "videoStats") {
+    if (canOfferRelease && j.contains("releaseOp") && releases.peer().second) {
+      const auto op = j["releaseOp"].toInteger();
+      if (op > 0)
+        releases.peerStatus(quint64(op), j["releaseStep"].toString(), j["releasePercent"].toInt(-1),
+                            {j["releaseSpeed"].toInt(), j["releaseSecondsLeft"].toInt(),
+                             j["releaseResuming"].toBool()});
+    }
     if (remoteMilestones.isEmpty() && j["startup"].isObject()) {
       // Fixed numeric fields only. Never copy a host-provided object into
       // the diagnostic export or use host times for authorization.
@@ -792,7 +875,8 @@ void Viewer::mediaEvent(const QJsonObject &j) {
             "lost",         "efficient", "configured",  "avc",      "fallback",
             "delayReports", "advanced", "hdr", "mapped", "screenHDR",
             "colorFailed", "peakNits", "displayBits", "chroma", "displayHz", "streamCeiling",
-            "poolLimited", "wideLimit", "yielding", "stillRetries"})
+            "poolLimited", "wideLimit", "yielding", "stillRetries", "windowRate", "windowKbps",
+            "activityKind", "appRate"})
         if (raw[k].isDouble() || raw[k].isBool())
           row[k] = raw[k].toVariant();
       // Optional, numeric sender diagnostics only. Older hosts omit them.
@@ -875,6 +959,7 @@ void Viewer::mediaEvent(const QJsonObject &j) {
       // across unrelated windows. -1 means no comparable pair of samples.
       const bool visible = row.value("interest").toInt() >= 2 &&
                            interest.value(id, 2) >= 2 && !retiredForWake.contains(id);
+      row["visibleHere"] = visible;
       if (row.value("fixed").toBool() && visible)
         stillVisible = true;
       if (!row.value("fixed").toBool() && visible) {
@@ -1155,7 +1240,12 @@ void Viewer::evaluatePicture(const QJsonObject &report, const QVariantMap &strea
   const bool hevc = choice == "hevc", avc = choice == "avc";
   const bool software = format == "VP8" || format == "VP9";
   const bool wide = chroma == 422 || chroma == 444;
-  const int rate = prefs.value("frameRate").toInt();
+  // The per-app choice can explicitly be Auto, even when the global
+  // setting asks for 120 fps. Compare the cap to this stream's request.
+  const int overrideRate = isFusion ? stream.value("appRate", -1).toInt() : -1;
+  const int rate = overrideRate == 0 || overrideRate == 30 ||
+                   overrideRate == 60 || overrideRate == 120
+                       ? overrideRate : prefs.value("frameRate").toInt();
   const int ceiling = stream.value("streamCeiling", report["fps"].toInt()).toInt();
   const int windows = stream.value("displayHz").toInt();
   const int mac = stream.value("viewerHz").toInt();

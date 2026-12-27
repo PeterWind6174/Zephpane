@@ -52,7 +52,12 @@ test('loopback only, instance isolation, administrator, headers, migration, reco
   await reject(admin(account, 'disable', {user: account.user}), 403);
   await assert.rejects(discover(origin, secret()));
   cli(dir, ['serve'], false);
-  const {file} = await admin(account, 'backup');
+  const before = await admin(account, 'overview');
+  assert.equal(before.runtime.admin_snapshot, null);
+  assert.ok(before.runtime.started <= before.server_time && before.runtime.schema > 0);
+  assert.match(before.runtime.sha256, /^[a-f0-9]{64}$/);
+  const {file, created} = await admin(account, 'backup');
+  assert.equal((await admin(account, 'overview')).runtime.admin_snapshot, created);
   assert.equal(existsSync(join(dir, file)), true);
   await reject(admin(account, 'backup'), 429);
   const stale = host.sign({op: 'poll'});
@@ -210,6 +215,14 @@ test('key proof, trust, once-only admission, encrypted offer/answer, renewal, en
     assert.equal(readFileSync(join(dir, 'state.sqlite')).includes(value), value === host.key);
   }
   await admin(account, 'end', {session: request.id});
+  const times = (await admin(account, 'overview')).connection_times;
+  assert.equal(times.ended, 1);
+  assert.equal(times.accept.count, 1);
+  assert.equal(times.exchange.count, 1);
+  assert.ok(times.exchange.median_ms >= 0 && times.exchange.p95_ms === times.exchange.median_ms);
+  assert.doesNotMatch(JSON.stringify(times), /session|host|viewer|device/);
+  await admin(account, 'clear_audit');
+  assert.equal((await admin(account, 'overview')).connection_times.ended, 0);
   assert.equal((await viewer.poll()).session, null);
   await reject(host.command({op: 'ack', session: request.id, sequence: 1}), 404);
   const retry = await viewer.connect(host.id, ['fusion'], secret());

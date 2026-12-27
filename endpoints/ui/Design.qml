@@ -2,6 +2,22 @@ pragma ComponentBehavior: Bound
 import QtQuick
 
 QtObject {
+    function transferEta(job): string {
+        if (!job.payload || job.paused || job.waiting || !(job.bytesPerSecond > 0) ||
+            !(job.total > job.bytes)) return ""
+        const seconds = Math.ceil((job.total - job.bytes) / job.bytesPerSecond)
+        if (seconds <= 2 || !isFinite(seconds)) return ""
+        if (seconds >= 3600)
+            return t("约 %1 小时","約 %1 小時","~%1 h").arg(Math.ceil(seconds / 360) / 10)
+        return seconds >= 60
+            ? t("约 %1 分钟","約 %1 分鐘","~%1 min").arg(Math.ceil(seconds / 60))
+            : t("约 %1 秒","約 %1 秒","~%1 s").arg(seconds)
+    }
+    function fileSize(n: real): string {
+        let i = 0
+        while (n >= 1024 && i < 4) { n /= 1024; ++i }
+        return n.toFixed(i ? 1 : 0) + " " + ["B","KiB","MiB","GiB","TiB"][i]
+    }
     id: d
     required property var session
     required property var shell
@@ -121,6 +137,21 @@ QtObject {
         return Array.from(available).map(mode => [mode, mode === "standard"
             ? t("标准融合","標準融合","Fusion") : viewAction(mode)])
     }
+    function updatesLabel(info): string {
+        if (info.phase === "downloading") return t("查看下载进度","查看下載進度","Download progress")
+        if (info.phase === "ready") return t("查看安装包","查看安裝包","View download")
+        if (info.phase !== "available") return t("检查更新","檢查更新","Check for updates")
+        return info.order > 0 ? t("发现新版本","發現新版本","Update available")
+                              : t("服务版本不同","服務版本不同","Different release")
+    }
+    function selectedCard(cards, id, previous) {
+        if (!id) return null
+        const exact = cards.find(row => row.id === id)
+        if (exact) return exact
+        if (previous?.id !== id || !previous.selection) return null
+        const matches = cards.filter(row => row.selection === previous.selection)
+        return matches.length === 1 ? matches[0] : null
+    }
     function initialView(available: var, choice: string, device: var, personal: bool): string {
         // Older versions saved a UI-only choice in connection-views.ini.
         // A later explicit selection in either UI takes precedence.
@@ -172,6 +203,37 @@ QtObject {
         return {label: t("源尺寸 → 发送尺寸","來源尺寸 → 傳送尺寸","Source → sent"),
                 value: source + " → " + sent}
     }
+    function streamActivity(kind): string {
+        switch (kind) {
+        case 1: return t("静态阅读","靜態閱讀","Reading")
+        case 2: return t("交互","互動","Interaction")
+        case 3: return t("连续画面","連續畫面","Motion")
+        case 4: return t("排队节流","佇列節流","Queue backoff")
+        case 5: return t("电池供电","電池供電","Battery")
+        case 6: return t("低数据模式","低數據模式","Low Data Mode")
+        default: return t("手动画质","手動畫質","Manual quality")
+        }
+    }
+    function windowVideo(entry, rows): string {
+        if (!entry?.open || !entry.videoTrack || entry.restricted || entry.owner) return ""
+        // Window IDs can be reused during a stream replacement. Never report
+        // a sibling, old track or aggregate rate as this window's result.
+        const row = rows.find(x => x.source === entry.id && x.track === entry.videoTrack)
+        if (!row) return ""
+        if (!row.interest) return t("已暂停采集","已暫停擷取","Capture paused")
+        const parts = []
+        if (row.pictureCodec || row.codec) parts.push(row.pictureCodec || row.codec)
+        if (row.fixed) parts.push(t("已补原图","已補原圖","Source pixels"))
+        else if (row.yielding) parts.push(t("后台节流","背景節流","Background throttling"))
+        else if (row.activityKind !== undefined) parts.push(streamActivity(row.activityKind))
+        if (row.streamCeiling > 0)
+            parts.push(t("发送上限 %1 fps","傳送上限 %1 fps","Send limit %1 fps").arg(row.streamCeiling))
+        if (!row.fixed && row.shownRate > 0)
+            parts.push(t("显示 %1 fps","顯示 %1 fps","Showing %1 fps").arg(row.shownRate < 1 ? "<1" : Math.round(row.shownRate)))
+        const limit = streamLimit(row)
+        if (limit) parts.push(limit)
+        return parts.join("  ·  ")
+    }
     function streamLimit(row): string {
         if (row.interest && !row.fixed) {
             if (row.limited === "bandwidth") return t("带宽受限","頻寬受限","Limited by bandwidth")
@@ -188,6 +250,18 @@ QtObject {
             return t("局域网直连","區域網路直連","Local network")
         return t("直接连接","直接連線","Direct")
     }
+    function startBreakdown(row): string {
+        const parts = []
+        if (row.accountRetry) parts.push(t("改用账号线路","改用帳號連線","Switched to account"))
+        else if (row.lanReturn) parts.push(t("恢复时选用局域网","恢復時選用區域網路","Resumed over LAN"))
+        else if (row.resumed) parts.push(t("重新连接","重新連線","Reconnect"))
+        if (row.priorMs) parts.push(t("等待与重试 ","等候與重試 ","Wait and retry ") + row.priorMs + " ms")
+        if (typeof row.grantMs === "number") {
+            parts.push(t("建立连接与授权 ","建立連線與授權 ","Connect and authorize ") + row.grantMs + " ms")
+            parts.push(t("授权后至首帧 ","授權後至首幀 ","From grant to first frame ") + row.renderMs + " ms")
+        }
+        return parts.join("  ·  ")
+    }
     function routeSummary(kind: string): string {
         if (!kind || kind === "unknown") return t("连接路径待确认","連線路徑待確認","Checking connection path")
         const [candidates, transport] = kind.split("/")
@@ -203,6 +277,15 @@ QtObject {
         return t("控制往返 ","控制往返 ","Control RTT  ") + rtt + "     " + rate
     }
     readonly property string windowsFolder: (hostSide ? session.local.folderSelected : session.transfers.state.selectedFolder) ? t("本次共享目录","本次共享目錄","Shared folder") : "Exchange"
+    function windowsPath(path: string): string {
+        if (!path) return windowsFolder
+        const parts = path.split("/")
+        if (hostSide || !session.transfers.state.locations?.includes(parts[0])) return windowsFolder + "/" + path
+        const location = parts.shift()
+        if (location === "@home")
+            return [t("用户目录","使用者目錄","Home")].concat(parts).join("/")
+        return location.slice(-1) + ":/" + parts.join("/")
+    }
     readonly property string comingSoon: t("正在开发中","開發中","In development")
     // Stable IDs are also used by native menu actions and persisted links.
     // The command palette and the visible tabs use the same labels and
@@ -339,8 +422,14 @@ QtObject {
         case "正在重新核验原设备": return t(s,"正在重新核驗原裝置","Verifying the original device again.")
         case "桌面已恢复，正在重新核验设备": return t(s,"桌面已恢復，正在重新核驗裝置","The desktop is back. Verifying the device again.")
         case "网络连接中断，正在重新核验设备": return t(s,"網路中斷，正在重新核驗裝置","Connection lost. Verifying the device again.")
+        case "正在等待网络恢复": return t(s,"正在等待網路恢復","Waiting for a network")
+        case "局域网无响应，正在通过账号重新核验设备": return t(s,"區域網路無回應，正在透過帳號重新核對裝置","No LAN response. Checking the device through your account.")
         case "控制响应中断，正在重新核验设备": return t(s,"控制回應中斷，正在重新核驗裝置","Control stopped responding. Verifying the device again.")
         case "未能恢复原授权，请在设备页重新连接": return t(s,"無法恢復原授權，請在裝置頁重新連線","Couldn’t verify the previous permissions. Reconnect from Devices.")
+        case "网络尚未恢复，联网后请重新连接": return t(s,"網路尚未恢復，連網後請重新連線","No network yet. Reconnect when you're back online.")
+        case "等待设备上线超时，请检查 Windows 的接入状态": return t(s,"等待裝置上線逾時，請檢查 Windows 的接入狀態","The PC is still offline. Check access on Windows.")
+        case "自动重连超时，请在设备页重新连接": return t(s,"自動重連逾時，請在裝置頁重新連線","Automatic reconnection timed out. Try again from Devices.")
+        case "局域网设备未响应，请检查网络或设备状态": return t(s,"區域網路裝置未回應，請檢查網路或裝置狀態","The local PC didn’t respond. Check the connection and the PC.")
         case "等待期间连接中断。请重新连接": return t(s,"等候期間連線中斷。請重新連線。","The connection dropped while waiting. Please reconnect.")
         case "控制响应超时，已暂停远程操作": return t(s,"控制回應逾時，已暫停遠端操作","Control timed out. Remote input is paused.")
         case "网络已恢复，正在更新画面": return t(s,"網路已恢復，正在更新畫面","Connection restored. Updating the picture.")

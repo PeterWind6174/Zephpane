@@ -28,7 +28,8 @@ public:
   // resumed marks a switch back from a confirmed still. Only the current
   // foreground track may displace other tracks under memory pressure.
   bool observe(uint64_t track, int w, int h, const uint8_t *bgra, int stride,
-               bool *resumed = nullptr, bool preferred = false);
+               bool *resumed = nullptr, bool preferred = false,
+               unsigned settleMs = 0, unsigned kibPerSecond = 0);
   // Re-offer the unchanged pixels after a hold without reusing an old receipt.
   void refresh(uint64_t track);
   // On uncover, only keep an exact still that both sides acknowledge.

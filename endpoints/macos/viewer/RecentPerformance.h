@@ -1,9 +1,81 @@
 #pragma once
 #include <QJsonObject>
+#include <QMap>
 #include <QVariantList>
 #include <QVariantMap>
 #include <algorithm>
 #include <array>
+
+// One observation per completed control request, including timeouts. A QoS
+// report can arrive multiple times for one control response. Sampling those
+// reports would overweight stale values while the connection is congested.
+struct ControlSamples {
+  static constexpr qint64 timeoutMs = 4000;
+  QMap<int, quint32> counts;
+  quint32 replies{}, timeouts{};
+
+  void observe(qint64 ms) {
+    if (ms > timeoutMs)
+      ++timeouts;
+    else if (ms >= 0) {
+      ++counts[int(ms)];
+      ++replies;
+    }
+  }
+
+  void summarize(QVariantMap &out) const {
+    out.remove("medianMs");
+    out.remove("p95Ms");
+    out["replies"] = replies;
+    out["timeouts"] = timeouts;
+    quint64 total = 0;
+    for (auto i = counts.cbegin(); i != counts.cend(); ++i) {
+      total += i.value();
+      if (total * 2 >= replies && !out.contains("medianMs"))
+        out["medianMs"] = i.key();
+      if (total * 100 >= quint64(replies) * 95) {
+        out["p95Ms"] = i.key();
+        break;
+      }
+    }
+  }
+};
+
+// Split at measured ICE transport changes. Freeze each finished histogram
+// as scalars. Keep aggregate percentiles across the entire connection.
+struct ControlHistory : ControlSamples {
+  ControlSamples part;
+  QVariantList sections;
+  quint32 changes{};
+  void route(const QString &kind, qint64 atMs) {
+    if (kind.isEmpty() || kind == "unknown" || atMs < 0) return;
+    if (!sections.isEmpty()) {
+      auto last = sections.last().toMap();
+      if (last.value("route") == kind) return;
+      part.summarize(last);
+      sections.last() = last;
+      ++changes;
+      part = {};
+    }
+    if (sections.size() == 8) sections.removeFirst();
+    sections.append(QVariantMap{{"route", kind}, {"atMs", atMs}});
+  }
+  void observe(qint64 ms) {
+    ControlSamples::observe(ms);
+    if (!sections.isEmpty()) part.observe(ms);
+  }
+  void summarize(QVariantMap &out) const {
+    ControlSamples::summarize(out);
+    out["routeChanges"] = changes;
+    out.remove("pathSections");
+    if (sections.size() < 2) return;
+    auto list = sections;
+    auto last = list.last().toMap();
+    part.summarize(last);
+    list.last() = last;
+    out["pathSections"] = list;
+  }
+};
 
 // Viewer-thread only. No pixels, titles, IDs, wall clock, strings from peers
 // or per-frame allocations. A gap without observations is not a zero sample.

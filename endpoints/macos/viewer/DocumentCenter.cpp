@@ -1,4 +1,6 @@
 #include "DocumentCenter.h"
+#include "DocumentKinds.h"
+#include "document-types.h"
 #include "Viewer.h"
 #include "policy.h"
 #include "transfer.h"
@@ -23,11 +25,9 @@ QString code(const QString &id) {
           .toHex());
 }
 bool documentSuffix(const QString &ext) {
-  static const QSet<QString> types = {
-      "txt",  "log", "md",   "csv",  "tsv",  "rtf", "docx", "xlsx",
-      "pptx", "odt", "ods",  "odp",  "pdf",  "png", "jpg",  "jpeg",
-      "bmp",  "tif", "tiff", "webp", "json", "xml"};
-  return types.contains(ext);
+  static const QRegularExpression format(QStringLiteral(R"(\A[\p{L}\p{N}][\p{L}\p{N}_+\-]{0,31}\z)"));
+  return format.match(ext).hasMatch() && (document::solution(ext) ||
+      document::dataExtension(ext.toStdString()));
 }
 bool safe(const QString &path) {
   static const QRegularExpression control("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]");
@@ -40,15 +40,232 @@ QString below(const QString &dir, const QString &file) {
 }
 } // namespace
 DocumentCenter::DocumentCenter(Viewer &owner) : v(owner) {
+  v.fileCenter.documents = this;
+  returnQueue.setSingleShot(true);
+  connect(&returnQueue, &QTimer::timeout, this, &DocumentCenter::automaticReturns);
+  cleanup.setSingleShot(true);
+  connect(&cleanup, &QTimer::timeout, this, [this] {
+    if (!policyAvailable || !v.personalControl() || v.oneTimePair || v.fileCenter.selectedFolder) return;
+    const int days = v.prefs.value("temporaryDays").toInt();
+    if (!document::retentionDays(days)) return;
+    if (v.hiddenView || v.suspended || v.onSecureDesktop || v.desktopPause ||
+        !v.send({{"action", "temporaryRetention"}, {"days", days}})) {
+      cleanup.start(30000);
+      return;
+    }
+    if (days) cleanup.start(6 * 60 * 60 * 1000);
+  });
   readiness.setInterval(200);
   connect(&readiness, &QTimer::timeout, this, &DocumentCenter::matchLaunch);
   connect(&v.fileCenter, &TransferCenter::closed, this, &DocumentCenter::reset);
   connect(&v.fileCenter, &TransferCenter::completed, this,
           &DocumentCenter::finish);
 }
+void DocumentCenter::configurePolicy(bool supported) {
+  const bool before = policyAvailable;
+  policyAvailable = supported && !v.fileCenter.selectedFolder && !v.oneTimePair;
+  if (!policyAvailable) cleanup.stop();
+  else if (!before || !cleanup.isActive()) {
+    if (v.prefs.value("temporaryDays").toInt()) cleanup.start(1200);
+  }
+  if (!before && policyAvailable)
+    QTimer::singleShot(1400, this, [this, generation = v.epoch] {
+      if (policyAvailable && v.epoch == generation) v.refreshFinderShortcuts();
+    });
+  if (before != policyAvailable) emit changed();
+}
+void DocumentCenter::retentionChanged() {
+  if (policyAvailable) cleanup.start(350);
+}
+QString DocumentCenter::shortcutFor(const QString &handler) const {
+  return handler.size() == 64 ? code(v.deviceKey() + ":" + handler.left(32)).left(32) : QString{};
+}
+bool DocumentCenter::linked(const QString &ext, const QString &handler) const {
+  const auto key = shortcutFor(handler);
+  if (key.isEmpty()) return false;
+  const auto row = v.settings.value("shortcuts/" + key).toMap();
+  return row.value("device") == v.deviceKey() && row.value("app") == handler.left(32) &&
+      v.shortcutTypes(row).contains(ext) && v.validShortcut(key);
+}
+
+QVariantList DocumentCenter::associations() const {
+  QVariantList rows;
+  if (!v.connected() || !v.trusted()) return rows;
+  const auto prefix = "documents/" + v.deviceKey() + "/";
+  QHash<QString, QString> handlers;
+  for (auto it = v.apps.cbegin(); it != v.apps.cend(); ++it)
+    if (canOpen(it.key())) handlers.insert(code(it.key()), it.key());
+  for (const auto &key : v.settings.allKeys()) {
+    if (!key.startsWith(prefix)) continue;
+    const auto ext = key.sliced(prefix.size());
+    if (!documentSuffix(ext)) continue;
+    const auto row = v.settings.value(key).toMap();
+    const auto handler = row.value("handler").toString();
+    auto app = handlers.value(handler);
+    if (document::solution(ext) && !canOpen(app, true)) app.clear();
+    const auto name = v.apps.value(app)["title"].toString().simplified().left(100);
+    rows << QVariantMap{{"device", v.deviceKey()}, {"extension", ext}, {"app", app},
+                        {"mode", row.value("mode")}, {"application", name},
+                        {"shortcut", linked(ext, handler)}, {"handler", handler},
+                        {"hasApplication", !handler.isEmpty()}};
+  }
+  return rows;
+}
+
+QStringList DocumentCenter::suggestedTypes() const {
+  QStringList result{"txt","md","pdf","docx","xlsx","pptx","csv","rtf","json","xml",
+                     "html","png","jpg","log","sln","slnx"};
+  for (auto it = v.apps.cbegin(); it != v.apps.cend(); ++it)
+    if (canOpen(it.key())) result += document::extensions(document::profileFor(it.value()));
+  for (const auto &item : associations()) result << item.toMap().value("extension").toString();
+  result.removeDuplicates();
+  return result;
+}
+QVariantMap DocumentCenter::associationChoice(QString ext) const {
+  if (!v.personalControl() || v.oneTimePair || v.peerKey.isEmpty() || v.onSecureDesktop ||
+      v.desktopPause || !review.isEmpty() || !v.isFusion || v.isPreview || v.hiddenView ||
+      v.suspended || !supportsOpen || !granted(v.rights, Fusion | Launch | Input | FileReceive)) return {};
+  ext = ext.trimmed().toLower();
+  if (ext.startsWith('.')) ext.remove(0, 1);
+  if (!ext.isEmpty() && !documentSuffix(ext)) return {};
+  QVariantList list;
+  for (auto it = v.apps.cbegin(); it != v.apps.cend(); ++it) {
+    if (!canOpen(it.key(), document::solution(ext))) continue;
+    const auto name = it.value()["title"].toString().simplified().left(100);
+    if (name.isEmpty()) continue;
+    const auto kind = document::profileFor(it.value());
+    list << QVariantMap{{"name", name}, {"app", it.key()}, {"handler", code(it.key())},
+                        {"suggested", document::extensions(kind).contains(ext)}};
+  }
+  std::sort(list.begin(), list.end(), [](const QVariant &a, const QVariant &b) {
+    const auto one = a.toMap(), two = b.toMap();
+    if (one["suggested"] != two["suggested"]) return one["suggested"].toBool();
+    const int rank = one["name"].toString().localeAwareCompare(two["name"].toString());
+    return rank ? rank < 0 : one["handler"].toString() < two["handler"].toString();
+  });
+  const auto device = v.deviceKey();
+  const auto key = "documents/" + device + "/" + ext;
+  const auto prior = v.settings.value(key).toMap();
+  return {{"device", device}, {"extension", ext}, {"apps", list},
+          {"epoch", QString::number(v.epoch)}, {"input", QString::number(v.inputVersion)},
+          {"handler", prior.value("handler", "")}, {"mode", prior.value("mode", "")},
+          {"saved", !prior.isEmpty()}, {"shortcut", linked(ext, prior.value("handler").toString())},
+          {"canEdit", v.fileCenter.canEdit}};
+}
+QVariantList DocumentCenter::associationOptions() const {
+  QVariantList rows;
+  for (const auto &ext : suggestedTypes()) {
+    auto row = associationChoice(ext);
+    if (!row.value("apps").toList().isEmpty()) rows.append(row);
+  }
+  return rows;
+}
+
+bool DocumentCenter::setAssociation(QVariantMap choice, QString handler, QString mode) {
+  return saveRule(choice, handler, mode, choice.value("saved").toBool() ? choice : QVariantMap{});
+}
+bool DocumentCenter::saveRule(QVariantMap choice, QString handler, QString mode, QVariantMap previous) {
+  const auto ext = choice.value("extension").toString();
+  const auto old = previous.value("extension").toString();
+  if (!documentSuffix(ext) || handler.isEmpty() || (mode != "copy" && mode != "temporary" &&
+      (mode != "edit" || !v.fileCenter.canEdit))) return false;
+  // A sheet is scoped to both the original entry and the target suffix.
+  // Neither switching devices nor a delayed catalog refresh can repurpose it.
+  if (choice != associationChoice(ext) || (ext != old && choice.value("saved").toBool()) ||
+      (!previous.isEmpty() && (!previous.value("saved").toBool() ||
+                               previous != associationChoice(old)))) return false;
+  const auto candidates = choice.value("apps").toList();
+  if (std::none_of(candidates.begin(), candidates.end(), [&](const QVariant &app) {
+        return app.toMap().value("handler") == handler;
+      })) return false;
+  return applyRule(old, ext, {{"handler", handler}, {"mode", mode}}, previous.value("shortcut").toBool());
+}
+
+bool DocumentCenter::applyRule(QString oldExt, QString ext, const QVariantMap &rule, bool link) {
+  if (!v.trusted() || v.creatingShortcut() || (!oldExt.isEmpty() && !documentSuffix(oldExt)) ||
+      (!ext.isEmpty() && !documentSuffix(ext))) return false;
+  const auto device = v.deviceKey(), prefix = "documents/" + device + "/";
+  const auto old = v.settings.value(prefix + oldExt);
+  const auto next = v.settings.value(prefix + ext);
+  const auto oldHandler = old.toMap().value("handler").toString();
+  const auto handler = rule.value("handler").toString();
+  const auto oldKey = shortcutFor(oldHandler), newKey = shortcutFor(handler);
+  QMap<QString, QVariantMap> changes;
+  auto editable = [this](QString key) {
+    auto row = v.settings.value("shortcuts/" + key).toMap();
+    if (!row.isEmpty()) {
+      const auto links = v.shortcutTypes(row);
+      if (!row.contains("pinned")) row["pinned"] = links.isEmpty();
+      row["links"] = links;
+      row["machine"] = v.deviceName();
+    }
+    return row;
+  };
+  if (!oldKey.isEmpty()) {
+    auto row = editable(oldKey);
+    auto links = row.value("links").toStringList();
+    if (links.removeAll(oldExt) && (!link || ext != oldExt || handler != oldHandler)) {
+      row["links"] = links;
+      if (links.isEmpty() && !row.value("pinned").toBool()) row.clear();
+      changes.insert(oldKey, row);
+    }
+  }
+  QString app;
+  if (link) {
+    if (!v.personalControl() || v.oneTimePair || newKey.isEmpty()) return false;
+    for (auto it = v.apps.cbegin(); it != v.apps.cend(); ++it)
+      if (code(it.key()) == handler && canOpen(it.key(), document::solution(ext))) { app = it.key(); break; }
+    if (app.isEmpty()) return false;
+    auto row = changes.contains(newKey) ? changes.value(newKey) : editable(newKey);
+    auto links = row.value("links").toStringList();
+    if (!links.contains(ext) || !v.validShortcut(newKey)) {
+      if (!links.contains(ext)) links << ext;
+      links.sort();
+      changes[newKey] = {{"links", links}, {"device", device}, {"key", newKey},
+                         {"title", v.apps.value(app)["title"].toString().simplified().left(100)},
+                         {"machine", v.deviceName()}, {"pinned", row.value("pinned", false)},
+                         {"app", handler.left(32)}, {"profile", document::profileFor(v.apps.value(app))}};
+    }
+  }
+  const auto epoch = v.epoch;
+  const auto input = v.inputVersion;
+  auto current = [=, this] {
+    return v.trusted() && v.deviceKey() == device && epoch == v.epoch && input == v.inputVersion &&
+        !v.onSecureDesktop && !v.desktopPause &&
+        v.settings.value(prefix + oldExt) == old && v.settings.value(prefix + ext) == next &&
+        (!link || (v.personalControl() && !v.oneTimePair && canOpen(app, document::solution(ext))));
+  };
+  auto commit = [=, this] {
+    for (auto &d : docs)
+      if (d.pendingDefault == prefix + oldExt || d.pendingDefault == prefix + ext)
+        d.pendingDefault.clear();
+    if (!oldExt.isEmpty() && oldExt != ext) v.settings.remove(prefix + oldExt);
+    if (!ext.isEmpty()) v.settings.setValue(prefix + ext, rule);
+    v.settings.sync();
+    emit changed();
+  };
+  if (!current()) return false;
+  if (!changes.isEmpty()) return v.publishShortcuts(changes, current, commit);
+  commit();
+  return v.settings.status() == QSettings::NoError;
+}
+QString DocumentCenter::associationShortcut(QString device, QString ext, QString handler) {
+  if (!v.trusted() || v.deviceKey() != device || !documentSuffix(ext) ||
+      handler.isEmpty() || !review.isEmpty() || v.creatingShortcut()) return {};
+  const auto pref = v.settings.value("documents/" + device + "/" + ext).toMap();
+  if (pref.value("handler") != handler) return {};
+  const bool add = !linked(ext, handler);
+  if (!applyRule(ext, ext, pref, add)) return {};
+  return add ? "creating" : "removing";
+}
+bool DocumentCenter::forgetAssociation(QString device, QString ext) {
+  if (!v.trusted() || v.deviceKey() != device || !documentSuffix(ext) ||
+      !review.isEmpty() || !v.settings.contains("documents/" + device + "/" + ext)) return false;
+  return applyRule(ext, {}, {}, false);
+}
 void DocumentCenter::receiveFiles(QList<QUrl> urls) {
-  // Finder may post one QFileOpenEvent per URL. Never transfer in response to
-  // an OS event alone. Coalesce the batch for a single local review.
+  // Finder may post one QFileOpenEvent per URL. Coalesce before matching
+  // a one-use shortcut handoff. An OS event alone still requires review.
   bool start = opening.isEmpty();
   for (const auto &url : std::as_const(urls)) {
     if (opening.size() > 33)
@@ -81,17 +298,97 @@ void DocumentCenter::receiveFiles(QList<QUrl> urls) {
         }
       }
       if (marker.isEmpty()) {
-        inspect(files);
+        if (!offerPreference(files)) inspect(files);
       } else if (!v.requestShortcut(marker, files) && !files.isEmpty() &&
                  review.isEmpty()) {
         report("shortcut");
       }
     });
 }
-bool DocumentCenter::offerShortcut(QVariantMap shortcut, QList<QUrl> urls) {
+// Opening a plain file with Zephpane is separate from using an explicit
+// shortcut. Only offer saved personal destinations. The filename alone
+// cannot start a connection, read file content or authorize a transfer.
+QVariantList DocumentCenter::preferredTargets(const QString &extension, const QString &chosen) const {
+  QVariantList result;
+  if (!documentSuffix(extension) || v.singleAgent() || !v.prefs.value("rememberDevices").toBool())
+    return result;
+  auto add = [&](const QString &device, const QString &name) {
+    if (device.isEmpty() || name.isEmpty()) return false;
+    const auto rule = v.settings.value("documents/" + device + "/" + extension).toMap();
+    const auto handler = rule.value("handler").toString();
+    static const QRegularExpression appDigest(QStringLiteral("\\A[0-9a-f]{64}\\z"));
+    if (!appDigest.match(handler).hasMatch() || (!v.connected() && !v.savedDocumentAccess(device)))
+      return false;
+    result << QVariantMap{{"id", device}, {"label", name}, {"handler", handler}};
+    return true;
+  };
+  if (v.connected()) {
+    if (canSwitchForReview(v.deviceKey())) add(v.deviceKey(), v.deviceName());
+  } else if (v.canBrowseLan()) {
+    // The quick menu picks one live route. Immediately after disconnect it
+    // often picks the account while LAN discovery is still restarting. Use
+    // both verified profiles of the same card, never copy a rule or grant
+    // between routes, and keep the selected profile through a beacon change.
+    const auto home = v.deviceHome();
+    for (const auto &list : {"local", "remote"}) {
+      const bool remote = QLatin1StringView(list) == "remote";
+      for (const auto &entry : home.value(list).toList()) {
+        const auto row = entry.toMap();
+        if (remote && (row.value("state") != "active" || row.value("paused").toBool() ||
+                       row.value("device") == v.accountInfo.value("device"))) continue;
+        auto name = row.value("label").toString().simplified();
+        if (name.isEmpty()) name = row.value("name").toString().simplified();
+        if (!row.value("nameTag").toString().isEmpty()) name += " · " + row.value("nameTag").toString();
+        const auto lan = remote ? row.value("lan").toMap() : row;
+        const auto local = lan.value("direct").toBool() && lan.value("saved").toBool()
+                         ? lan.value("key").toString() : QString{};
+        const auto key = remote ? Viewer::accountKey(row.value("public_key").toString()) : QString{};
+        const auto account = key.isEmpty() ? QString{} : v.accountPresentationId(key);
+        if (!chosen.isEmpty()) {
+          if (chosen == local || chosen == account) add(chosen, name);
+          continue;
+        }
+        if (lan.value("online").toBool() && add(local, name)) continue;
+        if (!add(account, name)) add(local, name);
+      }
+    }
+  }
+  return result;
+}
+bool DocumentCenter::offerPreference(const QList<QUrl> &urls) {
+  if (urls.size() != 1 || (v.connected() && v.isFusion) || !review.isEmpty() ||
+      readiness.isActive() || !v.dropCenter.offer().isEmpty()) return false;
+  const auto &url = urls.front();
+  if (!url.isLocalFile() || !url.authority().isEmpty() || url.hasQuery() || url.hasFragment() ||
+      !safe(url.toLocalFile()) || url.fileName().startsWith('.')) return false;
+  const auto ext = url.fileName().section('.', -1).toLower();
+  if (!url.fileName().contains('.') || !documentSuffix(ext)) return false;
+  const auto devices = preferredTargets(ext);
+  if (devices.isEmpty()) return false;
+  proposedLaunch = {{}, {}, {}, urls, QDeadlineTimer(120000), false, ext};
+  review = {{"connectToken", opaque()}, {"app", url.fileName()}, {"targets", devices},
+            {"device", devices.front().toMap().value("label")}, {"switchToFusion", v.connected()},
+            {"savedFiles", !v.connected()}, {"epoch", qulonglong(v.epoch)}, {"inputVersion", v.inputVersion},
+            {"viewerGeneration", v.viewerGeneration}, {"count", 1}};
+  emit offerChanged();
+  emit v.showWorkspace(4);
+  emit presented();
+  return true;
+}
+bool DocumentCenter::canSwitchForReview(const QString &device) const {
+  return v.personalControl() && !v.oneTimePair && !v.singleAgent() && v.peer && !v.isFusion &&
+         !v.isPreview && !v.hiddenView && !v.suspended && !v.onSecureDesktop && !v.desktopPause &&
+         !v.layoutChanging() && !v.fusionIntent && v.work.name.isEmpty() && !v.launchOp &&
+         v.libraryRequest.app.isEmpty() && !device.isEmpty() && device == v.deviceKey() &&
+         (v.fileCenter.allowed & FileReceive) &&
+         granted(v.rights, Fusion | Input | Launch | FileReceive);
+}
+bool DocumentCenter::offerShortcut(QVariantMap shortcut, QList<QUrl> urls, bool explicitOpen) {
   if (!review.isEmpty() || !v.dropCenter.offer().isEmpty())
     return false;
-  if (readiness.isActive() || v.singleAgent() || (v.busy() && !v.idleLobby())) {
+  const auto device = shortcut.value("device").toString();
+  const bool switching = canSwitchForReview(device);
+  if (readiness.isActive() || v.singleAgent() || (!switching && v.busy() && !v.idleLobby())) {
     report("busy");
     return false;
   }
@@ -114,9 +411,13 @@ bool DocumentCenter::offerShortcut(QVariantMap shortcut, QList<QUrl> urls) {
                     shortcut.value("device").toString(),
                     v.settings.value("shortcuts/" + shortcut.value("key").toString())
                         .toMap().value("app").toString(),
-                    std::move(urls), QDeadlineTimer(120000), false};
+                    std::move(urls), QDeadlineTimer(120000), false, {}, explicitOpen};
   review = {{"connectToken", opaque()}, {"app", shortcut.value("title")},
+            {"explicitOpen", explicitOpen},
             {"device", shortcut.value("deviceName")},
+            {"switchToFusion", switching}, {"savedFiles", !switching && v.savedDocumentAccess(device)},
+            {"epoch", qulonglong(v.epoch)}, {"inputVersion", v.inputVersion},
+            {"viewerGeneration", v.viewerGeneration},
             {"count", proposedLaunch.urls.size()}};
   emit offerChanged();
   emit v.showWorkspace(4);
@@ -124,13 +425,58 @@ bool DocumentCenter::offerShortcut(QVariantMap shortcut, QList<QUrl> urls) {
   return true;
 }
 
-bool DocumentCenter::connectForReview(QString ticket) {
+bool DocumentCenter::connectForReview(QString ticket, QString target) {
   if (ticket.isEmpty() || review.value("connectToken") != ticket ||
-      proposedLaunch.key.isEmpty() || v.connected() || readiness.isActive())
+      (proposedLaunch.key.isEmpty() && proposedLaunch.extension.isEmpty()) || readiness.isActive())
     return false;
   auto launch = std::exchange(proposedLaunch, {});
+  if (!launch.extension.isEmpty()) {
+    const auto candidates = review.value("targets").toList();
+    if (target.isEmpty() && candidates.size() == 1)
+      target = candidates.front().toMap().value("id").toString();
+    const auto current = preferredTargets(launch.extension, target);
+    for (const auto &candidate : candidates) {
+      const auto row = candidate.toMap();
+      if (row.value("id") != target || !current.contains(candidate)) continue;
+      launch.device = target;
+      launch.handler = row.value("handler").toString();
+      break;
+    }
+    if (launch.device.isEmpty() || launch.expiry.hasExpired()) {
+      report("expired");
+      return false;
+    }
+  }
+  const bool switching = review.value("switchToFusion").toBool();
+  if (switching != v.connected() || (review.value("savedFiles").toBool() &&
+                                     !v.savedDocumentAccess(launch.device))) {
+    report("expired");
+    return false;
+  }
+  if (switching) {
+    if (launch.expiry.hasExpired() || !canSwitchForReview(launch.device) ||
+        review.value("epoch").toULongLong() != v.epoch ||
+        review.value("inputVersion").toUInt() != v.inputVersion ||
+        review.value("viewerGeneration").toLongLong() != v.viewerGeneration ||
+        (launch.extension.isEmpty() && !v.validShortcut(launch.key))) {
+      report("expired");
+      return false;
+    }
+    const auto op = v.requestModeChange();
+    if (!op) {
+      report("fusion");
+      return false;
+    }
+    v.fusionIntent = Viewer::FusionIntent{op, QDeadlineTimer(8000)};
+    dismiss();
+    pendingLaunch = std::move(launch);
+    pendingLaunch.expiry = QDeadlineTimer(8500);
+    readiness.start();
+    return true;
+  }
   const QString result = launch.expiry.hasExpired() ? "expired" :
-                         v.connectShortcut(launch.key, true);
+                         launch.extension.isEmpty() ? v.connectShortcut(launch.key, true)
+                             : v.connectSavedApp(launch.device, launch.handler.left(32), true);
   if (result != "pair") {
     report(result == "missing" ? "shortcut" : result);
     return false;
@@ -143,16 +489,19 @@ bool DocumentCenter::connectForReview(QString ticket) {
   return true;
 }
 
-void DocumentCenter::cancelOpening() {
+void DocumentCenter::cancelOpening(bool showFailure) {
+  const bool inform = showFailure && readiness.isActive() && review.isEmpty() &&
+                      !v.onSecureDesktop && !v.desktopPause && v.connected();
   readiness.stop();
   pendingLaunch = {};
+  if (inform) report("fusion");
 }
 void DocumentCenter::matchLaunch() {
   auto &launch = pendingLaunch;
-  if (launch.key.isEmpty() || launch.expiry.hasExpired() ||
+  if ((launch.key.isEmpty() && launch.extension.isEmpty()) || launch.expiry.hasExpired() ||
       (!v.connected() && !v.opening()) || !review.isEmpty() ||
       !v.dropCenter.offer().isEmpty()) {
-    cancelOpening();
+    cancelOpening(launch.expiry.hasExpired());
     return;
   }
   if (!v.connected())
@@ -160,6 +509,12 @@ void DocumentCenter::matchLaunch() {
   if (v.deviceKey() != launch.device || v.singleAgent() || v.hiddenView) {
     cancelOpening();
     report("device");
+    return;
+  }
+  // A desktop-first grant may precede the requested Fusion catalog. Don't
+  // turn Open With into Transfer Only just because the mode hasn't changed.
+  if (!v.isFusion) {
+    if (!v.fusionIntent || v.fusionIntent->expires.hasExpired()) cancelOpening(true);
     return;
   }
   // Bind resets FileCenter before the first catalog. Give the catalog
@@ -175,7 +530,7 @@ void DocumentCenter::matchLaunch() {
   }
   bool found = false;
   for (auto it = v.apps.cbegin(); it != v.apps.cend(); ++it)
-    if (code(it.key()).left(32) == launch.handler) {
+    if (code(it.key()).left(launch.handler.size()) == launch.handler) {
       found = true;
       break;
     }
@@ -183,9 +538,16 @@ void DocumentCenter::matchLaunch() {
     return;
   auto ready = std::move(launch);
   cancelOpening();
-  // Resolve the trusted marker again, then perform the normal fresh
-  // per-file inspection. A second confirmation is required to transmit.
-  if (!v.requestShortcut(v.shortcutFile(ready.key), std::move(ready.urls)) &&
+  if (!ready.extension.isEmpty()) {
+    const auto rule = v.settings.value("documents/" + ready.device + "/" + ready.extension).toMap();
+    if (!v.personalControl() || v.oneTimePair || rule.value("handler") != ready.handler)
+      report("expired");
+    else
+      inspect(ready.urls, {}, ready.device);
+    return;
+  }
+  // Revalidate the dedicated link after the user confirms the connection.
+  if (!v.requestShortcut(v.shortcutFile(ready.key), std::move(ready.urls), ready.explicitOpen) &&
       review.isEmpty())
     report("shortcut");
 }
@@ -200,9 +562,26 @@ void DocumentCenter::report(QString error) {
   emit presented();
 }
 bool DocumentCenter::preview(QList<QUrl> urls) {
-  return inspect(std::move(urls), {}, {}, true);
+  return inspect(std::move(urls), {}, {}, Delivery::Drop);
 }
-bool DocumentCenter::canOpen(QString app) const {
+QString DocumentCenter::folderTicket() const {
+  const auto &x = v.fileCenter;
+  if (!v.connected() || v.suspended || v.hiddenView || !(x.allowed & FileReceive) ||
+      !x.exchange || !x.exchange->active() || x.syncId || x.panes[1].request)
+    return {};
+  return QString::number(v.epoch) + "/" + QString::number(v.viewerGeneration) + "/" +
+         QString::number(v.inputVersion) + "/" + x.panes[1].directory;
+}
+bool DocumentCenter::copyHere(QList<QUrl> urls, QString ticket) {
+  if (ticket.isEmpty() || ticket != folderTicket())
+    return false;
+  return inspect(std::move(urls), {}, {}, Delivery::Folder);
+}
+bool DocumentCenter::canOpen(QString app, bool solution) const {
+  if (solution && (!v.personalControl() || v.oneTimePair ||
+                   v.apps.value(app)["documentProfile"].toString() != "studio" ||
+                   !v.apps.value(app)["solutionReview"].toBool()))
+    return false;
   return supportsOpen && v.connected() && v.isFusion && !v.hiddenView &&
          !v.isPreview && !v.suspended &&
          granted(v.rights, Fusion | Launch | Input | FileReceive) &&
@@ -211,7 +590,7 @@ bool DocumentCenter::canOpen(QString app) const {
          v.apps.value(app)["documents"].toBool();
 }
 bool DocumentCenter::inspect(QList<QUrl> urls, QString app,
-                             QString pinnedDevice, bool explicitDrop) {
+                             QString pinnedDevice, Delivery delivery) {
   if (!v.dropCenter.offer().isEmpty())
     return false;
   if (!review.isEmpty()) {
@@ -254,31 +633,40 @@ bool DocumentCenter::inspect(QList<QUrl> urls, QString app,
     ext = f.suffix().toLower();
     choices.append({path, f.fileName(), f.absolutePath(), f.isDir()});
     files.append(QVariantMap{
-        {"path", path}, {"folder", f.isDir()}, {"bytes", f.size()}});
+        {"path", path}, {"name", f.fileName()}, {"folder", f.isDir()}, {"bytes", f.size()}});
   }
   auto &x = v.fileCenter;
   if (x.syncId || x.panes[1].request || !x.pastePending.isEmpty())
     return fail("busy");
   const bool single = !recursive && files.size() == 1 && documentSuffix(ext);
+  const bool solution = single && document::solution(ext);
   QVariantList candidates;
   auto dir = x.panes[1].directory;
-  setting = single && v.trusted() ? "documents/" + v.deviceKey() + "/" + ext
+  // Only an Exchange upload can be opened by a document handler. Expose
+  // both destinations so the review follows the user's actual selection.
+  const bool outsideExchange = x.places.contains(dir.section('/', 0, 0));
+  // An explicit folder drop is a copy, independent of Finder Open With
+  // associations. Neither an app nor a temporary path may redirect it.
+  const bool toFolder = delivery == Delivery::Folder;
+  setting = single && !toFolder && v.trusted() ? "documents/" + v.deviceKey() + "/" + ext
                                   : QString{};
   QVariantMap pref =
       setting.isEmpty() ? QVariantMap{} : v.settings.value(setting).toMap();
-  const bool edit = single && x.canEdit;
+  const bool edit = single && !toFolder && x.canEdit;
   const QString saved = pref.value("mode").toString();
   QString mode =
       saved == "temporary" || (saved == "edit" && edit) ? saved : "copy";
   QString selected;
-  if (single) {
+  if (single && !toFolder) {
     for (auto it = v.apps.cbegin(); it != v.apps.cend(); ++it) {
-      if (!canOpen(it.key()))
+      if (!canOpen(it.key(), solution))
         continue;
       auto title = it.value()["title"].toString().simplified().left(100);
       if (title.isEmpty())
         continue;
-      candidates.append(QVariantMap{{"id", it.key()}, {"label", title}});
+      const auto kind = zeph::document::profileFor(it.value());
+      candidates.append(QVariantMap{{"id", it.key()}, {"label", title}, {"app", it.key()},
+           {"handler", code(it.key())}, {"suggested", zeph::document::extensions(kind).contains(ext)}});
       if ((app.isEmpty() && pref.value("handler") == code(it.key())) ||
           (!app.isEmpty() &&
            (pinnedDevice.isEmpty() ? it.key() == app
@@ -286,14 +674,25 @@ bool DocumentCenter::inspect(QList<QUrl> urls, QString app,
         selected = it.key();
     }
     std::sort(candidates.begin(), candidates.end(),
-              [](const QVariant &a, const QVariant &b) {
-                return a.toMap().value("label").toString().localeAwareCompare(
-                           b.toMap().value("label").toString()) < 0;
+              [&](const QVariant &a, const QVariant &b) {
+                const auto left = a.toMap(), right = b.toMap();
+                const auto rank = [&](const QVariantMap &row) {
+                  return row.value("id") == selected ? 0 : row.value("suggested").toBool() ? 1 : 2;
+                };
+                if (rank(left) != rank(right)) return rank(left) < rank(right);
+                return left.value("label").toString().localeAwareCompare(
+                           right.value("label").toString()) < 0;
               });
   }
+  const bool matches = !selected.isEmpty() && mode == saved &&
+      pref.value("handler") == code(selected);
   review = {{"token", opaque()},
+            {"matches", matches},
+            {"preferred", pref.value("handler")}, {"preferredMode", saved},
             {"files", files},
             {"recursive", recursive},
+            {"solution", solution},
+            {"folderCopy", toFolder},
             {"canEdit", edit},
             {"remember", !pref.isEmpty()},
             {"canRemember", !setting.isEmpty()},
@@ -301,16 +700,22 @@ bool DocumentCenter::inspect(QList<QUrl> urls, QString app,
             {"mode", mode},
             {"apps", candidates},
             {"selected", selected},
-            {"unavailable", !app.isEmpty() && selected.isEmpty()},
+            {"unavailable", selected.isEmpty() && (!app.isEmpty() || !pref.value("handler").toString().isEmpty())},
             {"device", v.deviceName()},
             {"deviceKey", v.deviceKey()},
             {"remote", dir},
+            {"temporaryRoot", x.selectedFolder ? dir : QString{}},
+            {"openRemote", outsideExchange ? QString{} : dir},
             {"epoch", qulonglong(v.epoch)},
             {"viewerGeneration", v.viewerGeneration},
             {"inputVersion", v.inputVersion}};
-  if (explicitDrop && pinnedDevice.isEmpty() && v.personalControl()) {
-    // Finder open events and shortcuts still enter review. Only an actual
-    // local drop chooses a delivery and may skip the extra sheet.
+  const bool explicitRule = delivery == Delivery::Finder && single && !solution && matches &&
+      pinnedDevice == v.deviceKey() && !v.oneTimePair && !v.onSecureDesktop &&
+      !v.desktopPause && !x.selectedFolder && linked(ext, code(selected));
+  const bool localDrop = delivery == Delivery::Drop || delivery == Delivery::Folder;
+  if ((explicitRule || (localDrop && !solution && pinnedDevice.isEmpty())) && v.personalControl()) {
+    // Plain Open With → Zephpane, mixed batches, projects and unrecognized
+    // file-open events never inherit the shortcut's one-click authorization.
     review["direct"] = true;
     if (saved.isEmpty() && edit)
       mode = "edit";
@@ -335,6 +740,9 @@ void DocumentCenter::dismiss() {
 }
 void DocumentCenter::reset() {
   abortDrop();
+  cleanup.stop();
+  returnQueue.stop();
+  policyAvailable = false;
   supportsDrop = supportsSendHere = false;
   pendingDropHint = {};
   cancelPaste();
@@ -346,6 +754,41 @@ void DocumentCenter::reset() {
   supportsOpen = false;
   emit changed();
 }
+void DocumentCenter::rememberEdits(TransferCenter::Interrupted &snapshot) const {
+  if (!v.personalControl() || v.oneTimePair || v.onSecureDesktop || v.desktopPause ||
+      v.suspended || v.hiddenView || v.fileCenter.connection != v.peer.get()) return;
+  const auto device = v.deviceKey();
+  if (device.isEmpty()) return;
+  for (const auto &d : docs) {
+    if (d.mode != "edit" || d.folder || !d.grant || d.job || d.op || d.remote.isEmpty() ||
+        d.original.isEmpty() || d.state == "conflict") continue;
+    snapshot.edits.append({d.local, d.remote, d.original, d.grant});
+  }
+  if (!snapshot.edits.isEmpty()) snapshot.editDevice = device;
+}
+int DocumentCenter::offerEdits(TransferCenter::Interrupted &snapshot) {
+  if (!docs.isEmpty() || snapshot.edits.isEmpty() || snapshot.edits.size() > 64 ||
+      !v.personalControl() || v.oneTimePair || v.onSecureDesktop || v.desktopPause ||
+      v.suspended || v.hiddenView || v.fileCenter.connection != v.peer.get() ||
+      snapshot.editDevice.isEmpty() || snapshot.editDevice != v.deviceKey()) return 0;
+  for (auto &saved : snapshot.edits) {
+    if (!saved.selection) continue;
+    // New ticket, no staged copy. Even a former one-click drag target
+    // requires separate retrieve and publish gestures after reconnect.
+    Document d;
+    d.id = opaque();
+    d.local = saved.local;
+    d.remote = saved.remote;
+    d.original = saved.original;
+    d.grant = std::move(saved.selection);
+    d.mode = "edit";
+    d.state = "reconnected";
+    docs.append(std::move(d));
+  }
+  const int offered = int(docs.size());
+  if (offered) emit changed();
+  return offered;
+}
 QVariantList DocumentCenter::items() const {
   QVariantList out;
   for (auto &d : docs) {
@@ -354,10 +797,13 @@ QVariantList DocumentCenter::items() const {
                            {"target", d.remote},
                            {"mode", d.mode},
                            {"direct", d.direct},
+                           {"watching", bool(d.watch || d.ready)},
+                           {"automatic", d.returning},
                            {"phase", d.state},
                            {"status", d.error},
                            {"folder", d.folder},
                            {"opening", d.opening},
+                           {"application", v.apps.value(d.app)["title"].toString().simplified().left(100)},
                            {"digest", d.proposed},
                            {"result", d.result},
                            {"incoming", d.incoming},
@@ -380,6 +826,7 @@ bool DocumentCenter::accept(QString token, QString mode, QString app,
       !v.connected() || v.suspended || v.hiddenView ||
       !(x.allowed & FileReceive) || x.panes[1].request ||
       x.panes[1].directory != review.value("remote").toString() ||
+      (review.value("folderCopy").toBool() && (mode != "copy" || !app.isEmpty() || remember)) ||
       (review.value("recursive").toBool() && !recursive) ||
       (mode != "copy" && mode != "temporary" && mode != "edit") ||
       (mode == "edit" && !(x.canEdit && review.value("canEdit").toBool())))
@@ -389,7 +836,7 @@ bool DocumentCenter::accept(QString token, QString mode, QString app,
     for (const auto &a : review.value("apps").toList())
       if (a.toMap().value("id") == app)
         listed = true;
-    if (!listed || !canOpen(app) ||
+    if (!listed || !canOpen(app, review.value("solution").toBool()) ||
         review.value("viewerGeneration").toLongLong() != v.viewerGeneration ||
         review.value("inputVersion").toUInt() != v.inputVersion)
       return false;
@@ -403,9 +850,11 @@ bool DocumentCenter::accept(QString token, QString mode, QString app,
   QString dir = x.panes[1].directory;
   if (!app.isEmpty() && x.places.contains(dir.section('/', 0, 0)))
     dir.clear();
+  if (!app.isEmpty() && dir != review.value("openRemote").toString()) return false;
   if (mode == "temporary")
-    dir = below(dir, "Temporary/" + opaque().left(12));
-  if (review.value("recursive").toBool() && mode != "temporary")
+    dir = x.selectedFolder ? below(dir, "Temporary/" + opaque().left(12))
+                           : QStringLiteral("Temporary/Zephpane-") + opaque();
+  if (review.value("recursive").toBool() && !review.value("folderCopy").toBool() && mode != "temporary")
     dir = below(dir, "Projects/" + opaque().left(12));
   for (const auto &p : std::as_const(choices)) {
     QFileInfo f(p.path);
@@ -427,6 +876,9 @@ bool DocumentCenter::accept(QString token, QString mode, QString app,
     d.id = opaque();
     d.mode = mode;
     d.direct = direct;
+    d.autoReturn = mode == "edit" && policyAvailable && v.personalControl() && !v.oneTimePair &&
+                   !app.isEmpty() && !review.value("solution").toBool() &&
+                   (!direct || review.value("matches").toBool());
     d.folder = p.folder;
     d.app = app;
     d.state = "sending";
@@ -438,6 +890,16 @@ bool DocumentCenter::accept(QString token, QString mode, QString app,
   if (!x.start())
     return false;
   x.dismissSync();
+  // Queue a preference only for the latest explicit choice. Failed
+  // uploads or rejected Windows handlers must not displace a working one.
+  // A one-off Finder “Open With” is independent of the remembered rule.
+  // Forget is an explicit action in Documents, never a side effect of sending.
+  if (remember && !direct && !setting.isEmpty() && v.trusted() &&
+      (!app.isEmpty() || !review.value("unavailable").toBool())) {
+    for (auto &pending : docs)
+      if (pending.pendingDefault == setting) pending.pendingDefault.clear();
+    ready.first().pendingDefault = setting;
+  }
   for (auto &d : ready) {
     FileJob job{FileOp::Upload, QFileInfo(d.local).fileName().toStdString(),
                 d.remote.toStdString(), d.folder};
@@ -451,13 +913,6 @@ bool DocumentCenter::accept(QString token, QString mode, QString app,
     }
     docs.prepend(std::move(d));
   }
-  if (!direct && !setting.isEmpty() && v.trusted()) {
-    if (remember)
-      v.settings.setValue(setting,
-                          QVariantMap{{"mode", mode}, {"handler", code(app)}});
-    else
-      v.settings.remove(setting);
-  }
   dismiss();
   x.update();
   emit changed();
@@ -465,18 +920,30 @@ bool DocumentCenter::accept(QString token, QString mode, QString app,
     emit showDocuments();
   return true;
 }
+void DocumentCenter::rememberDefault(Document &d) {
+  const auto key = std::exchange(d.pendingDefault, {});
+  if (key.isEmpty() || !v.connected() || !v.trusted() || v.epoch != d.epoch ||
+      key != "documents/" + v.deviceKey() + "/" + QFileInfo(d.local).suffix().toLower()) return;
+  const auto ext = QFileInfo(d.local).suffix().toLower();
+  const auto prior = v.settings.value(key).toMap();
+  applyRule(prior.isEmpty() ? QString{} : ext, ext, {{"mode", d.mode}, {"handler", code(d.app)}},
+            !d.app.isEmpty() && linked(ext, prior.value("handler").toString()));
+}
 void DocumentCenter::open(Document &d) {
   if (d.app.isEmpty())
     return;
   d.opening = "unavailable";
+  const bool solution = document::solution(QFileInfo(d.local).suffix().toLower());
   // File delivery may continue with an independent data grant. Launching
   // the selected app still belongs to the original control interval.
   if (d.epoch != v.epoch || d.inputVersion != v.inputVersion ||
-      d.viewerGeneration != v.viewerGeneration || !canOpen(d.app) || d.folder ||
+      d.viewerGeneration != v.viewerGeneration || !canOpen(d.app, solution) || d.folder ||
       d.original.isEmpty())
     return;
   d.op = v.send({{"action", "openDocument"},
                  {"app", d.app},
+                 {"solutionReview", solution},
+                 {"autoReturn", d.autoReturn},
                  {"file", d.remote},
                  {"sha256", d.original}});
   if (d.op) {
@@ -491,6 +958,23 @@ void DocumentCenter::open(Document &d) {
   }
 }
 void DocumentCenter::reply(const QJsonObject &j) {
+  if (j["type"] == "documentClosed") {
+    const auto op = j["op"].toInteger();
+    if (op <= 0) return;
+    for (auto &d : docs) {
+      if (d.watch != quint64(op) || !d.autoReturn || d.epoch != v.epoch) continue;
+      d.watch = 0;
+      if (j["ok"].toBool() && d.state == "sent" && d.grant) {
+        d.ready = true;
+        returnQueue.start(0);
+      } else {
+        emit directResult("manualReturn");
+      }
+      emit changed();
+      break;
+    }
+    return;
+  }
   if (windowDrop.op && windowDrop.op == uint64_t(j["op"].toInteger()))
     return dropReply(j);
   if (paste.op && paste.op == uint64_t(j["op"].toInteger()))
@@ -499,8 +983,15 @@ void DocumentCenter::reply(const QJsonObject &j) {
     return;
   for (auto &d : docs) {
     if (d.op == uint64_t(j["op"].toInteger()) && d.epoch == v.epoch) {
+      if (d.autoReturn && j["ok"].toBool()) {
+        if (j["autoReturn"].toBool()) d.watch = d.op;
+        else emit directResult("manualReturn");
+      }
       d.op = 0;
-      d.opening = j["ok"].toBool() ? "launched" : "unavailable";
+      d.opening = j["ok"].toBool() ? "launched" :
+                  j["problem"] == "unconfirmed" ? "unknown" : "unavailable";
+      if (d.opening == "launched") rememberDefault(d);
+      else if (d.direct) emit directResult("openFailed");
       emit changed();
       return;
     }
@@ -535,10 +1026,64 @@ bool DocumentCenter::sameView(const Document &doc) const {
          doc.inputVersion == v.inputVersion &&
          doc.viewerGeneration == v.viewerGeneration;
 }
+bool DocumentCenter::showApplication(QString key) {
+  const auto *d = find(key);
+  if (!d || d->opening != "launched" || !sameView(*d) || !canOpen(d->app) ||
+      v.onSecureDesktop || d->remote.isEmpty())
+    return false;
+  // A launch receipt only confirms delivery. Never re-send the file, start
+  // another process or choose arbitrarily between multiple editor windows.
+  const auto name = QFileInfo(d->remote).fileName();
+  int only = 0, matching = 0, count = 0;
+  for (const auto &row : std::as_const(v.sources)) {
+    const int id = row["id"].toInt();
+    if (id <= 0 || !row["track"].toInteger() || row["owner"].toInt() ||
+        row["restricted"].toBool() || row["app"].toString() != d->app)
+      continue;
+    only = id;
+    ++count;
+    if (!name.isEmpty() && row["title"].toString().contains(name, Qt::CaseInsensitive)) {
+      if (matching) return false;
+      matching = id;
+    }
+  }
+  if (!matching && count != 1) return false;
+  v.selectEntry({{"app", d->app}, {"id", matching ? matching : only}});
+  return true;
+}
+void DocumentCenter::automaticReturns() {
+  for (auto &d : docs) {
+    if (!d.ready) continue;
+    if (!policyAvailable || d.epoch != v.epoch || !v.personalControl() || v.oneTimePair ||
+        v.onSecureDesktop || v.desktopPause || !d.grant || v.fileCenter.selectedFolder) {
+      d.ready = false;
+      emit directResult("manualReturn");
+      emit changed();
+      continue;
+    }
+    if (!personalEdit() || !v.fileCenter.idle() || d.job || d.op) {
+      returnQueue.start(750);
+      return;
+    }
+    d.ready = false;
+    d.returning = true;
+    if (!retrieve(d.id)) {
+      d.returning = false;
+      emit directResult("manualReturn");
+      emit changed();
+    }
+  }
+}
 bool DocumentCenter::retrieve(QString key) {
   auto &x = v.fileCenter;
   auto *d = find(key);
-  if (!d || d->original.isEmpty() || !canReturn(*d))
+  if (!d || d->original.isEmpty())
+    return false;
+  if (d->state == "reconnected" && (!v.personalControl() || v.oneTimePair ||
+      v.onSecureDesktop || v.desktopPause || v.suspended || v.hiddenView ||
+      !x.canEdit || x.selectedFolder || x.connection != v.peer.get() || !x.start()))
+    return false;
+  if (!canReturn(*d))
     return false;
   x.dismissSync();
   auto target =
@@ -547,9 +1092,11 @@ bool DocumentCenter::retrieve(QString key) {
       {FileOp::Download, d->remote.toStdString(), target.toStdString()});
   if (!d->job)
     return false;
-  // The explicit Save to Mac click starts a new operation. A previous view
-  // switch is fine, but any change during this download stops auto-publish.
-  if (d->direct) {
+  // The manual action takes over the pending automatic return. Either
+  // starts a single transaction bound to the current view and permissions.
+  d->watch = 0;
+  d->ready = false;
+  if (d->direct || d->returning) {
     d->transferView = v.transfersOnly();
     d->epoch = v.epoch;
     d->inputVersion = v.inputVersion;
@@ -640,12 +1187,14 @@ void DocumentCenter::finish(const FileResult &r) {
       d.remote = QString::fromStdString(r.actual);
       d.original = QString::fromStdString(r.digest);
       d.state = "sent";
+      if (d.app.isEmpty()) rememberDefault(d);
       open(d);
     } else if (r.job.op == FileOp::Download) {
       d.incoming = QString::fromStdString(r.actual);
       d.proposed = QString::fromStdString(r.digest);
       d.state = d.proposed == d.original ? "same" : "review";
-      if (d.direct && d.state == "review" && sameView(d) &&
+      if ((d.direct || d.returning) && d.state == "review" && sameView(d) &&
+          (!d.returning || (personalEdit() && !v.oneTimePair && !v.onSecureDesktop && !v.desktopPause)) &&
           publish(d.id, d.proposed))
         return;
     } else if (r.job.op == FileOp::PublishLocal) {
@@ -659,7 +1208,9 @@ void DocumentCenter::finish(const FileResult &r) {
         d.state = "saved";
       }
     }
-    if (d.direct)
+    const bool notify = d.direct || d.returning;
+    d.returning = false;
+    if (notify)
       emit directResult(!r.status && r.conflict ? QStringLiteral("conflict")
                                                 : d.state);
     emit changed();
@@ -698,7 +1249,7 @@ QJsonObject DocumentCenter::dropHint(const QJsonObject &source, const QJsonObjec
       pendingDropHint.epoch != v.epoch || pendingDropHint.generation != v.viewerGeneration ||
       pendingDropHint.input != v.inputVersion || reply["inputVersion"].toInteger(-1) != v.inputVersion ||
       reply["track"] != source["track"] || reply["geometry"] != source["geometry"] ||
-      (into != "child" && into != "current") || !source["dropPreview"].toBool() ||
+      (into != "child" && into != "current" && into != "pickFolder") || !source["dropPreview"].toBool() ||
       !acceptsWindowDrop() || droppingFiles() || !v.canControlSource(source))
     return {};
   auto token = std::exchange(pendingDropHint, Preview{});
@@ -766,7 +1317,9 @@ bool DocumentCenter::dropOnWindow(const QList<QUrl> &urls, const QJsonObject &so
   if (!next.op)
     return false;
   windowDrop = std::move(next);
-  v.surfaceNotice(windowDrop.source, QStringLiteral("正在发送到此窗口…"));
+  const auto language = v.prefs.value("language");
+  v.surfaceNotice(windowDrop.source, language == "en" ? QStringLiteral("Sending to this window…")
+      : language == "zh-Hant" ? QStringLiteral("正在傳送至此視窗…") : QStringLiteral("正在发送到此窗口…"));
   emit directResult("dropSending");
   waitForDrop();
   return true;
@@ -787,7 +1340,7 @@ void DocumentCenter::dropReply(const QJsonObject &ack) {
   if (windowDrop.committing) {
     bool copy = windowDrop.conflict || ack["copy"].toBool();
     v.fileCenter.windowBatch.clear();
-    v.fileCenter.finishDelivery(windowDrop.ticket, true, copy);
+    v.fileCenter.finishDelivery(windowDrop.ticket, true, copy, ack["dropInto"].toString());
     v.dropCenter.receipt(windowDrop.source, false, copy ? "copy" : "delivered",
                          ack["dropInto"].toString(), windowDrop.count, windowDrop.bytes);
     windowDrop = {};

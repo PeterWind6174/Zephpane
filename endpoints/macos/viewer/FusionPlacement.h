@@ -69,6 +69,15 @@ public:
            frame[4].toDouble() >= 40 && frame[4].toDouble() <= 32768;
   }
   void forget(int id) { current.remove(id); windows.remove(id); }
+  void displaysChanged() {
+    // Absolute points only make sense on the original Mac desktop.
+    // Keep app slots, so a second document still gets its own relative
+    // frame when we switch to the saved arrangement for the new screens.
+    ++desktopRevision;
+    current.clear();
+    pending.clear();
+    consuming = false;
+  }
   void reset(Snapshot next = {}) {
     current.clear();
     windows.clear();
@@ -103,6 +112,7 @@ public:
   QJsonObject forAgent(QJsonObject row) {
     row.remove("macOrigin");
     row.remove("macFrame");
+    row.remove("macTarget");
     if (pending.isEmpty() || !eligible(row))
       return row;
     if (!consuming) {
@@ -121,7 +131,6 @@ public:
     return row;
   }
 
-private:
   static bool eligible(const QJsonObject &row) {
     return row["id"].toInt() > 0 && !row["app"].toString().isEmpty() &&
            !row["owner"].toInteger() && !row["menu"].toBool() &&
@@ -129,16 +138,20 @@ private:
            !row["restricted"].toBool() && !row["activeDialog"].toBool() &&
            row["width"].toInt() > 0 && row["height"].toInt() > 0;
   }
-  static QByteArray match(const QJsonObject &r) {
+private:
+  QByteArray match(const QJsonObject &r) const {
     // Track and source numbers change when a new session starts. Only carry
     // an origin for a matching app, title and desktop geometry. Never carry
     // window titles, screen pixels, or the previous input destination.
-    const QJsonArray fields{r["app"], r["title"], r["display"], r["x"], r["y"],
+    // Snapshots may already be waiting in a wake/reconnect request.
+    const QJsonArray fields{QString::number(desktopRevision),
+                            r["app"], r["title"], r["display"], r["x"], r["y"],
                             r["width"], r["height"], r["dpi"]};
     return QCryptographicHash::hash(QJsonDocument(fields).toJson(QJsonDocument::Compact),
                                     QCryptographicHash::Sha256);
   }
   static constexpr int limit = 128;
+  quint64 desktopRevision{};
   QHash<int, QPointF> current;
   QHash<int, QPair<QString, int>> windows;
   Snapshot pending;

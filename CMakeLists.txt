@@ -328,6 +328,8 @@ if(WIN32)
     find_package(Qt6 6.11 REQUIRED COMPONENTS Quick Qml Network Test)
     add_library(host_workspace OBJECT ${workspace_sources}
       endpoints/ui/ConnectionCheck.cpp endpoints/ui/ConnectionCheck.h
+      endpoints/ui/ReleaseCenter.cpp endpoints/ui/ReleaseCenter.h
+      endpoints/ui/DeviceGroups.cpp endpoints/ui/DeviceGroups.h
       endpoints/windows/host/check-windows.cpp
       endpoints/windows/host/quick-account.cpp endpoints/windows/host/quick-account.h
       endpoints/windows/host/start-menu.cpp endpoints/windows/host/start-menu.h
@@ -417,7 +419,11 @@ if(APPLE)
   target_link_libraries(ZephpaneAgent PRIVATE "-framework UniformTypeIdentifiers" "-framework Metal" "-framework AppKit" "-framework QuartzCore" "-framework Accelerate" "-framework IOSurface")
   set(viewer_sources endpoints/macos/viewer/Viewer.cpp endpoints/macos/viewer/Viewer.h
       endpoints/ui/ConnectionCheck.cpp endpoints/ui/ConnectionCheck.h
+      endpoints/ui/ReleaseCenter.cpp endpoints/ui/ReleaseCenter.h endpoints/macos/viewer/UpdateMac.cpp
+      endpoints/ui/DeviceGroups.cpp endpoints/ui/DeviceGroups.h
       endpoints/macos/viewer/ViewerVideo.cpp endpoints/macos/viewer/StartMenuBridge.cpp
+      endpoints/macos/viewer/ScreenRouting.cpp
+      endpoints/macos/viewer/Workspaces.cpp
       endpoints/macos/viewer/Library.cpp endpoints/macos/viewer/Shortcuts.cpp endpoints/macos/viewer/Fusion.cpp endpoints/macos/viewer/Pairing.cpp
       endpoints/macos/viewer/Activation.mm endpoints/macos/viewer/AgentBridge.cpp
       endpoints/macos/viewer/AutomationClient.cpp

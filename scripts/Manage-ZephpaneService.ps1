@@ -4,10 +4,12 @@
 # Repeat with -Apply to remove only those builds. Current and Previous stay.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Verify','Install','Upgrade','Rollback','Start','Stop','Status','Uninstall','Cleanup')]
+    [Parameter(Mandatory)][ValidateSet('Verify','Install','Upgrade','Rollback','SelectRollback','Start','Stop','Status','Uninstall','Cleanup')]
     [string] $Action,
     [string] $Bundle = $PSScriptRoot,
     [string] $ManifestHash,
+    [string] $RollbackBuild,
+    [hashtable] $VerifiedTools,
     [switch] $TestInstance,
     [switch] $NoStart,
     [switch] $Apply,
@@ -51,6 +53,11 @@ $helpers = @('Manage-ZephpaneService.ps1', 'Uninstall-ZephpaneService.cmd')
 $format = 'org.zephpane.installed/1'
 $buildPattern = '^phase1-[0-9a-f]{12}$'
 $shaPattern = '^[a-fA-F0-9]{64}$'
+if ($Action -eq 'SelectRollback') {
+    if ($RollbackBuild -cnotmatch $buildPattern) { throw 'Specify a valid -RollbackBuild.' }
+} elseif ($PSBoundParameters.ContainsKey('RollbackBuild')) {
+    throw '-RollbackBuild requires -Action SelectRollback.'
+}
 
 function Assert-PlainPath([string] $Path, [bool] $Directory) {
     $item = Get-Item -LiteralPath $Path -Force
@@ -278,6 +285,12 @@ function Confirm-Version($Version, [switch] $Collect, [switch] $Partial) {
 }
 function Confirm-Installation($State, [switch] $Cleanup) {
     $retiring = Get-RetiringId $State
+    $preferred = $State.PSObject.Properties['StableBuild']
+    if ($preferred -and ($preferred.Value -isnot [string] -or
+        $preferred.Value -cnotmatch $buildPattern -or
+        $preferred.Value -cnotin @($State.Current, $State.Previous))) {
+        throw 'Cannot identify the selected stable build.'
+    }
     if ($Cleanup -or $retiring) {
         if ($State.Versions.Count -gt 1 -and ($State.Previous -isnot [string] -or
             $State.Previous -cnotmatch $buildPattern -or $State.Previous -ceq $State.Current)) {
@@ -316,6 +329,20 @@ function Confirm-Installation($State, [switch] $Cleanup) {
     if ($retiring -and !$known.ContainsKey($retiring)) { throw 'Unrecognized cleanup transaction.' }
     if (!$known.ContainsKey($State.Current) -or
         ($State.Previous -and !$known.ContainsKey($State.Previous))) {throw 'Unknown active or previous build.'}
+}
+function Select-RollbackBuild($State, [string] $Id) {
+    # The caller has verified all installation files and holds the installer
+    # mutex. Do not stop the live workspace or run any selected executable.
+    if ((Get-RetiringId $State) -ceq $Id -or $Id -cnotmatch $buildPattern -or $Id -ceq $State.Current -or
+        @($State.Versions | Where-Object { $_.Id -ceq $Id }).Count -ne 1) {
+        throw 'Select one intact installed build other than the running version.'
+    }
+    if ($State.Previous -cne $Id -or !$State.PSObject.Properties['StableBuild'] -or
+        $State.StableBuild -cne $Id) {
+        $State.Previous = $Id
+        $State | Add-Member -NotePropertyName StableBuild -NotePropertyValue $Id -Force
+        Write-Receipt $State
+    }
 }
 function Invoke-VersionCleanup($State) {
     # Finish preflight for the whole installation before writing anything.
@@ -628,13 +655,88 @@ function Add-Installation($Package) {
     }
 }
 
+function Write-ToolSet($State, $Images, $Hashes) {
+    foreach ($file in $helpers) {
+        $target = Join-Path $base $file
+        Assert-PlainPath $target $false
+        if ((Get-ProgramHash $target) -ieq $Hashes.$file) { continue }
+        $temp = "$base\tool-$([guid]::NewGuid().ToString('N')).tmp"
+        $stream = [IO.File]::Open($temp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try {
+            try {
+                $bytes = $Images[$file]
+                $stream.Write($bytes, 0, $bytes.Length)
+                $stream.Flush($true)
+            } finally { $stream.Dispose() }
+            if ((Get-ProgramHash $temp) -ine $Hashes.$file) { throw "Changed setup file: $file" }
+            [IO.File]::Replace($temp, $target, "$temp.bak")
+            if ((Get-ProgramHash $target) -ine $Hashes.$file) { throw "Failed to install: $file" }
+        } finally {
+            [IO.File]::Delete($temp)
+            [IO.File]::Delete("$temp.bak")
+        }
+    }
+    $State.Tools = $Hashes
+    Write-Receipt $State
+}
+function Invoke-WithSetupTools($State, $Pins, [scriptblock] $Operation, $ToolRoot = $PSScriptRoot) {
+    # Only the package's verified launcher pins and locks both helpers.
+    # A payload manifest alone never authorizes copying sibling scripts.
+    if (!$Pins -or $ToolRoot -ieq $base) { & $Operation; return }
+    $old = $State.Tools
+    $prior = @{}
+    $images = @{}
+    $hashes = @{}
+    $changed = $false
+    foreach ($file in $helpers) {
+        $source = Join-Path $ToolRoot $file
+        Assert-PlainPath $source $false
+        if ($Pins[$file] -isnot [string] -or $Pins[$file] -cnotmatch $shaPattern -or
+            (Get-ProgramHash $source) -ine $Pins[$file]) { throw "Invalid setup tool: $file" }
+        $hashes[$file] = $Pins[$file]
+        $images[$file] = [IO.File]::ReadAllBytes($source)
+        $prior[$file] = [IO.File]::ReadAllBytes("$base\$file")
+        if ($old.$file -ine $Pins[$file]) { $changed = $true }
+    }
+    if (!$changed) { & $Operation; return }
+    try {
+        Write-ToolSet $State $images ([pscustomobject]$hashes)
+        & $Operation
+    } catch {
+        $originalFailure = $_
+        Write-ToolSet $State $prior $old
+        throw $originalFailure
+    }
+}
+function Wait-UpdatedWorkspace([string]$Target, [bool]$ExpectWorkspace) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $expected = Join-Path $versions "$Target\ZephpaneHost.exe"
+    do {
+        $status = Get-ItemProperty -LiteralPath $parameters -ErrorAction SilentlyContinue
+        if ($null -ne $status -and $status.PSObject.Properties['HostState']) {
+            if ($status.HostState -in @('Ready','Suspended') -and
+                $status.PSObject.Properties['HostPid'] -and $status.HostPid -gt 0) {
+                $hostProcess = Get-Process -Id $status.HostPid -ErrorAction SilentlyContinue
+                if ($hostProcess -and $hostProcess.Path -ieq $expected) { return }
+            }
+            if (!$ExpectWorkspace -and $status.HostState -eq 'Waiting' -and
+                $watch.ElapsedMilliseconds -gt 1200) { return }
+            if ($status.HostState -in @('RecoveryLimit','StartFailed','NotReady')) { break }
+        }
+        Start-Sleep -Milliseconds 150
+    } while ($watch.ElapsedMilliseconds -lt 18000)
+    throw 'Updated workspace failed to become ready. Restoring the previous version.'
+}
 function Switch-InstalledVersion($State, $Package) {
     $listed = [bool]$State.PSObject.Properties['Listing']
     if ($listed) { Confirm-AppEntry $State }
     $old = $State.Current
     $oldPrevious = $State.Previous
+    $stable = if ($State.PSObject.Properties['StableBuild']) { $State.StableBuild } else { '' }
+    $checking = $false
     $oldVersions = $State.Versions
     $newEntry = $null
+    $reuse = $false
     if ($Package) {
         # A crash between removing the empty folder and committing the
         # receipt must not let an upgrade reuse a still-retiring identity.
@@ -642,39 +744,64 @@ function Switch-InstalledVersion($State, $Package) {
             throw 'Complete the pending cleanup before reinstalling this build.'
         }
         $target = $Package.Manifest.Id
-        if (Test-Path -LiteralPath (Join-Path $versions $target)) {
-            throw 'Existing version. Use Rollback or choose a new build.'
+        $registered = @($oldVersions | Where-Object { $_.Id -ceq $target })
+        if ($registered.Count) {
+            # The approved release may already be retained behind a pinned
+            # rollback build. Reuse only an intact exact match. Never add a
+            # second receipt or remove this version on a failed restart.
+            if ($target -ceq $old -or $registered.Count -ne 1 -or
+                $registered[0].Hash -ine $Package.Manifest.Hash) {
+                throw 'The package does not match this installed build.'
+            }
+            Confirm-Version $registered[0]
+            $reuse = $true
+        } elseif (Test-Path -LiteralPath (Join-Path $versions $target)) {
+            throw 'Unregistered version directory.'
         }
     } else {
         $target = $State.Previous
         if (!$target -or $target -ceq $old) {throw 'No previous version to restore.'}
     }
     $wasRunning = (Get-InstalledService).State -eq 'Running'
+    $priorHost = Get-ItemPropertyValue -LiteralPath $parameters -Name HostState -ErrorAction SilentlyContinue
     # A timed-out old workspace must leave no unregistered version folder.
     # Stage only once the previous host has released its files.
     Stop-Managed
     try {
-        if ($Package) { $newEntry = Install-Version $Package }
+        if ($Package -and !$reuse) { $newEntry = Install-Version $Package }
         Set-Image $target
         $State.Current = $target
-        $State.Previous = $old
+        # A deliberately pinned, accepted release stays protected across
+        # incremental upgrades. Unpinned installations keep the prior build.
+        $State.Previous = if ($stable -and $stable -cne $target) { $stable } else { $old }
         if ($newEntry) { $State.Versions = @($oldVersions) + @($newEntry) }
         Write-Receipt $State
         if ($listed) { Update-AppEntry $State }
         Sync-DesktopEntries $State $old
-        if ($wasRunning -and !$NoStart) { Start-Managed }
+        if ($wasRunning -and !$NoStart) {
+            $checking = $true
+            Start-Managed
+            Wait-UpdatedWorkspace $target ($priorHost -in @('Ready','Suspended'))
+        }
     } catch {
         $failure = $_
         Stop-Managed
-        Set-Image $old
-        $State.Current = $old
-        $State.Previous = $oldPrevious
+        # A rejected package or failed preparation must not move the user
+        # off their current version. Only a failed live upgrade falls back
+        # to the specifically selected known-good release.
+        $recover = if ($checking -and $Package -and $stable -and $stable -cne $target) { $stable } else { $old }
+        Set-Image $recover
+        $State.Current = $recover
+        $State.Previous = if ($recover -ceq $old) { $oldPrevious } else { $old }
         $State.Versions = $oldVersions
         Write-Receipt $State
         if ($listed) { Update-AppEntry $State }
         Sync-DesktopEntries $State $target
         if ($newEntry) { [IO.Directory]::Delete((Join-Path $versions $newEntry.Id), $true) }
-        if ($wasRunning) { Start-Managed }
+        if ($wasRunning) {
+            Start-Managed
+            Wait-UpdatedWorkspace $recover ($priorHost -in @('Ready','Suspended'))
+        }
         throw $failure
     }
 }
@@ -691,6 +818,7 @@ function Show-Installation {
     [pscustomobject]@{
         Name=$name; Service=$svc.State; Startup=$svc.StartMode; Current=$state.Current
         Previous=$state.Previous; Directory=$base; OwnerMatches=($state.Owner -ceq $owner); AppEntry=$listed
+        StableBuild=$(if ($state.PSObject.Properties['StableBuild']) { $state.StableBuild })
         HostState=($info | Select-Object -ExpandProperty HostState -ErrorAction Ignore)
         HostPid=($info | Select-Object -ExpandProperty HostPid -ErrorAction Ignore)
     }
@@ -723,24 +851,30 @@ try {
             'Upgrade'   {
                 $package = Open-Package
                 $targetId = $package.Manifest.Id
-                if ($targetId -in @($state.Current,$state.Previous)) {
-                    $installed = @($state.Versions | Where-Object { $_.Id -ceq $targetId })
+                $installed = @($state.Versions | Where-Object { $_.Id -ceq $targetId })
+                if ($targetId -ceq $state.Current) {
                     if ($installed.Count -ne 1 -or $installed[0].Hash -ine $package.Manifest.Hash) {
                         throw 'The package does not match this installed build.'
                     }
-                    if ($targetId -ceq $state.Previous) { Switch-InstalledVersion $state $null }
-                    elseif ($Wizard -and !$TestInstance) {
-                        # Same-version repair. Keep the validated payload,
-                        # reconcile owned rules and reopen the workspace.
+                    Invoke-WithSetupTools $state $VerifiedTools {
                         Sync-DesktopEntries $state $state.Current
-                        Stop-Managed
-                        if (!$NoStart) { Start-Managed }
+                        if ($Wizard -and !$TestInstance) {
+                            Stop-Managed
+                            if (!$NoStart) { Start-Managed }
+                        }
                     }
-                } else {
+                } elseif ($installed.Count) {
+                    # Retain the current manager on a return to an older
+                    # payload, just like a local rollback.
                     Switch-InstalledVersion $state $package
+                } else {
+                    Invoke-WithSetupTools $state $VerifiedTools {
+                        Switch-InstalledVersion $state $package
+                    }
                 }
             }
             'Rollback'  { Switch-InstalledVersion $state $null }
+            'SelectRollback' { Select-RollbackBuild $state $RollbackBuild }
             'Uninstall' {
                 Remove-Registration $state
                 [IO.Directory]::Delete($base, $true)

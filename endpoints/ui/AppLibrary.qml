@@ -13,12 +13,38 @@ Item {
     readonly property var query: header.field
     signal toast(string message)
     readonly property var s: d.session
+    property var homeCard: null
+    readonly property bool workspaceVisible: sets.visible
+    function openRecentWorkspaces() {
+        if (sets.visible || s.connected || !homeCard || !s.workspaces(homeCard.id).length) {
+            toast(d.t("设备状态已变，请重新选择。","裝置狀態已變更，請重新選擇。","Device status changed. Choose the device again."))
+            return
+        }
+        sets.openFrom(true)
+    }
+    WorkspaceSheet {
+        id: sets; d: apps.d
+        property bool fromHome: false
+        readonly property var selectedDevice: sets.fromHome ? apps.homeCard : saved.device
+        deviceId: apps.s.connected ? "" : sets.selectedDevice?.id || ""
+        cardToken: apps.s.connected ? "" : sets.selectedDevice?.selection || ""
+        deviceName: sets.selectedDevice?.name || ""
+        // Pick the source only on a user gesture. Closing here can run
+        // while selectedDevice is being recomputed after a device leaves.
+        function openFrom(home: bool) {
+            if (visible) return
+            fromHome = home
+            manage()
+        }
+    }
     property string filter: "all"
     property bool reviewingShortcut: false
+    property bool savingShortcut: false
     function saveShortcut(row) {
         if (!row || s.creatingShortcut) return
         reviewingShortcut = false
         const key = s.createShortcut(row.app)
+        savingShortcut = !!key && s.creatingShortcut
         if (!s.creatingShortcut && !reviewingShortcut) shortcutResult(!!key)
     }
     function shortcutResult(saved: bool) {
@@ -27,7 +53,20 @@ Item {
     }
     Connections {
         target: apps.s
-        function onShortcutFinished(saved: bool) { apps.shortcutResult(saved) }
+        function onMacWindowMoved(placed: bool) {
+            apps.toast(placed
+                ? apps.d.t("已移动此窗口","已移動此視窗","Window moved")
+                : apps.d.t("请先结束拖动或退出全屏，再移动窗口。","請先結束拖曳或退出全螢幕，再移動視窗。","Finish dragging or exit full screen before moving the window."))
+        }
+        function onWorkspaceResult(total, skipped) {
+            if (!skipped) apps.toast(d.t("已恢复 %1 个应用。","已還原 %1 個應用程式。","Restored %1 apps.").arg(total))
+            else apps.toast(d.t("已恢复 %1 个应用，另有 %2 项未完成。可在工作区查看。","已還原 %1 個應用程式，另有 %2 項未完成。可在工作區查看。","Restored %1 apps. See Workspaces for %2 unfinished items.").arg(total - skipped).arg(skipped))
+        }
+        function onShortcutFinished(saved: bool) {
+            if (!apps.savingShortcut) return
+            apps.savingShortcut = false
+            apps.shortcutResult(saved)
+        }
         function onLibraryUnavailable() {
             apps.toast(apps.d.t("这次未能打开应用。请检查当前设备、应用列表与权限。","這次未能開啟應用程式。請檢查目前裝置、應用程式清單與權限。","Could not open this app. Check the device, app list and permissions."))
         }
@@ -125,6 +164,9 @@ Item {
                     : saved.catalog.length ? d.t("上次应用 · 选择后自动连接","上次的應用程式 · 選取後自動連線","Previous apps · Select to connect")
                     : d.t("连接后显示远程应用","連線後顯示遠端應用程式","Connect to view remote apps")
             showDesktop: apps.ready && d.allowed(1)
+            hasWorkspaces: apps.s.canSaveWorkspace || apps.s.canSwitchWorkspace || (!apps.s.connected && !!saved.device)
+            restoring: !!apps.s.restoringWorkspace
+            onWorkspace: sets.openFrom(false)
             onDevices: saved.showingApps ? saved.switchDevice() : apps.page(0)
             onStart: {
                 if (!apps.ready) {
@@ -410,10 +452,18 @@ Item {
                 enabled: !!context.entry && !apps.s.creatingShortcut && !apps.s.paused
                 onClicked: { const row = context.entry; context.close(); apps.saveShortcut(row) }
             }
-            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: apps.d.line }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: apps.d.line; visible: admin.visible || !!context.entry?.open }
             Command {
+                id: admin
+                objectName: "appContextAdmin"
+                visible: !!context.entry?.adminSession && !context.entry?.owner && !context.entry?.restricted
+                enabled: visible && !apps.s.paused && apps.s.personalControl && !apps.s.preview
                 glyph: "shield"; text: d.t("以管理员身份运行","以系統管理員身分執行","Run as administrator")
-                onClicked: { context.close(); d.unavailable(text) }
+                onClicked: {
+                    const row = context.entry
+                    context.close()
+                    if (row) apps.s.runAsAdministrator(row)
+                }
             }
             Command {
                 objectName: "appContextClose"
@@ -521,16 +571,59 @@ Item {
                     }
                 }
             }
+            ZText {
+                objectName: "activeWindowPicture"
+                d: apps.d; px: 12; muted: true; Layout.fillWidth: true
+                visible: !!preferences.row?.open && !!preferences.row.videoTrack &&
+                         !preferences.row.owner && !preferences.row.restricted && !apps.s.secureDesktop
+                text: visible && preferences.visible && apps.ready
+                    ? d.windowVideo(preferences.row, apps.s.video.rows || []) ||
+                      d.t("等待此窗口的画面统计…","等待此視窗的畫面統計…","Waiting for this window’s video stats…") : ""
+            }
             RowLayout {
                 visible: !!preferences.row?.open
                 ZButton { d: apps.d; text: d.t("适合屏幕","符合螢幕","Fit"); small: true; onClicked: apps.s.localAction("fit", preferences.row.id) }
                 ZButton { d: apps.d; text: d.t("原始像素","原始像素","Actual pixels"); small: true; onClicked: apps.s.localAction("pixel", preferences.row.id) }
                 ZButton { d: apps.d; text: d.t("重置放大","重設縮放","Reset zoom"); small: true; onClicked: apps.s.localAction("reset", preferences.row.id) }
             }
+            ColumnLayout {
+                Layout.fillWidth: true; spacing: 5
+                visible: apps.ready && apps.s.personalControl && !!preferences.row?.open &&
+                         !preferences.row.owner && !preferences.row.restricted && !preferences.row.parked &&
+                         apps.s.macScreens.length > 1
+                ZText {
+                    d: apps.d; strong: true
+                    text: d.t("把这个窗口移到","將此視窗移至","Move this window to")
+                }
+                Flow {
+                    Layout.fillWidth: true; Layout.preferredHeight: childrenRect.height; spacing: 6
+                    Repeater {
+                        model: apps.s.macScreens
+                        ZButton {
+                            required property var modelData
+                            required property int index
+                            d: apps.d; small: true; enabled: !apps.s.paused
+                            text: (index + 1) + " · " + modelData.name
+                            hint: modelData.width + " × " + modelData.height
+                            onClicked: {
+                                if (!preferences.row || !apps.s.moveMacWindow(preferences.row, modelData.key))
+                                    apps.toast(d.t("请确认窗口和显示器仍然可用。","請確認視窗與顯示器仍然可用。","Check that the window and display are still available."))
+                                else preferences.close()
+                            }
+                        }
+                    }
+                }
+            }
             ZToggle { d: apps.d; Layout.fillWidth: true; text: d.t("优先按原始像素显示","優先依原始像素顯示","Prefer actual pixels"); on: preferences.values.scaleMode === "pixel"; onUpdateValue: v => preferences.update("scaleMode", v ? "pixel" : "auto") }
             ZToggle {
                 d: apps.d; Layout.fillWidth: true; text: d.t("高清融合时留在原屏","高畫質融合時留在原螢幕","Keep on original display in HD Fusion")
                 on: !!preferences.values.skipHD; onUpdateValue: v => preferences.update("skipHD", v)
+            }
+            AppPresentation {
+                d: apps.d; session: apps.s; values: preferences.values
+                visible: !!apps.s.personalControl
+                Layout.fillWidth: true
+                onSetOption: (key, value) => preferences.update(key, value)
             }
             ZButton {
                 objectName: "appKeyDetails"

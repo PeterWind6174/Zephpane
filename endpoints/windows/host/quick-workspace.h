@@ -1,6 +1,8 @@
 #pragma once
 #include "quick-account.h"
 #include "../../ui/ConnectionCheck.h"
+#include "../../ui/ReleaseCenter.h"
+#include "../../ui/DeviceGroups.h"
 #include "quick-entry.h"
 #include "quick-scope.h"
 #include "workspace.h"
@@ -46,6 +48,8 @@ class HostWorkspaceModel final : public QObject {
   Q_PROPERTY(QString localName READ localName CONSTANT)
   Q_PROPERTY(QString cleanupStatus READ cleanupStatus NOTIFY cleanupChanged)
   Q_PROPERTY(QObject *connectionCheck READ connectionCheck CONSTANT)
+  Q_PROPERTY(QObject *updates READ updates CONSTANT)
+  Q_PROPERTY(QObject *deviceGroups READ deviceGroups CONSTANT)
   Q_PROPERTY(bool contrast READ contrast CONSTANT)
   Q_PROPERTY(bool reduceMotion READ reduceMotion CONSTANT)
 
@@ -124,6 +128,8 @@ public:
   QString cleanupStatus() const { return cleanup; }
   Q_INVOKABLE void cleanOldVersions();
   QObject *connectionCheck() { return &diagnostic; }
+  QObject *updates() { return &releases; }
+  QObject *deviceGroups() { return &groupBook; }
   Q_INVOKABLE void checkConnection();
   Q_INVOKABLE bool showServices();
   bool contrast() const;
@@ -172,6 +178,8 @@ private:
   int agentState{};
   bool lastMute{true};
   ConnectionCheck diagnostic;
+  ReleaseCenter releases;
+  DeviceGroups groupBook;
   void refreshAgentStatus();
   struct LimitChange {
     uint32_t rights, options;

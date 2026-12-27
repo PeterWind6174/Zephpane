@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -126,6 +127,14 @@ bool shellChrome(std::wstring_view cls, std::wstring_view image);
 bool systemSelector(std::wstring_view cls, std::wstring_view image,
                     LONG_PTR style, LONG_PTR extra, int width, int height,
                     bool enabled, bool foreground, bool hiddenOwner);
+// A visible editor and its own modal dialog share a Fusion application.
+// Shell pickers and dialogs with a different or missing owner stay separate.
+inline bool nativeAppModal(const Source &dialog, const Source &editor) {
+  return dialog.systemDialog && dialog.owner && dialog.owner == editor.window &&
+         dialog.window && dialog.window != editor.window && !editor.menu &&
+         !editor.systemDialog && dialog.pid && dialog.pid == editor.pid &&
+         !dialog.app.empty() && dialog.app == editor.app;
+}
 bool ownsForegroundPopup(HWND window, HWND owner, DWORD pid);
 inline bool ownsForegroundPopup(const Source &s) {
   return ownsForegroundPopup(s.window, s.owner, s.pid);
@@ -145,3 +154,10 @@ inline bool ribbonPopupStyle(LONG_PTR style, LONG_PTR extra) {
 }
 bool activeRibbonPopup(const Source &source);
 bool launchApp(const App &);
+// Request the Shell's normal "Run as administrator" verb. Only a Windows
+// catalog entry is accepted. The session and UI threads must stay responsive
+// while Windows waits for consent, even if the caller disconnects.
+enum class AdminResult { Waiting, Submitted, Cancelled, Unsupported, Failed };
+using AdminRequest = std::shared_ptr<const std::atomic<AdminResult>>;
+bool adminCandidate(const App &);
+AdminRequest requestAdminLaunch(const App &);

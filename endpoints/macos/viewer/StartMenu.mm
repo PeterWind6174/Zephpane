@@ -46,7 +46,7 @@ static NSInteger match(NSString *query, NSString *source) {
 @property(nonatomic, copy) NSArray<NSString *> *terms;
 @property(nonatomic, strong) NSImage *icon;
 @property(nonatomic) NSInteger pin, recent, frequent, rank;
-@property(nonatomic) BOOL running, activeProxy, solo, canClose;
+@property(nonatomic) BOOL running, activeProxy, solo, canClose, adminLaunch;
 @end
 @implementation StartEntry
 @end
@@ -416,6 +416,7 @@ static BOOL startPopup(NSView *source, NSMenu *items) {
     if (art[key])
       entry.icon = catalogImage(art[key], 22);
     entry.running = [row[@"open"] boolValue];
+    entry.adminLaunch = [row[@"adminLaunch"] boolValue];
     entry.activeProxy = entry.running && [row[@"active"] boolValue];
     entry.solo = [row[@"solo"] boolValue];
     entry.canClose = [row[@"canClose"] boolValue];
@@ -497,15 +498,17 @@ static BOOL startPopup(NSView *source, NSMenu *items) {
   options.image = symbol(@"slider.horizontal.3");
   options.target = self;
   options.representedObject = entry.key;
-  if (_canLaunch || entry.activeProxy)
+  const BOOL showAdmin = _canLaunch && entry.adminLaunch;
+  if (showAdmin || entry.activeProxy)
     [menu addItem:NSMenuItem.separatorItem];
   NSMenuItem *admin = [menu addItemWithTitle:T("以管理员身份运行","以系統管理員身分執行","Run as administrator")
-                                      action:@selector(adminInfo:) keyEquivalent:@""];
+                                      action:@selector(runAsAdministrator:) keyEquivalent:@""];
   admin.target = self;
-  admin.hidden = !_canLaunch;
+  admin.hidden = !showAdmin;
+  admin.representedObject = entry.key;
   admin.image = symbol(@"shield");
   if (entry.activeProxy) {
-    if (_canLaunch)
+    if (showAdmin)
       [menu addItem:NSMenuItem.separatorItem];
     auto add = ^(NSString *action, NSString *name, NSString *icon) {
       NSMenuItem *command = [menu addItemWithTitle:name action:@selector(applicationAction:) keyEquivalent:@""];
@@ -541,12 +544,10 @@ static BOOL startPopup(NSView *source, NSMenu *items) {
   [self dispatch:@"preferences" key:sender.representedObject];
 }
 
-- (void)adminInfo:(id)sender {
-  NSAlert *notice = [NSAlert new];
-  notice.messageText = T("正在开发中","開發中","In development");
-  notice.informativeText = T("暂不支持从开始菜单以管理员身份启动应用。", "暫不支援從開始功能表以系統管理員身分啟動應用程式。", "Starting apps as administrator from this menu is not available yet.");
-  [notice addButtonWithTitle:T("知道了","知道了","OK")];
-  [notice runModal];
+- (void)runAsAdministrator:(NSMenuItem *)sender {
+  StartEntry *entry = _byKey[sender.representedObject];
+  if (!_paused && _canLaunch && entry.adminLaunch)
+    [self dispatch:@"launchAdmin" key:entry.key];
 }
 
 - (void)setPin:(NSMenuItem *)sender {

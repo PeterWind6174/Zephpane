@@ -1,10 +1,28 @@
 # Zephpane 试用与回退
 
-2026-12-26 · v1.45 · Mac → Windows 11 · [phase1-2a2c734aa810](../dist/phase1-2a2c734aa810/) · [校验值](../dist/phase1-2a2c734aa810/SHA256SUMS)
+2026-12-27 · v1.61 · Mac → Windows 11 · [phase1-2f233acc94d1](../dist/phase1-2f233acc94d1/) · [校验值](../dist/phase1-2f233acc94d1/SHA256SUMS)
 
-**两台开发机已换版至 `phase1-2a2c734aa810` 并完成实测验证，直接连接即可。** Mac 只打开 `~/Applications/Zephpane.app`。在「设备」点自己的 Windows 电脑旁的「控制」。不用重新安装或重新配对。
+**两端已同步第一版，直接用 `~/Applications/Zephpane.app` 连接 WindPC。** 自建下载通道仍为 `phase1-2a8981decc4e`。双向拖放、合盖换网、移到虚拟屏再移回和整屏已由用户验收。[本轮实测记录](33-personal-release.md)
 
-## 本轮已验证项（`phase1-2a2c734aa810`）
+## 本次只试管理员启动
+
+在「我的设备」点「控制」进入融合，打开「应用」，右键记事本或点卡片的「…」选「以管理员身份运行」。核对 Windows 提示里的程序名，点「否」应回到原窗口。再按 `⌥ Space`，在「Windows 开始」右键终端选择同一项，确认后看新窗口是否显示管理员标识。普通打开仍沿用原权限。
+
+## 从访达打开 Windows 文档
+
+1. 连接「我的设备」，在「文件 → 文档 → 打开偏好」点「添加偏好」。输入如 `.docx` 的后缀，搜索并选中 Word，选择文件去向后保存。点「添加到打开方式」，在访达右键单个匹配文件，选「Word · WindPC」即可直接打开。通用 Zephpane 入口、多选和 Visual Studio 方案仍会确认。
+2. **需要改回原稿**　选「编辑后取回 Mac」。保持连接，在 Windows 保存并关闭文档，等「本次文档」显示「已备份并写回」。两边都改过会保留两份。若中途断开或无法判断应用是否退出，可在「文件 → 文档」手动取回。先用测试副本试用。
+3. **只需传一份**　「在 Windows 留一份」不会改 Mac 原件。「放到临时文件夹」可在「设置 → 常用 → 访达打开方式」选从不清理（默认）、1、7、14 或 30 天。按每个副本最后修改时间计算，下次连接也会检查。选 14 天时，保留 10 天的副本，清理 15 天的副本。
+4. **取消关联**　「移除」只撤下这个后缀的访达入口。「忘记」同时删除打开偏好。其他后缀、单独固定的应用和文档本身都保留。
+
+## 留待具备条件时
+
+- **外接屏**　有第二块实体屏再试保存布局、拔屏恢复最小化窗口和接回恢复位置。虚拟屏与整屏无需再测。
+- **下次更新**　自建通道有新版本后，在 Mac 点「下载到 Windows」，到 Windows 确认安装，核对配对保留和重连。开发 Mac 继续按固定流程换版。
+
+<details>
+<summary>上轮已验证项（`phase1-2a2c734aa810`）</summary>
+
 
 用户已完成真机验收并通过以下全部修复（详见[32 号验收交接](32-acceptance-handoff.md)）：
 
@@ -39,20 +57,24 @@
 
 </details>
 
+</details>
+
 ## 安装与回退
 
-其他机器可用 [Mac DMG](../dist/phase1-2a2c734aa810/mac/Zephpane-phase1-2a2c734aa810-mac-arm64.dmg)、[Windows 安装向导](../dist/phase1-2a2c734aa810/windows/ZephpaneSetup-phase1-2a2c734aa810.exe)、[独立卸载器](../dist/phase1-2a2c734aa810/windows/ZephpaneUninstall-phase1-2a2c734aa810.exe)或[便携 ZIP](../dist/phase1-2a2c734aa810/windows/Zephpane-phase1-2a2c734aa810-win-x64.zip)。Mac 未公证，Windows 未签名。安装和便携版请勿同时运行。
+其他机器可用 [Mac DMG](../dist/phase1-2f233acc94d1/mac/Zephpane-phase1-2f233acc94d1-mac-arm64.dmg)、[Windows 安装向导](../dist/phase1-2f233acc94d1/windows/ZephpaneSetup-phase1-2f233acc94d1.exe)、[独立卸载器](../dist/phase1-2f233acc94d1/windows/ZephpaneUninstall-phase1-2f233acc94d1.exe)或[便携 ZIP](../dist/phase1-2f233acc94d1/windows/Zephpane-phase1-2f233acc94d1-win-x64.zip)。Mac 未公证，Windows 未签名。安装和便携版请勿同时运行。
 
 ### 回退
 
-先保存、断开并退出。此次双端紧邻上一版为 `phase1-d62f00ce6e23`，独立发行回退基线为 [phase1-bf80422f371f](../dist/phase1-bf80422f371f/)（均保留在 Mac `rollback/` 与 Windows 对应发布目录）。开发 Mac 在项目根目录按[固定应用流程](10-computer-use.md#每次换版)用 `python3 scripts/develop-mac.py switch phase1-d62f00ce6e23`（或 `phase1-bf80422f371f`）还原。Windows 用管理员 PowerShell 查看状态，只在 `Previous` 与目标一致时执行 `Rollback`；跨版回到 `phase1-bf80422f371f` 时使用对应安装包。后续按[稳定版保留规则](10-computer-use.md#稳定版保留规则)更新。后文历史版本号只记录当次测试，不代表现有归档。
+两机仅保留 [phase1-2f233acc94d1](../dist/phase1-2f233acc94d1/)。如需恢复，先保存、断开并退出。开发 Mac 在仓库根目录运行 `python3 scripts/develop-mac.py switch --stable`。Windows 当前 `Previous` 为空，用上面的同版安装向导修复。
+
+下次升级后，在 Windows 管理员 PowerShell 查看状态。
 
 ```powershell
 $manager = "$env:ProgramFiles\Zephpane\Manage-ZephpaneService.ps1"
 & $manager -Action Status
 ```
 
-确认后运行 `& $manager -Action Rollback`，再用 `& $manager -Action Status` 确认 `Current` 和 `HostState`。
+仅在 `Previous` 与目标版本一致时运行 `& $manager -Action Rollback`，再用 `& $manager -Action Status` 核对 `Current` 和 `HostState`。其他情况使用目标版本安装包。详见[稳定版保留规则](10-computer-use.md#稳定版保留规则)。下方各版本号仅供查阅历史记录。
 
 <details>
 <summary>12 月 24 日界面精修复核清单</summary>

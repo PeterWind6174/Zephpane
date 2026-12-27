@@ -403,6 +403,7 @@ impl Service {
                 tx.execute("DELETE FROM audit", [])?;
                 audit(&tx, at, "audit_cleared", &admin.id)?;
                 tx.commit()?;
+                self.connection_times = Default::default();
             }
         }
         Ok(json!({"ok":true}))
@@ -410,6 +411,18 @@ impl Service {
 
     fn overview(&self, admin: &Account, at: i64) -> Result<Value> {
         let db = &self.store.db;
+        // last_backup throttles attempts. Only a successful audit entry,
+        // newer than the last restore, describes this instance's snapshot.
+        let snapshot: Option<i64> = db
+            .query_row(
+                "SELECT at FROM audit WHERE action='backup' AND id >
+                 COALESCE((SELECT MAX(id) FROM audit WHERE action='restored'),0)
+                 ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let schema: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let users = list(
             db,
             "SELECT id,login,admin,disabled,provider_key IS NOT NULL FROM users ORDER BY login",
@@ -462,6 +475,9 @@ impl Service {
         Ok(
             json!({"users":users,"devices":devices,"sessions":sessions,"invites":invites,"audit":events,
             "nodes":self.node_list(at)?,"login":admin.login,"version":env!("CARGO_PKG_VERSION"),
+            "connection_times":self.connection_times.snapshot(),
+            "runtime":{"started":self.started,"sha256":self.executable_sha256,
+                       "schema":schema,"admin_snapshot":snapshot},
             "server_time":at,"origin":self.origin,"oidc":self.oidc}),
         )
     }

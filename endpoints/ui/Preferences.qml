@@ -124,6 +124,32 @@ ColumnLayout {
                 setting: "keepMenu"; text: d.t("关闭主窗口后留在菜单栏","關閉主視窗後保留在選單列","Keep running in the menu bar when the window closes")
                 caption: d.t("从菜单栏退出会结束连接。","從選單列結束會中斷連線。","Quitting from the menu bar ends the session.")
             }
+            SwitchLine {
+                setting: "recoverWake"; enabled: !!prefs.values.rememberDevices
+                text: d.t("开盖后恢复上次连接","開蓋後恢復上次連線","Reconnect after waking")
+                caption: d.t("只恢复睡眠前连接的个人设备。主动断开和临时协助不会重连。",
+                             "只恢復睡眠前連線的個人裝置。主動中斷和臨時協助不會重連。",
+                             "Only for your own devices. Manually disconnected sessions and temporary assistance stay disconnected.")
+            }
+        }
+        Box {
+            visible: prefs.tab === "general"
+            d: prefs.ui
+            PanelTitle { d: prefs.ui; glyph: "doc"; text: d.t("访达打开方式","Finder 打開方式","Finder Open With") }
+            ChoiceLine {
+                objectName: "temporaryRetention"
+                setting: "temporaryDays"
+                label: prefs.ui.t("临时文件保留时间","暫存檔案保留時間","Keep temporary files")
+                items: [[0,prefs.ui.t("从不清理","永不清理","Never clean up")],
+                        [1,prefs.ui.t("1 天","1 天","1 day")], [7,prefs.ui.t("7 天","7 天","7 days")],
+                        [14,prefs.ui.t("14 天","14 天","14 days")], [30,prefs.ui.t("30 天","30 天","30 days")]]
+            }
+            ZText {
+                d: prefs.ui; muted: true; wrap: true; px: 12; Layout.fillWidth: true
+                text: d.t("连接个人设备时，只清理这台 Mac 放进 Windows 临时文件夹且超过保留时间未修改的副本。Mac 原件和其他模式的文件不受影响。",
+                          "連線個人裝置時，只清理由這台 Mac 放入 Windows 暫存資料夾且超過保留時間未修改的副本。Mac 原檔和其他模式的檔案不受影響。",
+                          "When connected to your own PC, remove only temporary copies from this Mac that have not been modified within the selected period. Originals and other copies are kept.")
+            }
         }
         Box {
             visible: prefs.tab === "display"
@@ -343,7 +369,8 @@ ColumnLayout {
                 }
                 ZButton {
                     d: prefs.ui; small: true; glyph: "refresh"; objectName: "checkUpdates"
-                    text: d.t("检查更新","檢查更新","Check for updates"); onClicked: d.unavailable(text)
+                    text: d.updatesLabel(prefs.ui.session.updates.state)
+                    onClicked: prefs.ui.session.updates.show()
                 }
                 ZButton {
                     d: prefs.ui; glyph: "copy"; small: true

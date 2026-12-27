@@ -488,6 +488,7 @@ struct Directory {
   std::vector<Source> rows;
   HWND foreground{};
   bool sawForeground{}, supplement{};
+  std::set<HWND> editorModals;
 };
 static bool cloakedWindow(HWND h) {
   DWORD cloaked{};
@@ -669,6 +670,8 @@ static BOOL CALLBACK includeWindow(HWND h, LPARAM data) {
               i->second.name.empty() ? L"Windows 选择器" : i->second.name;
   s.dpi = GetDpiForWindow(h);
   if (s.systemDialog && name == L"#32770") {
+    if (modal && !hiddenOwner && !desktopOwned && !chooserProcess(image))
+      d.editorModals.insert(h);
     POINT client{};
     if (ClientToScreen(h, &client))
       s.dialogCaptionPixels = nativeDialogTitle(name, style, s.dpi, client.y, s.rect);
@@ -710,6 +713,17 @@ std::vector<Source> windows(std::map<std::wstring, App> &apps,
     // A disabled or excluded visible owner is never an orphan exception.
     return !s.systemDialog || !IsWindow(s.owner) || !invisibleOwner(s.owner);
   });
+  // Keep normal dialogs such as Word's Font in the editor's window group.
+  // Only attach after *both* HWNDs survived the app and image filters.
+  // Otherwise leave the standalone selector path untouched.
+  for (auto &s : d.rows) {
+    if (d.editorModals.contains(s.window) &&
+        std::any_of(d.rows.begin(), d.rows.end(),
+                    [&](const Source &owner) { return nativeAppModal(s, owner); })) {
+      s.systemDialog = false;
+      s.dialogCaptionPixels = 0;
+    }
+  }
   return d.rows;
 }
 // A non-activating popup must not be made foreground. It can receive a
@@ -778,4 +792,90 @@ bool launchApp(const App &a) {
   return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open",
                                                  target.c_str(), nullptr,
                                                  nullptr, SW_SHOWNORMAL)) > 32;
+}
+
+bool adminCandidate(const App &a) {
+  if (a.launch.empty() || a.id.empty() || !a.legacyId.empty() ||
+      !a.deniedImage.empty())
+    return false;
+  // A running window, a URL or a document shortcut is not a program.
+  if (!a.exe.empty()) {
+    const auto &p = a.exe;
+    return p.size() > 7 && ((p[0] >= L'a' && p[0] <= L'z') ||
+                            (p[0] >= L'A' && p[0] <= L'Z')) &&
+           p[1] == L':' && p[2] == L'\\' && p.find_first_of(L":\"/", 2) == p.npos &&
+           p.find(L"\\..\\") == p.npos && a.id.ends_with(L".exe") &&
+           !a.id.ends_with(L"\\explorer.exe") && a.id == lower(p);
+  }
+  // Packaged apps (e.g. Terminal and Notepad) have a family!application ID.
+  const auto split = a.launch.find(L'!');
+  return split != a.launch.npos && split && split + 1 < a.launch.size() &&
+         a.launch.find_first_of(L"\\/:\"") == a.launch.npos &&
+         a.launch.find(L'!', split + 1) == a.launch.npos && a.id == lower(a.launch);
+}
+
+namespace {
+AdminResult invokeAdmin(const std::wstring &exe, const std::wstring &appId) {
+  if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)))
+    return AdminResult::Failed;
+  struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+  SHELLEXECUTEINFOW request{sizeof(request)};
+  request.lpVerb = L"runas";
+  request.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+  request.nShow = SW_SHOWNORMAL;
+  std::unique_ptr<std::remove_pointer_t<PIDLIST_ABSOLUTE>, decltype(&CoTaskMemFree)>
+      pidl(nullptr, CoTaskMemFree);
+  if (exe.empty()) {
+    com_ptr<IShellItem2> item;
+    const auto name = L"shell:AppsFolder\\" + appId;
+    PIDLIST_ABSOLUTE raw{};
+    if (FAILED(SHCreateItemFromParsingName(name.c_str(), nullptr, IID_PPV_ARGS(item.put()))) ||
+        itemString(item.get(), PKEY_AppUserModel_ID) != appId ||
+        FAILED(SHGetIDListFromObject(item.get(), &raw)) || !raw)
+      return AdminResult::Unsupported;
+    pidl.reset(raw);
+    request.fMask |= SEE_MASK_INVOKEIDLIST;
+    request.lpIDList = pidl.get();
+  } else {
+    const auto root = exe.substr(0, 3);
+    if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED)
+      return AdminResult::Unsupported;
+    const auto attr = GetFileAttributesW(exe.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY))
+      return AdminResult::Failed;
+    request.lpFile = exe.c_str();
+  }
+  if (!interactiveDesktop())
+    return AdminResult::Failed;
+  // No command line, service token, retry or fallback to ordinary Open.
+  if (ShellExecuteExW(&request))
+    return AdminResult::Submitted;
+  switch (GetLastError()) {
+  case ERROR_CANCELLED: return AdminResult::Cancelled;
+  case ERROR_NO_ASSOCIATION:
+  case ERROR_NOT_SUPPORTED: return AdminResult::Unsupported;
+  default: return AdminResult::Failed;
+  }
+}
+} // namespace
+
+AdminRequest requestAdminLaunch(const App &a) {
+  static std::atomic_flag pending;
+  if (!adminCandidate(a) || pending.test_and_set())
+    return {};
+  try {
+    auto outcome = std::make_shared<std::atomic<AdminResult>>(AdminResult::Waiting);
+    // An outstanding UAC prompt must not block the capture loop, the local
+    // workspace or session teardown. No HWND or session pointer is retained.
+    std::thread([exe = a.exe, id = a.launch, outcome] {
+      auto result = AdminResult::Failed;
+      try { result = invokeAdmin(exe, id); } catch (...) {}
+      outcome->store(result);
+      pending.clear();
+    }).detach();
+    return outcome;
+  } catch (...) {
+    pending.clear();
+    return {};
+  }
 }

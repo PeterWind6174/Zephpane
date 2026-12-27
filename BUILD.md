@@ -6,7 +6,7 @@
 
 - 第六轮开发版中，两端和服务端均支持**个人设备**时，用同一账号登录，在 Windows 打开「允许本机被控」，从 Mac「我的设备」连接。Windows 仍核验设备身份和授权。旧授权保留原范围，仅观看不能控制，Agent 独立授权，默认关闭。
 - 用开发版做**附近配对**时，从 Mac 选择附近的 Windows，在 Mac 输入 Windows 显示的六位码，或在 Windows 点「允许」。默认记住这台 Mac，临时使用可取消勾选。启用每次本机确认后须在 Windows 同意。帮他人时使用「临时协助」，按次授权。实现与验证范围见[第六轮记录](docs/20-round6-execution.md)。
-- **当前试用入口**见[仓库首页](README.md#试用版与回退)。当前双端稳定发行版为 `phase1-2a2c734aa810`，回退基线为 `phase1-bf80422f371f`（本机紧邻上一版 `phase1-d62f00ce6e23`）。后续按[稳定版保留规则](docs/10-computer-use.md#稳定版保留规则)选择回退包。下文长码核对和限期授权适用于早期版本及兼容入口。
+- **当前试用入口**见[仓库首页](README.md#试用版与回退)。双端仅保留第一版 `phase1-2f233acc94d1`，同时作为下轮开发的恢复基线。后续按[稳定版保留规则](docs/10-computer-use.md#稳定版保留规则)选择回退包。下文长码核对和限期授权适用于早期版本及兼容入口。
 
 ### Mac 固定开发应用与回退
 
@@ -41,7 +41,26 @@ python3 scripts/develop-mac.py status
 
 本轮成品目录附 `SHA256SUMS`。拷贝后，在该目录运行 `shasum -a 256 -c SHA256SUMS`，清单内每一项都应显示 `OK`。确认来源时还应核对签名。Windows 试用机的安装目录为 `C:\Program Files\Zephpane`，可在 PowerShell 用 `& "$env:ProgramFiles\Zephpane\Manage-ZephpaneService.ps1" -Action Status` 查看版本和运行状态。工作台 `Ready` 时仍需在 Windows 上确认「允许本机被控」已开启。
 
+### 封包与私有更新
+
+将上面的双端成品放在同一 `dist/phase1-…/` 下。另将 [自建服务](server/deploy/README.md) 的两个分发包（Mac arm64、Linux x64）和相同版本的 `server/deploy/README.md` 放入该目录的 `server/`。在 Mac 端使用装有 Python 3 和 `cryptography` 的构建环境。
+
+```sh
+build_id=$(cat build/round5-mac/build-id.txt)
+python3 -B scripts/publish-release.py seal "dist/$build_id"
+(cd "dist/$build_id" && shasum -a 256 -c SHA256SUMS)
+python3 -B scripts/publish-release.py stage "dist/$build_id" build/releases --notes "本次更新的简短说明"
+```
+
+`seal` 复查版本、组件、嵌套签名和服务包，再为八个分发文件生成清单。重复执行时只校验，不覆盖不同的清单。禁止把固定应用的本机代理一起分发。桌面发行包使用同一个 Mac 签名身份，安装时会再次核对。开发机上的固定应用使用上面的 `develop-mac.py` 单独切版。
+
+更新首页和试用指南的下载链接后，运行 `python3 -B scripts/publish-release.py links "dist/$build_id"`。它只读检查两份指南，确认客户端、服务端及校验文件属于本次交付，回退目录仍可访问。
+
+`stage` 只生成本地私有通道。签名密钥由发行负责人离线保管，默认读 `rollback/release-signing.pem`。更换电脑可用 `--key <文件>` 指定同一密钥，参数放在 `stage` 前。丢失密钥时停止发布，勿擅自重建信任。Apple 签名证书、实例身份密钥和更新清单签名密钥各自独立。服务器只接收 `stable.json` 和它指向的 `<构建号>/mac`、`<构建号>/windows`，发布与查询见[服务部署说明](server/deploy/README.md)。清单有效期 90 天，可对完全相同的包续签。
+
 ## 按改动快测（L0）
+
+只改访达与融合窗口拖放时，Mac 可运行 `build/round5-mac/ZephpaneFixtureAgent --file-drag-check`。它加载 AppKit，但禁止激活应用，只使用独立粘贴板和未显示的窗口。它能检查落点提示、拖出与取消，无法代替访达和资源管理器之间的一次真实拖放。协议和落盘逻辑另用 `ctest --test-dir build/round5-mac -R '^viewer_transfer_isolated$' --output-on-failure`。
 
 在仓库根目录复用已配置的 Ninja 构建目录。首次准备工具和依赖见下方平台章节。脚本优先使用 `--build-dir`，其次是 `ZP_BUILD_DIR`，再查找有 CMake 缓存的 `build/round5-mac` 或 `build/round5-win`，最后使用对应的 `build/mac` 或 `build/win`。
 
@@ -55,6 +74,8 @@ python3 -B scripts/check-change.py clipboard
 python3 -B scripts/check-change.py lock writeback menu shortcuts
 python3 -B scripts/check-change.py --case localStartMenu --case shortcutStaleJobs
 ```
+
+日用功能可按改动单选 `updates`（版本、安装确认）、`workspace`（设备与工作区）、`roaming`（睡眠与恢复）、`picture`（画质与帧调度）、`documents`（文件选择与文档传输）。例如只改了更新弹窗，运行 `python3 -B scripts/check-change.py updates`。多组选项会合并相同目标和用例。用 `--dry-run` 查看命令，不会启动实际安装器或新服务。
 
 Windows 用已加载 MSVC x64、CMake 和 Ninja 的开发者终端，沿用 `ZP_TEST_ROOT` 和 `ZP_QT_KIT`。可在任一端预览另一端的命令。
 
@@ -339,7 +360,7 @@ Mac 可用 `ctest --test-dir build/mac -R '^viewer_(noninteractive|transfer_isol
 ```sh
 python3 -B tests/e2e/check_workspace_account.py \
   build/server-qa/dist-target/release/zephpane-server build/mac/service_test \
-  ZephpanePhase1/src/build/win/win_workspace_test.exe \
+  ZephpanePhase1/round5/src/build/round5-win/win_workspace_test.exe \
   ZephpanePhase1/tools/Qt/6.11.1/msvc2022_64/bin
 ```
 

@@ -7,6 +7,7 @@ Button {
     id: b
     required property Design d
     property string glyph: ""
+    property string applicationIcon: ""
     property string trailingGlyph: ""
     property bool segment: false
     property bool joinedLeft: false
@@ -82,6 +83,10 @@ Button {
             width: b.start ? parent.width : Math.min(implicitWidth, parent.width)
             x: b.start ? 0 : Math.round((parent.width - width) / 2)
             spacing: b.navigation ? 13 : b.menuRow ? 11 : b.start ? 10 : 6
+            Loader {
+                active: !!b.applicationIcon; visible: active
+                sourceComponent: EntryIcon { d: b.d; size: 21; sourceUrl: b.applicationIcon }
+            }
             Glyph { name: b.glyph; ink: b.ink; size: b.glyphSize }
             ZText {
                 Accessible.ignored: true; d: b.d; visible: !!b.text; text: b.text; color: b.ink; px: b.labelSize

@@ -34,6 +34,10 @@ Box {
         d: panel.d
         onToast: message => panel.toast(message)
     }
+    PendingEditRow {
+        d: panel.d
+        onReview: panel.files(6)
+    }
     RowLayout {
         visible: !panel.s.transfersOnly && !panel.s.secureDesktop && panel.s.transfers?.waitingCopies > 0
         Layout.fillWidth: true; spacing: 12

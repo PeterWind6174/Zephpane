@@ -31,7 +31,31 @@
                 <string>org.openxmlformats.wordprocessingml.document</string>
                 <string>org.openxmlformats.spreadsheetml.sheet</string>
                 <string>org.openxmlformats.presentationml.presentation</string>
+                <string>org.oasis-open.opendocument.text</string>
+                <string>org.oasis-open.opendocument.spreadsheet</string>
+                <string>org.oasis-open.opendocument.presentation</string>
+                <string>org.zephpane.vs-solution</string>
+                <string>org.zephpane.vs-xml-solution</string>
             </array>
+        </dict>
+    </array>
+    <!-- Only import these file types. The originating IDE owns the format
+         and the user chooses the default application in Finder. -->
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.zephpane.vs-solution</string>
+            <key>UTTypeDescription</key><string>Visual Studio Solution</string>
+            <key>UTTypeConformsTo</key><array><string>public.plain-text</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>sln</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.zephpane.vs-xml-solution</string>
+            <key>UTTypeDescription</key><string>Visual Studio XML Solution</string>
+            <key>UTTypeConformsTo</key><array><string>public.xml</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>slnx</string></array></dict>
         </dict>
     </array>
 </dict>

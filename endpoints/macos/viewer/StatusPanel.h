@@ -108,8 +108,10 @@ static QVariantList controlSnapshot(Viewer &v) {
       for (auto it = v.trayItems().cbegin(); it != v.trayItems().cend(); ++it)
         fields << it.key() << it->label << it->image << it->fallback;
   }
+  fields << QVariant(v.workspaceProgress()) << QVariant(v.workspaces()) << v.requestedApp();
   for (const auto &card : v.menuDevices().mid(0, 3))
-    fields << card.id << card.name << card.control << card.desktop << card.hd;
+    fields << card.id << card.name << card.control << card.desktop << card.hd
+           << QVariant(v.workspaces(card.id));
   return fields;
 }
 
@@ -120,6 +122,9 @@ static QVariantList controlSnapshot(Viewer &v) {
 - (void)refreshSummary;
 - (void)drawPanel;
 - (void)panelPicker:(ZephPanelButton *)source;
+- (void)chooseWorkspace:(NSMenuItem *)item;
+- (void)stopWorkspace:(NSButton *)sender;
+- (void)stopPendingApp:(NSButton *)sender;
 @end
 
 @implementation ZephMenu (Panel)
@@ -314,6 +319,30 @@ static QVariantList controlSnapshot(Viewer &v) {
         (all || (!id.isEmpty() && v.screens().contains(id))))
       v.showDesktop(id, false, all);
   });
+}
+- (void)chooseWorkspace:(NSMenuItem *)item {
+  if (!self.shell || ![item.representedObject isKindOfClass:NSDictionary.class]) return;
+  const auto device = QString::fromNSString(item.identifier ?: @"");
+  NSDictionary *selection = item.representedObject;
+  const auto name = QString::fromNSString(selection[@"name"]);
+  const auto choice = QString::fromNSString(selection[@"choice"]);
+  // Resolve the selected set against current grants. A disconnected
+  // device button must never turn into an action on a newly opened peer.
+  auto &viewer = self.shell->viewer();
+  if (device.isEmpty() != viewer.connected()) return;
+  if (!choice.isEmpty() && viewer.restoreWorkspace(name, device, choice)) [self.panel performClose:nil];
+}
+- (void)stopWorkspace:(NSButton *)sender {
+  if (!self.shell) return;
+  auto &viewer = self.shell->viewer();
+  if (viewer.restoringWorkspace() == QString::fromNSString(sender.identifier ?: @""))
+    viewer.cancelWorkspace();
+}
+- (void)stopPendingApp:(NSButton *)sender {
+  if (!self.shell) return;
+  auto &viewer = self.shell->viewer();
+  if (viewer.requestedApp() == QString::fromNSString(sender.identifier ?: @""))
+    viewer.cancelLibraryLaunch();
 }
 - (void)quickConnect:(NSButton *)sender {
   auto shell = self.shell;
@@ -714,14 +743,68 @@ static QVariantList controlSnapshot(Viewer &v) {
       y += 20;
     }
   }
+  auto workspaceButton = [&](const QVariantList &sets, const QString &device, NSRect frame) {
+    auto label = device.isEmpty() && v.connected() && !v.fusion() ?
+        tr(@"切到融合并恢复工作区", @"切到融合並還原工作區", @"Switch to Fusion and restore workspace") :
+        tr(@"恢复工作区", @"還原工作區", @"Restore workspace");
+    auto button = control(device.isEmpty() ? label : @"", @"rectangle.3.group", 0, frame);
+    [button setAccessibilityLabel:label];
+    button.toolTip = label;
+    button.action = @selector(panelPicker:);
+    button.choices = [[NSMenu alloc] initWithTitle:label];
+    button.choices.autoenablesItems = NO;
+    for (const auto &entry : sets) {
+      const auto row = entry.toMap();
+      auto name = row.value("name").toString().toNSString();
+      auto choice = [[NSMenuItem alloc] initWithTitle:name action:@selector(chooseWorkspace:) keyEquivalent:@""];
+      choice.identifier = device.toNSString();
+      choice.representedObject = @{@"name":name, @"choice":row.value("choice").toString().toNSString()};
+      choice.target = self;
+      choice.toolTip = row.value("names").toStringList().join(" · ").toNSString();
+      [button.choices addItem:choice];
+    }
+  };
+  const auto progress = v.workspaceProgress();
+  const auto saved = v.workspaces();
+  if (!v.requestedApp().isEmpty() && !v.secureDesktop() && !v.inBackground()) {
+    separate();
+    NSString *title = v.requestedApp() == "@start"
+        ? tr(@"Windows 开始", @"Windows 開始", @"Windows Start") : v.requestedApp().toNSString();
+    caption(root, title, NSMakeRect(margin, y, body-100, 19), true);
+    caption(root, tr(@"准备打开应用", @"準備打開應用程式", @"Preparing to open"),
+            NSMakeRect(margin, y+20, body-100, 18));
+    auto stop = control(tr(@"取消打开", @"取消開啟", @"Cancel"), @"xmark.circle", 0,
+                        NSMakeRect(width - margin - 95, y + 3, 95, 30));
+    stop.identifier = v.requestedApp().toNSString();
+    stop.action = @selector(stopPendingApp:);
+    y += 39;
+  } else if (!progress.isEmpty() && !v.secureDesktop() && !v.inBackground()) {
+    separate();
+    const auto count = QString("%1/%2   ·   %3").arg(progress.value("done").toInt() + 1)
+        .arg(progress.value("total").toInt()).arg(progress.value("app").toString());
+    caption(root, progress.value("name").toString().toNSString(), NSMakeRect(margin, y, body-100, 19), true);
+    caption(root, count.toNSString(), NSMakeRect(margin, y+20, body-100, 18));
+    auto stop = control(tr(@"停止恢复", @"停止還原", @"Stop"), @"stop.circle", 0,
+                        NSMakeRect(width - margin - 95, y + 3, 95, 30));
+    stop.identifier = v.restoringWorkspace().toNSString();
+    stop.action = @selector(stopWorkspace:);
+    y += 39;
+  } else if (!saved.isEmpty()) {
+    separate();
+    workspaceButton(saved, {}, NSMakeRect(margin, y, body, 32));
+    y += 34;
+  }
   const auto cards = v.menuDevices();
   if (!cards.isEmpty()) {
     separate();
     caption(root, tr(@"快速连接", @"快速連線", @"Quick connect"), NSMakeRect(margin, y, body, 18));
     y += 19;
     for (const auto &card : cards.mid(0, 3)) {
+      const auto sets = v.workspaces(card.id);
+      if (!sets.isEmpty())
+        workspaceButton(sets, card.id, NSMakeRect(width - margin - 34, y, 34, 33));
       auto device = control(card.name.toNSString(), card.control ? @"desktopcomputer" : @"eye",
-                            0, NSMakeRect(margin, y, body, 33));
+                            0, NSMakeRect(margin, y, sets.isEmpty() ? body : body - 40, 33));
       device.tile = NO;
       device.alignment = NSTextAlignmentLeft;
       if (card.hd && card.control && !card.desktop)

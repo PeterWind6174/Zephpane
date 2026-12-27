@@ -6,6 +6,9 @@
 
 extern "C" {
 struct Service;
+struct ReleasePass;
+const ReleasePass *zp_release_pass(const Service *);
+void zp_release_free(const ReleasePass *);
 Service *zp_service_new(bool, const uint8_t *, const uint8_t *, const uint8_t *,
                         size_t);
 Service *zp_service_next(const Service *, const uint8_t *);
@@ -100,6 +103,9 @@ class ServiceClient {
   }
 
 public:
+  const ReleasePass *releasePass() const {
+    return handle ? zp_release_pass(handle.get()) : nullptr;
+  }
   ServiceClient(bool isHost, std::unique_ptr<DeviceKey> device,
                 const std::string &json, bool loopbackTest = false,
                 bool reusable = false)

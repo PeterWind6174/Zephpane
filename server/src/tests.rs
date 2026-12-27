@@ -250,6 +250,32 @@ fn two_renewals_and_earlier_peer_expiry() {
 }
 
 #[test]
+fn release_pass_expires_and_never_grants_a_peer_access() {
+    let (_scratch, mut service) = fixture();
+    let at = now().unwrap();
+    let (host, viewer) = pair(&mut service, at);
+    let reply = host
+        .run(&mut service, at + 1, json!({"op":"renew"}))
+        .unwrap();
+    let secret = reply["download"].as_str().unwrap();
+    let bearer = format!("{}.{secret}", host.id);
+    assert!(service.allow_download(&bearer, at + 3).is_ok());
+    assert!(
+        service
+            .allow_download(&format!("{}.{secret}", viewer.id), at + 3)
+            .is_err()
+    );
+    assert!(
+        service
+            .allow_download(&bearer, reply["expires"].as_i64().unwrap())
+            .is_err()
+    );
+    host.run(&mut service, at + 4, json!({"op":"renew"}))
+        .unwrap();
+    assert!(service.allow_download(&bearer, at + 5).is_err());
+}
+
+#[test]
 fn rolling_grant_cannot_extend_absolute_login_lifetime() {
     let (_scratch, mut service) = fixture();
     let at = now().unwrap();

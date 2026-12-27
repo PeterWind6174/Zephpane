@@ -10,8 +10,10 @@
 // credential store, desktop helper or media session is involved.
 void ViewerTests::sleepIntent() {
   using namespace zeph;
-  enum End { Manual, Help, Cancel, Revoked, Retry, Expired, Hd };
-  for (const auto how : {Manual, Help, Cancel, Revoked, Retry, Expired, Hd}) {
+  enum End { Manual, Help, Cancel, Revoked, Retry, Expired, Hd, Disabled, SleepAgain,
+             InFlight, DisablePending, Offline, NoNetwork };
+  for (const auto how : {Manual, Help, Cancel, Revoked, Retry, Expired, Hd, Disabled,
+                         SleepAgain, InFlight, DisablePending, Offline, NoNetwork}) {
     QTemporaryDir profile;
     Viewer v(profile);
     QVERIFY(v.prefs.value("recoverPersonal").toBool());
@@ -22,6 +24,9 @@ void ViewerTests::sleepIntent() {
     v.isFusion = how == Hd;
     if (v.isFusion)
       v.movedDisplay = "virtual-A";
+    v.displayedScreen = "display-2";
+    v.displays = {v.displayedScreen};
+    v.displayInfo[v.displayedScreen]["displayKey"] = "studio-screen";
     v.rights = v.trustScope = personalRights;
     v.trustDays = -1;
     v.trustSince = utcSeconds();
@@ -34,36 +39,82 @@ void ViewerTests::sleepIntent() {
         {"trustScope", v.trustScope}, {"trustDays", v.trustDays}});
     if (how == Manual)
       v.endSession();
+    if (how == Disabled) v.setPreference("recoverWake", false);
+    if (how == SleepAgain || how == InFlight) {
+      auto r = v.personalIntent(false);
+      QVERIFY(r && v.queueReconnect(*r));
+      v.recovery->waitForPath(true);
+      v.recovery->attempted = how == InFlight;
+    }
     v.workspaceWillSleep();
     v.workspaceWillSleep();
     QVERIFY(!v.connected() && !v.rights && !v.peer && !v.recovery);
-    QCOMPARE(bool(v.sleepIntent), how != Manual && how != Help);
+    const bool remembered = how != Manual && how != Help && how != Disabled && how != InFlight;
+    QCOMPARE(bool(v.sleepIntent), remembered);
     if (how == Revoked)
       v.settings.remove(record);
     v.workspaceDidWake();
     v.workspaceDidWake();
     QVERIFY(!v.sleepIntent);
-    if (how == Manual || how == Help || how == Revoked) {
+    if (!remembered || how == Revoked) {
       QVERIFY(!v.recovery && !v.opening());
       continue;
     }
     QVERIFY(v.recovery && v.opening() && v.recovery->afterSleep && !v.recovery->attempted);
     QCOMPARE(v.recovery->view, how == Hd ? "hd" : "desktop");
+    QCOMPARE(v.recovery->outputs, how == Hd ? QStringList{} : QStringList{"studio-screen"});
+    QVERIFY(!v.recovery->waitingForPath && !v.recovery->beforeWait);
     QVERIFY(v.recovery->delay.remainingTime() > 0 && v.recovery->deadline.remainingTime() <= 20000);
     if (how == Hd)
       QCOMPARE(v.recovery->hdTarget, QString("virtual-A"));
     if (how == Retry) {
+      using Path = Viewer::Reconnect::Path;
+      auto &attempt = *v.recovery;
+      QCOMPARE(attempt.nextPath(false, true, false), Path::Ready);
+      QCOMPARE(attempt.nextPath(true, false, true), Path::Wait);
+      attempt.linked.emplace();
+      QCOMPARE(attempt.nextPath(true, false, true), Path::Account);
+      QCOMPARE(attempt.nextPath(false, false, true), Path::Wait);
+      attempt.linked.reset();
+      attempt.waitForPath(true);
+      QVERIFY(v.reconnectProgress()["waiting"].toBool());
+      QVERIFY(attempt.deadline.remainingTime() > 30000);
+      attempt.waitForPath(false);
+      QVERIFY(!v.reconnectProgress()["waiting"].toBool());
+      QVERIFY(attempt.deadline.remainingTime() <= 20000);
+      attempt.waitForPath(true);
+      QVERIFY(attempt.deadline.remainingTime() <= 20000);
+      attempt.waitForPath(false);
+      v.networkChanged(false, false);
+      v.networkChanged(true, true);
+      QVERIFY(v.recovery && v.recovery->delay.remainingTime() <= 250 && !v.recovery->attempted);
+      QVERIFY(v.lowDataMode);
+      const auto origin = v.requestClock;
+      QTRY_VERIFY(origin.elapsed() > 0);
       QVERIFY(v.retryUnanswered());
+      QCOMPARE(origin.msecsTo(v.requestClock), qint64(0));
+      QVERIFY(v.startup().value("priorMs").toLongLong() > 0);
       QVERIFY(v.recovery && v.recovery->retries == 1 && !v.recovery->attempted);
+      QCOMPARE(v.reconnectProgress()["attempt"].toInt(), 2);
     }
-    if (how == Expired) {
+    if (how == DisablePending) {
+      v.setPreference("recoverWake", false);
+    } else if (how == Expired || how == Offline || how == NoNetwork) {
+      v.recovery->waitingForDevice = how == Offline;
+      v.recovery->waitForPath(how == NoNetwork);
+      QCOMPARE(v.reconnectProgress()["offline"].toBool(), how == Offline);
       v.recovery->deadline = QDeadlineTimer(0);
       v.reconnectTick();
+      QVERIFY(v.status().contains(how == NoNetwork ? "网络尚未恢复" :
+                                  how == Offline ? "等待设备上线" : "自动重连超时"));
     } else {
       v.cancelOpening();
     }
     v.workspaceDidWake();
+    v.networkChanged(false, false);
+    v.networkChanged(true, false);
     QVERIFY(!v.recovery && !v.opening() && !v.connected());
+    QVERIFY(v.reconnectProgress().isEmpty());
   }
 }
 void ViewerTests::retryReceipt() {
@@ -450,11 +501,14 @@ void ViewerTests::deviceHome() {
   const auto cards = v.menuDevices();
   QCOMPARE(cards.size(), 1);
   QVERIFY(cards.first().control && cards.first().bothViews);
+  QVERIFY(!v.savedDocumentAccess(id)); // legacy entry without the Mac key hint
+  QVERIFY(!v.savedDocumentAccess(pinnedKey));
   QCOMPARE(v.libraryDevices().size(), 1);
   QCOMPARE(cards.first().profile, id);
   QVERIFY(!v.connectLibrary(cards.first().id, "unlisted"));
   lanGrant["trustScope"] = uint32_t(zeph::Fusion | zeph::Input);
   v.settings.setValue(local, lanGrant);
+  QVERIFY(!v.savedDocumentAccess(id));
   QCOMPARE(v.devices().first().toMap().value("savedViews").toStringList(), QStringList{"standard"});
   const auto restricted = v.menuDevices();
   QCOMPARE(restricted.size(), 1);
@@ -470,6 +524,7 @@ void ViewerTests::deviceHome() {
   QVERIFY(!v.busy() && !v.needsLanAddress());
   v.forget(id);
   v.openMenuDevice(cards.first().id, false, false);
+  QVERIFY(!v.savedDocumentAccess(id));
   QVERIFY(!v.busy() && v.menuDevices().isEmpty());
   v.accountDomain = "testRealm";
   v.keyHint = "Mac";
@@ -496,11 +551,232 @@ void ViewerTests::deviceHome() {
   lanGrant["personal"] = true;
   lanGrant["trustScope"] = uint32_t(personalRights);
   QCOMPARE(suggestions(), 1);
+  lanGrant["keyHint"] = "Local Mac";
+  update();
+  QVERIFY(v.savedDocumentAccess(id));
+  QVERIFY(!v.savedDocumentAccess(pinnedKey)); // legacy account capability
+  v.accountInfo["personalDevices"] = true;
+  QVERIFY(v.savedDocumentAccess(pinnedKey));
+  v.accountInfo.remove("personalDevices");
+  const auto linked = v.verifiedPair(id, pair);
+  QVERIFY(linked);
+  {
+    v.editDevice(pair, "Home Desktop", true);
+    QCOMPARE(v.settings.value(local).toMap(), lanGrant);
+    QCOMPARE(v.settings.value(receipt).toMap(), accountGrant);
+    QCOMPARE(v.linkedCard(id, lanGrant), pair);
+    const auto rule = "documents/" + id + "/txt";
+    v.settings.setValue(rule, QVariantMap{{"handler", QString(64, 'e')}, {"mode", "copy"}});
+    // On disconnect the account is online before the first LAN beacon.
+    QVERIFY(!v.deviceHome().value("remote").toList().first().toMap()
+                 .value("lan").toMap().value("online").toBool());
+    QCOMPARE(v.documentCenter.preferredTargets("txt").first().toMap()["id"].toString(), id);
+    const auto otherRule = "documents/" + pinnedKey + "/txt";
+    v.accountInfo["personalDevices"] = true;
+    v.settings.setValue(otherRule, QVariantMap{{"handler", QString(64, 'd')}, {"mode", "copy"}});
+    QCOMPARE(v.documentCenter.preferredTargets("txt").first().toMap()["id"].toString(), pinnedKey);
+    QCOMPARE(v.documentCenter.preferredTargets("txt", id).first().toMap()["id"].toString(), id);
+    v.settings.remove(otherRule);
+    v.accountInfo.remove("personalDevices");
+    QScopedValueRollback offline(v.accountDomain, QString());
+    QCOMPARE(v.devices().first().toMap().value("name").toString(), "Home Desktop");
+    QVERIFY(v.devices().first().toMap().value("pinned").toBool());
+    const auto file = QUrl::fromLocalFile("/not-read-by-the-dialog/Memo.txt");
+    QVERIFY(v.documentCenter.offerPreference({file}));
+    const auto proposal = v.documentCenter.offer();
+    QCOMPARE(proposal.value("device").toString(), "Home Desktop");
+    QVERIFY(!v.opening() && !v.connected());
+    v.settings.remove(rule);
+    QVERIFY(!v.documentCenter.connectForReview(proposal.value("connectToken").toString(), id));
+    QVERIFY(!v.opening() && !v.connected());
+    v.documentCenter.dismiss();
+    v.pinDevice(id);
+    QVERIFY(!v.devices().first().toMap().value("pinned").toBool());
+    QVERIFY(!v.settings.value("serviceCards/" + pair).toMap().value("pinned").toBool());
+    v.settings.remove(receipt);
+    QVERIFY(v.linkedCard(id, lanGrant).isEmpty());
+    QVERIFY(v.devices().first().toMap().value("name").toString() != "Home Desktop");
+    v.settings.setValue(local, lanGrant);
+    v.settings.setValue(receipt, accountGrant);
+  }
+  {
+    QTemporaryDir home;
+    Viewer active(home);
+    active.timer.stop();
+    active.epoch = 3;
+    active.personalPair = active.confirmedPair = active.persistentKey = active.remembered = true;
+    active.isFusion = true;
+    active.rights = personalRights;
+    active.accountDomain = v.accountDomain;
+    active.keyHint = v.keyHint;
+    active.peerKey = remote;
+    active.expectedBinding = pair;
+    active.presentationLan = id;
+    active.settings.setValue(local, lanGrant);
+    active.settings.setValue(receipt, accountGrant);
+    active.setPreference("lanKey", true);
+    QVERIFY(active.canSaveDevice());
+    QVERIFY(!active.saveDevice("   ", "Empty"));
+    QVERIFY(active.saveDevice("Studio", "Home"));
+    QCOMPARE(active.deviceName(), "Studio");
+    QCOMPARE(active.deviceGroup(), "Home");
+    QCOMPARE(active.settings.value(local).toMap(), lanGrant);
+    QCOMPARE(active.settings.value(receipt).toMap(), accountGrant);
+    QVERIFY(!active.saveDevice("Unwritten", QString(43, 'a')));
+    QCOMPARE(active.deviceName(), "Studio");
+    QVERIFY(!active.settings.contains("devices/" + active.deviceKey()));
+    active.apps["editor"] = QJsonObject{{"launchable", true}, {"title", "Editor"}};
+    QVariantMap saved{{"device", id}, {"app", active.appKey("editor").section('/', -1)}, {"title", "Editor"}};
+    QCOMPARE(active.linkedShortcutApp(saved), "editor");
+    const auto previous = active.shortcutChoice("marker");
+    ++active.epoch;
+    QVERIFY(previous != active.shortcutChoice("marker"));
+    active.watchOnly = true;
+    QVERIFY(active.linkedShortcutApp(saved).isEmpty());
+    active.watchOnly = false;
+    active.apps["editor"]["title"] = "Other";
+    QVERIFY(active.linkedShortcutApp(saved).isEmpty());
+    active.apps["editor"]["title"] = "Editor";
+    active.lobby.domain = active.accountDomain;
+    active.lobby.hint = active.keyHint;
+    active.alternate = linked;
+    active.accountDomain.clear();
+    active.keyHint = "Local Mac";
+    active.peerKey = lan;
+    saved["device"] = pinnedKey;
+    QVERIFY(active.linkedShortcutApp(saved).isEmpty()); // no attached account
+    active.device = "Station";
+    active.endpoint = "127.0.0.1:48730";
+    active.lobby.info = v.accountInfo;
+    QCOMPARE(active.deviceName(), "Studio");
+    QCOMPARE(active.sessionCardBinding(), pair);
+    QVERIFY(active.saveDevice("Desk", "Research"));
+    QCOMPARE(active.deviceName(), "Desk");
+    QCOMPARE(active.groupBook.nameFor("lan-" + id), "Research");
+    QCOMPARE(active.groupBook.nameFor(active.groupBook.accountKey(pair)), "Research");
+    auto renamed = lanGrant;
+    renamed["name"] = "Desk";
+    QCOMPARE(active.settings.value(local).toMap(), renamed);
+    QCOMPARE(active.settings.value(receipt).toMap(), accountGrant);
+    active.lobby.hint = "Other";
+    QVERIFY(active.sessionCardBinding().isEmpty());
+    active.lobby.hint = v.keyHint;
+    active.settings.remove(receipt);
+    QVERIFY(active.sessionCardBinding().isEmpty());
+    active.accountDomain = v.accountDomain;
+    active.keyHint = v.keyHint;
+    active.peerKey = remote;
+    saved["device"] = id;
+    QVERIFY(active.linkedShortcutApp(saved).isEmpty());
+  }
+  QCOMPARE(v.linkedPresentation(pair, remote), id);
+  QCOMPARE(v.menuDevices().first().presentation, id);
+  QVERIFY(v.menuDevices().first().profile != id);
+  QString launchIdentity;
+  QCOMPARE(v.workspaceProfile(pair + "/", &launchIdentity), id);
+  QCOMPARE(launchIdentity, v.menuDevices().first().profile);
+  {
+    QScopedValueRollback oldPresence(v.presence);
+    const auto before = v.libraryDevices().value(0).toMap();
+    QCOMPARE(before.value("id").toString(), pair + "/");
+    QVERIFY(!before.value("selection").toString().isEmpty());
+    v.presence[id] = {24, "192.168.88.118:48730", QDeadlineTimer(30000)};
+    const auto after = v.libraryDevices().value(0).toMap();
+    QCOMPARE(after.value("id").toString(), pair + "/" + id);
+    QCOMPARE(after.value("selection"), before.value("selection"));
+    QVERIFY(v.workspaceProfile(pair + "/").isEmpty());
+    QVERIFY(!v.connectLibrary(after.value("selection").toString(), "@start"));
+    QVERIFY(!v.opening());
+  }
+  QVERIFY(v.linkedPresentation(pair, lan).isEmpty());
+  QVERIFY(v.linkedPresentation(pair, remote, QString(32, 'c')).isEmpty());
+  v.alternate = linked;
+  v.lobby.domain = v.accountDomain;
+  v.lobby.hint = v.keyHint;
+  v.lobby.info = v.accountInfo;
+  v.lobby.info["personalDevices"] = true;
+  v.persistentKey = true;
+  v.expectedKey = lan;
+  v.requestedView = "standard";
+  QVERIFY(v.hasOnlineAlternative());
+  v.sessionLimit = viewingRights;
+  QVERIFY(!v.hasOnlineAlternative());
+  v.sessionLimit = 0;
+  v.lobby.retry = true;
+  QVERIFY(!v.hasOnlineAlternative());
+  v.lobby = {};
+  v.alternate.reset();
+  v.expectedKey.clear();
+  v.requestedView.clear();
+  v.persistentKey = false;
+  Viewer::Reconnect automatic{receipt, remote, v.keyHint, {}, v.accountDomain, pair,
+      "standard", personalRights, personalRights, now, LocalGrant::indefinite, false, true};
+  automatic.linked = linked;
+  v.accountInfo["personalDevices"] = true;
+  automatic.presenceBefore = 23;
+  QVERIFY(!v.preferNearby(automatic, 23));
+  {
+    QScopedValueRollback savedRoster(v.accountInfo);
+    auto row = host;
+    row["online"] = false;
+    v.accountInfo["devices"] = QVariantList{row};
+    auto returned = automatic;
+    QVERIFY(v.preferNearby(returned, 24));
+    QCOMPARE(returned.record, local);
+    QVERIFY(!v.currentAccountTarget({{"op", "connect"}, {"host", row["device"]}, {"key", token}}));
+    row["paused"] = true;
+    v.accountInfo["devices"] = QVariantList{row};
+    QVERIFY(!v.preferNearby(automatic, 24));
+    row["paused"] = false;
+    row["state"] = "revoked";
+    v.accountInfo["devices"] = QVariantList{row};
+    QVERIFY(!v.preferNearby(automatic, 24));
+    row["state"] = "active";
+    row["public_key"] = QString(43, 'x');
+    v.accountInfo["devices"] = QVariantList{row};
+    QVERIFY(!v.preferNearby(automatic, 24));
+    v.accountInfo["devices"] = QVariantList{};
+    QVERIFY(!v.preferNearby(automatic, 24));
+    v.accountInfo["devices"] = QVariantList{host,host};
+    QVERIFY(!v.preferNearby(automatic, 24));
+  }
+  auto onReturn = automatic;
+  QVERIFY(v.preferNearby(onReturn, 24));
+  QCOMPARE(onReturn.record, local);
+  QCOMPARE(onReturn.key, lan);
+  QCOMPARE(onReturn.hint, "Local Mac");
+  QVERIFY(onReturn.domain.isEmpty() && onReturn.binding.isEmpty() && onReturn.viaLan);
+  QCOMPARE(onReturn.rights, automatic.rights);
+  QCOMPARE(onReturn.view, automatic.view);
+  auto duringRetry = automatic;
+  duringRetry.retries = 1;
+  QVERIFY(!v.preferNearby(duringRetry, 24));
+  duringRetry = automatic;
+  duringRetry.linked.reset();
+  QVERIFY(!v.preferNearby(duringRetry, 24));
+  automatic.routed = true;
+  QVERIFY(!v.preferNearby(automatic, 24));
+  QVERIFY(v.sameGrant(automatic));
+  lanGrant["name"] = "New label";
+  update();
+  QVERIFY(v.sameGrant(automatic));
+  lanGrant["trustSince"] = now - 1;
+  update();
+  QVERIFY(!v.sameGrant(automatic));
+  duringRetry = automatic;
+  duringRetry.routed = false;
+  v.accountInfo["personalDevices"] = true;
+  QVERIFY(!v.preferNearby(duringRetry, 25));
+  lanGrant["trustSince"] = now;
   lanGrant["trustScope"] = uint32_t(Fusion | Input);
   QCOMPARE(suggestions(), 0);
+  QVERIFY(!v.verifiedPair(id, pair));
+  QVERIFY(v.linkedPresentation(pair, remote).isEmpty());
   lanGrant["trustScope"] = uint32_t(personalRights);
   accountGrant["routeProof"] = QString::fromStdString(card::sign(other, pair.toStdString()));
   QCOMPARE(suggestions(), 0);
+  QVERIFY(!v.verifiedPair(id, pair));
+  QVERIFY(v.linkedPresentation(pair, remote).isEmpty());
   accountGrant["routeProof"] = proof;
   host["paused"] = true;
   update();
@@ -833,6 +1109,15 @@ void ViewerTests::desktopReconnectGuards() {
   v.sources[1]["restricted"] = true;
   QCOMPARE(v.pendingDialogId(), 2);
   v.sources[2]["blankPopup"] = true;
+  QVERIFY(!v.hasPendingDialog());
+  v.sources[4] = {{"app", "editor"}, {"epoch", 2}, {"track", 10}};
+  v.sources[5] = {{"app", "editor"}, {"epoch", 2}, {"track", 11},
+                  {"activeDialog", true}, {"owner", 4}};
+  QCOMPARE(v.pendingDialogId(), 5);
+  v.sources[4]["app"] = "elsewhere";
+  QVERIFY(!v.hasPendingDialog());
+  v.sources[4]["app"] = "editor";
+  v.sources[5]["popupSurface"] = true;
   QVERIFY(!v.hasPendingDialog());
   v.sources.clear();
   v.isFusion = false;

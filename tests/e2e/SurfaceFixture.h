@@ -77,8 +77,19 @@ static int fileDragProbe() {
     NSMutableDictionary *hint = [s.meta mutableCopy];
     [hint addEntriesFromDictionary:s.config];
     hint[@"serial"] = @(s.dropSerial);
-    hint[@"dropInto"] = @"child";
     hint[@"op"] = @42;
+    hint[@"dropInto"] = @"pickFolder";
+    [s applyDropHint:hint];
+    if (!s.hoverDenied || s.hoverOperation || [s draggingUpdated:info] != NSDragOperationNone ||
+        s.paths || s.dropRow)
+      return 267;
+    data.draggingLocation = NSMakePoint(168, 100);
+    if ([s draggingUpdated:info] != NSDragOperationCopy || s.hoverDenied)
+      return 268;
+    [s applyDropHint:hint]; // No longer at the rejected location.
+    if (s.hoverDenied) return 269;
+    hint[@"serial"] = @(s.dropSerial);
+    hint[@"dropInto"] = @"child";
     [s applyDropHint:hint];
     if (![s.hoverOperation isEqual:@42] || s.paths)
       return 241;
@@ -663,7 +674,16 @@ static int dialogProbe() {
   if (!other.keyWindow || [agent followDialog])
     return 107;
   [owner makeKeyAndOrderFront:nil];
-  if (![agent followDialog] || !child.keyWindow || child.dialogOwner != owner ||
+  [p.held addObjectsFromArray:@[@17, @68]];
+  if ([agent followDialog] || !p.afterChord || !owner.keyWindow)
+    return 117;
+  [p.held removeObject:@68];
+  [p finishChord];
+  if (!owner.keyWindow || !p.afterChord)
+    return 118;
+  [p.held removeObject:@17];
+  [p finishChord];
+  if (p.afterChord || !child.keyWindow || child.dialogOwner != owner ||
       ![s.sent.lastObject[@"action"] isEqual:@"followFocus"] ||
       [agent followDialog])
     return 108;

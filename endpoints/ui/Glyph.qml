@@ -13,6 +13,7 @@ Item {
     readonly property bool software: GraphicsInfo.api === GraphicsInfo.Software
     visible: name.length > 0
     readonly property var paths: ({
+        "sort":"M3 6H15M3 12H12M3 18H9M18 5V19M14 15L18 19L22 15",
         "palette":"M12 3C6.7 3 2 7 2 12.2 2 17.1 6.2 21 11.1 21 13.1 21 14 19.9 13.2 18.2L12.7 17.2C11.9 15.6 13.2 14.2 15.1 14.2H18C20.4 14.2 22 12.6 22 10.4 22 6.5 17.5 3 12 3ZM6.5 12H6.6M9 8H9.1M13.5 7H13.6M17.5 9H17.6",
         "edit":"M14 6L18 10M4 16L16 4Q17 3 18 4L20 6Q21 7 20 8L8 20L3 21Z",
         "assist":"M3 4L1.5 12 5 16M21 4L22.5 12 20 15M3 4L9 5 12 4 16 5 21 4M12 4L7 10Q8 13 11 11L14 9 20 15Q21 17 18.5 18L16 16M18.5 18Q18 20.5 16 20L14 18M16 20Q15 22 12 21L5 16",

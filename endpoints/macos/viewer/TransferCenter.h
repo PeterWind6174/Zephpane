@@ -3,10 +3,12 @@
 #include "peer.h"
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 #include <QTimer>
 #include <QVariantMap>
 
+class DocumentCenter;
 class TransferCenter final : public QObject {
   Q_OBJECT
   friend class DocumentCenter;
@@ -19,6 +21,7 @@ class TransferCenter final : public QObject {
   Q_PROPERTY(QVariantList remote READ remote NOTIFY listsChanged)
   Q_PROPERTY(QVariantList history READ history NOTIFY listsChanged)
   Q_PROPERTY(int waitingCopies READ waitingCopies NOTIFY listsChanged)
+  Q_PROPERTY(int reviewCount READ reviewCount NOTIFY listsChanged)
   Q_PROPERTY(QVariantMap syncState READ syncState NOTIFY syncChanged)
 public:
   TransferCenter();
@@ -35,6 +38,8 @@ public:
   QVariantList remote() const { return panes[1].entries; }
   QVariantList history() const { return waiting.isEmpty() ? recent : waiting + recent; }
   int waitingCopies() const { return static_cast<int>(waiting.size()); }
+  int reviewCount() const { return unconfirmedFiles; }
+  Q_INVOKABLE void dismissFileNotice();
   QVariantMap syncState() const { return review; }
   Q_INVOKABLE bool compareFolders();
   Q_INVOKABLE bool selectAdditions(QString token, int direction);
@@ -44,6 +49,8 @@ public:
   Q_INVOKABLE bool start();
   Q_INVOKABLE bool reveal();
   Q_INVOKABLE bool browse(bool remote, QString target);
+  Q_INVOKABLE bool locate(QVariantMap record);
+  Q_INVOKABLE bool locateReceipt(qint64 seq);
   Q_INVOKABLE int copyItems(bool fromHost, QStringList paths);
   bool paste(bool fromHost, const QStringList &paths);
   Q_INVOKABLE bool createFolder(bool remote, QString parent, QString name);
@@ -61,6 +68,8 @@ public:
 signals:
   void changed();
   void listsChanged();
+  void reviewNeeded();
+  void located(bool remote, QString path);
   void syncChanged();
   void closed();
   void completed(const zeph::FileResult &result);
@@ -77,6 +86,7 @@ private:
     uint64_t request{};
     QString directory;
     QVariantList entries;
+    QString locateTarget;
   } panes[2];
   struct Original {
     std::string remote, hash;
@@ -97,7 +107,14 @@ private:
   // Includes folders for display only. They are never resumable jobs.
   QSet<quint64> paneCopies;
   int submitCopies(bool fromHost, const QStringList &paths, bool explicitCopy);
+  QPointer<DocumentCenter> documents;
   struct Interrupted {
+    // Already delivered edits only, in memory. No job, UI ticket, write
+    // instruction or pending launch can be replayed when the peer returns.
+    struct Edit {
+      QString local, remote, original;
+      std::shared_ptr<ZpFiles> selection;
+    };
     struct Item {
       zeph::FileJob job;
       quint64 bytes{}, total{};
@@ -108,10 +125,23 @@ private:
     uint32_t grant{};
     int rate{};
     QList<Item> items;
+    QString editDevice;
+    QList<Edit> edits;
+    int unconfirmed{};
+    int count() const { return unconfirmed + int(items.size() + edits.size()); }
+    bool empty() const { return !count(); }
+    // A change of identity/route discards every path, operation and file
+    // grant. The only thing the next personal session needs is the count.
+    void forgetJobs() {
+      const auto outstanding = count();
+      *this = {};
+      unconfirmed = outstanding;
+    }
   };
   Interrupted interrupted() const;
   void offerInterrupted(Interrupted saved);
   Interrupted retired;
+  int unconfirmedFiles{};
   QHash<quint64, QString> restoringTickets;
   // Local-only display paths. Never attach them to a wire request.
   QHash<quint64, QString> documentRoots;
@@ -134,7 +164,8 @@ private:
   // job identifies the card for the entire gesture, including final delivery.
   QList<quint64> windowBatch;
   void waitForDelivery(quint64 id, const QString &token, int count = 1, quint64 total = 0);
-  void finishDelivery(const QString &token, bool saved, bool savedCopy = false);
+  void finishDelivery(const QString &token, bool saved, bool savedCopy = false,
+                      const QString &placed = {});
   QTimer tick;
   std::unique_ptr<zeph::Exchange> exchange;
   QString folder;

@@ -1,6 +1,7 @@
 #include "../../ui/ServiceFields.h"
 #include "Viewer.h"
 #include "LinkRetry.h"
+#include "route-card.h"
 #include "compatibility.h"
 #include "build-id.h"
 #include "desktop-return.h"
@@ -86,6 +87,7 @@ void Viewer::loadConnection(QString a, QString expected, bool watch,
   if (!expected.isEmpty() && !zeph::deviceId(expected.toStdString()))
     return;
   startConnection();
+  alternate.reset();
   sessionLimit = onceLimit;
   findHosts(false);
   expectedKey = expected;
@@ -182,6 +184,24 @@ void Viewer::identityTimeout(quint64 ticket) {
   emit changed();
 }
 
+bool Viewer::hasOnlineAlternative() const {
+  if (!alternate || lobby.retry || lobby.extended || oneTimePair || newApproval ||
+      !persistentKey || sessionLimit || !lobby.info.value("personalDevices").toBool() ||
+      alternate->remoteGrant.value("profile") != lobby.domain ||
+      alternate->remoteGrant.value("keyHint") != lobby.hint ||
+      alternate->localGrant.value("publicKey") != expectedKey) return false;
+  for (const auto &entry : lobby.info.value("devices").toList()) {
+    const auto row = entry.toMap();
+    if (row.value("binding") == alternate->binding && row.value("online").toBool() &&
+        row.value("state") == "active" && !row.value("paused").toBool() &&
+        accountKey(row.value("public_key").toString()) == alternate->remoteGrant.value("publicKey").toString() &&
+        (watchOnly || row.value("canInput").toBool()) &&
+        row.value("savedViews").toStringList().contains(requestedView))
+      return alternate == verifiedPair(alternate->lan, alternate->binding);
+  }
+  return false;
+}
+
 bool Viewer::stopUnansweredLan(quint64 ticket) {
   // This deadline only covers a new outbound LAN request before an
   // offer arrives. Never count time spent in Keychain, waiting for
@@ -191,7 +211,56 @@ bool Viewer::stopUnansweredLan(quint64 ticket) {
       peer->startup().remote >= 0 || !milestones.contains("peer"))
     return false;
   recordStage("unanswered");
+  const auto linked = alternate;
+  const bool automatic = linked && lobby && !newApproval && !oneTimePair && !sessionLimit && persistentKey &&
+      linked->localGrant.value("publicKey") == expectedKey &&
+      linked == verifiedPair(linked->lan, linked->binding);
+  const auto mode = requestedView;
+  const auto watch = watchOnly;
+  // No peer has answered and no action has been sent. Preserve only the
+  // pending app choice. Never carry a transfer, shortcut URL or live job.
+  const auto choice = automatic && !watch && libraryRequest.profile == linked->lan
+                        ? libraryRequest : LibraryRequest{};
+  const auto set = automatic && !watch && work.profile == linked->lan &&
+                   !work.epoch && !work.ticket ? work : WorkspaceJob{};
+  const auto origin = requestClock;
   closeSession(false);
+  if (automatic) {
+    restoreLobby();
+    if (idleLobby() && !accountExtended && accountInfo.value("personalDevices").toBool() &&
+        linked == verifiedPair(linked->lan, linked->binding) &&
+        linked->remoteGrant.value("profile") == accountDomain &&
+        linked->remoteGrant.value("keyHint") == keyHint) {
+      for (const auto &entry : deviceHome().value("remote").toList()) {
+        const auto row = entry.toMap();
+        if (row.value("binding") != linked->binding || !row.value("online").toBool() ||
+            row.value("lan").toMap().value("key") != linked->lan ||
+            row.value("paused").toBool() || (!watch && !row.value("canInput").toBool()) ||
+            !row.value("savedViews").toStringList().contains(mode)) continue;
+        connectHome(linked->binding, linked->lan, "service", watch, mode, false);
+        if (opening()) {
+          inheritRequest(origin);
+          recordStage("autoRoute");
+          if (!newApproval && !agentLink && expectedBinding == linked->binding &&
+              expectedKey == linked->remoteGrant.value("publicKey").toString() &&
+              requestedView == mode && !watch && row.value("savedLaunch").toBool() &&
+              linked->lan == linkedPresentation(expectedBinding, expectedKey, linked->lan)) {
+            if (!choice.app.isEmpty() && !choice.expires.hasExpired()) {
+              libraryRequest = choice;
+              libraryRequest.profile = accountPresentationId(expectedKey);
+              emit libraryRequestChanged();
+            } else if (!set.name.isEmpty() && !set.deadline.hasExpired()) {
+              work = set;
+              work.profile = accountPresentationId(expectedKey);
+              emit workspacesChanged();
+            }
+          }
+          return true;
+        }
+        break;
+      }
+    }
+  }
   note = "没有收到 Windows 的响应。请确认「允许本机被控」已开启，并检查两端网络。";
   emit changed();
   return true;
@@ -202,10 +271,17 @@ void Viewer::beginPeer(QString a, const zeph::DeviceKey &identity) {
     keyHint = QString::fromStdString(identity.publicId().substr(0, 16));
     peer = std::make_unique<zeph::Peer>(false, a.toStdString(), identity);
     recordStage("peer");
-    if (!reversePairing() && !agentLink && !recovery)
+    if (!reversePairing() && !agentLink && !recovery) {
+      // A fresh signed beacon can briefly outlive a change of Wi-Fi. Cut
+      // the wait only when an independent online route is already known.
+      QTimer::singleShot(3600, this, [this, ticket = keyRequest] {
+        if (ticket == keyRequest && lobby.client && peerKey.isEmpty() && !connected() &&
+            hasOnlineAlternative()) stopUnansweredLan(ticket);
+      });
       QTimer::singleShot(15000, this, [this, ticket = keyRequest] {
         stopUnansweredLan(ticket);
       });
+    }
     note =
         a.startsWith("listen@") ? "等待 Windows 主机连接" : "正在连接 Windows";
   } catch (const std::exception &e) {
@@ -739,6 +815,8 @@ void Viewer::restoreLobby() {
 }
 void Viewer::observeDevices(bool enabled) {
   if (!enabled || !canBrowseLan()) {
+    if (recovery && recovery->linked && !recovery->domain.isEmpty() &&
+        !recovery->routed && !recovery->attempted && !scanning) return;
     if (!scanning)
       closeDiscovery();
     return;
@@ -879,6 +957,11 @@ void Viewer::loadServiceProfile() {
     loginRecord = id;
   loginRetry.setSingleShot(true);
   connect(&loginRetry, &QTimer::timeout, this, [this] {
+    if (retryLoginOnPath && !networkAvailable && localAddresses().isEmpty()) {
+      loginRetry.start(2000);
+      return;
+    }
+    retryLoginOnPath = false;
     if (lobbyFailures) {
       if (service && !peer && selfHosted()) {
         if (lobbyFailures >= 3 && usingRecord && savedServer.retry &&
@@ -1117,6 +1200,7 @@ void Viewer::signOut() {
   eraseLogin(false);
   closeSession(false);
   clearSessionHistory();
+  settings.remove("versionReceipts");
   note = "已退出自建账号";
   emit changed();
 }
@@ -1178,6 +1262,7 @@ void Viewer::saveLogin(const QJsonObject &status) {
 
 void Viewer::releaseClient() {
   loginRetry.stop();
+  retryLoginOnPath = false;
   lobbyFailures = 0;
   loginAttempt.reset();
   usingRecord = false;
@@ -1237,6 +1322,7 @@ bool Viewer::retryLogin(const std::string &reason) {
   accountInfo = {{"state", "offline"}, {"retrySeconds", delay}};
   note = "服务暂时离线，正在重连";
   loadingKey = true;
+  retryLoginOnPath = reason == "network" || reason == "service-unavailable";
   loginRetry.start(1000 * delay);
   emit accountChanged();
   emit changed();
@@ -1352,6 +1438,7 @@ bool Viewer::prepareAccountConnection(QVariantMap &args) {
     return false;
   args.remove("pairAgain");
   startConnection();
+  alternate.reset();
   watchOnly = args.value("watch").toBool();
   const bool temporary = args.contains("code");
   const auto assistExtended = args.take("assistExtended");
@@ -1675,10 +1762,20 @@ std::optional<Viewer::Reconnect> Viewer::personalIntent(bool afterSleep, bool us
               trustScope, original, trustSince, trustDays, watchOnly, true};
   r.afterSleep = afterSleep;
   r.userRenewal = userRenewal;
+  if (!userRenewal && alternate && lobby && r.domain.isEmpty() &&
+      r.record == "devices/" + alternate->lan && alternate->localGrant.value("publicKey") == r.key &&
+      alternate == verifiedPair(alternate->lan, alternate->binding))
+    r.linked = alternate;
+  if (!userRenewal && alternate && !r.domain.isEmpty() && !accountExtended &&
+      r.binding == alternate->binding && alternate->remoteGrant.value("publicKey") == r.key &&
+      alternate == verifiedPair(alternate->lan, r.binding))
+    r.linked = alternate;
   if (hd)
     r.hdTarget = movedDisplay;
   if (personalControl()) {
     r.origins = placement.snapshot(sources, isFusion);
+    if (!isFusion && !userRenewal && !layoutChanging() && !desktopRestorePending())
+      r.outputs = desktopIdentities(multi);
     if (!userRenewal)
       r.interrupted = fileCenter.interrupted();
   }
@@ -1687,11 +1784,75 @@ std::optional<Viewer::Reconnect> Viewer::personalIntent(bool afterSleep, bool us
   return r;
 }
 
+Viewer::Reconnect::Path Viewer::Reconnect::nextPath(bool online, bool lan, bool parked) const {
+  if (lan || (online && !domain.isEmpty())) return Path::Ready;
+  // On IPv6-only and public networks there may never be a usable local
+  // endpoint. Only an automatic, previously linked request can change route.
+  if (online && linked && parked && !routed && retryTransport() && !userRenewal)
+    return Path::Account;
+  return Path::Wait;
+}
+void Viewer::Reconnect::waitForPath(bool wait) {
+  if (wait == waitingForPath || !retryTransport() || userRenewal || attempted ||
+      issuing || deadline.hasExpired()) return;
+  waitingForPath = wait;
+  const auto left = deadline.remainingTime();
+  // Allow one bounded pause for DHCP. Repeated path notifications never
+  // renew this allowance. As soon as the network returns drop unused time.
+  if (wait && !beforeWait) {
+    beforeWait = left;
+    deadline = QDeadlineTimer(left + 30000);
+  } else if (!wait && left > beforeWait) {
+    deadline = QDeadlineTimer(beforeWait);
+  }
+}
+QVariantMap Viewer::reconnectProgress() const {
+  if (!recovery || !recovery->retryTransport() || recovery->userRenewal ||
+      !opening() || connected() || recovery->deadline.hasExpired()) return {};
+  return {{"waiting", recovery->waitingForPath}, {"offline", recovery->waitingForDevice},
+          {"viaAccount", recovery->routed},
+          {"viaLan", recovery->viaLan},
+          {"seconds", (recovery->deadline.remainingTime() + 999) / 1000},
+          {"attempt", recovery->retries + 1}};
+}
+void Viewer::networkChanged(bool available, bool constrained) {
+  const bool returned = !networkAvailable && available;
+  networkAvailable = available;
+  if (constrained != lowDataMode) {
+    lowDataMode = constrained;
+    if (connected() && !sleeping && !onSecureDesktop && !desktopPause && !agentLink && !paused())
+      configureVideo(true);
+  }
+  if (!returned || sleeping) return;
+  // Speed up an existing retry only. Never re-arm a cancelled timer, a
+  // refused request, or a request that is already waiting for an answer.
+  if (retryLoginOnPath && loginRetry.isActive() && loginRetry.remainingTime() > 350)
+    loginRetry.start(350);
+  if (!recovery || recovery->attempted || recovery->issuing ||
+      !recovery->retryTransport() || recovery->deadline.hasExpired()) return;
+  if (recovery->delay.remainingTime() > 250)
+    recovery->delay = QDeadlineTimer(250);
+  recordStage("pathReady");
+}
 void Viewer::workspaceWillSleep() {
   if (sleeping)
     return;
   sleeping = true;
-  auto intent = personalIntent(true);
+  std::optional<Reconnect> intent;
+  if (prefs.value("recoverWake").toBool()) {
+    intent = personalIntent(true);
+    // Wi-Fi can disappear before the sleep notification. Preserve only
+    // a verified device still in backoff, never a sent request or renewal.
+    if (!intent && recovery && recovery->retryTransport() && !recovery->userRenewal &&
+        !recovery->attempted && !recovery->issuing && !peer && !connected() &&
+        !loadingKey && !loginAttempt && sameGrant(*recovery)) {
+      intent = recovery;
+      intent->afterSleep = true;
+      intent->waitingForPath = false;
+      intent->waitingForDevice = false;
+      intent->beforeWait = 0;
+    }
+  }
   // End even temporary and unremembered sessions. Use the normal goodbye
   // so the host releases its speaker lease and restores the layout.
   if (connected() || peer || recovery || opening())
@@ -1712,6 +1873,7 @@ void Viewer::workspaceDidWake() {
     return;
   startConnection();
   recovery = std::move(intent);
+  listenForReturn();
   recordStage("reconnect");
   note = "正在等待网络恢复";
   emit changed();
@@ -1724,6 +1886,105 @@ bool Viewer::canRestoreLobby(const Reconnect &r) const {
       (savedServer.pin + ":" + savedServer.login).toUtf8(), QCryptographicHash::Sha256);
   return r.domain == QString::fromLatin1(domain.toHex());
 }
+// The automatic route is only for two previously verified personal grants.
+// Connection timestamps, labels and last-used views may change independently.
+std::optional<Viewer::LinkedPair> Viewer::verifiedPair(const QString &lan, const QString &binding) const {
+  if (lan.size() != 32 || lan.contains('/') || !zeph::deviceId(binding.toStdString()) ||
+      !prefs.value("lanKey").toBool() || !prefs.value("rememberDevices").toBool())
+    return {};
+  const auto local = settings.value("devices/" + lan).toMap();
+  const auto remote = settings.value("serviceReceipts/" + binding).toMap();
+  const auto now = zeph::utcSeconds();
+  const auto pub = local.value("publicKey").toString();
+  if (!activeTrust(local, now) || !activeTrust(remote, now) ||
+      !local.value("personal").toBool() || !remote.value("personal").toBool() ||
+      local.value("key") != lan || local.value("keyHint").toString().isEmpty() ||
+      local.value("trustScope").toUInt() != remote.value("trustScope").toUInt() ||
+      remote.value("profile").toString().isEmpty() || remote.value("keyHint").toString().isEmpty() ||
+      !zeph::deviceId(remote.value("publicKey").toString().toStdString()) ||
+      !zeph::card::matches(pub.toStdString(), binding.toStdString(),
+                           remote.value("routeProof").toString().toStdString())) return {};
+  const auto stamp = [](const QVariantMap &row) {
+    QVariantMap result;
+    for (const auto *field : {"publicKey", "profile", "keyHint", "trustSince", "trustDays",
+                               "trustScope", "routeProof"})
+      result.insert(field, row.value(field));
+    return result;
+  };
+  return LinkedPair{lan, binding, stamp(local), stamp(remote)};
+}
+
+void Viewer::listenForReturn() {
+  if (!recovery || !recovery->linked || recovery->domain.isEmpty() ||
+      recovery->routed || !recovery->retryTransport() || recovery->userRenewal) return;
+  // Listen during the existing wake/reconnect backoff. Never delay a
+  // healthy account path to wait for a beacon or use a pre-sleep address.
+  recovery->presenceBefore = presence.value(recovery->linked->lan).stamp;
+  if (!discovery) openDiscovery(false);
+}
+bool Viewer::preferNearby(Reconnect &r, qint64 stamp) const {
+  if (!r.linked || !r.retryTransport() || r.routed || r.viaLan || r.retries ||
+      r.attempted || r.issuing || r.userRenewal || r.domain.isEmpty() ||
+      stamp <= r.presenceBefore || accountExtended || !accountInfo.value("personalDevices").toBool() ||
+      r.binding != r.linked->binding || r.domain != accountDomain ||
+      r.record != "serviceReceipts/" + r.binding || r.key != r.linked->remoteGrant.value("publicKey") ||
+      r.hint != keyHint || !sameGrant(r) || r.linked != verifiedPair(r.linked->lan, r.binding))
+    return false;
+  // The host can be back on this LAN before its signalling connection is
+  // online again. Require the current authenticated roster and a new signed
+  // beacon. Paused, revoked, self and replaced devices never qualify.
+  if (accountInfo.value("state") != "online" || accountInfo.value("submitting").toBool())
+    return false;
+  bool listed = false;
+  const auto devices = accountInfo.value("devices").toList();
+  for (const auto &value : devices) {
+    const auto row = value.toMap();
+    if (row.value("binding") != r.binding) continue;
+    const auto device = row.value("device").toString(), key = row.value("public_key").toString();
+    if (listed || row.value("state") != "active" || row.value("paused").toBool() ||
+        device == accountInfo.value("device") || key == accountInfo.value("key") ||
+        !zeph::fields::token(device, 18) || !zeph::fields::token(key, 32) || accountKey(key) != r.key)
+      return false;
+    listed = true;
+  }
+  if (!listed) return false;
+  const auto &saved = r.linked->localGrant;
+  r.domain.clear();
+  r.binding.clear();
+  r.record = "devices/" + r.linked->lan;
+  r.key = saved.value("publicKey").toString();
+  r.hint = saved.value("keyHint").toString();
+  r.since = saved.value("trustSince").toLongLong();
+  r.days = saved.value("trustDays").toInt();
+  r.alias.clear();
+  r.viaLan = true;
+  r.interrupted.forgetJobs();
+  return true;
+}
+bool Viewer::resumeByAccount(Reconnect &r) {
+  if (!r.linked || !lobby || !r.domain.isEmpty() || r.routed || r.userRenewal ||
+      !r.retryTransport() || r.record != "devices/" + r.linked->lan ||
+      r.linked->localGrant.value("publicKey") != r.key ||
+      r.linked->remoteGrant.value("profile") != lobby.domain ||
+      r.linked->remoteGrant.value("keyHint") != lobby.hint ||
+      r.linked != verifiedPair(r.linked->lan, r.linked->binding)) return false;
+  const auto &saved = r.linked->remoteGrant;
+  r.domain = saved.value("profile").toString();
+  r.key = saved.value("publicKey").toString();
+  r.binding = r.linked->binding;
+  r.record = "serviceReceipts/" + r.binding;
+  r.hint = saved.value("keyHint").toString();
+  r.since = saved.value("trustSince").toLongLong();
+  r.days = saved.value("trustDays").toInt();
+  r.alias.clear();
+  r.routed = true;
+  r.viaLan = false;
+  r.interrupted.forgetJobs();
+  r.delay = QDeadlineTimer(180);
+  restoreLobby();
+  return true;
+}
+
 bool Viewer::retryUnanswered() {
   // Only retry an unanswered transport. Never repeat an approval, a
   // credential failure, or a declined connection.
@@ -1738,17 +1999,29 @@ bool Viewer::retryUnanswered() {
   // rebuild a failed actor when a matching protected login is available.
   const bool keepLobby = !r.domain.isEmpty() && service &&
       ((!loginAttempt && service->error().empty()) || !hasLogin());
+  const auto origin = requestClock;
   closeSession(keepLobby);
+  const bool routed = resumeByAccount(r);
   if (!sameGrant(r))
     return false;
   startConnection();
+  inheritRequest(origin);
   recovery = std::move(r);
   recordStage("reconnect");
-  note = "正在等待网络恢复";
+  if (recovery->routed) recordStage("autoRoute");
+  note = routed ? "局域网无响应，正在通过账号重新核验设备" : "正在等待网络恢复";
   emit changed();
   return true;
 }
 bool Viewer::sameGrant(const Reconnect &attempt, bool explicitRequest) const {
+  if (attempt.viaLan &&
+      (!attempt.linked || !attempt.domain.isEmpty() || attempt.record != "devices/" + attempt.linked->lan ||
+       attempt.linked != verifiedPair(attempt.linked->lan, attempt.linked->binding)))
+    return false;
+  if (attempt.routed &&
+      (!attempt.linked || attempt.linked->binding != attempt.binding ||
+       attempt.linked != verifiedPair(attempt.linked->lan, attempt.binding)))
+    return false;
   if ((attempt.afterSleep || (attempt.retryTransport() && !explicitRequest)) &&
       (!attempt.personal || attempt.afterDesktop ||
        !zeph::canRetryLink(attempt.scope, attempt.rights, attempt.watch, true) ||
@@ -1762,7 +2035,7 @@ bool Viewer::sameGrant(const Reconnect &attempt, bool explicitRequest) const {
        !zeph::canWaitForDesktop(attempt.rights, attempt.scope, attempt.view == "standard",
                                  zeph::reconnectControl, true)))
     return false;
-  if (attempt.deadline.hasExpired() ||
+  if (attempt.deadline.hasExpired() || (attempt.afterSleep && !prefs.value("recoverWake").toBool()) ||
       (!explicitRequest && !attempt.userRenewal && !attempt.afterDesktop && !attempt.afterSleep &&
        !prefs.value(attempt.personal ? "recoverPersonal" : "recoverLink").toBool()) ||
       !prefs.value("rememberDevices").toBool() || attempt.key.isEmpty() ||
@@ -1840,6 +2113,7 @@ bool Viewer::queueReconnect(Reconnect attempt) {
   retryCooldown = QDeadlineTimer(attempt.retryTransport() ? 8000 : 90000);
   startConnection();
   recovery = std::move(attempt);
+  listenForReturn();
   recordStage("reconnect");
   note = fromLock ? "正在重新核验原设备"
        : recovery->userRenewal ? "正在重新核验设备与数据权限"
@@ -1851,18 +2125,22 @@ bool Viewer::queueReconnect(Reconnect attempt) {
 }
 
 void Viewer::reconnectTick() {
-  const auto stop = [this] {
+  const auto stop = [this](QString reason = {}) {
     cancelOpening();
-    note = "未能恢复原授权，请在设备页重新连接";
+    note = reason.isEmpty() ? QStringLiteral("未能恢复原授权，请在设备页重新连接") : reason;
     emit changed();
   };
-  if (recovery->deadline.hasExpired())
-    return stop();
+  if (recovery->deadline.hasExpired()) {
+    if (!recovery->retryTransport() || recovery->userRenewal) return stop();
+    if (recovery->waitingForPath) return stop("网络尚未恢复，联网后请重新连接");
+    if (recovery->waitingForDevice) return stop("等待设备上线超时，请检查 Windows 的接入状态");
+    return stop("自动重连超时，请在设备页重新连接");
+  }
   if (recovery->attempted) {
     if (recovery->retryTransport() && recovery->domain.isEmpty() && peer &&
         recovery->unanswered.hasExpired() && peerKey.isEmpty() &&
         peer->startup().remote < 0 && !retryUnanswered())
-      return stop();
+      return stop("局域网设备未响应，请检查网络或设备状态");
     return;
   }
   if (!recovery->delay.hasExpired())
@@ -1872,8 +2150,17 @@ void Viewer::reconnectTick() {
   if (recovery->retryTransport()) {
     if (loadingKey || loginAttempt)
       return;
-    if (!service && recovery->domain.isEmpty() && localAddresses().isEmpty()) {
+    // Avoid using up a finite retry budget before DHCP. A LAN-only
+    // interface can still work even when macOS reports no default path.
+    const auto path = recovery->nextPath(networkAvailable, !localAddresses().isEmpty(), bool(lobby));
+    recovery->waitForPath(path == Reconnect::Path::Wait);
+    recovery->waitingForDevice = false;
+    if (path == Reconnect::Path::Wait) {
       recovery->delay = QDeadlineTimer(750);
+      return;
+    }
+    if (path == Reconnect::Path::Account) {
+      if (!retryUnanswered() || !recovery || !recovery->routed) return stop();
       return;
     }
     if (!service && !recovery->domain.isEmpty()) {
@@ -1889,13 +2176,23 @@ void Viewer::reconnectTick() {
       return;
     }
   }
-  const auto attempt = *recovery;
+  auto attempt = *recovery;
   QVariantMap request;
   if (!attempt.domain.isEmpty()) {
     // An account lobby must first publish a fresh device list. Never follow
     // a display name, an online flag cached before the fault, or a new key.
     if (!idleLobby())
       return;
+    if (attempt.linked && !attempt.routed) {
+      const auto lan = attempt.linked->lan;
+      if (!lanAddress(liveEndpoint(lan)).isEmpty() &&
+          preferNearby(attempt, presence.value(lan).stamp)) {
+        *recovery = attempt;
+        if (!scanning) closeDiscovery();
+      }
+    }
+  }
+  if (!attempt.domain.isEmpty()) {
     const auto devices = accountInfo.value("devices").toList();
     for (const auto &value : devices) {
       const auto row = value.toMap();
@@ -1904,8 +2201,11 @@ void Viewer::reconnectTick() {
         continue;
       if (row.value("state") != "active" || row.value("paused").toBool())
         return stop();
-      if (!row.value("online").toBool())
+      if (!row.value("online").toBool()) {
+        recovery->waitingForDevice = true;
+        recovery->delay = QDeadlineTimer(180);
         return;
+      }
       request = {{"op", "connect"}, {"host", row.value("device")},
                  {"key", row.value("public_key")}, {"watch", attempt.watch},
                  {"view", attempt.view}};
@@ -1913,6 +2213,7 @@ void Viewer::reconnectTick() {
     }
     if (request.isEmpty() || !currentAccountTarget(request))
       return stop();
+    if (attempt.linked && !attempt.routed && !scanning) closeDiscovery();
   }
   recovery->attempted = recovery->issuing = true;
   if (recovery->retryTransport())
@@ -1930,5 +2231,6 @@ void Viewer::reconnectTick() {
   if (expectedKey != attempt.key || expectedBinding != attempt.binding ||
       newApproval || watchOnly != attempt.watch || requestedView != attempt.view)
     return stop();
+  if (attempt.viaLan) recordStage("nearbyReturn");
   recordStage("reconnect");
 }

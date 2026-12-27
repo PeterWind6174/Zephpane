@@ -70,6 +70,9 @@
     multi.representedObject = @"";
     multi.state = all ? NSControlStateValueOn : NSControlStateValueOff;
   }
+  if ([self.config[@"canArrangeScreens"] boolValue])
+    zpCommand(menu, tr(@"屏幕排列…", @"螢幕排列…", @"Display layout…"), @"rectangle.split.2x1", self,
+              @selector(desktopDestination:)).representedObject = @"routes";
   if ([self.config[@"desktopMatchAvailable"] boolValue]) {
     [menu addItem:NSMenuItem.separatorItem];
     const bool matched = [self.config[@"desktopMatched"] boolValue] || [self.config[@"desktopRestorePending"] boolValue];
@@ -244,6 +247,8 @@
     item(28, tr(@"保持原分辨率", @"保留原解析度", @"Original resolution"), @"display").state = !matched;
     item(29, tr(@"匹配 Mac 比例", @"符合 Mac 比例", @"Match Mac aspect"), @"aspectratio").state = matched;
   }
+  if ([self.config[@"canArrangeScreens"] boolValue])
+    destination(@"routes", tr(@"屏幕排列…", @"螢幕排列…", @"Display layout…"), @"rectangle.split.2x1");
   destination(@"display", tr(@"显示器与缩放设置", @"顯示器與縮放設定", @"Display settings"), @"gearshape");
   menu = root;
   item(22, (self.window.styleMask & NSWindowStyleMaskFullScreen)

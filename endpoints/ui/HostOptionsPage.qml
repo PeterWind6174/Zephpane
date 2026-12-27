@@ -154,7 +154,8 @@ PageFlow {
             d: options.ui; glyph: "info"; text: "Zephpane"; hint: d.shell.build
             ZButton {
                 objectName: "checkUpdates"; d: options.ui; small: true; glyph: "refresh"
-                text: d.t("检查更新","檢查更新","Check for updates"); onClicked: d.unavailable(text)
+                text: d.updatesLabel(options.s.updates.state)
+                onClicked: options.s.updates.show()
             }
         }
     }

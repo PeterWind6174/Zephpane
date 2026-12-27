@@ -21,6 +21,9 @@ ColumnLayout {
     signal submit()
     signal devices()
     signal start()
+    property bool hasWorkspaces: false
+    property bool restoring: false
+    signal workspace()
     signal desktop()
     readonly property bool scope: category === "scope"
     Layout.fillWidth: true
@@ -31,6 +34,14 @@ ColumnLayout {
         ZText { d: bar.d; strong: true; text: bar.device; px: 13; color: bar.ready ? d.success : d.ink; Layout.maximumWidth: bar.width * 0.48 }
         ZText { d: bar.d; text: bar.context; visible: !!text; muted: true; px: 12; Layout.minimumWidth: 0; Layout.fillWidth: true }
         Item { Layout.fillWidth: true; visible: !bar.context }
+        ZButton {
+            objectName: "workspaceCards"
+            d: bar.d; glyph: "group"; small: true; quiet: !bar.restoring
+            visible: bar.hasWorkspaces || bar.restoring; selected: bar.restoring
+            text: bar.width >= 520 ? hint : ""
+            hint: bar.restoring ? d.t("正在恢复…","正在還原…","Restoring…") : d.t("工作区","工作區","Workspaces")
+            onClicked: bar.workspace()
+        }
         ZButton {
             d: bar.d; glyph: "devices"; small: true; quiet: true
             text: d.t("切换设备","切換裝置","Switch device")

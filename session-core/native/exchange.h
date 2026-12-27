@@ -3,6 +3,7 @@
 #include "transfer.h"
 #include <map>
 #include <memory>
+#include <functional>
 #include <vector>
 #include <string>
 
@@ -110,7 +111,8 @@ public:
   // Grant is host-relative: FileSend=Windows to Mac. Viewer requests only.
   Exchange(DataPort &wire, bool host, uint32_t rights, const std::string &root,
            bool allowWriteback = false, bool allowRecycle = false,
-           const FileRoots &locations = {});
+           const FileRoots &locations = {},
+           std::function<void(const std::string &)> created = {});
   const std::vector<std::string> &locations() const;
   ~Exchange();
   Exchange(const Exchange &) = delete;

@@ -408,6 +408,64 @@ private Q_SLOTS:
     QVERIFY(!server->client && !home.account && !session.busy());
     server->cancel();
   }
+  void releaseNotice() {
+    QTemporaryDir folder;
+    QVERIFY(folder.isValid());
+    Workspace home(folder.path().toStdWString());
+    HostWorkspaceModel session(home, {}, {}, [] { return std::wstring{}; });
+    QQmlApplicationEngine engine;
+    QVERIFY(session.load(engine));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+    auto *updates = qobject_cast<ReleaseCenter *>(session.updates());
+    QVERIFY(updates && !updates->allowRequestedDownload());
+    window->hide();
+    updates->phase = "checking";
+    updates->wanted = "phase1-111122223333";
+    Q_EMIT updates->changed();
+    window->show();
+    Q_EMIT updates->present();
+    auto *sheet = window->findChild<QObject *>("releaseSheet");
+    QVERIFY(sheet);
+    QTRY_VERIFY(sheet->property("opened").toBool());
+    auto *status = sheet->findChild<QObject *>("releaseStatus");
+    QVERIFY(status);
+    const auto initial = status->property("text").toString();
+    QVERIFY(!initial.isEmpty());
+    updates->manifest = {{"build",updates->wanted},{"windows",QVariantMap{{"bytes",10485760}}}};
+    updates->phase = "downloading";
+    updates->updateProgress(2097152, 1000);
+    QTRY_VERIFY(status->property("text").toString().contains("2.0 / 10.0 MB"));
+    updates->phase = "ready";
+    Q_EMIT updates->changed();
+    QTRY_COMPARE(sheet->property("phase").toString(), QString("ready"));
+    auto *refresh = sheet->findChild<QQuickItem *>("refreshStaged");
+    QVERIFY(refresh);
+    QTRY_VERIFY(refresh->isVisible());
+    const auto ready = status->property("text").toString();
+    QVERIFY(!ready.isEmpty() && ready != initial && !ready.contains("10.0 MB"));
+    updates->manifest["expires"] = QDateTime::currentSecsSinceEpoch() + 120;
+    updates->binding = updates->channel();
+    updates->phase = "wizard";
+    Q_EMIT updates->changed();
+    QTRY_VERIFY(!refresh->isVisible());
+    QVERIFY(!updates->requested("phase1-aaaaaaaaaaaa"));
+    updates->check();
+    QCOMPARE(updates->phase, "wizard");
+    QVERIFY(!updates->task);
+    updates->setupClosed("ready");
+    QTRY_COMPARE(sheet->property("phase").toString(), QString("ready"));
+    QCOMPARE(updates->error, -18);
+    QTRY_VERIFY(status->property("text").toString() != ready);
+    updates->phase = "wizard";
+    updates->manifest["expires"] = 1;
+    updates->setupClosed("ready");
+    QCOMPARE(updates->phase, "idle");
+    QVERIFY(updates->manifest.isEmpty());
+    updates->endPeerRequest();
+    QVERIFY(updates->wanted.isEmpty());
+    QMetaObject::invokeMethod(sheet, "close");
+  }
   void quitWhileStandby() {
     QTemporaryDir folder;
     QVERIFY(folder.isValid());
@@ -1591,6 +1649,10 @@ private Q_SLOTS:
     scope.browse();
     QTRY_COMPARE(scope.library().size(), 5);
     QVERIFY(!scope.togglePin("missing") && scope.togglePin("tool"));
+    QSignalSpy notices(&scope, &QuickScope::adminNotice);
+    scope.runAsAdministrator("tool"); // synthetic rows have no Shell identity
+    QCOMPARE(notices.size(), 1);
+    QCOMPARE(notices.first().first().toString(), QStringLiteral("unavailable"));
     QCOMPARE(scope.pinned(), QStringList{"tool"});
     QSignalSpy changed(&scope, &QuickScope::recentChanged);
     home.openedApp(L"calc", L"Calculator");

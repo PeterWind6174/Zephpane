@@ -11,7 +11,7 @@ if ($parseErrors.Count) { throw ($parseErrors -join [Environment]::NewLine) }
 $functions = @('Assert-PlainPath','Get-ProgramHash','Read-Manifest','Assert-CleanupItem',
     'Confirm-Tree','Install-Version','Get-Image','Write-Receipt','Read-Receipt',
     'Get-RetiringId','Confirm-Version','Confirm-Installation','Invoke-VersionCleanup',
-    'Switch-InstalledVersion')
+    'Switch-InstalledVersion','Select-RollbackBuild')
 foreach ($node in $source.EndBlock.Statements) {
     if ($node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $node.Name -in $functions) {
@@ -38,11 +38,13 @@ $buildPattern = '^phase1-[0-9a-f]{12}$'
 $shaPattern = '^[a-fA-F0-9]{64}$'
 $helpers = @('Manage-ZephpaneService.ps1','Uninstall-ZephpaneService.cmd')
 $NoStart = $true
+$running = $false
 $Apply = $false
 $busy = $false
 $unprotected = $false
 function Get-InstalledService {
-    return [pscustomobject]@{State='Stopped'; StartName='LocalSystem'; DesktopInteract=$false;
+    $stateName = if ($script:running) { 'Running' } else { 'Stopped' }
+    return [pscustomobject]@{State=$stateName; StartName='LocalSystem'; DesktopInteract=$false;
         PathName=(Get-Image $script:activeBuild)}
 }
 function Get-ItemProperty($LiteralPath) {
@@ -54,7 +56,11 @@ function Get-CimInstance($ClassName, $Filter) {
     if ($script:busy) { [pscustomobject]@{ExecutablePath="$versions\$first\ZephpaneHost.exe"} }
 }
 function Stop-Managed {}
-function Start-Managed { throw 'Unexpected start' }
+function Start-Managed { if (!$script:running) { throw 'Unexpected start' } }
+function Wait-UpdatedWorkspace($Target, $ExpectWorkspace) {
+    $script:checks += $Target
+    if ($Target -ceq $script:bad) { throw 'fixture workspace failed' }
+}
 function Set-Image([string] $Id) { $script:activeBuild = $Id }
 function Sync-DesktopEntries($State, [string] $From, [switch] $Remove) {
     Assert-Result (!$Remove -and $State.Current -ceq $script:activeBuild) 'shortcut outside active build'
@@ -100,6 +106,13 @@ try {
     foreach ($next in $second,$third,$fourth) {
         Switch-InstalledVersion (Read-Receipt) (New-Sample $next)
     }
+    Assert-Blocked { Select-RollbackBuild (Read-Receipt) $fourth } 'intact installed'
+    Assert-Blocked { Select-RollbackBuild (Read-Receipt) 'phase1-aaaabbbbcccc' } 'intact installed'
+    Select-RollbackBuild (Read-Receipt) $first
+    $pinned = Invoke-VersionCleanup (Read-Receipt)
+    Assert-Result ($activeBuild -ceq $fourth -and $pinned.Previous -ceq $first -and
+        ($pinned.Superseded -join ',') -ceq "$second,$third") 'explicit recovery build was not protected'
+    Select-RollbackBuild (Read-Receipt) $third
     $before = Get-ProgramHash $record
     $preview = Invoke-VersionCleanup (Read-Receipt)
     Assert-Result (!$preview.Applied -and $preview.LogicalBytes -gt 0 -and
@@ -142,6 +155,12 @@ try {
     Assert-Result ((Get-RetiringId $saved) -ceq $first -and
         !(Test-Path -LiteralPath "$versions\$first\qt.conf")) 'no resumable progress'
     Confirm-Installation $saved
+    Assert-Blocked { Select-RollbackBuild $saved $first } 'intact installed'
+    Select-RollbackBuild $saved $second
+    $saved = Read-Receipt
+    Assert-Result ($saved.Previous -ceq $second -and (Get-RetiringId $saved) -ceq $first) 'lost pending cleanup or recovery build'
+    Select-RollbackBuild $saved $third
+    $saved = Read-Receipt
     Switch-InstalledVersion $saved $null
     Assert-Result ((Read-Receipt).Current -ceq $third) 'rollback after interruption'
     $extra = "$versions\$first\foreign"
@@ -159,6 +178,38 @@ try {
     $again = Invoke-VersionCleanup (Read-Receipt)
     Assert-Result ($again.Current -ceq $fourth -and !$again.LogicalBytes -and
         !$again.Superseded.Count) 'rollback or repeated cleanup failed'
+    $fifth = 'phase1-000000000005'
+    $bad = 'phase1-000000000006'
+    $checks = @()
+    $running = $true
+    $NoStart = $false
+    Switch-InstalledVersion (Read-Receipt) (New-Sample $fifth)
+    $fresh = Read-Receipt
+    Assert-Result ($fresh.Current -ceq $fifth -and $fresh.StableBuild -ceq $third -and
+        $fresh.Previous -ceq $third) 'successive upgrade lost the pinned version'
+    $fresh.StableBuild = $fourth
+    Assert-Blocked { Confirm-Installation $fresh -Cleanup } 'selected stable build'
+    Assert-Blocked { Switch-InstalledVersion (Read-Receipt) (New-Sample $bad) } 'fixture workspace failed'
+    $recovered = Read-Receipt
+    Assert-Result ($recovered.Current -ceq $third -and $recovered.Previous -ceq $fifth -and
+        ($checks -join ',') -ceq "$fifth,$bad,$third" -and
+        !(Test-Path "$versions\$bad")) 'failed update did not restart and check the selected stable build'
+    Confirm-Installation $recovered
+    $retained = New-Sample $fourth
+    $retained.Manifest.Hash = '0' * 64
+    Assert-Blocked { Switch-InstalledVersion (Read-Receipt) $retained } 'does not match'
+    Assert-Result ($activeBuild -ceq $third -and $checks.Count -eq 3) 'mismatch reached service switch'
+    $bad = $fourth
+    Assert-Blocked { Switch-InstalledVersion (Read-Receipt) (New-Sample $fourth) } 'fixture workspace failed'
+    Assert-Result ($activeBuild -ceq $third -and (Test-Path "$versions\$fourth\service.sha256")) 'lost retained version'
+    $bad = $third
+    Switch-InstalledVersion (Read-Receipt) (New-Sample $fourth)
+    $after = Read-Receipt
+    Assert-Result ($after.Current -ceq $fourth -and $after.Previous -ceq $third -and
+        $after.Versions.Count -eq $recovered.Versions.Count) 'duplicate receipt after reuse'
+    Assert-Blocked { Switch-InstalledVersion $after (New-Sample $third) } 'fixture workspace failed'
+    Assert-Result ($activeBuild -ceq $fourth -and $checks[-1] -ceq $fourth) 'retried failed stable release'
+    Confirm-Installation (Read-Receipt)
     'service-cleanup: preview, refusals, partial removal, retry and rollback passed'
 } finally {
     [IO.Directory]::Delete($programs, $true)

@@ -903,6 +903,92 @@ button.screen-choice{gap:12px;justify-content:flex-start;text-align:left;padding
 @media(max-width:1060px){.my-heading{gap:14px}.my-heading .tabs{gap:12px}}
 @media(max-width:780px){.my-heading{display:grid;grid-template-columns:1fr auto;gap:6px}.my-heading .tabs{grid-area:2/1/3/-1;gap:17px;overflow:auto}.my-heading .tools{grid-area:1/2}.filter-tools{flex-wrap:wrap}.filter-tools .select-frame{max-width:38%}}
 @media(max-width:480px){.dialog .opt{flex-wrap:wrap}.dialog .opt .optmain{min-width:108px}.my-heading .tabs{gap:13px}.filter-tools .search{flex-basis:60%}.dbody .taglist{gap:5px}.dialog .consent-tabs button{padding:7px 4px;white-space:normal;line-height:1.3;font-size:12px}.review-block{padding:12px}.dfoot .btn{font-size:13px}}
+
+/* 文件 → 文档 · 访达「打开方式」 */
+.dialog.fd-prefs{width:min(752px,100%)}
+.dialog.fd-editor{width:min(572px,100%)}
+.fd-prefs .dfoot .btn:first-child{margin-right:auto}
+.fd-prefs .dhead,.fd-editor .dhead{padding-bottom:10px}
+.fd-intro{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:17px}
+.fd-intro .sub{font-size:12.5px;margin-top:3px}
+.fd-table{border:1px solid var(--line);border-radius:13px;overflow:hidden}
+.fd-row{display:grid;grid-template-columns:82px minmax(0,1fr) 148px 106px;align-items:center;gap:8px;padding:14px 15px}
+.fd-row+.fd-row{border-top:1px solid var(--hair)}
+.fd-head{background:var(--subtle);color:var(--quiet);font-size:12px;padding-block:9px}
+.fd-head span:nth-child(n+3){text-align:center}
+.fd-extension{font:600 13px/1.5 ui-monospace,"SFMono-Regular",monospace;color:var(--tone);overflow-wrap:anywhere}
+.fd-target{display:flex;gap:10px;align-items:center;min-width:0}
+.fd-target b{font-size:13.5px;line-height:1.6;overflow-wrap:anywhere}
+.fd-target p{font-size:12px;margin-top:2px}
+.fd-machine{color:var(--quiet);font-weight:400}
+.fd-finder-action{display:flex;align-items:center;justify-content:center;gap:8px}
+.fd-finder-action .status{font-size:12px}
+.fd-finder-action .btn.sm,.fd-edit-actions .btn.sm{padding-inline:8px}
+.fd-edit-actions{display:flex;justify-content:center;gap:4px}
+.fd-edit-actions .btn:last-child:hover{color:var(--red);background:color-mix(in srgb,var(--red) 8%,var(--panel))}
+.fd-help{display:flex;align-items:flex-start;gap:7px;margin:14px 1px 0;font-size:12.5px}
+.fd-help svg{margin-top:2px}
+.fd-form{display:flex;flex-direction:column;gap:17px}
+.fd-combo label,.fd-legend{display:block;font-weight:550;font-size:13px;margin-bottom:7px}
+.fd-choice-summary{min-height:22px;display:flex;align-items:center;font-size:13px}
+.fd-choice-summary .checkline{margin:0;min-height:22px}
+.fd-choice-summary .i{color:var(--green)}
+.fd-combo{position:relative}
+.fd-control{display:flex;align-items:center;border:1px solid var(--line);box-shadow:var(--raised);border-radius:10px;min-height:42px;padding:0 5px 0 12px;gap:9px;cursor:text}
+.fd-control:focus-within{border-color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 12%,transparent)}
+.fd-control>span{color:var(--muted)}
+.fd-control>input{min-width:0;flex:1;background:none;border:0;outline:none;padding:9px 0;font-size:13.5px;user-select:text;-webkit-user-select:text}
+.fd-control>input::placeholder{color:var(--muted)}
+.fd-control .iconbtn{color:var(--quiet);border-radius:7px}
+.fd-options{position:absolute;z-index:4;left:0;right:0;top:calc(100% + 5px);max-height:min(210px,35dvh);overflow:auto;overscroll-behavior:contain;padding:5px;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--float)}
+.fd-option{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:7px;min-height:37px;line-height:1.45;cursor:pointer;font-size:13px;overflow-wrap:anywhere}
+.fd-option .sub{font-size:12px}
+.fd-option[aria-selected=true]{color:var(--tone);font-weight:600}
+.fd-option.current{background:var(--tint);color:var(--tone)}
+.fd-options:has(.fd-option:hover) .current:not(:hover){background:transparent;color:inherit}
+.fd-option:hover{background:var(--active);color:var(--tone)}
+.fd-no-match{padding:13px 11px}
+.fd-modes{display:grid;gap:8px}
+.fd-mode{display:flex;align-items:flex-start;gap:10px;padding:11px 13px;border:1px solid var(--line);border-radius:11px;cursor:pointer}
+.fd-mode:hover{background:var(--subtle)}
+.fd-mode:has(input:checked){border-color:color-mix(in srgb,var(--blue) 65%,var(--line));background:var(--tint)}
+.fd-mode:has(input:checked) b{color:var(--tone)}
+.fd-mode:has(input:focus-visible){outline:2px solid var(--blue);outline-offset:2px}
+.fd-mode input{accent-color:var(--blue);margin:3px 0 0;width:15px;height:15px;flex:none}
+.fd-form .fd-mode{display:flex;margin:0;font-size:13.5px;font-weight:400}
+.fd-mode .sub{display:block;margin-top:3px;line-height:1.6;font-size:12.5px;color:var(--quiet);text-wrap:pretty}
+.fd-error{color:var(--red);font-size:12.5px}
+.fd-review-list{max-height:115px;overflow:auto;border-radius:11px;background:var(--subtle);padding:7px 12px}
+.fd-review-list>div{padding:3px 0;font-size:13px;overflow-wrap:anywhere}
+.fd-files{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));gap:10px}
+.fd-file{justify-content:flex-start;min-width:0;gap:11px;padding:13px;border:1px solid var(--line);border-radius:12px}
+.fd-file:hover{border-color:var(--blue);background:var(--tint)}
+.fd-file b{font-size:13px}.fd-file .sub{display:block;font-size:12px;margin-top:3px}
+.fd-panel .ptitle,.fd-panel .opt{flex-wrap:wrap}.fd-panel .ptitle h2{min-width:82px}
+@media(max-width:725px){
+ .fd-row{grid-template-columns:57px minmax(0,1fr) auto;gap:10px;padding:13px}
+ .fd-row .fd-target{grid-column:2/-1}
+ .fd-head{display:none}
+ .fd-finder-action{grid-column:2;justify-content:flex-start}.fd-edit-actions{justify-content:flex-end}
+}
+@media(max-width:460px){
+ .fd-prefs .dbody,.fd-editor .dbody{padding-inline:16px}
+ .fd-intro{flex-wrap:wrap}.fd-prefs .dfoot{padding-inline:15px}
+ .fd-row{grid-template-columns:minmax(40px,auto) minmax(0,1fr) auto;gap:9px;padding:11px}
+ .fd-row .fd-extension{max-width:55px}.fd-finder-action{grid-column:1/3}
+ .fd-row .btn.sm{padding-inline:5px}.fd-edit-actions{gap:0}
+ .fd-finder-action .btn.sm .i{display:none}
+ .fd-prefs .dfoot .btn:first-child{padding-inline:1px}
+ .fd-mode{padding:10px}
+ .fd-panel .tools{gap:4px}.fd-panel .ptitle .btn{padding-inline:7px}
+}
+@media(max-width:460px) and (max-height:745px){
+ .fd-intro{margin-bottom:11px}.fd-help{margin-top:9px}
+ .fd-row{row-gap:5px;padding-block:7px}
+ .fd-form{gap:12px}.fd-mode{padding-block:8px}
+ .fd-prefs .dbody,.fd-editor .dbody{padding-bottom:13px}
+ .fd-prefs .dfoot,.fd-editor .dfoot{padding-block:11px}
+}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -1607,6 +1693,14 @@ function chooseHD(id='',inSession=false){
 // 键盘、指针、演示文件拖放
 let resizeTask,dragging=null,fileDrag=null;
 function clickUI(e){
+ if(dialogState?.cl==='fd-editor'){
+  const input=e.target.closest('.fd-control')?.querySelector('input');
+  if(input&&!e.target.closest('button')){
+   if(input.getAttribute('aria-expanded')!=='true'){input.focus({preventScroll:true});input.select();fdList(input.dataset.combo)}
+   return
+  }
+  if(!e.target.closest('.fd-combo'))fdCloseList()
+ }
  if(S.paused&&e.target.matches('.input-paused'))return act('inputResume');
  if(e.target.closest('.poplayer')&&!e.target.closest('.pop')){closePop();return}
  if(e.target.classList.contains('veil')){closeAll();return}
@@ -1622,6 +1716,7 @@ function clickUI(e){
 }
 function actionsBlocked(a){return S.remote&&S.watch&&['noteact','previewFolder','notemenu','mockApp','closeApp','quitRemote','sendKey'].includes(a.split(':')[0])}
 function keyUI(e){
+ if(dialogState?.cl==='fd-editor'&&fdKey(e))return;
  const mod=e.metaKey||e.ctrlKey;
  if(S.remote&&!dialogState&&!popState){
   if(mod&&e.altKey&&e.key==='Escape'){e.preventDefault();return act('releaseKeys')}
@@ -1669,6 +1764,11 @@ function keyUI(e){
  }
 }
 function inputUI({target:n}){
+ if(n.dataset.combo){
+  if(n.dataset.combo==='app'){S.finderDraft.app='';$('#fd-app-icon').innerHTML=fdAppIcon()}
+  fdUpdate();return fdList(n.dataset.combo,true)
+ }
+ if(n.name==='fd-mode')return fdUpdate();
  if(n.id==='sceneQuery')return updateScenes();
  if(n.id==='deviceSearch'){S.deviceQuery=n.value;$('#deviceResults').innerHTML=deviceResults();return}
  if(n.id==='command'){const list=$('#searchResult');list.innerHTML=searchResults(n.value);list.scrollTop=0}
@@ -1805,6 +1905,8 @@ function init(){
  document.addEventListener('scroll',hideTip,true);
  document.addEventListener('dblclick',e=>{const handle=e.target.closest('[data-drag]');if(handle&&!e.target.closest('button'))act('maxApp:'+handle.dataset.drag)});
  document.addEventListener('contextmenu',e=>{
+  const sample=e.target.closest('.fd-file');
+  if(sample){e.preventDefault();return fdMenu(sample.dataset.act.split(':')[1],{left:e.clientX,right:e.clientX,top:e.clientY,bottom:e.clientY})}
   const tray=e.target.closest('[data-tray]');
   if(tray){e.preventDefault();const id=tray.dataset.tray==='shield'?'gear':tray.dataset.tray;
    return pop(menu('在融合中打开','PanelsTopLeft','trayView:'+id+':standard')+menu('在整屏中打开','Monitor','trayView:'+id+':desktop'),{left:e.clientX,top:e.clientY,right:e.clientX,bottom:e.clientY},210,false)}
@@ -1845,6 +1947,10 @@ function init(){
 function openPage(){
  closeAll();S.setup=null;
  const start=location.hash.slice(1);
+ if(start==='finder-open'||start==='finder-demo'){
+  if(!macOS())changePlatform('mac');
+  go('files','docs');if(start==='finder-open')fdPreferences();return
+ }
  if(scenes.some(([,arr])=>arr.some(x=>x[2]==='scene:'+start)))scene(start);
  else if(['mac','win','linux','server'].includes(start))act('platform:'+start);
  else if(prefTabs.some(x=>x[0]===start)){if(admin())changePlatform('mac');go('settings',start);}
@@ -2331,7 +2437,7 @@ function appSwitch(id,key,title,desc=''){return opt(title,desc,sw('app_'+id+'_'+
 function shortcuts(){
  const problems={missing:'未找到本地入口',stale:'此入口由旧版创建',device:'绑定的设备与当前设备不一致',mode:'此入口需要窗口融合'};
  dialog('快捷应用',`<div class="stack">${hint('从'+localPC().launcher+'快速打开常用应用。')}
- ${S.shortcuts.map(id=>`<div class="cap-block"><div class="row">${appIcon(id,34)}<div class="grow"><b>${H(appName(id))}</b><p class="sub">${H(current().name)}</p></div>${ico('Trash2','shortcutRm:'+id,'移除 '+appName(id))}</div>
+ ${fdShortcuts().map(id=>`<div class="cap-block"><div class="row">${appIcon(id,34)}<div class="grow"><b>${H(macOS()?fdShortcutName(id):appName(id))}</b>${macOS()?'':'<p class="sub">'+H(current().name)+'</p>'}</div>${ico('Trash2','shortcutRm:'+id,'移除 '+appName(id))}</div>
  ${S.shortcutFault[id]?alertRow('需要处理',problems[S.shortcutFault[id]],btn('重新创建','repairShortcut:'+id,'RotateCw','sm')):`<div class="end">${btn(macOS()?'在 Finder 中显示':'打开所在目录','revealLink:'+id,'FolderOpen','ghost sm')}${btn('打开','launch:'+id,'','soft sm')}</div>`}</div>`).join('')||empty('AppWindowMac','还没有快捷应用')}</div>`,btn('添加快捷应用','shortcutAdd','Plus','primary'),'AppWindowMac')
 }
 function agentPage(){
@@ -2535,7 +2641,7 @@ function filesPage(){
  <div id="pasteProgress" ${S.clipState?'':'hidden'}>${clipProgress()}</div>${panel('最近内容','ClipboardList',`<p class="sub mb8">仅展示示例数据，不读取本机剪贴板。</p>${jump('Text','本周任务清单','从远程收到 · 文字','clipview')}${jump('Image','设计稿预览.png','从远程收到 · 图片','clipImage')}${jump('FileText','项目说明.pdf','从远程收到 · 2.4 MB','clipPaste')}<div class="clip-counts sub">${['已发 '+(S.clipSent||0),'已收 3','写入本机 '+(S.clipWritten||0),'已跳过 '+(S.clipSkipped||0)].map(t=>`<span>${t}</span>`).join('')}</div>${actions(btn('发送示例文字','clipSend','Send','sm'),btn('准备在访达粘贴','clipPaste','ClipboardPaste','sm'))}`)}</div>`;
  if(t==='sound')body=soundPanel();
  if(t==='sync')body=folderSync();
- if(t==='docs')body=panel('本次文档','Files',`<p class="sub mb">发送工作副本，在远程应用中编辑后取回，再确认写回本机。</p>
+ if(t==='docs')body=macOS()?fdDocumentRows():panel('本次文档','Files',`<p class="sub mb">发送工作副本，在远程应用中编辑后取回，再确认写回本机。</p>
  ${S.docs.map((doc,i)=>`<div class="opt"><div class="row grow">${appIcon('word',28)}<div><h3 class="ellipsis">${H(doc.name)}</h3><p class="sub">${H(doc.status)}</p></div></div>${actions(doc.got?ico('Eye','docPreview:'+i,'预览副本'):'',btn(doc.got?'写回本机':'取回副本',doc.got?'docWrite:'+i:'docGet:'+i,'','sm'),ico('Trash2','docRemove:'+i,'移除记录'))}</div>`).join('')||empty('File','尚未发送文档')}`,btn('发送文档','docReview','Plus','sm'));
  if(t==='ports')body=panel('本地端口转发','Cable',`<p class="sub mb">使用本机端口访问远程设备上已授权的服务。这里不会建立实际监听。</p>
  <div class="taglist mb">${pill('对方允许','blue')}${allowedPorts().map(x=>pill(x)).join('')}</div>${tunnelRows()}`,btn('添加','tunnelAdd','Plus','sm'));
@@ -2655,6 +2761,247 @@ function completeRestore(){
  else{saveBackup(j.dir==='本机'?'mac':'win',j.to[index],j.to);j.to[index]=j.items[0].slice()}
  j.backup=false;j.removed=false;j.status=copy?'已恢复为副本':'已恢复';S.restoreJob=null;closeAll();render();toast(j.status)
 }
+
+// 访达打开方式仅演示界面，不注册 .app、不读取或发送本机文件。
+// 按设备和后缀保留规则。访达入口由启用的规则派生，避免「忘记」后留下失效入口。
+const fdModes={
+ copy:['在 Windows 留一份','存到接收文件夹，重名时另存。在 Windows 上修改不会影响 Mac 原件。'],
+ temporary:['放到临时文件夹','单独放在 Windows 的 Temporary 文件夹，方便一起清理。断开后不会自动删除。'],
+ edit:['编辑后取回 Mac','保存后到「文件 → 文档」取回副本。确认写回时，先备份再更新 Mac 原件。']
+};
+const fdTypes=[
+ ['txt','纯文本'],['md','Markdown'],['pdf','PDF 文档'],['docx','Word 文档'],['xlsx','Excel 工作簿'],['pptx','PowerPoint 演示文稿'],
+ ['csv','表格数据'],['rtf','富文本'],['json','JSON 数据'],['xml','XML 文档'],['html','网页'],['png','PNG 图片'],['jpg','JPEG 图片'],
+ ['log','日志'],['sln','Visual Studio 解决方案'],['slnx','Visual Studio 解决方案']
+];
+const fdApps=()=>appList.filter(([id])=>!['explorer','gear','calc','cloud','terminal'].includes(id));
+const fdAppTitle=id=>id==='code'?'Visual Studio Code':id==='none'?'仅发送，不打开':appName(id);
+const fdShortcutName=id=>id==='none'?fdAppTitle(id):fdAppTitle(id)+' · '+current().name;
+const fdSuffix=value=>value.trim().replace(/^\./,'').toLowerCase();
+const fdValid=ext=>/^[\p{L}\p{N}][\p{L}\p{N}_+-]{0,31}$/u.test(ext);
+const fdSolution=ext=>['sln','slnx'].includes(ext);
+function fdProfile(){
+ if(!S.finderProfiles)S.finderProfiles=new Map();
+ const id=current().id;
+ if(!S.finderProfiles.has(id))S.finderProfiles.set(id,{pinned:[],rules:id==='home'?[
+  {ext:'md',app:'code',mode:'edit',finder:true},
+  {ext:'txt',app:'note',mode:'copy',finder:false},
+  {ext:'docx',app:'word',mode:'temporary',finder:false}
+ ]:[],samples:['md','txt','docx']});
+ return S.finderProfiles.get(id)
+}
+const fdRule=ext=>fdProfile().rules.find(r=>r.ext===ext);
+// 手工固定的启动器与按文件类型创建的入口分开计数。同一应用的多个后缀只显示一项。
+const fdShortcuts=()=>macOS()?[...new Set([...fdProfile().pinned,...fdProfile().rules.filter(r=>r.finder).map(r=>r.app)])]:S.shortcuts;
+function fdPreferences(){
+ const {rules}=fdProfile();
+ const rows=rules.map(r=>`<div class="fd-row" role="listitem">
+  <span class="fd-extension">.${H(r.ext)}</span>
+  <div class="fd-target">${appIcon(r.app,31)}<div class="grow"><b>${H(fdAppTitle(r.app))}<span class="fd-machine"> · ${H(current().name)}</span></b>
+  <p class="sub">${fdModes[r.mode][0]}</p></div></div>
+  <div class="fd-finder-action">${r.finder?online(true,'已添加')+btn('移除','fdToggle:'+r.ext,'','sm',`data-hint="从访达移除 .${H(r.ext)} 的入口，保留偏好"`):btn('添加到打开方式','fdToggle:'+r.ext,'Plus','soft sm')}</div>
+  <div class="fd-edit-actions">${btn('更改','fdChange:'+r.ext,'','text sm')}${btn('忘记','fdForget:'+r.ext,'','ghost sm',`data-hint="同时删除 .${H(r.ext)} 的偏好和访达入口"`)}</div>
+ </div>`).join('');
+ dialog('文件打开偏好',`<div class="fd-intro"><div class="grow"><div class="row g6">${I('Monitor',16,'blue')}<b>${H(current().name)}</b></div>
+  <p class="sub">在访达右键文件，选择「打开方式」。Mac 默认应用不变。</p></div>
+  ${btn('添加偏好','fdChange','Plus','primary sm')}</div>
+  ${rows?`<div class="fd-table"><div class="fd-row fd-head"><span>文件类型</span><span>Windows 应用</span><span>访达「打开方式」</span><span>偏好</span></div>
+   <div role="list">${rows}</div></div>
+   <p class="sub fd-help">${I('Info',15)}<span>「移除」只取消访达入口。「忘记」同时删除这条偏好和对应的访达入口。</span></p>`:
+   empty('FileText','还没有打开偏好','点「添加偏好」，选择文件类型和 Windows 应用。')}`,
+  btn('试用打开方式','fdTry','Eye','text')+btn('完成','close','','primary'),'FileText','fd-prefs')
+}
+function fdManage(action,ext){
+ const profile=fdProfile(),r=fdRule(ext);
+ if(!r)return;
+ const linked=r.finder;
+ if(action==='fdForget')profile.rules=profile.rules.filter(row=>row!==r);
+ else r.finder=!linked;
+ const msg=action==='fdForget'?'已忘记 .'+ext+' 的偏好'+(linked?'，并移除访达入口':''):linked?'已从「打开方式」移除，偏好仍保留':'已添加到「打开方式」';
+ render();fdPreferences();toast(msg)
+}
+const fdExamples=new Map([['md','项目说明'],['txt','阅读笔记'],['docx','会议纪要'],['xlsx','季度预算'],['pdf','设计稿'],['pptx','项目汇报']]);
+const fdSample=ext=>fdExamples.get(ext)||'示例文件';
+function fdPreview(){
+ const examples=fdProfile().samples.map(ext=>{
+  const name=fdSample(ext)+'.'+ext;
+  return `<button type="button" class="fd-file" data-act="fdMenu:${H(ext)}" aria-haspopup="true" aria-label="${H(name)} 的打开方式">
+  ${box('FileText')}<span class="grow"><b class="ellipsis">${H(name)}</b><span class="sub">打开方式</span></span>${I('ChevronRight',16,'muted')}</button>`
+ }).join('');
+ return panel('试用访达「打开方式」','FolderOpen',`<p class="sub mb">点按或右键单击示例文件，查看刚才添加的应用。这里不会传输真实文件。</p><div class="fd-files">${examples}</div>`,pill('原型演示'),'fd-panel')
+}
+function fdMenu(ext,anchor){
+ const r=fdRule(ext);
+ pop(`<div class="menulabel">${H(fdSample(ext)+'.'+ext)} · 打开方式</div>${r?.finder?
+  `<button class="menurow" data-act="fdOpen:${H(ext)}">${appIcon(r.app,21)}<span class="grow">${H(fdShortcutName(r.app))}</span></button>`:''}
+  <button class="menurow" data-act="fdReview:${H(ext)}">${logo(21)}<span class="grow">Zephpane…</span></button>
+  <div class="hr"></div>${menu('打开偏好…','SlidersHorizontal','fdPrefs')}`,anchor,325,false)
+}
+function fdDocumentRows(){
+ const rows=S.docs.map((doc,i)=>{
+  const edit=!doc.mode||doc.mode==='edit';
+  return `<div class="opt"><div class="row grow">${doc.app==='none'?box('FileText'):appIcon(doc.app||'word',28)}<div class="grow">
+  <h3 class="ellipsis">${H(doc.name)}</h3><p class="sub">${H(doc.status)}</p></div></div>
+  ${actions(edit&&doc.got?ico('Eye','docPreview:'+i,'预览副本'):'',edit?btn(doc.got?'写回本机':'取回副本',doc.got?'docWrite:'+i:'docGet:'+i,'','sm'):'',ico('Trash2','docRemove:'+i,'移除记录'))}</div>`
+ }).join('');
+ return `<div class="stack">${panel('本次文档','Files',rows||empty('FileText','尚未发送文档'),actions(btn('打开偏好','fdPrefs','SlidersHorizontal','sm'),btn('发送文档','docReview','Plus','sm')),'fd-panel')}${fdPreview()}</div>`
+}
+
+function fdCombo(kind,labelText,value,tip){
+ const id='fd-'+kind;
+ return `<div class="fd-combo"><label for="${id}">${labelText}</label><div class="fd-control">
+ <span id="${id}-icon">${kind==='type'?I('FileText',17):fdAppIcon()}</span>
+ <input type="text" spellcheck="false" autocomplete="off" id="${id}" role="combobox" data-combo="${kind}"
+  aria-controls="${id}-list" aria-autocomplete="list" aria-expanded="false" placeholder="${H(tip)}" value="${H(value)}">
+ ${ico('ChevronDown','fdList:'+kind,'展开'+labelText+'列表','',16)}</div>
+ <div class="fd-options" role="listbox" aria-label="${labelText}" id="${id}-list" hidden></div></div>`
+}
+function fdAppIcon(){
+ const id=S.finderDraft.app;
+ return !id?I('Search',17):id==='none'?I('FileUp',17):appIcon(id,21)
+}
+function fdCloseList(){
+ for(const input of $$('.fd-control input[aria-expanded="true"]')){
+  input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');
+  $('#'+input.id+'-list').hidden=true
+ }
+}
+function fdHighlight(input,step){
+ const list=$('#'+input.id+'-list'),items=Array.from(list.querySelectorAll('.fd-option'));
+ if(!items.length)return;
+ const prev=items.findIndex(opt=>opt.classList.contains('current'));
+ const next=prev<0?(step===-1?items.length-1:0):(prev+step+items.length)%items.length;
+ items[prev]?.classList.remove('current');items[next].classList.add('current');
+ input.setAttribute('aria-activedescendant',items[next].id);
+ items[next].scrollIntoView({block:'nearest'})
+}
+function fdList(kind,filter=false){
+ const input=$('#fd-'+kind),list=$('#'+input.id+'-list'),draft=S.finderDraft;
+ const q=filter?fdSuffix(input.value):'';
+ fdCloseList();
+ const isType=kind==='type',selected=isType?fdSuffix(input.value):draft.app;
+ const options=isType?fdTypes.map(([id,desc])=>[id,'.'+id,desc+(fdRule(id)&&id!==draft.original?' · 已设置':'')]):fdApps().map(([id,name,keywords])=>[id,fdAppTitle(id),name+' '+keywords]);
+ if(!isType&&draft.review)options.push(['none',fdAppTitle('none'),'']);
+ const matches=options.filter(o=>o.join(' ').toLowerCase().includes(q));
+ if(isType&&fdValid(q)&&!matches.some(([id])=>id===q))matches.unshift([q,'.'+q,'使用自定义后缀']);
+ list.innerHTML=matches.map(([id,title,detail],i)=>`<div id="${input.id}-choice-${i}" role="option" aria-selected="${selected===id}" class="fd-option" data-act="fdPick:${kind}:${H(id)}">
+  ${isType?`<span class="fd-extension">${H(title)}</span><span class="sub grow">${H(detail)}</span>`:
+   (id==='none'?I('FileUp',18):appIcon(id,22))+`<span class="grow">${H(title)}${id==='none'?'':`<span class="fd-machine"> · ${H(current().name)}</span>`}</span>`}
+  ${selected===id?I('Check',16,'blue'):''}</div>`).join('')||
+  `<div class="fd-no-match sub" role="status">${isType?'请输入文件后缀，例如 .md。':'这台电脑上没有匹配的应用，试试其他名称。'}</div>`;
+ input.setAttribute('aria-expanded','true');list.hidden=false;
+ if(filter)fdHighlight(input,1)
+}
+function fdPick(kind,value){
+ const input=$('#fd-'+kind);
+ if(kind==='type')input.value='.'+value;
+ else{
+  S.finderDraft.app=value;
+  input.value=fdShortcutName(value);
+  $('#fd-app-icon').innerHTML=fdAppIcon()
+ }
+ fdCloseList();input.focus({preventScroll:true});input.setSelectionRange(0,0);fdUpdate()
+}
+function fdKey(e){
+ if(e.isComposing)return true;
+ const input=e.target,kind=input.dataset?.combo;
+ if(!kind)return false;
+ const expanded=input.getAttribute('aria-expanded')==='true';
+ if(e.key==='Tab'){fdCloseList();return false}
+ if(e.key==='Escape'&&expanded){e.preventDefault();fdCloseList();return true}
+ if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+  e.preventDefault();if(!expanded)fdList(kind);fdHighlight(input,e.key==='ArrowDown'?1:-1);return true
+ }
+ if(e.key==='Enter'&&expanded){
+  e.preventDefault();
+  const option=$('#'+input.id+'-list .current')||$('#'+input.id+'-list [aria-selected="true"]')||$('#'+input.id+'-list .fd-option');
+  if(option)act(option.dataset.act,option);
+  return true
+ }
+ return false
+}
+function fdModesUI(selected,canEdit){
+ return `<div role="radiogroup" aria-labelledby="fd-legend"><div class="fd-legend" id="fd-legend">文件怎么处理？</div>
+  <div class="fd-modes">${Object.entries(fdModes).filter(([k])=>canEdit||k!=='edit').map(([k,[title,description]])=>
+   `<label class="fd-mode"><input type="radio" name="fd-mode" value="${k}" ${selected===k?'checked':''}>
+    <span><b>${title}</b><span class="sub">${description}</span></span></label>`).join('')}</div></div>`
+}
+function fdEditor(ext='',review=null){
+ const saved=fdRule(ext),folder=review?.folder,app=saved?.app||(folder?'none':'');
+ const canEdit=!review||(review.names.length===1&&!folder);
+ const mode=folder?'copy':saved?.mode==='edit'&&!canEdit?'copy':saved?.mode||'copy';
+ S.finderDraft={original:ext,device:current().id,app,review};
+ const files=review?`<div class="fd-review-list">${review.names.map(name=>`<div class="row">${I('FileText',16,'blue')}<span class="grow">${H(name)}</span></div>`).join('')}</div>`:'';
+ const title=review?'发送到 '+current().name:'设置打开方式';
+ dialog(title,`<div class="fd-form">${review?files:fdCombo('type','文件类型',ext?'.'+ext:'','选择或输入后缀，例如 .md、.log')}
+  ${folder?hint('将文件夹复制到 Windows，包含隐藏文件，跳过链接。','warn')+'<label class="checkline"><input type="checkbox" id="confirmFolder"> 我已核对文件夹内容</label>':
+   fdCombo('app','Windows 应用',app?fdShortcutName(app):'','搜索「'+current().name+'」上的应用')+fdModesUI(mode,canEdit)}
+  <div id="fd-context" class="sub" aria-live="polite"></div>
+  ${review&&ext&&!folder?`<div class="fd-choice-summary"><span id="fd-applied" class="inline sub">${I('CircleCheck',15)}已使用 .${H(ext)} 的打开偏好</span>
+   <label class="checkline" id="fd-remember"><input type="checkbox" id="fd-save">${saved?'更新':'保存'}这台电脑上 .${H(ext)} 的打开偏好</label></div>`:''}
+  <div class="fd-error" id="fd-error" role="alert" hidden></div></div>`,
+  btn('取消',review?'close':'fdPrefs')+btn(review?'发送并打开':'保存','fdSave','','primary'),review?'FileUp':'FileText','fd-editor');
+ fdUpdate()
+}
+function fdUpdate(){
+ const {app,review,original}=S.finderDraft,ext=review?original:fdSuffix(get('fd-type'));
+ const saved=fdRule(original),mode=$('input[name="fd-mode"]:checked')?.value||'copy';
+ const solution=fdSolution(ext),matches=saved&&saved.app===app&&saved.mode===mode;
+ const status=$('#fd-context'),remember=$('#fd-remember');
+ status.textContent=solution?'只发送解决方案文件，不含项目和源码。每次都会确认。':
+  review?'':saved?.finder?'保存后，访达中对应的「打开方式」也会更新。':'保存后可在偏好列表中添加到访达的「打开方式」。';
+ status.hidden=!status.textContent;status.style.color=solution?'var(--amber)':'';
+ if(remember){
+  remember.hidden=!!matches;$('#fd-applied').hidden=!matches;
+  const check=$('#fd-save');check.disabled=!app||app==='none';
+  if(remember.hidden||check.disabled)check.checked=false
+ }
+ $('#fd-error').hidden=true;
+ const save=$('[data-act="fdSave"]');
+ if(review)save.textContent=app==='none'?'发送':'发送并打开';
+ save.disabled=!app||(!review&&!ext)
+}
+function fdSave(){
+ const draft=S.finderDraft,{original,app,review}=draft;
+ const ext=review?original:fdSuffix(get('fd-type')),mode=$('input[name="fd-mode"]:checked')?.value||'copy';
+ const fail=message=>{const error=$('#fd-error');error.textContent=message;error.hidden=false;error.scrollIntoView({block:'nearest'})};
+ if(draft.device!==current().id)return fail('连接的电脑已更改，请重新选择应用。');
+ if(!review&&!fdValid(ext))return fail('请输入一个文件后缀，例如 .md，不要输入完整文件名。');
+ if(!review&&original!==ext&&fdRule(ext))return fail('已有 .'+ext+' 的偏好，请回到列表点「更改」。');
+ if(!app)return fail('请从搜索结果里选择 Windows 应用。');
+ if(review?.folder&&!$('#confirmFolder').checked)return fail('请先核对文件夹内容。');
+ if(review&&S.docIssue==='failed'){S.docIssue='';return question('远程应用未能打开','已保留发送的副本。可重新选择打开方式。','docRetry','重新选择',false,'FileText','返回')}
+ if(!review||$('#fd-save')?.checked){
+  const {rules,samples}=fdProfile(),previous=fdRule(original);
+  const updated={ext,app,mode,finder:!!previous?.finder};
+  if(previous)Object.assign(previous,updated);else rules.unshift(updated);
+  if(!samples.includes(ext))samples.unshift(ext)
+ }
+ if(review)return fdSend(review.names,app,mode);
+ render();fdPreferences();toast('已保存 .'+ext+' 的打开偏好')
+}
+
+function fdReview(names,folder=false){
+ S.reviewList=names;S.reviewDoc=names[0];
+ const suffix=names.length===1&&!folder?names[0].match(/\.([^.]+)$/)?.[1]:'';
+ const ext=fdSuffix(suffix||'');
+ fdEditor(fdValid(ext)?ext:'',{names,folder})
+}
+function fdTryFile(ext,explicit){
+ const file=fdSample(ext)+'.'+ext,r=fdRule(ext);
+ if(S.watch||S.tempDevice)return info('文档权限不足','请以控制模式连接自己的电脑。','FolderLock');
+ if(!current().on)return offlineDialog(current().id);
+ // 只有示例文件上明确选择的匹配入口才演示直接打开，普通入口仍可逐次选择。
+ if(explicit&&r?.finder&&!fdSolution(ext))return fdSend([file],r.app,r.mode);
+ fdReview([file])
+}
+function fdSend(names,app,mode){
+ const result=app==='none'?'已发送':fdShortcutName(app)+' 已打开';
+ const detail=mode==='temporary'?'在 Temporary 文件夹，断开后保留':mode==='copy'?'副本保留在 Windows':'保存后可取回副本';
+ S.docs.unshift(...names.map(name=>({name,app,mode,status:result+' · '+detail,origin:fileItems('mac')})));
+ go('files','docs');toast(app==='none'?'已发送示例文件':'已用 '+fdShortcutName(app)+' 打开示例文件')
+}
+
 function docReview(input='会议纪要.docx'){
  const list=Array.isArray(input)?input:[input];
  S.reviewList=list;S.reviewDoc=list[0];
@@ -2663,6 +3010,7 @@ function docReview(input='会议纪要.docx'){
  if(!connected())return dialog('连接并核对文件',`<div class="stack">${reviewTop('FileUp',S.reviewDoc+(list.length>1?' 等 '+list.length+' 项':''),current().name)}
  ${hint('将请求对方临时允许接收文件。连接成功后再核对文件与打开方式，确认前不会发送。')}</div>`,okFoot('连接并核对文件','docConnect'),'FileUp');
  if(S.watch||S.tempDevice)return info('文档权限不足','请先在本人设备的控制会话中打开文档。','FolderLock');
+ if(macOS())return fdReview(list,folder);
  dialog('发送到远程设备',`<div class="stack">
  <div class="review-block">${list.map(name=>`<div class="inline">${I('FileText',17,'blue')}<span class="grow">${H(name)}</span></div>`).join('')}</div>
  ${folder?hint('文件夹包含隐藏文件，请确认没有密钥和私人配置。链接会自动跳过。','warn')+'<label class="checkline"><input type="checkbox" id="confirmFolder">我已核对文件夹内容</label>':''}
@@ -3610,7 +3958,7 @@ function showExample(name){
   changePlatform('mac');
   if(name==='busyKey'){S.hotkeyBusy=true;return go('settings','keys')}
   if(name==='managedApps')return go('apps','scope');
-  if(name==='shortcuts'){S.shortcuts=[...new Set([...S.shortcuts,'code','note','edge','explorer'])];S.shortcutFault={code:'missing',note:'stale',edge:'device',explorer:'mode'};go('apps');return shortcuts()}
+  if(name==='shortcuts'){S.shortcuts=[...new Set([...S.shortcuts,'code','note','edge','explorer'])];if(macOS())fdProfile().pinned=[...S.shortcuts];S.shortcutFault={code:'missing',note:'stale',edge:'device',explorer:'mode'};go('apps');return shortcuts()}
   if(name==='timeout')return connectionFailure(current().id);
   if(name==='extraRights')return requestOnce(current().id);
   if(name==='deviceAccess'||name==='requestControl'){
@@ -4009,11 +4357,21 @@ function actMore(a,b,c,d,anchor,el,target){
  case 'forgetLayout':if(S.layout)delete S.layout[b];return toast('已忘记这个应用的窗口布局');
  case 'appReset':S.appPrefs[b]={};p['map_'+b]='沿用全局映射';appDetail(b);return toast('已恢复应用默认值');
  case 'repairShortcut':delete S.shortcutFault[b];shortcuts();return toast('已重新创建快捷应用');
- case 'revealLink':return dialog(macOS()?'Finder · 快捷应用':'快捷应用',reviewTop('Folder','应用程序 / Zephpane',appName(b)+(macOS()?'.app':'.lnk')),btn('返回','shortcuts','','primary'),'FolderOpen','smallbox');
+ case 'revealLink':return dialog(macOS()?'Finder · 快捷应用':'快捷应用',reviewTop('Folder','应用程序 / Zephpane',macOS()?fdShortcutName(b)+'.app':appName(b)+'.lnk'),btn('返回','shortcuts','','primary'),'FolderOpen','smallbox');
  case 'shortcuts':return shortcuts();
- case 'shortcut':if(!S.shortcuts.includes(b))S.shortcuts.push(b);shortcuts();return toast('已添加演示快捷应用');
- case 'shortcutAdd':return dialog('选择应用',appList.filter(([n])=>!S.shortcuts.includes(n)).map(([id,n])=>`<button class="jump" data-act="shortcut:${id}">${appIcon(id,27)}<span class="grow">${n}</span>${I('Plus',16)}</button>`).join('')||empty('Check','所有应用均已添加'),btn('返回','shortcuts'),'AppWindowMac');
- case 'shortcutRm':delete S.shortcutFault[b];S.shortcuts=S.shortcuts.filter(x=>x!==b);shortcuts();return toast('已移除演示入口');
+ case 'shortcut':{
+  const pinned=macOS()?fdProfile().pinned:S.shortcuts;
+  if(!pinned.includes(b))pinned.push(b);shortcuts();return toast('已添加演示快捷应用')
+ }
+ case 'shortcutAdd':return dialog('选择应用',appList.filter(([n])=>!fdShortcuts().includes(n)).map(([id,n])=>`<button class="jump" data-act="shortcut:${id}">${appIcon(id,27)}<span class="grow">${H(macOS()?fdShortcutName(id):n)}</span>${I('Plus',16)}</button>`).join('')||empty('Check','所有应用均已添加'),btn('返回','shortcuts'),'AppWindowMac');
+ case 'shortcutRm':{
+  delete S.shortcutFault[b];
+  if(macOS()){
+   const profile=fdProfile();profile.pinned=profile.pinned.filter(x=>x!==b);
+   for(const r of profile.rules)if(r.app===b)r.finder=false
+  }else S.shortcuts=S.shortcuts.filter(x=>x!==b);
+  shortcuts();return toast('已移除演示入口')
+ }
  case 'agentConnect':return dialog('选择设备',visibleDevices().map(d=>menu(d.name,d.type==='laptop'?'Laptop':'Monitor','startAgent:'+d.id,online(d.on))).join('')||btn('添加设备','add','Plus'),'','Monitor');
  case 'startAgent':return connectTo(b,false,'standard',null,'agent');
  case 'client':return clientDialog();
@@ -4164,6 +4522,19 @@ function actData(a,b,c,d,anchor){
   if(!S.syncPaused)S.syncTimer=setTimeout(finishSync,2400);
   return;
  case 'reviewSelection':if(!S.selected.mac.length)return toast('请先勾选本机的文件或文件夹','Info');return docReview(S.selected.mac.map(i=>fileItems('mac')[i][0]));
+ case 'fdPrefs':return fdPreferences();
+ case 'fdTry':closeAll();$('.fd-files')?.scrollIntoView({block:'nearest'});$('.fd-file')?.focus({preventScroll:true});return;
+ case 'fdToggle':case 'fdForget':return fdManage(a,b);
+ case 'fdChange':return fdEditor(b);
+ case 'fdSave':return fdSave();
+ case 'fdList':{
+  const input=$('#fd-'+b);input.focus({preventScroll:true});input.select();
+  if(input.getAttribute('aria-expanded')==='true')return fdCloseList();
+  return fdList(b)
+ }
+ case 'fdPick':return fdPick(b,c);
+ case 'fdMenu':return fdMenu(b,anchor);
+ case 'fdReview':case 'fdOpen':return fdTryFile(b,a==='fdOpen');
  case 'docReview':return docReview();
  case 'pickDocs':S.docIssue='';return go('files','browse');
  case 'docConnect':return connectTo(current().id,false,null,null,'review');

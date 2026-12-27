@@ -96,7 +96,17 @@ Rectangle {
             }
         }
         Nav { slot: 7 }
-        Nav { slot: 3 }
+        Nav {
+            slot: 3
+            Rectangle {
+                readonly property var updateInfo: bar.d.session.updates.state
+                visible: updateInfo.phase === "ready" || (updateInfo.phase === "available" && updateInfo.order >= 0)
+                anchors.right: parent.right; anchors.rightMargin: bar.compact ? 4 : 14
+                anchors.verticalCenter: parent.verticalCenter
+                width: 7; height: 7; radius: 4; color: bar.d.focus
+                Accessible.name: bar.d.updatesLabel(updateInfo)
+            }
+        }
         Rectangle {
             Layout.fillWidth: true; Layout.leftMargin: 18; Layout.rightMargin: 18
             Layout.topMargin: bar.shortBar ? 4 : 13; Layout.bottomMargin: 6

@@ -8,12 +8,13 @@ ColumnLayout {
     required property Design d
     required property var choices
     required property var matches
+    required property var groups
     required property bool hasLocal
     readonly property var s: d.session
     readonly property var dataView: s.account || ({})
     readonly property bool online: dataView.state === "online"
     readonly property bool available: online && !dataView.submitting
-    readonly property var devices: online ? s.deviceHome.remote || [] : []
+    required property var devices
     // Rebuild rows for an identity or consent change. An online/offline
     // update must keep the chosen path and view. DeviceButton cancels an
     // in-flight press when its route changes or becomes unavailable.
@@ -132,7 +133,7 @@ ColumnLayout {
                 onActivated: row.toggleDetails()
                 onOptionsRequested: accountMenu.showMenu()
                 title: row.modelData.label || row.modelData.name
-                nameTag: row.modelData.nameTag || ""
+                nameTag: [row.modelData.nameTag, account.groups.groupOf(row.modelData)].filter(Boolean).join(" · ")
                 subtitle: row.pending ? d.t("等待批准","等候核准","Pending approval")
                         : row.path === "lan" && !row.lan.key ? d.t("未找到已配对的局域网设备","找不到區網配對","No LAN pairing")
                     : row.modelData.paused ? d.t("已暂停接入","已暫停接入","Paused")
@@ -218,6 +219,7 @@ ColumnLayout {
                     pinned: !!row.modelData.pinned
                     editable: !!row.modelData.binding && account.d.pref.rememberDevices
                     accountCard: true
+                    onGroupRequested: account.groups.manage(row.modelData, deviceName)
                     onConfigure: {
                         account.details = identity
                         Qt.callLater(() => { if (accountToggle.visible) accountToggle.forceActiveFocus(Qt.TabFocusReason) })
@@ -249,6 +251,7 @@ ColumnLayout {
             ColumnLayout {
                 visible: row.expanded; Layout.fillWidth: true; spacing: 12
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: account.d.hairline }
+                DeviceHistory { d: account.d; cardKeys: account.groups.keys(row.modelData) }
                 ConnectionChoices {
                     objectName: "accountRoute" + row.index
                     d: account.d; current: row.path; routes: true

@@ -238,10 +238,12 @@ ColumnLayout {
         implicitWidth: 238; padding: 6; focus: true
         property string key: ""
         property string label: ""
+        property bool adminLaunch: false
         readonly property bool pinned: scope.pins.includes(key)
         function showFor(row, pos) {
             key = row.iconKey
             label = row.label
+            adminLaunch = !!row.adminLaunch
             x = Math.max(0, Math.min(pos.x, scope.width - width))
             y = Math.max(0, Math.min(pos.y, scope.height - implicitHeight))
             open()
@@ -267,8 +269,15 @@ ColumnLayout {
             }
             ZButton {
                 d: scope.d; Layout.fillWidth: true; start: true; menuRow: true; quiet: true; small: true
+                objectName: "localAppAdmin"
+                visible: scope.host && actions.adminLaunch
+                enabled: visible && !scope.loading
                 glyph: "shield"; text: d.t("以管理员身份运行","以系統管理員身分執行","Run as administrator")
-                onClicked: { actions.close(); d.unavailable(text) }
+                onClicked: {
+                    const key = actions.key
+                    actions.close()
+                    scope.d.session.scope.runAsAdministrator(key)
+                }
             }
         }
     }

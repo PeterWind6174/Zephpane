@@ -120,8 +120,8 @@ PageFlow {
     property bool editing: false
     function saveName() {
         if (!editing || !s.canSaveDevice || !deviceName.text.trim()) return
-        s.saveDevice(deviceName.text, group.text)
-        editing = false
+        if (s.saveDevice(deviceName.text, group.text)) editing = false
+        else toast(ui.t("未保存，请检查分组名称和数量。","未儲存，請檢查群組名稱與數量。","Not saved. Check the group name and group limit."))
     }
     property bool adding: false
     readonly property bool showPairing: !s.connected && (adding || s.opening || s.checkCodes || s.awaitingPairCode)
@@ -138,20 +138,25 @@ PageFlow {
     readonly property bool localList: localDevices.length > 0 && !s.opening && !s.connected
     readonly property bool canBrowse: s.canBrowseLan && !s.connected
     // deviceHome has already merged authenticated LAN/account pairs.
-    // Filter that roster once without changing account row indices.
-    readonly property var accountDevices: serverOnline ? (s.deviceHome.remote || []).filter(
-        m => m.device !== s.account.device && m.state !== "revoked") : []
+    readonly property var accountRoster: serverOnline ? filters.ordered(s.deviceHome.remote || [], online) : []
+    readonly property var accountDevices: accountRoster.filter(
+        m => m.device !== s.account.device && m.state !== "revoked")
     readonly property var roster: accountDevices.concat(localDevices)
+    DeviceGroupSheet {
+        id: folders; d: home.ui; roster: home.roster
+    }
+    readonly property var grouped: folders.filtered ? roster.filter(m => folders.accepts(m)) : roster
     function nearby(m) { return m.device ? !!m.lan?.online : !!m.online }
     function online(m) { return !m.paused && (!m.device || m.state === "active") && (m.online || nearby(m)) }
     function matches(m) {
-        if (filter === "pinned" && !m.pinned || filter === "on" && !online(m) ||
+        if (!folders.accepts(m) || filter === "off" && online(m) ||
+                filter === "pinned" && !m.pinned || filter === "on" && !online(m) ||
                 filter === "near" && !nearby(m)) return false
         if (!search) return true
-        return ui.match(search, [m.name, m.label, m.nameTag, m.group, m.lan?.name].filter(Boolean).join(" ")) ||
+        return ui.match(search, [m.name, m.label, m.nameTag, folders.groupOf(m), m.lan?.name].filter(Boolean).join(" ")) ||
             [m.device, m.fingerprint, m.lan?.fingerprint].some(id => id && id.toLowerCase().includes(search.toLowerCase()))
     }
-    readonly property var filtered: localDevices.filter(m => matches(m))
+    readonly property var filtered: filters.ordered(localDevices.filter(m => matches(m)), online)
     readonly property var accountMatches: accountDevices.filter(m => matches(m))
     function clearSearch() {
         filter = "all"
@@ -166,20 +171,36 @@ PageFlow {
         filtered.map(m => [m.key, m.direct, m.canInput, m.saved, m.personal, m.view, m.listen, m.savedViews]))
     // Do not tear down a pressed tile when a presence beacon renews.
     property var recentDevice: null
+    property var recentOptions: []
+    property string recentSelection: ""
     readonly property bool showRecents: visible && canBrowse && !showPairing && !s.opening
+    function clearRecent(): void {
+        recentSelection = ""
+        recentDevice = null
+        if (recentOptions.length) recentOptions = []
+    }
     function refreshRecent(): void {
-        if (!showRecents) { recentDevice = null; return }
+        if (!showRecents) { clearRecent(); return }
         const local = new Set(filtered.filter(m => online(m)).map(m => m.key))
         const service = new Set(accountMatches.filter(m => online(m)).map(m => m.binding))
-        if (!local.size && !service.size) { recentDevice = null; return }
+        if (!local.size && !service.size) { clearRecent(); return }
         const cards = s.libraryDevices(true).filter(card => {
             const parts = card.id.split("/")
             return parts[0] ? service.has(parts[0]) : local.has(parts[1])
         })
-        const card = cards.sort((a, b) => b.last - a.last)[0]
-        if (!card) { recentDevice = null; return }
+        if (!cards.length) { clearRecent(); return }
+        cards.sort((a, b) => b.last - a.last)
+        // Never repopulate the picker on a routine presence refresh.
+        // Keep an explicit selection only while this exact card is visible.
+        if (recentOptions.length !== cards.length || cards.some((row, i) =>
+                    row.id !== recentOptions[i].id || row.name !== recentOptions[i].name))
+            recentOptions = cards.map(row => ({ id: row.id, name: row.name }))
+        const selected = ui.selectedCard(cards, recentSelection, recentDevice)
+        recentSelection = selected?.id || ""
+        const card = selected || cards[0]
         const previous = recentDevice
-        if (!previous || previous.id !== card.id || previous.name !== card.name ||
+        if (!previous || previous.id !== card.id || previous.selection !== card.selection ||
+                previous.name !== card.name || previous.workspace !== card.workspace ||
                 previous.items.length !== card.items.length || card.items.some((app, i) =>
                     app.key !== previous.items[i].key || app.title !== previous.items[i].title))
             recentDevice = card
@@ -216,6 +237,7 @@ PageFlow {
     }
     signal page(int section)
     signal catalog(string device)
+    signal chooseWorkspace()
     signal diagnostics()
     signal files(int tab)
     signal toast(string message)
@@ -325,7 +347,9 @@ PageFlow {
         objectName: "openingStatus"
         visible: home.s.opening && home.s.busy
         readonly property var times: home.s.startup || ({})
+        readonly property real totalElapsed: elapsed + (times.priorMs || 0)
         property real elapsed: 0
+        property var retryInfo: ({})
         readonly property bool readingIdentity: times.identity !== undefined && times.peer === undefined
         readonly property bool lanSetup: !home.s.selfHosted && !routed && !verified && !granted && times.peer !== undefined
         readonly property bool verified: times.verified !== undefined
@@ -339,7 +363,10 @@ PageFlow {
         Timer {
             interval: 200; repeat: true; triggeredOnStart: true
             running: opening.visible
-            onTriggered: opening.elapsed = home.s.openingTime()
+            onTriggered: {
+                opening.elapsed = home.s.openingTime()
+                opening.retryInfo = opening.times.reconnect === undefined ? ({}) : home.s.reconnectProgress()
+            }
         }
         RowLayout {
             ColumnLayout {
@@ -351,9 +378,17 @@ PageFlow {
                         : home.s.awaitingPairCode ? d.t("等待 6 位配对码","等候 6 位配對碼","Waiting for your six-digit code")
                         : home.s.checkCodes ? d.t("等待确认","等候確認","Waiting for confirmation")
                         : opening.readingIdentity ? d.t("正在读取这台 Mac 的配对身份","正在讀取這部 Mac 的配對身分","Reading this Mac’s pairing identity")
+                        : opening.retryInfo.waiting ? d.t("正在等待网络恢复","正在等待網路恢復","Waiting for a network")
+                        : opening.retryInfo.offline ? d.t("已联网，正在等待 Windows 上线","已連網，正在等待 Windows 上線","Network ready. Waiting for the PC to come online.")
+                        : opening.retryInfo.viaLan && opening.times.peer === undefined
+                          ? d.t("已在附近发现原设备，正在核验","已在附近發現原裝置，正在驗證","Verifying the same PC on this network")
+                        : opening.retryInfo.viaAccount && opening.times.peer === undefined
+                          ? d.t("正在通过账号重新连接","正在透過帳號重新連線","Reconnecting through your account")
                         : opening.times.reconnect !== undefined && opening.times.peer === undefined
                           ? d.t("正在重新连接","正在重新連線","Reconnecting")
                         : home.s.secureDesktop ? d.t("正在显示 Windows 系统界面","正在顯示 Windows 系統介面","Opening the Windows system screen")
+                        : home.s.requestedApp && home.s.requestedApp !== "@start"
+                          ? d.t("正在连接并打开 %1","正在連線並開啟 %1","Connecting to open %1").arg(home.s.requestedApp)
                         : opening.times.decoded !== undefined ? d.t("正在显示画面","正在顯示畫面","Opening the first frame")
                         : opening.waiting ? d.t("已连接，暂无可显示的窗口","已連線，尚無可顯示的視窗","Connected. No windows to show yet.")
                         : opening.granted ? d.t("正在接收画面","正在接收畫面","Receiving video")
@@ -374,11 +409,15 @@ PageFlow {
                            : d.t("请在 Windows 打开要查看的窗口。","請在 Windows 開啟要檢視的視窗。","Open a window on the PC to see it here."))
                         : opening.readingIdentity && opening.elapsed > 1500
                         ? d.t("请查看是否有 macOS 钥匙串提示。取消后也可以手动连接一次。","請查看是否有 macOS 鑰匙圈提示。取消後也可以手動連線一次。","Check for a macOS Keychain prompt. You can cancel and make a one-time connection instead.")
+                        : opening.retryInfo.waiting
+                          ? d.t("网络恢复后会自动重试，最多再等 %1 秒。","網路恢復後會自動重試，最多再等 %1 秒。","Will retry when connected. Up to %1 s left.").arg(opening.retryInfo.seconds)
+                        : opening.retryInfo.attempt > 1 && !opening.routed
+                          ? d.t("第 %1 次尝试，只恢复原设备的连接。","第 %1 次嘗試，只恢復原裝置的連線。","Attempt %1. Reconnecting to the same device.").arg(opening.retryInfo.attempt)
                         : opening.lanSetup && !!home.s.reverseEndpoint
                           ? d.t("在 Windows 手动连接中选「由 Windows 发起」，输入 %1。","在 Windows 手動連線中選「由 Windows 發起」，輸入 %1。","Under manual connections on the PC, choose From Windows and enter %1.").arg(home.s.reverseEndpoint)
                         : opening.lanSetup && opening.elapsed - opening.times.peer > 3500
                           ? d.t("请检查 Windows 是否允许被控，公用网络可能会阻止附近连接。","請檢查 Windows 是否允許控制，公用網路可能會阻擋附近連線。","Check Allow remote access on Windows. Public networks may block nearby connections.")
-                        : [path, opening.elapsed > 3000 ? d.t("已用 %1 秒","已用 %1 秒","%1 s elapsed").arg(Math.floor(opening.elapsed/1000)) : ""].filter(Boolean).join("  ·  ")
+                        : [path, opening.totalElapsed > 3000 ? d.t("已用 %1 秒","已用 %1 秒","%1 s elapsed").arg(Math.floor(opening.totalElapsed/1000)) : ""].filter(Boolean).join("  ·  ")
                     visible: !!text
                 }
             }
@@ -881,6 +920,13 @@ PageFlow {
                 enabled: !home.s.layoutChanging
                 onClicked: home.s.showDesktop("", home.s.fusion, true)
             }
+            ZButton {
+                d: home.ui; glyph: "prefs"; small: true
+                text: d.t("屏幕排列","螢幕排列","Display layout")
+                visible: !!home.s.macScreens.length && !!home.s.monitors.length && d.allowed(1) &&
+                         home.s.personalControl && !home.s.inBackground && !home.s.secureDesktop
+                onClicked: home.screenLayout()
+            }
             ZButton { d: home.ui; small: true; visible: home.s.preview; text: d.previewTitle; onClicked: home.s.hidePreview() }
             ZButton {
                 d: home.ui; visible: d.allowed(2) && !home.s.inBackground && !home.s.secureDesktop
@@ -914,6 +960,11 @@ PageFlow {
         }
     }
     RunningWindows { d: home.ui; onApplications: home.page(1) }
+    function screenLayout() {
+        if (s.connected && s.personalControl && !s.secureDesktop && !s.inBackground &&
+            s.macScreens.length && s.monitors.length && ui.allowed(1)) routes.open()
+    }
+    ScreenRoutes { id: routes; d: home.ui }
     RowLayout {
         visible: !home.s.opening && !home.s.connected
         Layout.fillWidth: true; spacing: 8
@@ -925,21 +976,24 @@ PageFlow {
         }
         ZButton {
             d: home.ui; small: true; quiet: true; glyph: "group"
-            hint: d.t("设备分组","裝置群組","Device groups"); onClicked: d.unavailable(hint)
+            objectName: "manageDeviceGroups"; visible: !!d.pref.rememberDevices
+            hint: d.t("设备分组","裝置群組","Device groups"); onClicked: folders.manage()
         }
     }
     DeviceFilterBar {
         id: filters
+        groups: home.ui.pref.rememberDevices ? folders : null
         d: home.ui; current: home.filter
         visible: !home.s.opening && !home.s.connected && home.roster.length > 0
         pinnedSearch: home.roster.length > 2
         canRefresh: home.canBrowse
         refreshing: !!home.s.finding
         options: [
-            ["all", d.t("全部","全部","All"), home.roster.length],
-            ["on", d.t("在线","線上","Online"), home.roster.filter(m => home.online(m)).length],
-            ["pinned", d.t("已固定","已固定","Pinned"), home.roster.filter(m => !!m.pinned).length],
-            ["near", d.t("附近","附近","Nearby"), home.roster.filter(m => home.nearby(m)).length]
+            ["all", d.t("全部","全部","All"), home.grouped.length],
+            ["on", d.t("在线","線上","Online"), home.grouped.filter(m => home.online(m)).length],
+            ["off", d.t("离线","離線","Offline"), home.grouped.filter(m => !home.online(m)).length],
+            ["pinned", d.t("已固定","已固定","Pinned"), home.grouped.filter(m => !!m.pinned).length],
+            ["near", d.t("附近","附近","Nearby"), home.grouped.filter(m => home.nearby(m)).length]
         ]
         onPicked: key => home.filter = key
         onRefresh: {
@@ -963,6 +1017,8 @@ PageFlow {
     AccountPane {
         id: accountList
         d: home.ui; choices: preferences; matches: home.accountMatches
+        devices: home.accountRoster
+        groups: folders
         hasLocal: home.localList
         onCheck: home.page(7)
         visible: home.serverOnline && !home.s.opening && !home.s.connected
@@ -990,7 +1046,8 @@ PageFlow {
             EntryIcon { d: home.ui; size: 39; glyph: "pc" }
             ZText {
                 d: home.ui; wrap: true; muted: true; Layout.fillWidth: true
-                text: home.search ? d.t("没有匹配的设备","沒有相符的裝置","No matching devices")
+                text: home.search || folders.filtered ? d.t("没有匹配的设备","沒有相符的裝置","No matching devices")
+                    : home.filter === "off" ? d.t("当前没有离线设备","目前沒有離線裝置","No devices offline")
                     : home.filter === "pinned" ? d.t("还没有固定的设备","尚未固定裝置","No pinned devices yet")
                     : home.filter === "near" ? d.t("附近暂未发现已配对的设备","附近尚未發現已配對的裝置","No paired devices nearby")
                     : d.t("当前没有在线设备","目前沒有線上裝置","No devices online")
@@ -1062,12 +1119,12 @@ PageFlow {
                 stacked: !!d.pref.deviceGrid && !device.expanded
                 online: !!device.modelData.online
                 title: device.modelData.name
-                nameTag: device.modelData.nameTag || ""
+                nameTag: [device.modelData.nameTag, folders.groupOf(device.modelData)].filter(Boolean).join(" · ")
                 interactive: true
                 onActivated: device.toggleDetails()
                 onOptionsRequested: lanMenu.showMenu()
                 subtitle: (device.modelData.online ? d.t("在线","線上","Online") :
-                           device.modelData.group || (device.modelData.last
+                           (device.modelData.last
                             ? d.t("上次 ","上次 ","Last ") + Qt.formatDateTime(new Date(device.modelData.last), "MM/dd hh:mm")
                             : "Windows")) + "   ·   " +
                     (device.modelData.personal ? d.t("我的设备","我的裝置","My device") : device.modelData.saved ? d.t("已信任","已信任","Trusted") :
@@ -1141,6 +1198,7 @@ PageFlow {
                         Qt.callLater(() => { if (detailsToggle.visible) detailsToggle.forceActiveFocus(Qt.TabFocusReason) })
                     }
                     onRename: value => home.s.editDevice(identity, value, pinned)
+                    onGroupRequested: folders.manage(device.modelData, deviceName)
                     onPin: home.s.pinDevice(identity)
                     onCheck: home.page(7)
                     onRemove: {
@@ -1153,6 +1211,7 @@ PageFlow {
                 visible: device.expanded
                 Layout.fillWidth: true; spacing: 10
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: home.ui.line }
+                DeviceHistory { d: home.ui; cardKeys: folders.keys(device.modelData) }
                 ConnectionChoices {
                     objectName: "deviceRoutes"; d: home.ui; routes: true; available: ["auto", "lan"]
                     current: preferences.get(device.savedKey, "route") === "lan" ? "lan" : "auto"
@@ -1277,7 +1336,20 @@ PageFlow {
     RecentApplications {
         d: home.ui
         device: home.recentDevice?.name || ""
+        deviceId: home.recentDevice?.id || ""
+        devices: home.recentOptions
+        onSwitchDevice: deviceId => {
+            if (!home.showRecents) return
+            home.recentSelection = deviceId
+            home.refreshRecent()
+        }
         entries: home.showRecents && home.recentDevice ? home.recentDevice.items : []
+        hasWorkspace: home.showRecents && !!home.recentDevice?.workspace
+        onChooseWorkspace: {
+            if (!home.recentDevice) return
+            home.recentSelection = home.recentDevice.id
+            home.chooseWorkspace()
+        }
         onAllApps: if (home.recentDevice) home.catalog(home.recentDevice.id)
         onChosen: key => {
             const current = home.recentDevice

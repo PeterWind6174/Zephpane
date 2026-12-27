@@ -68,6 +68,7 @@ struct Capture::State {
   com_ptr<ID3D11Texture2D> staging;
   std::chrono::steady_clock::time_point sampled{};
   bool waiting{}, blocking{};
+  int readWidth{}, readHeight{};
   Direct3D11CaptureFrame pending{nullptr};
   std::unique_ptr<capture_color::Converter> converter;
   winrt::Windows::Graphics::SizeInt32 poolSize{};
@@ -264,11 +265,24 @@ void Capture::latest() {
 bool Capture::reading() const { return s->waiting; }
 std::chrono::steady_clock::time_point Capture::sampleTime() const { return s->sampled; }
 bool Capture::frame(int w, int h, const std::function<void(const uint8_t *, int)> &consume,
-                    bool yieldToInput) {
+                    bool yieldToInput, bool refreshStill) {
   using Clock = std::chrono::steady_clock;
   if (s->target->closed->load())
     throw std::runtime_error("capture item closed");
   auto ctx = s->gpu->context;
+  // WGC can stay quiet indefinitely on a static editor. When the user
+  // enables lossless detail, prefer a new frame, otherwise re-map this
+  // live capture's already completed image once. No second pool, retained
+  // CPU image, or access to a previous session or resized surface.
+  if (refreshStill && !s->waiting && !s->pending && !s->isPq10 &&
+      s->readWidth == w && s->readHeight == h && w > 0 && h > 0 &&
+      (!s->target->window || s->target->matches(s->target->window))) {
+    latest();
+    if (!s->pending && !s->target->closed->load()) {
+      s->sampled = Clock::now();
+      s->waiting = true;
+    }
+  }
   if (!s->waiting) {
     auto f = s->pending ? std::move(s->pending) : s->pool.TryGetNextFrame();
     if (!f)
@@ -294,6 +308,7 @@ bool Capture::frame(int w, int h, const std::function<void(const uint8_t *, int)
     if (desc.Width < UINT(size.Width) || desc.Height < UINT(size.Height))
       return false;
     s->sampled = Clock::now();
+    s->readWidth = s->readHeight = 0;
     if (s->converter) {
       s->converter->submit(ctx.get(), texture.get());
     } else {
@@ -381,5 +396,7 @@ bool Capture::frame(int w, int h, const std::function<void(const uint8_t *, int)
     throw;
   }
   ctx->Unmap(staged, 0);
+  s->readWidth = w;
+  s->readHeight = h;
   return true;
 }

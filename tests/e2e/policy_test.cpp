@@ -591,6 +591,87 @@ int main() {
   }());
   static_assert(preferAvc(Automatic, 1280, 720, true, false, 1));
   static_assert(interactiveVideo(6, true, true, true, 0, 0, true).hz == 60);
+  static_assert(!WindowPicture::bounded(5, 112).custom());
+  static_assert(WindowPicture::bounded(7, 0).requestedRate(120) == 0);
+  static_assert(WindowPicture::bounded(7, 1).requestedRate(120) == 120);
+  static_assert(WindowPicture::bounded(6, 30).requestedRate(0) == 30);
+  static_assert(WindowPicture::bounded(6, 120).choose(1, 0, false, true, false, 0, 0, true).hz == 60);
+  {
+    PictureActivity flow;
+    const auto base = interactiveVideo(6, false, true, false, 0, 0, true);
+    const auto chosen = [&] { return flow.adapt(base, true, true, false, true, false, false); };
+    // Padding, a caret and identical frames don't turn a document into a
+    // video. Exercise the same classifier for BGRA and the P010 luma plane.
+    std::array<uint8_t, 80 * 10> image{};
+    for (int i = 0; i < 48; ++i) {
+      image[1] ^= 255;
+      image[78] ^= 255;
+      flow.motion.observe(image.data(), 16, 10, 80, false);
+    }
+    if (flow.motion.changes) return 1;
+    const auto play = [&](bool hdr) {
+      for (int n = 0; n < 24; ++n) {
+        image.fill(n % 2 ? 96 : 48);
+        flow.motion.observe(image.data(), 16, 10, 80, hdr);
+      }
+      flow.sample(false, false, true);
+    };
+    play(false);
+    if (chosen().hz != 30) return 1;
+    play(true);
+    const auto metered = flow.adapt(base, true, true, false, true, false, false, true);
+    if (metered.kbps > 3000 || metered.hz > 30 || !metered.stillDelay ||
+        flow.adapt(base, false, true, false, true, false, false, true) != base ||
+        flow.adapt(base, true, true, true, true, false, false, true).hz != 60) return 1;
+    if (chosen().hz != 60 ||
+        flow.adapt(base, true, false, false, true, false, false).hz != 30) return 1;
+    flow.sample(true, true, true);
+    if (flow.constrained || flow.adapt(base, true, true, false, true, false, true) != chosen())
+      return 1;
+    flow.sample(true, true, true);
+    const auto fixedHz = withFrameRate(base, 60, false, true, false, false);
+    const auto limited = flow.adapt(fixedHz, true, false, false, true, false, false, true);
+    if (limited.hz != 60 || limited.kbps >= metered.kbps ||
+        flow.adapt(fixedHz, false, false, false, true, false, false, true) != fixedHz)
+      return 1;
+    if (!flow.constrained || chosen().kbps >= base.kbps ||
+        flow.adapt(base, false, true, false, true, false, false) != base) return 1;
+    for (int i = 0; i < 3; ++i) flow.sample(false, false, true);
+    if (chosen().hz != 30 || chosen().kbps != base.kbps || flow.playback) return 1;
+    play(true);
+    flow.sample(false, false, false);
+    if (flow.motion.width || flow.busy || flow.playback || flow.constrained) return 1;
+    // A visible second window can never reach the foreground threshold
+    // before being detected. No boost on a congested link or on battery.
+    for (int i = 0; i < 2; ++i) {
+      flow.motion.changes = 12;
+      flow.sample(false, false, true);
+    }
+    if (flow.playback || base.foreground(2, false) != 12) return 1;
+    for (int i = 0; i < 2; ++i) {
+      flow.motion.changes = 10;
+      flow.sample(false, false, true, true);
+      if (flow.playback != bool(i)) return 1;
+    }
+    const auto side = flow.adapt(base, true, true, false, true, false, false, false, true);
+    const auto lanRate = flow.backgroundRate(true, true, false, false);
+    const auto wanRate = flow.backgroundRate(false, true, false, false);
+    if (lanRate != 30 || wanRate != 24 || side.kbps != base.kbps ||
+        side.foreground(2, false, wanRate) != 24 || side.foreground(1, false, lanRate) != 3 ||
+        side.foreground(0, false, lanRate) || flow.backgroundRate(true, true, true, false) ||
+        flow.backgroundRate(false, false, false, false) || flow.backgroundRate(false, true, false, true))
+      return 1;
+    flow.sample(true, false, true, true);
+    if (flow.backgroundRate(true, true, false, false)) return 1;
+    flow.sample(false, false, false);
+    if (flow.playback) return 1;
+  }
+  static_assert(WindowPicture::bounded(1, 30).choose(6, 60, true, true, false, 0, 0, true).hz == 30);
+  constexpr auto mobile = interactiveVideo(6, false, true, true, 0, 0, true);
+  static_assert(mobile.hz == 30 && mobile.stillDelay && mobile.stillKiB &&
+                mobile.kbps < interactiveVideo(6, false, true, false, 0, 0, true).kbps);
+  static_assert(!interactiveVideo(3, false, true, true, 0, 0, true).stillDelay);
+  static_assert(WindowPicture::bounded(7, 1).choose(6, 60, true, true, false, 0, 0, true).hz == 60);
   static_assert(interactiveVideo(6, true, true, false, 0, 0, true).stillDelay > 0);
   static_assert(interactiveVideo(6, true, false, false, 0, 0, true).hz == 30);
   static_assert(interactiveVideo(0, true, true, false, 0, 0, true).hz == 30);

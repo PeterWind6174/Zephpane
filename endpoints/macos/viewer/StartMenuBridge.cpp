@@ -219,11 +219,15 @@ QJsonObject StartMenuBridge::snapshot() {
     const auto key = QString::fromLatin1(QCryptographicHash::hash(
         item.uid.toUtf8(), QCryptographicHash::Sha256).toHex().left(32));
     targetKeys.insert(app, key);
-    current.insert(key, {{"app", app}, {"id", item.id}, {"uid", item.uid}});
+    const auto adminSession = viewer.adminSessionFor(app);
+    current.insert(key, {{"app", app}, {"id", item.id}, {"uid", item.uid},
+                         {"adminSession", adminSession}});
     int pin = item.pinned ? 0 : -1;
     int recent = int(item.recent);
     QJsonObject row{{"key", key}, {"title", title}, {"open", item.open},
                     {"words", viewer.keywords.value(app).left(1600)}};
+    if (!adminSession.isEmpty())
+      row.insert("adminLaunch", true);
     if (item.open && !viewer.isPreview && !viewer.onSecureDesktop &&
         !item.row["menu"].toBool() && viewer.visibleSource(item.row)) {
       const auto actor = viewer.agents.find(app);
@@ -349,6 +353,9 @@ bool StartMenuBridge::accept(const QJsonObject &request) {
                               {"id", id}, {"epoch", row["epoch"]}, {"track", row["track"]},
                               {"inputVersion", qint64(viewer.inputVersion)}};
     viewer.write(*actor->second, QJsonDocument(command).toJson(QJsonDocument::Compact));
+  } else if (action == "launchAdmin") {
+    const auto entry = currentTarget(request.value("key").toString());
+    return request.size() == 2 && !entry.isEmpty() && viewer.runAsAdministrator(entry);
   } else if (action == "open" || action == "preferences") {
     const auto entry = currentTarget(request.value("key").toString());
     if (entry.isEmpty())
@@ -357,7 +364,11 @@ bool StartMenuBridge::accept(const QJsonObject &request) {
       emit viewer.showWorkspace(1);
       emit viewer.windowPreferencesRequested(entry.value("uid").toString());
     } else {
-      viewer.selectEntry(entry);
+      const auto app = entry.value("app").toString();
+      const auto original = entry.value("id").toInt();
+      const int id = viewer.appOpenTarget(app, original);
+      if (id == original) viewer.selectEntry(entry);
+      else viewer.selectEntry({{"app", app}, {"id", id}});
     }
   } else {
     return false;

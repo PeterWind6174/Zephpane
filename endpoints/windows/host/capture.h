@@ -57,5 +57,5 @@ public:
   // Row pitch may exceed the active content width.
   bool frame(int width, int height,
              const std::function<void(const uint8_t *, int)> &consume,
-             bool yieldToInput = false);
+             bool yieldToInput = false, bool refreshStill = false);
 };

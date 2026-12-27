@@ -191,6 +191,8 @@ enum class DeskKey : NSInteger {
 - (NSView *)hitTest:(NSPoint)point { return nil; }
 @end
 
+static bool arrangeDesktop(NSWindow *w, bool topologyChange = false);
+
 @interface Surface : NSView <NSTextInputClient, NSWindowDelegate,
                              NSMenuItemValidation, RemoteAccessibilityOwner>
 - (void)desktopKey:(NSMenuItem *)sender;
@@ -234,6 +236,7 @@ enum class DeskKey : NSInteger {
 @property(nonatomic) NSUInteger dropSerial;
 @property(nonatomic, strong) NSDictionary *hoverLocation;
 @property(nonatomic, strong) NSNumber *hoverOperation;
+@property(nonatomic) BOOL hoverDenied;
 @property(nonatomic, strong) NSTimer *dropTimer;
 - (void)applyDropHint:(NSDictionary *)reply;
 - (zeph::Viewport)viewport;
@@ -248,6 +251,7 @@ enum class DeskKey : NSInteger {
 - (void)scheduleVideoRetry;
 @property(nonatomic, strong) NSTimer *resizeTimer;
 @property(nonatomic, copy) void (^afterPress)(void);
+@property(nonatomic, copy) void (^afterChord)(void);
 @property(nonatomic, weak) id<SurfaceFocus> focusOwner;
 @property(nonatomic) BOOL ready, applying, localDrag, pendingFocus;
 @property(nonatomic) NSPoint lastMouse, pan, caret;
@@ -290,6 +294,8 @@ enum class DeskKey : NSInteger {
 @property(nonatomic, strong) NSVisualEffectView *floating;
 @property(nonatomic, strong) NSTimer *dismiss;
 @property(nonatomic) BOOL pinned, bottom, changingSpace;
+@property(nonatomic) BOOL placementDeferred;
+@property(nonatomic) BOOL refitDeferred;
 @property(nonatomic, strong) NSTrackingArea *tracking;
 @property(nonatomic) NSSize desired, issued;
 @property(nonatomic) NSUInteger edges;
@@ -316,6 +322,8 @@ enum class DeskKey : NSInteger {
 - (void)queueLiveResize;
 - (void)recoverSize;
 - (void)reportMacFrame;
+- (NSArray *)macFrameOn:(NSScreen *)destination;
+- (void)sendMacFrame:(NSString *)kind;
 - (void)refitForDisplayChange;
 - (void)receiveResize:(NSDictionary *)event;
 - (void)endResize:(NSUInteger)token;
@@ -617,6 +625,8 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   [self placeMarker];
 }
 - (NSString *)folderPrompt:(NSString *)kind {
+  if ([kind isEqual:@"pickFolder"])
+    return word(self.config, @"落点不明，请先打开目标目录", @"放置位置不明，請先開啟目標資料夾", @"Open the destination folder first");
   if ([kind isEqual:@"child"])
     return word(self.config, @"松开以复制到子文件夹", @"放開以複製至子資料夾", @"Drop into subfolder");
   if ([kind isEqual:@"current"])
@@ -634,6 +644,21 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   return NSPointInRect(NSMakePoint([position[@"x"] doubleValue], [position[@"y"] doubleValue]),
                        self.hoveredRow);
 }
+- (void)setFolderPrompt:(NSString *)kind {
+  self.dropInstruction.stringValue = [self folderPrompt:kind];
+  const BOOL denied = [kind isEqual:@"pickFolder"];
+  if (denied == self.hoverDenied) return;
+  self.hoverDenied = denied;
+  NSColor *border = denied ? NSColor.systemOrangeColor : NSColor.controlAccentColor;
+  NSColor *fill = denied ? [NSColor colorWithSRGBRed:.63 green:.29 blue:.04 alpha:.97]
+                         : [NSColor colorWithSRGBRed:.025 green:.31 blue:.81 alpha:.96];
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  self.fileDropHighlight.borderColor = border.CGColor;
+  self.fileDropHighlight.backgroundColor = [border colorWithAlphaComponent:.09].CGColor;
+  self.dropInstruction.layer.backgroundColor = fill.CGColor;
+  [CATransaction commit];
+}
 - (void)applyDropHint:(NSDictionary *)reply {
   if (!self.fileDropHighlight || !self.hoverLocation || ![self.meta[@"dropPreview"] boolValue] ||
       ![reply[@"serial"] isEqual:@(self.dropSerial)] || ![reply[@"op"] unsignedLongLongValue] ||
@@ -642,10 +667,11 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
       ![self.config[@"inputVersion"] isEqual:reply[@"inputVersion"]] ||
       ![self.config[@"viewerGeneration"] isEqual:reply[@"viewerGeneration"]] ||
       [self.config[@"paused"] boolValue] || ![self.config[@"canControl"] boolValue] ||
-      (![reply[@"dropInto"] isEqual:@"child"] && ![reply[@"dropInto"] isEqual:@"current"]))
+      (![reply[@"dropInto"] isEqual:@"child"] && ![reply[@"dropInto"] isEqual:@"current"] &&
+       ![reply[@"dropInto"] isEqual:@"pickFolder"]))
     return;
-  self.hoverOperation = reply[@"op"];
-  self.dropInstruction.stringValue = [self folderPrompt:reply[@"dropInto"]];
+  [self setFolderPrompt:reply[@"dropInto"]];
+  self.hoverOperation = self.hoverDenied ? nil : reply[@"op"];
   [self clearDropRow];
   NSArray *row = reply[@"row"];
   const auto w = [self.meta[@"width"] doubleValue], h = [self.meta[@"height"] doubleValue];
@@ -685,8 +711,8 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   [self clearDropRow];
   [self.dropTimer invalidate];
   self.hoverLocation = position;
-  if (self.hoverOperation)
-    self.dropInstruction.stringValue = [self folderPrompt:nil];
+  if (self.hoverOperation || self.hoverDenied)
+    [self setFolderPrompt:nil];
   self.hoverOperation = nil;
   const auto serial = self.dropSerial + 1;
   self.dropSerial = serial;
@@ -710,6 +736,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   [self clearDropRow];
   [self.dropTimer invalidate];
   self.dropTimer = nil;
+  self.hoverDenied = NO;
   self.hoverOperation = nil;
   self.hoverLocation = nil;
   [self.dropInstruction removeFromSuperview];
@@ -769,7 +796,16 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
       label.lineBreakMode = NSLineBreakByTruncatingTail;
       label.alignment = NSTextAlignmentCenter;
       [label sizeToFit];
-      const auto width = explorer ? MAX(196., NSWidth(label.frame) + 32) : NSWidth(label.frame) + 26;
+      CGFloat width = NSWidth(label.frame) + 26;
+      if (explorer) {
+        // Reserve the translated hint width once, so the badge stays
+        // anchored when Explorer replies or the pointer changes rows.
+        width = MAX(196., width);
+        for (NSString *kind in @[@"current", @"child", @"pickFolder"]) {
+          const auto size = [[self folderPrompt:kind] sizeWithAttributes:@{NSFontAttributeName: label.font}];
+          width = MAX(width, ceil(size.width) + 28);
+        }
+      }
       label.frame = NSMakeRect(0, 0, MIN(width, NSWidth(self.bounds) - 16), 29);
       self.dropInstruction = label;
       [self addSubview:label];
@@ -790,7 +826,7 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
     }
     [self action:@"move" extras:position];
   }
-  return NSDragOperationCopy;
+  return self.hoverDenied ? NSDragOperationNone : NSDragOperationCopy;
 }
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
   if (self.fileDropHighlight) {
@@ -883,8 +919,11 @@ static NSMenu *desktopKeys(NSDictionary *options, id target) {
   const bool highlighted = self.fileDropHighlight != nil;
   if ([self draggingEntered:sender] == NSDragOperationCopy)
     return YES;
+  const bool denied = self.hoverDenied;
   [self clearFileDrop];
-  if (highlighted)
+  if (denied)
+    [self showFeedback:[self folderPrompt:@"pickFolder"]];
+  else if (highlighted)
     [self showFeedback:word(self.config, @"窗口或权限已变化，请重新拖入",
         @"視窗或權限已變更，請重新拖入", @"The window or access changed. Drag again.")];
   return NO;
@@ -1599,6 +1638,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   outsideDrag = nil;
   [self cancelPendingPaste];
   self.afterPress = nil;
+  self.afterChord = nil;
   deskKey = DeskKey::Default;
   retaking = false;
   [self refreshControl];
@@ -1919,13 +1959,20 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
 }
 - (void)refitForDisplayChange {
   NSWindow *w = self.window;
-  if (!w || !self.ready || ![self.meta[@"app"] length] || [self isDesktop] ||
-      w.parentWindow || w.miniaturized || self.changingSpace || self.applying ||
-      self.inLiveResize || self.edges || self.localDrag || self.pointerHeld ||
-      self.issued.width || saveAfterResize || (w.styleMask & NSWindowStyleMaskFullScreen) ||
+  self.refitDeferred = NO;
+  if (!w || ![self.meta[@"app"] length] || [self isDesktop] || w.parentWindow ||
       [self.meta[@"owner"] longLongValue] || [self.meta[@"menu"] boolValue] ||
       [self.meta[@"activeDialog"] boolValue] || [self.meta[@"restricted"] boolValue])
     return;
+  // A minimized or fullscreen window has no usable normal frame yet.
+  // Retain only the need to check, never a removed screen or a stale size.
+  if (!self.ready || w.miniaturized || self.changingSpace ||
+      (w.styleMask & NSWindowStyleMaskFullScreen)) {
+    self.refitDeferred = YES;
+    return;
+  }
+  if (self.applying || self.inLiveResize || self.edges || self.localDrag || self.pointerHeld ||
+      self.issued.width || saveAfterResize) return;
   const NSRect frame = w.frame;
   auto rect = [](NSRect r) -> zeph::Viewport {
     return {NSMinX(r), NSMinY(r), NSWidth(r), NSHeight(r)};
@@ -2376,6 +2423,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   self.ready = YES;
   ++_holdToken;
   if (firstFrame) {
+    if (self.refitDeferred) [self refitForDisplayChange];
     self.retryVideoButton.hidden = YES;
     [self endPanelWait];
     [self refreshNotice];
@@ -2515,6 +2563,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
                                                        }];
 }
 - (void)windowDidEndLiveResize:(NSNotification *)n {
+  if (self.placementDeferred) arrangeDesktop(self.window, true);
   if ([self isDesktop] || self.changingSpace ||
       self.window.styleMask & NSWindowStyleMaskFullScreen)
     return;
@@ -2557,6 +2606,8 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   [self reportInterest];
 }
 - (void)windowDidDeminiaturize:(NSNotification *)n {
+  if (self.placementDeferred) arrangeDesktop(self.window, true);
+  if (self.refitDeferred) [self refitForDisplayChange];
   [self restoreInterest];
 }
 - (void)restoreInterest {
@@ -2893,6 +2944,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
         }];
 }
 - (void)mouseDown:(NSEvent *)e {
+  self.afterChord = nil;
   [self cancelHover];
   if (self.pressedButtons & 1)
     return;
@@ -2972,21 +3024,31 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
   // Only persist a completed gesture with an accepted size. Mac screen
   // coordinates stay in the viewer, and no remote move is requested.
   saveAfterResize = false;
+  [self sendMacFrame:@"macPlacement"];
+}
+- (NSArray *)macFrameOn:(NSScreen *)destination {
   if (!self.ready || !self.window || [self isDesktop] || self.changingSpace ||
       [self.meta[@"owner"] longLongValue] || [self.meta[@"menu"] boolValue] ||
       [self.meta[@"activeDialog"] boolValue] || [self.meta[@"restricted"] boolValue] ||
       self.window.miniaturized || (self.window.styleMask & NSWindowStyleMaskFullScreen))
-    return;
+    return nil;
   NSScreen *screen = self.window.screen ?: NSScreen.mainScreen;
+  if (!screen) return nil;
   const NSRect safe = screen.visibleFrame, frame = self.window.frame;
   const auto x = zeph::anchor(NSMinX(frame) - NSMinX(safe), NSWidth(safe) - NSWidth(frame));
   const auto y = zeph::anchor(NSMaxY(safe) - NSMaxY(frame), NSHeight(safe) - NSHeight(frame));
-  emitJSON(@{@"type" : @"macPlacement", @"id" : self.meta[@"id"],
+  return @[(destination ?: screen).deviceDescription[@"NSScreenNumber"] ?: @0, @(x), @(y),
+           @(NSWidth(self.bounds)), @(NSHeight(self.bounds))];
+}
+- (void)sendMacFrame:(NSString *)kind {
+  NSArray *placement = [self macFrameOn:nil];
+  if (!placement) return;
+  const NSRect frame = self.window.frame;
+  emitJSON(@{@"type" : kind, @"id" : self.meta[@"id"],
              @"epoch" : self.meta[@"epoch"], @"geometry" : self.meta[@"geometry"],
              @"track" : self.meta[@"track"], @"left" : @(NSMinX(frame)),
              @"top" : @(NSMaxY(frame)),
-             @"macFrame" : @[screen.deviceDescription[@"NSScreenNumber"] ?: @0, @(x), @(y),
-                            @(NSWidth(self.bounds)), @(NSHeight(self.bounds))],
+             @"macFrame" : placement,
              @"viewerGeneration" : self.config[@"viewerGeneration"] ?: @0});
 }
 - (void)traceCaptionPosition {
@@ -3357,7 +3419,7 @@ static zeph::AccessibilityRefresh::Kind queryKind(NSString *action) {
       });
       return;
     }
-    if ([why isEqual:@"selection"]) {
+    if ([why isEqual:@"selection"] || [why isEqual:@"unclearItem"]) {
       // Cancel the Windows Explorer drag safely instead of sending a mouse-up
       // outside Explorer bounds onto a background Windows application.
       if (!outsideDrag)
@@ -3885,8 +3947,10 @@ static zk::Chord chord(NSEvent *e) {
   return YES;
 }
 - (void)keyDown:(NSEvent *)e {
-  if (!e.isARepeat)
+  if (!e.isARepeat) {
+    self.afterChord = nil;
     [self cancelPendingPaste];
+  }
   auto modifiers = e.modifierFlags &
                    (NSEventModifierFlagCommand | NSEventModifierFlagOption |
                     NSEventModifierFlagControl | NSEventModifierFlagShift);
@@ -3938,11 +4002,20 @@ static zk::Chord chord(NSEvent *e) {
   self.usedLocalIME = YES;
   [self interpretKeyEvents:@[ e ]];
 }
+- (void)finishChord {
+  if (self.held.count || !self.afterChord)
+    return;
+  auto done = self.afterChord;
+  self.afterChord = nil;
+  if (self.window.keyWindow && [self canType])
+    done();
+}
 - (void)keyUp:(NSEvent *)e {
   [pressedCodes removeIndex:e.keyCode];
   int k = virtualKey(e);
   if ([self.held containsObject:@(k)])
     [self key:k down:NO];
+  [self finishChord];
 }
 - (void)flagsChanged:(NSEvent *)e {
   if (!(e.modifierFlags & NSEventModifierFlagOption) &&
@@ -3955,6 +4028,7 @@ static zk::Chord chord(NSEvent *e) {
   if (!(e.modifierFlags & NSEventModifierFlagShift) &&
       [self.held containsObject:@16])
     [self key:16 down:NO];
+  [self finishChord];
 }
 - (void)doCommandBySelector:(SEL)selector {
   if (![self canType])
@@ -4362,10 +4436,14 @@ static zk::Chord chord(NSEvent *e) {
   }
   [(RemoteWindow *)self.window finishFullscreenResize];
   self.changingSpace = NO;
+  if (self.placementDeferred) arrangeDesktop(self.window, true);
+  if (self.refitDeferred) [self refitForDisplayChange];
 }
 - (void)windowDidFailToEnterFullScreen:(NSWindow *)window {
   [(RemoteWindow *)window finishFullscreenResize];
   self.changingSpace = NO;
+  if (self.placementDeferred) arrangeDesktop(self.window, true);
+  if (self.refitDeferred) [self refitForDisplayChange];
 }
 - (void)windowDidFailToExitFullScreen:(NSWindow *)window {
   self.changingSpace = NO;
@@ -4427,8 +4505,78 @@ static zeph::ActivationIntent::Target activationTarget(NSDictionary *row) {
   return {[row[@"id"] longLongValue], [row[@"epoch"] longLongValue],
           [row[@"track"] longLongValue]};
 }
-// Use the original top-left only when that display is still present.
-// Keep the whole window inside the visible frame after a Dock/size change.
+// Use relative origins within the available travel. This retains edge
+// alignment after the Dock, menu bar or display resolution changes.
+static NSArray *desktopBounds(NSWindow *w) {
+  NSScreen *screen = w.screen;
+  if (!screen || !w.visible || w.miniaturized ||
+      (w.styleMask & NSWindowStyleMaskFullScreen)) return nil;
+  const NSRect safe = NSInsetRect(screen.visibleFrame, 6., 6.), rect = w.frame;
+  if (!NSIntersectsRect(safe, rect)) return nil;
+  const auto relative = [](CGFloat offset, CGFloat travel) -> double {
+    return travel > 0 ? std::clamp(double(offset / travel), 0., 1.) : .5;
+  };
+  return @[screen.deviceDescription[@"NSScreenNumber"] ?: @0,
+           @(relative(NSMinX(rect)-NSMinX(safe), NSWidth(safe)-NSWidth(rect))),
+           @(relative(NSMinY(rect)-NSMinY(safe), NSHeight(safe)-NSHeight(rect))),
+           @(NSWidth(rect)), @(NSHeight(rect))];
+}
+// Move only the local window. Moving a screen preview must never resize the
+// remote monitor or send geometry back to a Windows application.
+static bool arrangeDesktop(NSWindow *w, bool topologyChange) {
+  Surface *surface = (Surface *)w.contentView;
+  surface.placementDeferred = NO;
+  if (![surface isDesktop] || !surface.meta || [surface.config[@"secureDesktop"] boolValue])
+    return false;
+  NSDictionary *route = surface.config[@"desktopRoutes"][surface.meta[@"display"] ?: @""];
+  if (surface.changingSpace || surface.inLiveResize || w.miniaturized ||
+      (w.styleMask & NSWindowStyleMaskFullScreen)) {
+    // Re-resolve the current route on restore. Do not retain NSScreen,
+    // an old frame or a display number across a dock/disconnect.
+    surface.placementDeferred = route != nil || (topologyChange && w.miniaturized);
+    return false;
+  }
+  NSScreen *dst = nil;
+  for (NSScreen *screen in NSScreen.screens)
+    if ([screen.deviceDescription[@"NSScreenNumber"] isEqual:route[@"screen"]]) { dst = screen; break; }
+  if (!route) {
+    if (!topologyChange) return false;
+    for (NSScreen *screen in NSScreen.screens)
+      if (NSContainsRect(screen.visibleFrame, w.frame)) return false;
+    dst = w.screen;
+  }
+  if (!dst) dst = NSScreen.screens.firstObject;
+  if (!dst) return false;
+  const NSInteger count = MAX(1, MIN(32, [route[@"count"] integerValue]));
+  const NSInteger slot = MAX(0, MIN(count-1, [route[@"slot"] integerValue]));
+  const NSRect safe = NSInsetRect(dst.visibleFrame, 6., 6.);
+  const auto columns = MIN(count, (NSInteger)std::ceil(std::sqrt(count * NSWidth(safe) /
+                                     MAX(1., NSHeight(safe)) * .625)));
+  if (columns <= 0) return false;
+  const auto rows = (count + columns - 1) / columns;
+  const auto cellW = std::floor(NSWidth(safe) / columns);
+  const auto cellH = std::floor(NSHeight(safe) / rows);
+  NSRect frame = NSMakeRect(NSMinX(safe) + (slot % columns) * cellW + 3,
+                            NSMaxY(safe) - (slot / columns + 1) * cellH + 3,
+                            MAX(w.minSize.width,cellW - 6), MAX(w.minSize.height,cellH - 6));
+  NSArray *bounds = route[@"bounds"];
+  if ([bounds isKindOfClass:NSArray.class] && bounds.count == 5 &&
+      [bounds[0] isEqual:dst.deviceDescription[@"NSScreenNumber"]]) {
+    frame.size.width = MAX(w.minSize.width, [bounds[3] doubleValue]);
+    frame.size.height = MAX(w.minSize.height, [bounds[4] doubleValue]);
+    frame.origin.x = NSMinX(safe) + std::round([bounds[1] doubleValue] * MAX(0., NSWidth(safe)-NSWidth(frame)));
+    frame.origin.y = NSMinY(safe) + std::round([bounds[2] doubleValue] * MAX(0., NSHeight(safe)-NSHeight(frame)));
+  }
+  frame.size.width = MIN(NSWidth(frame),NSWidth(safe));
+  frame.size.height = MIN(NSHeight(frame),NSHeight(safe));
+  frame.origin.x = MIN(NSMinX(frame),NSMaxX(safe)-NSWidth(frame));
+  frame.origin.y = MIN(NSMinY(frame),NSMaxY(safe)-NSHeight(frame));
+  surface.applying = YES;
+  [w setFrame:frame display:w.visible animate:NO];
+  surface.applying = NO;
+  return true;
+}
+
 static bool restoreMacFrame(NSWindow *w, NSArray *frame) {
   Surface *surface = (Surface *)w.contentView;
   if (![frame isKindOfClass:NSArray.class] || frame.count != 5 ||
@@ -4595,20 +4743,25 @@ static void placeDialog(RemoteWindow *w) {
       return YES;
     Surface *parent = (Surface *)owner.contentView;
     Surface *popup = (Surface *)child.contentView;
-    if (parent.pressedButtons == 1 && !parent.localDrag && popup.ready &&
+    const BOOL heldChord = parent.held.count && !parent.pointerHeld;
+    if ((parent.pressedButtons == 1 || heldChord) && !parent.localDrag && popup.ready &&
         [popup.meta[@"activeDialog"] boolValue]) {
-      // Some menus display their first (and only) frame while the button
-      // is still held. Finish the press on its owner first. Do not keep a
-      // delayed focus change across a drag, blur, access or source change.
+      // A modal can paint its only frame before the user releases the
+      // triggering mouse button or chord. Finish that input on its owner
+      // first. Never replay it, or follow a replacement window.
       __weak Agent *agent = self;
       __weak RemoteWindow *expected = child;
       __weak RemoteWindow *original = owner;
       NSDictionary *row = popup.meta;
-      parent.afterPress = ^{
+      auto resume = ^{
         RemoteWindow *target = expected;
         if (target && ((Surface *)target.contentView).meta == row)
           [agent followChild:target owner:original];
       };
+      if (heldChord)
+        parent.afterChord = resume;
+      else
+        parent.afterPress = resume;
     }
   }
   return NO;
@@ -4660,8 +4813,10 @@ static void placeDialog(RemoteWindow *w) {
 - (void)applicationDidChangeScreenParameters:(NSNotification *)n {
   // Let the window server finish placing moved windows before testing them.
   dispatch_async(dispatch_get_main_queue(), ^{
-    for (RemoteWindow *window in self.windows.allValues)
+    for (RemoteWindow *window in self.windows.allValues) {
+      arrangeDesktop(window, true);
       [(Surface *)window.contentView refitForDisplayChange];
+    }
   });
 }
 - (void)applicationDidHide:(NSNotification *)n {
@@ -4943,7 +5098,16 @@ static void placeDialog(RemoteWindow *w) {
       continue;
     }
     NSSize size = child.frame.size;
-    const auto frame = NSMakeRect(round(top.x), round(top.y) - size.height, size.width, size.height);
+    auto frame = NSMakeRect(round(top.x), round(top.y) - size.height, size.width, size.height);
+    if ([view.meta[@"activeDialog"] boolValue]) {
+      // The document can straddle two displays. Keep its modal reachable
+      // even if the corresponding Windows monitor extends beyond the Mac.
+      const NSRect safe = (parent.screen ?: NSScreen.mainScreen).visibleFrame;
+      if (!NSIsEmptyRect(safe)) {
+        frame.origin.x = MAX(NSMinX(safe), MIN(frame.origin.x, NSMaxX(safe) - size.width));
+        frame.origin.y = MIN(NSMaxY(safe) - size.height, MAX(frame.origin.y, NSMinY(safe)));
+      }
+    }
     if (!NSEqualRects(frame, child.frame)) {
       view.applying = YES;
       [child setFrame:frame display:NO];
@@ -5106,6 +5270,23 @@ static void placeDialog(RemoteWindow *w) {
     return;
   }
 #endif
+  if ([t isEqual:@"captureDesktopFrames"]) {
+    NSMutableDictionary *frames = [NSMutableDictionary dictionary];
+    for (RemoteWindow *window in self.windows.allValues) {
+      Surface *s = (Surface *)window.contentView;
+      NSString *screen = s.meta[@"display"];
+      if (![s isDesktop] || !screen.length || !s.ready || s.changingSpace || s.inLiveResize ||
+          [s.config[@"paused"] boolValue] || [s.config[@"secureDesktop"] boolValue] ||
+          ![s.meta[@"epoch"] isEqual:j[@"epoch"]] ||
+          ![s.config[@"viewerGeneration"] isEqual:j[@"viewerGeneration"]]) continue;
+      if (frames[screen]) { [frames removeAllObjects]; break; }
+      frames[screen] = desktopBounds(window);
+    }
+    emitJSON(@{@"type":@"desktopFrames", @"frames":frames,
+               @"epoch":j[@"epoch"] ?: @0, @"serial":j[@"serial"] ?: @0,
+               @"viewerGeneration":j[@"viewerGeneration"] ?: @0});
+    return;
+  }
   if ([t isEqual:@"desktopMetrics"]) {
     for (RemoteWindow *window in self.windows.allValues) {
       Surface *s = (Surface *)window.contentView;
@@ -5173,6 +5354,7 @@ static void placeDialog(RemoteWindow *w) {
         [self.options[@"canControl"] boolValue] != [j[@"canControl"] boolValue] ||
         [j[@"paused"] boolValue] || [j[@"clickToResume"] boolValue])
       wake.cancel();
+    NSDictionary *oldRoutes = self.options[@"desktopRoutes"];
     self.options = j;
     if (updateMenu)
       [self installMenu];
@@ -5180,8 +5362,14 @@ static void placeDialog(RemoteWindow *w) {
                       : [j[@"badgeStyle"] isEqual:@"zephpane"] ? @"Z"
                                                                : @"↗";
     NSApp.dockTile.badgeLabel = [j[@"badge"] boolValue] ? badge : nil;
-    for (RemoteWindow *current in self.windows.allValues)
-      [(Surface *)current.contentView configure:j];
+    for (RemoteWindow *current in self.windows.allValues) {
+      Surface *surface = (Surface *)current.contentView;
+      [surface configure:j];
+      NSString *display = surface.meta[@"display"] ?: @"";
+      if (j[@"desktopRoutes"][display] &&
+          ![oldRoutes[display] isEqual:j[@"desktopRoutes"][display]])
+        arrangeDesktop(current);
+    }
     return;
   }
   if ([t isEqual:@"ack"] && [j[@"action"] isEqual:@"resize"]) {
@@ -5258,12 +5446,70 @@ static void placeDialog(RemoteWindow *w) {
     return;
   }
   if ([t isEqual:@"local"]) {
+    if ([j[@"kind"] isEqual:@"workspaceSnapshot"] && w) {
+      Surface *s = (Surface *)w.contentView;
+      if (!s.inLiveResize && !s.issued.width && !s.desired.width &&
+          !s.pointerHeld && !s.localDrag && ![s.config[@"secureDesktop"] boolValue])
+        [s sendMacFrame:@"workspacePlacement"];
+      return;
+    }
+    const bool moveWindow = [j[@"kind"] isEqual:@"moveMacWindow"];
+    if (moveWindow || [j[@"kind"] isEqual:@"workspaceFrame"]) {
+      Surface *s = (Surface *)w.contentView;
+      if (!s || ![s.config[@"viewerGeneration"] isEqual:j[@"viewerGeneration"]] ||
+          ![s.meta[@"track"] isEqual:j[@"track"]] || ![s.meta[@"epoch"] isEqual:j[@"epoch"]]) return;
+      NSArray *target = j[@"frame"];
+      if (moveWindow) {
+        target = nil;
+        for (NSScreen *screen in NSScreen.screens)
+          if ([screen.deviceDescription[@"NSScreenNumber"] isEqual:j[@"screen"]]) {
+            target = [s macFrameOn:screen];
+            break;
+          }
+      }
+      const bool placed = [s.meta[@"geometry"] isEqual:j[@"geometry"]] && s.ready &&
+          !w.miniaturized && !s.inLiveResize && !s.changingSpace &&
+          !s.pointerHeld && !s.localDrag && !s.issued.width && !s.desired.width &&
+          !(w.styleMask & NSWindowStyleMaskFullScreen) && ![s.config[@"secureDesktop"] boolValue] &&
+          ![s.config[@"paused"] boolValue] && restoreMacFrame(w, target);
+      if (moveWindow) {
+        if (placed) [s reportMacFrame];
+        emitJSON(@{@"type": @"macWindowMoved", @"id": s.meta[@"id"] ?: @0,
+                   @"track": j[@"track"], @"epoch": j[@"epoch"],
+                   @"viewerGeneration": j[@"viewerGeneration"], @"ok": @(placed)});
+        return;
+      }
+      // Read the actual placement after AppKit constrains it to the live
+      // screen. It belongs to this restore only, not a new user gesture.
+      NSArray *applied = placed ? [s macFrameOn:nil] : nil;
+      emitJSON(@{@"type": @"workspaceApplied", @"serial": j[@"serial"] ?: @0,
+                 @"macFrame": applied ?: @[], @"left": @(NSMinX(w.frame)), @"top": @(NSMaxY(w.frame)),
+                 @"id": s.meta[@"id"] ?: @0, @"track": j[@"track"], @"geometry": j[@"geometry"],
+                 @"epoch": j[@"epoch"], @"viewerGeneration": j[@"viewerGeneration"], @"ok": @(placed)});
+      return;
+    }
     if ([j[@"kind"] isEqual:@"showDialog"] && w) {
       Surface *surface = (Surface *)w.contentView;
-      if ((![surface.meta[@"systemDialog"] boolValue] &&
-           ![surface.meta[@"secureDialog"] boolValue]) ||
-          [surface.meta[@"restricted"] boolValue] || [surface.meta[@"blankPopup"] boolValue])
+      if ([surface.meta[@"restricted"] boolValue] || [surface.meta[@"blankPopup"] boolValue])
         return;
+      if (![surface.meta[@"systemDialog"] boolValue] &&
+          ![surface.meta[@"secureDialog"] boolValue]) {
+        RemoteWindow *parent = self.windows[surface.meta[@"owner"] ?: @0];
+        if (!parent || parent != w.parentWindow || ![surface.meta[@"activeDialog"] boolValue] ||
+            [surface.meta[@"popupSurface"] boolValue] || [surface.meta[@"menu"] boolValue])
+          return;
+        if (parent.miniaturized) [parent deminiaturize:nil];
+        if (NSApp.hidden) [NSApp unhideWithoutActivation];
+        [NSApp activate];
+        [parent orderFront:nil];
+        [w makeKeyAndOrderFront:nil];
+        if (w.keyWindow && [self canFollow:w owner:parent]) {
+          w.dialogOwner = parent;
+          [self followWindow:w];
+        }
+        [surface reportInterest];
+        return;
+      }
       if (NSApp.hidden)
         [NSApp unhideWithoutActivation];
       if (w.miniaturized)
@@ -5365,7 +5611,11 @@ static void placeDialog(RemoteWindow *w) {
       [w makeKeyAndOrderFront:nil];
       [self focus:w];
     } else {
-      const bool restored = restoreMacFrame(w, j[@"macFrame"]);
+      NSArray *frame = j[@"macFrame"];
+      if (!frame && [j[@"macTarget"] isKindOfClass:NSNumber.class] && !flyout)
+        frame = @[ j[@"macTarget"], @0.5, @0.5, @(NSWidth(w.contentView.bounds)),
+                   @(NSHeight(w.contentView.bounds)) ];
+      const bool restored = arrangeDesktop(w) || restoreMacFrame(w, frame);
       if (!restoreMacOrigin(w, j[@"macOrigin"]) && !restored) {
         [w center];
         NSRect available = (w.screen ?: NSScreen.mainScreen).visibleFrame;
@@ -5561,6 +5811,13 @@ static void placeDialog(RemoteWindow *w) {
 #include "../../../tests/e2e/KeyEventFixture.h"
 #include "../../../tests/e2e/SurfaceFixture.h"
 #include "../../../tests/e2e/DockFixture.h"
+// The shell sees only the low eight bits of a process status. Preserve
+// fixture diagnostics such as 256 without accidentally reporting success.
+static int fixtureResult(const char *name, int code) {
+  if (code != 0)
+    fprintf(stderr, "%s failed at check %d\n", name, code);
+  return code < 0 || code > 255 ? 1 : code;
+}
 #endif
 int main(int argc, char **argv) {
   @autoreleasepool {
@@ -5569,20 +5826,24 @@ int main(int argc, char **argv) {
       return 2;
 #ifdef ZP_AX_FIXTURE
     if (argc == 2 && !strcmp(argv[1], "--layer-copy"))
-      return layerFrameProbe();
+      return fixtureResult(argv[1], layerFrameProbe());
 #endif
     [NSApplication sharedApplication];
 #ifdef ZP_AX_FIXTURE
+    if (argc == 2 && !strcmp(argv[1], "--file-drag-check")) {
+      [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+      return fixtureResult(argv[1], fileDragProbe());
+    }
     if (argc == 2 && !strcmp(argv[1], "--dock-probe"))
-      return dockProbe();
+      return fixtureResult(argv[1], dockProbe());
     if (argc == 2 && !strcmp(argv[1], "--key-probe"))
-      return keyProbe();
+      return fixtureResult(argv[1], keyProbe());
     if (argc == 2 && !strcmp(argv[1], "--surface-probe"))
-      return surfaceProbe();
+      return fixtureResult(argv[1], surfaceProbe());
     if (argc == 2 && !strcmp(argv[1], "--fullscreen-probe"))
-      return fullscreenProbe();
+      return fixtureResult(argv[1], fullscreenProbe());
     if (argc == 2 && !strcmp(argv[1], "--dialog-probe"))
-      return dialogProbe();
+      return fixtureResult(argv[1], dialogProbe());
 #endif
     Agent *agent = [Agent new];
     NSApp.delegate = agent;

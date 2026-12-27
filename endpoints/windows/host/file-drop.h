@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -16,18 +17,29 @@ struct RowHit {
   std::wstring label;
   bool ambiguous{};
   RECT area{};
+  bool listBackground{};
+  int inspectedRows{-1};
+  // A failed provider query has no label either. Accept a background drop
+  // only for a direct list hit, an empty folder, or a complete miss.
+  bool blank(int shellRows) const {
+    return !ambiguous && label.empty() &&
+           (listBackground || shellRows == 0 || (shellRows > 0 && inspectedRows == shellRows));
+  }
   static bool valid(const std::wstring &name) {
     return !name.empty() && name.size() <= 255 && name != L"." && name != L".." &&
-           name.find_first_of(L"/\\:") == name.npos && name.find(L'\0') == name.npos &&
+           name.find_first_of(L"/\\:*?\"<>|") == name.npos && name.find(L'\0') == name.npos &&
            name.back() != L'.' && name.back() != L' ';
   }
+  void unresolved() {
+    ambiguous = true;
+    label.clear();
+    area = {};
+  }
   void consider(const RECT &bounds, const std::wstring &name) {
-    if (ambiguous || !PtInRect(&bounds, point) || !valid(name))
+    if (ambiguous || !PtInRect(&bounds, point))
       return;
-    if (!label.empty() && label != name) {
-      ambiguous = true;
-      label.clear();
-      area = {};
+    if (!valid(name) || (!label.empty() && label != name)) {
+      unresolved();
     } else {
       label = name;
       area = bounds;
@@ -45,11 +57,10 @@ struct TabCandidate {
 // ambiguous so a drop or drag selection is aborted instead of hitting the
 // wrong tab.
 inline int pickActiveTab(const std::vector<TabCandidate> &candidates, HWND topTab,
-                         bool hasPoint) {
-  if (candidates.empty())
+                         bool hasPoint, HWND hitTab = nullptr) {
+  if (candidates.empty() || (hitTab && topTab && hitTab != topTab))
     return -1;
-  if (candidates.size() == 1)
-    return 0;
+  const HWND visibleTab = hitTab ? hitTab : topTab;
   auto uniqueMatch = [&](auto pred) {
     int found = -1;
     for (int i = 0; i < int(candidates.size()); ++i) {
@@ -66,7 +77,7 @@ inline int pickActiveTab(const std::vector<TabCandidate> &candidates, HWND topTa
     if (byPane == -2)
       return -1;
     if (byPane >= 0) {
-      if (topTab && candidates[byPane].tab && candidates[byPane].tab != topTab)
+      if (visibleTab && candidates[byPane].tab != visibleTab)
         return -1;
       return byPane;
     }
@@ -74,14 +85,15 @@ inline int pickActiveTab(const std::vector<TabCandidate> &candidates, HWND topTa
     if (byTab == -2)
       return -1;
     if (byTab >= 0) {
-      if (topTab && candidates[byTab].tab && candidates[byTab].tab != topTab)
+      if (visibleTab && candidates[byTab].tab != visibleTab)
         return -1;
       return byTab;
     }
   }
-  if (!topTab)
-    return -1;
-  const int byTop = uniqueMatch([topTab](const TabCandidate &c) { return c.tab == topTab; });
+  // Only a legacy, untabbed frame may use a single pane without a tab hit.
+  if (!visibleTab)
+    return candidates.size() == 1 && !candidates.front().tab ? 0 : -1;
+  const int byTop = uniqueMatch([visibleTab](const TabCandidate &c) { return c.tab == visibleTab; });
   return byTop >= 0 ? byTop : -1;
 }
 struct Target {
@@ -97,15 +109,18 @@ struct Target {
   bool sameFolder(const Target &other) const {
     return explorer && other.explorer && !directory.empty() && !problem && !other.problem &&
            directory == other.directory && subfolder == other.subfolder &&
-           (!pane || !other.pane || pane == other.pane);
+           pane && pane == other.pane;
   }
 };
 using Active = std::shared_ptr<std::atomic_bool>;
 // Caller owns the view, authorization and epoch. Only OLE and Shell calls run
 // off the capture loop. Workers never receive a path from the viewer.
 bool explorer(HWND window);
-std::future<std::vector<std::filesystem::path>> selection(HWND window, DWORD pid, POINT origin,
-                                                          Active active);
+struct Selection {
+  std::vector<std::filesystem::path> files;
+  bool ambiguous{};
+};
+std::future<Selection> selection(HWND window, DWORD pid, POINT origin, Active active);
 std::future<bool> openText(HWND window, DWORD pid, App app, std::filesystem::path directory,
                            std::string name, std::string digest, Active active);
 enum class Intent { Drop, CurrentFolder, Preview };
@@ -114,5 +129,5 @@ std::future<bool> deliver(HWND window, DWORD pid, POINT point,
                           std::vector<std::filesystem::path> files, Active active);
 // Bounded MTA UIA lookup used only when WM_NCHITTEST reports HTCAPTION on a
 // left press. Distinguishes custom-chrome buttons/tabs from blank drag strips.
-LRESULT refineCaption(HWND window, DWORD pid, POINT point);
+std::optional<LRESULT> refineCaption(HWND window, DWORD pid, POINT point);
 } // namespace windowdrop

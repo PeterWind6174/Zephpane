@@ -1,4 +1,5 @@
 #include "TransferCenter.h"
+#include "DocumentCenter.h"
 #include "filecopy.h"
 #include "policy.h"
 #include "transfer.h"
@@ -126,6 +127,7 @@ void TransferCenter::close() {
   panes[0] = {};
   panes[1] = {};
   waiting.clear();
+  unconfirmedFiles = 0;
   recent.clear();
   emit listsChanged();
   update();
@@ -183,6 +185,32 @@ bool TransferCenter::browse(bool remote, QString target) {
     lastError = ZP_FILE_BUSY;
   update();
   return pane.request;
+}
+bool TransferCenter::locateReceipt(qint64 seq) {
+  // A new copy may have completed between mouse down and mouse up.
+  if (seq <= 0 || lastFinished.value("seq").toLongLong() != seq ||
+      !lastFinished.value("locatable").toBool())
+    return false;
+  for (const auto &entry : std::as_const(recent)) {
+    const auto row = entry.toMap();
+    if (row.value("receiptSeq").toLongLong() == seq)
+      return locate(row);
+  }
+  return false;
+}
+bool TransferCenter::locate(QVariantMap record) {
+  // Only navigate inside the active transfer pane, never launch a path
+  // or follow a receipt from an earlier connection or an external grant.
+  const auto file = record.value("target").toString();
+  const bool remote = !record.value("down").toBool();
+  if (file.isEmpty() || !recent.contains(record) || record.value("status").toInt() ||
+      record.value("recycled").toBool() || !record.value("directory").toString().isEmpty() ||
+      record.value("localEdit").toBool() || mutationId || previewId || !removal.isEmpty() ||
+      !review.isEmpty() || !pastePending.isEmpty() || !zp_file_valid(file.toUtf8().constData()))
+    return false;
+  if (!browse(remote, file.left(std::max<qsizetype>(0, file.lastIndexOf('/'))))) return false;
+  panes[remote].locateTarget = file;
+  return true;
 }
 int TransferCenter::copyItems(bool fromHost, QStringList selection) {
   return submitCopies(fromHost, selection, true);
@@ -412,12 +440,19 @@ bool TransferCenter::dismissInterrupted(QString ticket) {
   emit listsChanged();
   return true;
 }
+void TransferCenter::dismissFileNotice() {
+  if (!unconfirmedFiles) return;
+  unconfirmedFiles = 0;
+  emit listsChanged();
+}
 TransferCenter::Interrupted TransferCenter::interrupted() const {
-  if (!exchange && waiting.isEmpty())
+  if (!exchange && waiting.isEmpty() && !connection)
     return retired;
   if (selectedFolder || !allowed || folder.isEmpty())
     return {};
   Interrupted result{folder, places, allowed, cap};
+  result.unconfirmed = unconfirmedFiles;
+  if (canEdit && documents) documents->rememberEdits(result);
   // Only ordinary single-file browser copies have IDs in copies. Keep
   // content identity once known, so a changed source is never resumed.
   const auto hints = exchange ? exchange->interruptedCopies() : std::vector<InterruptedCopy>{};
@@ -441,11 +476,17 @@ TransferCenter::Interrupted TransferCenter::interrupted() const {
   return result;
 }
 void TransferCenter::offerInterrupted(Interrupted saved) {
-  if (!connection || selectedFolder || !allowed || saved.items.isEmpty() ||
-      saved.root != folder || saved.locations != places || saved.grant != allowed ||
-      !waiting.isEmpty() || !recent.isEmpty())
-    return;
+  if (saved.empty() || !waiting.isEmpty() || !recent.isEmpty()) return;
+  const auto notify = [this](int count) {
+    unconfirmedFiles = count;
+    emit listsChanged();
+    if (count) emit reviewNeeded();
+  };
+  if (!connection || selectedFolder || !allowed || saved.root != folder ||
+      saved.locations != places || saved.grant != allowed)
+    return notify(saved.count());
   // Reissue only local UI tickets. No listing or transfer starts here.
+  const int edits = canEdit && documents ? documents->offerEdits(saved) : 0;
   for (auto &item : saved.items) {
     const auto &job = item.job;
     const bool down = job.op == FileOp::Download;
@@ -461,8 +502,8 @@ void TransferCenter::offerInterrupted(Interrupted saved) {
                                {"committing", item.committing}});
     retries.insert(ticket, std::move(item.job));
   }
-  limit(saved.rate);
-  emit listsChanged();
+  if (!waiting.isEmpty()) limit(saved.rate);
+  notify(saved.count() - edits - waitingCopies());
 }
 bool TransferCenter::restore(QString ticket, bool asCopy) {
   if (!idle() || !backups.contains(ticket))
@@ -509,6 +550,7 @@ void TransferCenter::forgetTicket(const QString &ticket) {
   emit listsChanged();
 }
 void TransferCenter::clearHistory() {
+  lastFinished.remove("locatable");
   backups.clear();
   retries.clear();
   waiting.clear();
@@ -654,7 +696,8 @@ void TransferCenter::waitForDelivery(quint64 id, const QString &token, int count
   }
   confirming.insert(token, lastFinished);
 }
-void TransferCenter::finishDelivery(const QString &token, bool saved, bool savedCopy) {
+void TransferCenter::finishDelivery(const QString &token, bool saved, bool savedCopy,
+                                    const QString &placed) {
   auto receipt = confirming.take(token);
   if (receipt.isEmpty())
     return;
@@ -668,6 +711,9 @@ void TransferCenter::finishDelivery(const QString &token, bool saved, bool saved
   lastFinished.insert("seq", qint64(++finishSeq));
   if (saved && savedCopy)
     lastFinished.insert("savedCopy", true);
+  if (saved && lastFinished.value("drop").toBool() &&
+      (placed == "child" || placed == "current"))
+    lastFinished.insert("placed", placed);
   if (!saved) {
     lastFinished.insert("status", ZP_FILE_IO);
     lastFinished.insert("unconfirmed", true);
@@ -689,6 +735,7 @@ void TransferCenter::process() {
   }
   auto events = exchange->results();
   bool refresh[2] = {};
+  QString requested[2];
   for (auto &r : events) {
     // The first error closes a Finder gesture. Cleanup results for its
     // remaining jobs must not hide that error or reopen a dismissed card.
@@ -698,6 +745,7 @@ void TransferCenter::process() {
       continue; // dismissal also discards a late cancel or error
     if (r.status)
       lastError = r.status;
+    qint64 receiptSeq = 0;
     if (r.job.op == FileOp::Upload || r.job.op == FileOp::Download) {
       const bool down = r.job.op == FileOp::Download;
       const bool paneCopy = paneCopies.remove(r.id);
@@ -719,6 +767,11 @@ void TransferCenter::process() {
           {"promise", r.job.op == FileOp::Download && bool(r.job.selection)}};
       if (paneCopy)
         lastFinished["paneCopy"] = true;
+      if (paneCopy && !r.status && !r.actual.empty() && !documentRoots.contains(r.id) &&
+          (down || (allowed & FileSend))) {
+        receiptSeq = qint64(finishSeq);
+        lastFinished["locatable"] = true;
+      }
       if (savedCopy)
         lastFinished["savedCopy"] = true;
       if (!r.job.dropTicket.empty() && windowBatch.size() > 1 && windowBatch.contains(r.id))
@@ -739,6 +792,11 @@ void TransferCenter::process() {
     }
     if (r.job.op == FileOp::LocalList || r.job.op == FileOp::RemoteList) {
       bool remote = r.job.op == FileOp::RemoteList;
+      auto &pane = panes[remote];
+      if (pane.request == r.id && !pane.locateTarget.isEmpty()) {
+        requested[remote] = r.status ? QStringLiteral("") : pane.locateTarget;
+        pane.locateTarget.clear();
+      }
       collect(remote, r);
       if (remote == pasteFromHost && !pastePending.isEmpty()) {
         auto paths = std::exchange(pastePending, QStringList());
@@ -848,6 +906,7 @@ void TransferCenter::process() {
     }
     recent.prepend(
         QVariantMap{{"name", str(r.job.source)},
+                    {"receiptSeq", receiptSeq},
                     {"directory", selectedRoot},
                     {"restore", ticket},
                     {"retry", retry},
@@ -880,4 +939,6 @@ void TransferCenter::process() {
   if (!events.empty())
     emit listsChanged();
   update();
+  for (int side = 0; side < 2; ++side)
+    if (!requested[side].isNull()) emit located(bool(side), requested[side]);
 }

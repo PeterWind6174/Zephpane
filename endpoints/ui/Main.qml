@@ -23,7 +23,7 @@ ApplicationWindow {
         onRunningChanged: if (!running && root.session) root.session.observeDevices(false)
     }
     readonly property bool overlayActive: dashboard.adding || unavailable.visible || commands.visible || shelf.visible || chooser.visible ||
-                                          review.visible || clipboard.visible || sessionInspector.visible ||
+                                          review.visible || clipboard.visible || sessionInspector.visible || apps.workspaceVisible ||
                                           incomingFiles.containsDrag || root.session.drops.hovering
     onVisibilityChanged: {
         if (root.visibility !== Window.Hidden && root.visibility !== Window.Minimized)
@@ -38,6 +38,7 @@ ApplicationWindow {
         target: root.session
         function onDesktopDestination(target: string) {
             if (target === "keyboard" || target === "display") root.settings(target)
+            if (target === "routes" && !root.overlayActive) dashboard.screenLayout()
             if (target === "details" && !root.overlayActive) sessionInspector.show(0)
             if (target === "queue" || target === "clipboard" || target === "sound") {
                 dataPage.tab = target === "queue" ? 1 : target === "clipboard" ? 2 : 4
@@ -59,6 +60,7 @@ ApplicationWindow {
     readonly property bool compact: design.pref.compact || width < 920
     readonly property var pages: design.pages
     Design { id: design; session: root.session; shell: root.shell }
+    UpdateSheet { d: design }
     DesktopReturnWindow { d: design }
     TransferProgressWindow {
         id: transferCard
@@ -66,13 +68,22 @@ ApplicationWindow {
         info: root.session.transfers.state
         workspace: root
         // A background window or another Files tab cannot stand in for the
-        // progress card. Only an explicit click on the queue may raise us.
+        // progress card. Only an explicit click may raise us.
         suppress: root.active && root.visible && root.visibility !== Window.Minimized &&
                   dataPage.inlineProgressVisible
         onOpenQueue: {
             root.shell.reveal()
             dataPage.tab = 1
             root.section = 4
+        }
+        onLocateLatest: seq => {
+            if (!dataPage.f.locateReceipt(seq)) {
+                root.toast(design.t("无法定位，请在传输队列查看。","無法定位，請在傳輸佇列查看。","Check the transfer queue for this file."))
+                return
+            }
+            transferCard.dismiss()
+            root.shell.reveal()
+            root.navigate(4)
         }
     }
     function settings(tab: string) {
@@ -147,13 +158,20 @@ ApplicationWindow {
                 Dashboard {
                     id: dashboard; d: design
                     onCatalog: device => { root.navigate(1); apps.openCatalog(device) }
+                    onChooseWorkspace: apps.openRecentWorkspaces()
                     onSettings: tab => root.settings(tab)
                     onPage: value => root.navigate(value)
                     onToast: message => root.toast(message)
                     onDiagnostics: sessionInspector.show(0)
                     onFiles: tab => { dataPage.tab = tab; root.section = 4 }
                 }
-                AppLibrary { id: apps; d: design; onShortcuts: key => shelf.openFor(key); onPage: value => root.navigate(value); onToast: message => root.toast(message) }
+                AppLibrary {
+                    id: apps; d: design
+                    homeCard: dashboard.showRecents ? dashboard.recentDevice : null
+                    onShortcuts: key => shelf.openFor(key)
+                    onPage: value => root.navigate(value)
+                    onToast: message => root.toast(message)
+                }
                 AgentCenter { d: design; onToast: message => root.toast(message) }
                 Preferences {
                     id: prefs; d: design; onPage: value => root.navigate(value)
@@ -218,15 +236,42 @@ ApplicationWindow {
     DropArea {
         id: incomingFiles
         anchors.fill: parent
-        onEntered: drag => { drag.accepted = drag.hasUrls && !!(drag.supportedActions & Qt.CopyAction) }
+        readonly property bool filesView: dataPage.visible && dataPage.tab === 0 && !!dataPage.info.open
+        property bool intoFolder: false
+        property string ticket: ""
+        property string destination: ""
+        onEntered: drag => {
+            intoFolder = filesView
+            ticket = intoFolder ? root.session.documents.folderTicket() : ""
+            destination = intoFolder ? design.windowsPath(dataPage.info.remote || "") : ""
+            drag.accepted = drag.hasUrls && !!(drag.supportedActions & Qt.CopyAction) && (!intoFolder || !!ticket)
+        }
         onDropped: drop => {
-            if (drop.hasUrls && (drop.supportedActions & Qt.CopyAction) && root.session.documents.preview(drop.urls))
+            if (!drop.hasUrls || !(drop.supportedActions & Qt.CopyAction)) { drop.accepted = false; return }
+            const documents = root.session.documents
+            if (intoFolder !== filesView || (intoFolder && (!ticket || documents.folderTicket() !== ticket))) {
+                drop.accepted = false
+                root.toast(design.t("目标目录已变化，请重新拖入。","目標目錄已變更，請重新拖入。","The destination changed. Drop the files again."))
+                return
+            }
+            if (intoFolder ? documents.copyHere(drop.urls, ticket) : documents.preview(drop.urls))
                 drop.accept(Qt.CopyAction)
             else drop.accepted = false
         }
         Rectangle {
             visible: incomingFiles.containsDrag || !!root.session.drops.hovering; anchors.fill: parent; anchors.margins: 7
             radius: 13; color: "transparent"; border.color: design.focus; border.width: 3
+            Rectangle {
+                visible: incomingFiles.containsDrag && incomingFiles.intoFolder
+                anchors.top: parent.top; anchors.horizontalCenter: parent.horizontalCenter; anchors.topMargin: 12
+                width: Math.min(parent.width - 32, folderLabel.implicitWidth + 32)
+                height: 38; radius: 10; color: design.panel; border.color: design.focus
+                ZText {
+                    id: folderLabel; d: design; strong: true; elide: Text.ElideMiddle
+                    width: parent.width - 28; anchors.centerIn: parent
+                    text: design.t("复制到 Windows · ","複製到 Windows · ","Copy to Windows · ") + incomingFiles.destination
+                }
+            }
         }
     }
     ShortcutShelf {

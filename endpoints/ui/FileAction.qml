@@ -14,7 +14,6 @@ ZPopup {
     property bool removing: false
     property string path: ""
     property string message: ""
-    readonly property string root: host ? "Windows   " + d.windowsFolder : "Mac   Exchange"
     function folder(where: string) {
         removing = false
         path = where
@@ -58,7 +57,8 @@ ZPopup {
             contentHeight: location.implicitHeight; clip: true; boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
             ZText { id: location; d: action.d; wrap: true; width: parent.width - 10
-                text: action.root + (action.path ? " / " + action.path : "") }
+                text: action.host ? "Windows   /   " + action.d.windowsPath(action.path)
+                                  : "Mac   /   Exchange" + (action.path ? " / " + action.path : "") }
         }
         ZInput {
             id: field; d: action.d; Layout.fillWidth: true; visible: !action.removing

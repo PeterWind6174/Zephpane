@@ -81,6 +81,7 @@ impl Channel {
 }
 
 pub struct Session {
+    timing: crate::connection_times::Timing,
     pub host: String,
     pub viewer: String,
     pub opened: i64,
@@ -109,7 +110,8 @@ impl Service {
             .ok_or(MISSING)
     }
     pub fn close(&mut self, id: &str, at: i64, reason: &'static str) -> Result<()> {
-        self.sessions.remove(id).ok_or(MISSING)?;
+        let session = self.sessions.remove(id).ok_or(MISSING)?;
+        self.connection_times.finish(session.timing);
         audit(&self.store.db, at, reason, id)
     }
     pub fn set_trust(
@@ -224,6 +226,7 @@ impl Service {
         self.sessions.insert(
             id.clone(),
             Session {
+                timing: crate::connection_times::Timing::start(),
                 host: host.id,
                 viewer: actor.id.clone(),
                 opened: at,
@@ -264,6 +267,7 @@ impl Service {
         s.scopes = scopes;
         s.host_fp = Some(fingerprint);
         s.answer = Some(proof);
+        s.timing.accept();
         self.poll(host, at)
     }
 
@@ -291,7 +295,9 @@ impl Service {
         } else {
             &mut s.to_host
         };
-        channel.push(sequence, proof)
+        channel.push(sequence, proof)?;
+        s.timing.signal(actor == s.host, kind);
+        Ok(())
     }
     pub fn ack(&mut self, actor: &str, id: &str, sequence: u64) -> Result<()> {
         self.member(actor, id)?;

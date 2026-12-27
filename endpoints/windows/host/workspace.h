@@ -134,8 +134,16 @@ struct Workspace {
   // The UI can revoke a grant while the session worker is running. A
   // single read/modify/write must never copy a revoked sibling back.
   std::mutex versionMutex;
+  std::string releaseOffer; // Build id only. Never a URL, path or installer argument.
+  std::string releaseTicket; // Optional hash of the signed manifest, not a bearer token.
+  uint64_t releaseOp{};
+  std::string releaseStep;
+  int releasePercent{};
+  int releaseSpeed{}, releaseSecondsLeft{};
+  bool releaseResuming{};
   std::string peerBuild;
   int peerProtocol{-1};
+  int peerProtocolMin{}, peerProtocolMax{};
   bool protocolRejected{}; // Worker result, consumed once after task.get().
   std::mutex trustMutex;
   std::string grantPeer; // guarded by trustMutex

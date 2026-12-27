@@ -52,6 +52,7 @@ Image unpack(Image image) {
 }
 struct Record {
   std::shared_ptr<Bytes> pixels;
+  unsigned settleMs{}, speed{};
   int w{}, h{};
   uint64_t revision{}, lastFocused{};
   Clock::time_point due = Clock::time_point::max();
@@ -86,7 +87,7 @@ struct StillPublisher::Impl {
     r.deferred = false;
     r.retried = false;
     r.revision = ++nextRevision;
-    r.due = Clock::now() + settle;
+    r.due = Clock::now() + (r.settleMs ? std::chrono::milliseconds(r.settleMs) : settle);
     if (active.key.track == track) {
       active = {};
       offset = 0;
@@ -131,7 +132,7 @@ struct StillPublisher::Impl {
       // and only if more than one second of work remains and at most one
       // second has been sent. A later attempt starts with a new revision.
       auto &old = entries.at(active.key.track);
-      const size_t second = 1024ULL * kib;
+      const size_t second = 1024ULL * (old.speed ? old.speed : kib);
       if (!old.deferred && offset <= second &&
           active.bytes.size() - offset > second) {
         old.deferred = true;
@@ -161,7 +162,7 @@ struct StillPublisher::Impl {
       offset = 0;
       // At capped WAN rates, the bytes saved on a page of text outweigh
       // the extra compression time. Keep the fast path for LAN and icons.
-      const bool compact = kib <= 560 && r.pixels->size() >= 128 * 1024;
+      const bool compact = (r.speed ? r.speed : kib) <= 560 && r.pixels->size() >= 128 * 1024;
       const int level = compact ? 4 : Z_BEST_SPEED;
       compressing = std::async(std::launch::async, [pixels = r.pixels, level] {
         return pack(*pixels, level);
@@ -188,9 +189,10 @@ struct StillPublisher::Impl {
       if (result == Delivery::Closed)
         return false;
       offset += n;
-      entries.at(active.key.track).stats.bytes += packet.size();
+      auto &target = entries.at(active.key.track);
+      target.stats.bytes += packet.size();
       schedule += std::chrono::microseconds(packet.size() * 1000000ULL /
-                                            (1024ULL * kib));
+                                            (1024ULL * (target.speed ? target.speed : kib)));
     }
     if (offset == active.bytes.size()) {
       // The independent control channel may be delayed, or the receiving
@@ -210,7 +212,7 @@ void StillPublisher::profile(unsigned ms, unsigned speed) {
   p->kib = std::clamp(speed, 64u, 8192u);
 }
 bool StillPublisher::observe(uint64_t id, int w, int h, const uint8_t *bgra,
-                             int stride, bool *resumed, bool preferred) {
+                             int stride, bool *resumed, bool preferred, unsigned settleMs, unsigned speed) {
   if (resumed)
     *resumed = false;
   if (!id || !bgra || !valid(w, h) || stride < w * 4)
@@ -256,6 +258,8 @@ bool StillPublisher::observe(uint64_t id, int w, int h, const uint8_t *bgra,
     p->retained += n;
   }
   auto &r = it->second;
+  r.settleMs = settleMs ? std::clamp(settleMs, 100u, 4000u) : 0;
+  r.speed = speed ? std::clamp(speed, 64u, 8192u) : 0;
   if (preferred)
     r.lastFocused = ++p->turn;
   const auto rowBytes = size_t(w) * 4;

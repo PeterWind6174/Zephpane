@@ -1,5 +1,5 @@
 #import <AppKit/AppKit.h>
-#import <CommonCrypto/CommonDigest.h>
+#import "FinderHandoff.h"
 
 #ifdef ZP_SHORTCUT_FIXTURE
 static NSString *const viewerIdentifier = @"org.zephpane.qa.finder";
@@ -32,14 +32,14 @@ static BOOL matches(NSURL *url, NSData *expected) {
 @interface Shortcut : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) NSMutableArray<NSURL *> *files;
 @property(nonatomic) BOOL invalid;
-@property(nonatomic) BOOL sending;
+- (void)forward;
 @end
 
 @implementation Shortcut
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
   // Never forward a URL scheme, filename interpreted as a command-line
   // argument, or partial batch. The viewer checks filesystem identities.
-  if (self.sending || self.files.count + urls.count > 32) {
+  if (self.files.count + urls.count > 32) {
     self.invalid = YES;
     return;
   }
@@ -59,8 +59,19 @@ static BOOL matches(NSURL *url, NSData *expected) {
     [self forward];
   });
 }
+// Launch Services can reuse this process when the user opens a second
+// document. Keep the next event separate until the viewer takes the first.
+- (void)finishHandoff:(int)remaining {
+  if (remaining > 0 && !access(handoffPath(getpid()).fileSystemRepresentation, F_OK)) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{ [self finishHandoff:remaining - 1]; });
+    return;
+  }
+  if (remaining == 0) unlink(handoffPath(getpid()).fileSystemRepresentation);
+  if (self.files.count || self.invalid) [self forward];
+  else [NSApp terminate:nil];
+}
 - (void)forward {
-  self.sending = YES;
   NSURL *link = resource(@"Target", @"zplnk");
   NSWorkspace *ws = NSWorkspace.sharedWorkspace;
   NSString *identifier = viewerIdentifier;
@@ -98,18 +109,26 @@ static BOOL matches(NSURL *url, NSData *expected) {
         self.invalid
             ? @"请一次拖入 1 至 32 个本地项目。\nDrop 1–32 local items at a "
               @"time."
-            : @"请先打开创建此入口的 Zephpane。升级后请重新固定。\nOpen the "
-              @"original Zephpane build. After upgrading, recreate this "
-              @"shortcut.";
+            : @"请先打开 Zephpane。升级后可在「应用 → Mac 快捷应用」中点「全部更新」。\n"
+              @"Open Zephpane. After an upgrade, go to Apps → Mac shortcuts "
+              @"and choose Update all.";
     [alert runModal];
     [NSApp terminate:nil];
     return;
   }
   NSWorkspaceOpenConfiguration *options =
       [NSWorkspaceOpenConfiguration configuration];
-  options.activates = YES;
+  NSArray *extensions = [NSBundle.mainBundle objectForInfoDictionaryKey:@"ZephpaneOpenExtensions"];
+  const BOOL handoff = self.files.count == 1 &&
+      [extensions isKindOfClass:NSArray.class] &&
+      [extensions containsObject:self.files.firstObject.pathExtension.lowercaseString] &&
+      writeHandoff(self.files.firstObject.path);
+  // The viewer activates its window itself when a review is necessary.
+  options.activates = !handoff;
   options.createsNewApplicationInstance = NO;
-  [ws openURLs:[@[ link ] arrayByAddingObjectsFromArray:self.files]
+  NSArray<NSURL *> *batch = [@[ link ] arrayByAddingObjectsFromArray:self.files];
+  [self.files removeAllObjects];
+  [ws openURLs:batch
       withApplicationAtURL:app
              configuration:options
          completionHandler:^(NSRunningApplication *viewer, NSError *err) {
@@ -121,7 +140,8 @@ static BOOL matches(NSURL *url, NSData *expected) {
              if (err)
                [NSApp presentError:err];
 #endif
-             [NSApp terminate:nil];
+             // Completion can precede the viewer's coalesced file-open event.
+             [self finishHandoff:handoff ? (err ? 0 : 60) : -1];
            });
          }];
 }

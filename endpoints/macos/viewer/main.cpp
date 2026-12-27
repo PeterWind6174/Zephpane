@@ -1,13 +1,19 @@
 #include "DesktopShell.h"
 #include "FinderEvents.h"
+#include "UpdateMac.h"
 #include "build-id.h"
 #include "Viewer.h"
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
+#include <QQuickWindow>
 #include <cstdio>
 #include <optional>
 
 int main(int argc, char **argv) {
+  if (argc >= 2 && QByteArray(argv[1]) == "--finish-update") {
+    QCoreApplication helper(argc, argv);
+    return zeph::finishMacUpdate(helper.arguments());
+  }
   if (argc == 3 && QByteArray(argv[1]) == "--mcp") {
     QCoreApplication service(argc, argv);
     return AgentBridge::stdio(QString::fromLocal8Bit(argv[2]));
@@ -44,7 +50,11 @@ int main(int argc, char **argv) {
     return 2;
   if (smoke)
     QTimer::singleShot(300, &app, &QCoreApplication::quit);
-  else
-    shell.attach(qobject_cast<QWindow *>(engine.rootObjects().first()));
+  else {
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    if (!window) return 2;
+    shell.attach(window);
+    zeph::observeMacUpdate(*window, app.arguments());
+  }
   return app.exec();
 }

@@ -6,6 +6,8 @@
 #import <AppKit/AppKit.h>
 #include "CommandPopup.h"
 #import <Carbon/Carbon.h>
+#import <Network/Network.h>
+#include <QPointer>
 #include <QClipboard>
 #include <QCursor>
 #include <QGuiApplication>
@@ -298,6 +300,7 @@ struct DesktopShell::Native {
   ZephMenu *delegate = nil;
   NSVisualEffectView *effect = nil;
   id accessibility = nil, reopen = nil, willSleep = nil, didWake = nil;
+  nw_path_monitor_t pathMonitor = nil;
   EventHotKeyRef key{};
   EventHandlerRef handler{};
   QString shortcut;
@@ -346,6 +349,7 @@ struct DesktopShell::Native {
     handler = nullptr;
   }
   ~Native() {
+    if (pathMonitor) nw_path_monitor_cancel(pathMonitor);
     clearHotkey();
     [delegate.panel close];
     [pictureNotice close];
@@ -546,6 +550,8 @@ void DesktopShell::attach(QWindow *window) {
   });
   connect(&model, &Viewer::trayChanged, this, queuePanel);
   connect(&model, &Viewer::catalogChanged, this, queuePanel);
+  connect(&model, &Viewer::workspacesChanged, this, queuePanel);
+  connect(&model, &Viewer::libraryRequestChanged, this, queuePanel);
   connect(&model, &Viewer::changed, this, queuePanel);
   connect(&model, &Viewer::devicesChanged, this, queuePanel);
   connect(model.sound(), &SoundCenter::controlsChanged, this, queuePanel);
@@ -591,6 +597,7 @@ void DesktopShell::attach(QWindow *window) {
     };
     NSString *text =
         reason == "hd-fallback" ? model.hdIssue().toNSString() :
+        reason == "display-missing" ? tr(@"显示器已变化，已保留当前屏幕", @"顯示器已變更，已保留目前螢幕", @"Monitor setup changed. Kept the current screen.") :
         reason == "privacy-busy" ? tr(@"正在等待 Windows 确认", @"正在等候 Windows 確認", @"Waiting for Windows") :
         reason == "privacy-on" ? tr(@"隐私屏已开启", @"隱私螢幕已開啟", @"Privacy on") :
         reason == "privacy-off" ? tr(@"隐私屏已关闭", @"隱私螢幕已關閉", @"Privacy off") :
@@ -608,6 +615,20 @@ void DesktopShell::attach(QWindow *window) {
     if (reason.startsWith("privacy-") || reason == "display-timeout")
       model.surfaceNotice(0, QString::fromNSString(text));
     showHint([@" " stringByAppendingString:text], false);
+  });
+  connect(&model, &Viewer::adminNotice, this, [this, showHint](const QString &reason) {
+    if (!native->transferHint.isEmpty()) return;
+    const auto lang = model.preferences().value("language").toString();
+    const bool en = lang == "en", tw = lang == "zh-Hant";
+    showHint(reason == "cancelled" ? (en ? @" Launch cancelled" : tw ? @" 已取消啟動" : @" 已取消启动") :
+             reason == "busy" || reason == "timeout" ? (en ? @" Check Windows" : tw ? @" 請查看 Windows" : @" 请查看 Windows") :
+             (en ? @" Admin launch failed" : tw ? @" 管理員啟動失敗" : @" 管理员启动失败"), false);
+  });
+  connect(&model, &Viewer::workspaceResult, this, [this, showHint](int, int skipped) {
+    if (!skipped || !native->transferHint.isEmpty() || model.workspaceIssues().isEmpty()) return;
+    const auto language = model.preferences().value("language").toString();
+    showHint(language == "en" ? @" Check Workspaces" : language == "zh-Hant" ?
+             @" 請查看工作區" : @" 请查看工作区", false);
   });
   auto *documents = qobject_cast<DocumentCenter *>(model.documents());
   connect(&model, &Viewer::launchActivity, this,
@@ -628,6 +649,12 @@ void DesktopShell::attach(QWindow *window) {
     native->showingLaunch = true;
   });
   auto *transfers = qobject_cast<TransferCenter *>(model.transfers());
+  connect(transfers, &TransferCenter::reviewNeeded, this, [this, showHint] {
+    if (!native->transferHint.isEmpty()) return;
+    const auto language = model.preferences().value("language").toString();
+    showHint(language == "en" ? @" Check files" : language == "zh-Hant" ?
+             @" 請核對檔案" : @" 请核对文件", false);
+  });
   connect(transfers, &TransferCenter::changed, this, [this, transfers, clearHint] {
     auto label = transfers->menuProgress(model.preferences().value("language").toString(), true);
     if (!label.isEmpty())
@@ -721,6 +748,21 @@ void DesktopShell::attach(QWindow *window) {
       object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) {
         this->model.workspaceDidWake();
       }];
+  // Only passive path flags. Never poll an outside host, record an SSID,
+  // tear down healthy ICE, or use a network notification to start a session.
+  if (QGuiApplication::platformName() == "cocoa") {
+    native->pathMonitor = nw_path_monitor_create();
+    if (native->pathMonitor) {
+      QPointer<Viewer> viewer(&model);
+      nw_path_monitor_set_queue(native->pathMonitor, dispatch_get_main_queue());
+      nw_path_monitor_set_update_handler(native->pathMonitor, ^(nw_path_t path) {
+        if (!viewer) return;
+        const bool available = nw_path_get_status(path) != nw_path_status_unsatisfied;
+        viewer->networkChanged(available, available && nw_path_is_constrained(path));
+      });
+      nw_path_monitor_start(native->pathMonitor);
+    }
+  }
   native->accessibility = [NSWorkspace.sharedWorkspace.notificationCenter
       addObserverForName:
           NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification

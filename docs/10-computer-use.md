@@ -1,6 +1,6 @@
 # 10 · 固定开发应用、授权与回退
 
-2026-12-25 · v2.2 · Mac 控制 Windows 11 · 开发机日常流程
+2026-12-27 · v2.6 · Mac 控制 Windows 11 · 开发机日常流程
 
 **日常只启动 `~/Applications/Zephpane.app`。** 发布包独立留在 `dist/`，开发版在 `rollback/` 归档。既有开发机优先复用已经批准的应用。离屏编译、单测及验包无需打开另一个桌面实例。
 
@@ -17,11 +17,21 @@
 
 ## 稳定版保留规则
 
-常备当前开发版和一套能稳定连接、可供对照的双端回退包。选择功能较新、实际使用中问题较少的版本。版本号随验证结果更新。
+第一版定稿时，在用版和恢复基线同为 `phase1-2f233acc94d1`，两台开发机只保留这个版本。Mac 保留同版的固定签名归档，Windows 保留同版安装程序。
+
+下一轮开发版与基线不同时，保留当前开发版和一套能稳定连接、可供对照的双端回退包。选择功能较新、实际使用中问题较少的版本。版本号随验证结果更新。
 
 1. 新版完成 Mac 控制 Windows 的真实连接、常用操作、断开和重连后，对照已知问题。如果出现影响连接或日常使用的新回归，继续保留原稳定版。
 2. 更换基线前，确认新基线的 Mac 签名归档、同构建号 Windows 安装包及校验清单齐全，且两端有可用的恢复路径。Windows 的 `Previous` 只代表紧邻的上一版，连续试装后可能不同于选定的稳定版。此时保留独立安装包，不能盲目执行 `Rollback`。
 3. 新基线确认可用后再清理被替代的旧包。保留在用版的归档、签名身份、代理清单和锁文件。不要整目录删除 `rollback/`。当前版本和回退命令见[试用指南](25-release-tryout.md#回退)。
+
+在完成上述实测后，用 `python3 -B scripts/develop-mac.py pin-stable <构建号>` 记录稳定版。该命令核对签名、代理清单和同号 Mac ZIP、Windows 安装包的摘要，确认后原子写入 `rollback/stable.json`。保留该文件与 `rollback/release-signing.pem`，二者均不放进发行包或 Git。后者用于签署更新清单，应单独安全备份。
+
+用 `python3 -B scripts/develop-mac.py status --helpers` 查看在用版与稳定版。退出固定应用后执行 `python3 -B scripts/develop-mac.py switch --stable` 复核并切回。仅在 Windows 已安装对应版本且安装目录验证通过时，才可在管理员 PowerShell 中执行 `& "$env:ProgramFiles\Zephpane\Manage-ZephpaneService.ps1" -Action SelectRollback -RollbackBuild <构建号>` 选为下一次回退目标。这一步只更改回退目标，不重启服务。核对 `Previous` 后再决定是否执行 `-Action Rollback`。若版本已被清除，使用相同构建号的安装包恢复。
+
+要清理已被替代的本地中间版，先用 `python3 -B scripts/develop-mac.py retire <旧构建号> [其他旧构建号]` 预览路径。确认 Windows 也已切换并保留稳定包后，追加 `--apply`。它要求当前双端包和固定应用归档完整，拒绝在用版、已固定稳定版、晚于当前归档的版本及含未知文件的目录，整批核验后才删除列出的 `rollback/<构建号>` 和配套 `dist/<构建号>`。不会触碰 Windows 安装目录或线上更新源。
+
+如果还用 `publish-release.py stage` 准备过更新文件，可在同一条 `retire` 命令后加 `--staging build/releases`，先预览，再决定是否加 `--apply`。只指定本项目 `build/` 下以 `releases` 命名的本地暂存目录。通道清单必须指向当前开发版，旧版暂存目录只能含 `mac` 和 `windows` 两个文件，且内容与已核对的旧版发行包完全一致。若有差异，整批停止。正在上传或签发清单时请等操作完成再清理。
 
 ## 固定哪些内容
 

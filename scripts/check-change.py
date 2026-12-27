@@ -31,6 +31,10 @@ CHECKS = {
     "catalog": ("catalog_budget_test", "catalogReads catalogBatch lateIcon", ""),
     "shortcuts": ("", "shortcutBackground shortcutStaleJobs", ""),
     "writeback": ("", "personalTransfer scopedWriteback", ""),
+    "updates": ("", "updateChecks", "releaseNotice"),
+    "workspace": ("", "workspace deviceHome", "pairingFromDevices deviceLimits"),
+    "roaming": ("", "sleepIntent retryReceipt viewerLinkRecovery personalScreenControls", "interruptedSessionHint"),
+    "picture": ("policy_test frame_pacing_test", "pictureDecisions pictureFallbackNotice diagnosticSnapshot", ""),
 }
 
 
@@ -76,6 +80,9 @@ def main():
     # Bitmap import uses a Windows-only DIB target. The Mac side exercises
     # Finder preparation against a memory board, without opening Finder.
     checks["clipboard"] = (["dib_test"], []) if win else ([], ["clipboardImageCodec", "personalTransfer"])
+    # No Paint flag or live Shell operations. These use local fixtures and
+    # the Mac's in-memory pasteboard just like the clipboard checks above.
+    checks["documents"] = (["host_test", "document_test"], []) if win else ([], ["transferCenter", "personalTransfer"])
     if args.list:
         for key, (native, cases) in checks.items():
             print(f"{key:12}", *native, *([qt, *cases] if cases else []))

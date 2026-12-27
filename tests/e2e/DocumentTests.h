@@ -3,6 +3,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QMimeData>
+#include <QScopedValueRollback>
 #include <functional>
 
 void ViewerTests::checkDocuments(TransferCenter &model, Viewer &v,
@@ -37,7 +38,7 @@ void ViewerTests::checkDocuments(TransferCenter &model, Viewer &v,
     return captures.isEmpty() ||
            w->grabWindow().save(captures + "/" + name + ".png");
   };
-  auto click = [&](QString name) {
+  auto visibleControl = [&](QString name) {
     std::function<QQuickItem *(QQuickItem *)> find =
         [&](QQuickItem *parent) -> QQuickItem * {
       if (parent->isVisible() && parent->isEnabled() &&
@@ -48,7 +49,10 @@ void ViewerTests::checkDocuments(TransferCenter &model, Viewer &v,
           return b;
       return nullptr;
     };
-    auto *button = find(w->contentItem());
+    return find(w->contentItem());
+  };
+  auto click = [&](QString name) {
+    auto *button = visibleControl(name);
     return button && QMetaObject::invokeMethod(button, "click");
   };
   QTRY_VERIFY(idle());
@@ -106,7 +110,38 @@ void ViewerTests::checkDocuments(TransferCenter &model, Viewer &v,
   QVERIFY(!host.claimUpload("overview.txt", sha));
   QString id = item()["id"].toString();
   QVERIFY(save(dest, "edited remotely"));
-  QVERIFY(click("retrieveDoc"));
+  {
+    QScopedValueRollback<bool> personal(v.personalPair, true);
+    QScopedValueRollback<bool> once(v.oneTimePair, false);
+    QScopedValueRollback<bool> remembered(v.remembered, true);
+    QVERIFY(v.personalControl());
+    // A one-off directory chosen by the host is deliberately not resumable.
+    QVERIFY(model.selectedFolder && model.interrupted().edits.isEmpty());
+    QScopedValueRollback<bool> defaultExchange(model.selectedFolder, false);
+    auto saved = model.interrupted();
+    QCOMPARE(saved.edits.size(), 1);
+    QCOMPARE(saved.editDevice, v.deviceKey());
+    const auto old = id;
+    api.docs.clear();
+    auto wrong = saved;
+    wrong.editDevice += "x";
+    api.offerEdits(wrong);
+    QVERIFY(api.items().isEmpty());
+    v.oneTimePair = true;
+    api.offerEdits(saved);
+    QVERIFY(api.items().isEmpty());
+    v.oneTimePair = false;
+    api.offerEdits(saved);
+    QCOMPARE(phase(), "reconnected");
+    id = item()["id"].toString();
+    QVERIFY(!id.isEmpty() && id != old);
+    QVERIFY(!api.retrieve(old) && !api.publish(id, ""));
+    QVERIFY(!item()["direct"].toBool() && item()["incoming"].toString().isEmpty());
+    QVERIFY(idle());
+    QCOMPARE(read(original), "initial");
+    QCoreApplication::processEvents();
+    QVERIFY(click("retrieveDoc"));
+  }
   QTRY_COMPARE(phase(), "review");
   QTRY_VERIFY(idle());
   auto proposed = item()["digest"].toString();
@@ -205,13 +240,97 @@ void ViewerTests::checkDocuments(TransferCenter &model, Viewer &v,
   v.remembered = true;
   QVERIFY(api.supportsOpen);
   catalog(handler, "Writing pad", true);
+  v.apps[handler]["documentProfile"] = "code";
   catalog("app-2", "Editor", true);
   catalog("app-3", "No document access", false);
+  {
+    QScopedValueRollback<bool> personal(v.personalPair, true);
+    QScopedValueRollback<bool> once(v.oneTimePair, false);
+    QVariantMap row;
+    for (const auto &item : api.associationOptions())
+      if (item.toMap()["extension"] == "txt") row = item.toMap();
+    QVERIFY(!row.isEmpty());
+    const auto digest = row["apps"].toList().first().toMap()["handler"].toString();
+    QVERIFY(!api.setAssociation(row, "missing", "copy"));
+    QVERIFY(!api.setAssociation(row, digest, "unexpected"));
+    auto stale = row;
+    stale["epoch"] = "old connection";
+    QVERIFY(!api.setAssociation(stale, digest, "copy"));
+    v.oneTimePair = true;
+    QVERIFY(!api.setAssociation(row, digest, "copy"));
+    v.oneTimePair = false;
+    QVERIFY(api.setAssociation(row, digest, "copy"));
+    QVERIFY(!api.setAssociation(row, digest, "temporary"));
+    {
+      QScopedValueRollback<bool> desktop(v.isFusion, false);
+      QVERIFY(!api.offerPreference({url})); // remembering devices is off
+      QScopedValueRollback preferences(v.prefs);
+      v.prefs["rememberDevices"] = true;
+      QVERIFY(!api.offerPreference({url, url}));
+      QVERIFY(api.offerPreference({url}));
+      auto offer = api.offer();
+      QVERIFY(offer.value("switchToFusion").toBool());
+      QCOMPARE(offer.value("targets").toList().first().toMap()["id"].toString(), v.deviceKey());
+      QVERIFY(!api.connectForReview(offer.value("connectToken").toString(), "other"));
+      QVERIFY(!v.fusionIntent);
+      api.dismiss();
+      QVERIFY(api.offerPreference({url}));
+      const auto pref = "documents/" + v.deviceKey() + "/txt";
+      const auto before = v.settings.value(pref);
+      v.settings.remove(pref);
+      QVERIFY(!api.connectForReview(api.offer().value("connectToken").toString(), v.deviceKey()));
+      QCOMPARE(api.offer()["error"].toString(), "expired");
+      QVERIFY(!v.fusionIntent);
+      api.dismiss();
+      v.settings.setValue(pref, before);
+    }
+    QVERIFY(api.forgetAssociation(v.deviceKey(), "txt"));
+  }
+  {
+    const auto file = folder + "/Example.SLNX";
+    QVERIFY(save(file, "<Solution/>"));
+    const auto solution = QUrl::fromLocalFile(file);
+    QScopedValueRollback<bool> personal(v.personalPair, true);
+    QScopedValueRollback<bool> once(v.oneTimePair, false);
+    v.apps[handler]["documentProfile"] = "studio";
+    QVERIFY(api.preview({solution}));
+    QVERIFY(api.offer()["solution"].toBool() && api.offer()["apps"].toList().isEmpty());
+    api.dismiss();
+    v.apps[handler]["solutionReview"] = true;
+    QVERIFY(api.preview({solution}));
+    QCOMPARE(api.offer()["apps"].toList().size(), 1);
+    v.oneTimePair = true;
+    QVERIFY(!api.accept(ticket(), "copy", handler, false, false));
+    api.dismiss();
+    v.apps[handler].remove("solutionReview");
+    v.apps[handler]["documentProfile"] = "code";
+  }
   QString link = v.createShortcut(handler);
   QVERIFY(!link.isEmpty());
   QTRY_VERIFY_WITH_TIMEOUT(v.validShortcut(link), 6000);
   auto linkUrl = QUrl::fromLocalFile(v.shortcutFile(link));
+  auto plist = read(QFileInfo(linkUrl.toLocalFile()).dir().filePath("../Info.plist"));
+  QVERIFY(plist.contains(("Writing pad · " + v.deviceName()).toUtf8()));
+  QVERIFY(!plist.contains("Alternate"));
+  QVERIFY(!plist.contains("public.c-plus-plus-source"));
+  QVERIFY(!plist.contains("public.executable"));
   QSignalSpy shortcuts(&v, &Viewer::shortcutRequested);
+  {
+    QScopedValueRollback<bool> desktop(v.isFusion, false);
+    QScopedValueRollback<bool> personal(v.personalPair, true);
+    QScopedValueRollback<bool> once(v.oneTimePair, false);
+    QVERIFY(api.canSwitchForReview(v.deviceKey()));
+    QVERIFY(!api.canSwitchForReview("wrong-device"));
+    QVERIFY(v.requestShortcut(linkUrl.toLocalFile(), {url}));
+    QVERIFY(api.offer()["switchToFusion"].toBool());
+    const auto modeTicket = api.offer()["connectToken"].toString();
+    QVERIFY(!modeTicket.isEmpty());
+    v.oneTimePair = true;
+    QVERIFY(!api.connectForReview(modeTicket));
+    QCOMPARE(api.offer()["error"].toString(), "expired");
+    QVERIFY(!v.fusionIntent);
+    api.dismiss();
+  }
   v.receiveFiles({QUrl::fromLocalFile(folder + "/Fake.zplnk"), url});
   QTRY_COMPARE(api.offer()["error"].toString(), "shortcut");
   api.dismiss();
@@ -256,6 +375,9 @@ void ViewerTests::checkDocuments(TransferCenter &model, Viewer &v,
   QCOMPARE(shortcuts.size(), 0);
   QCOMPARE(api.offer()["selected"].toString(), handler);
   QCOMPARE(api.offer()["apps"].toList().size(), 2);
+  QCOMPARE(api.offer()["apps"].toList().first().toMap()["id"].toString(), handler);
+  QVERIFY(api.offer()["apps"].toList().first().toMap()["suggested"].toBool());
+  QVERIFY(!api.offer()["apps"].toList().last().toMap()["suggested"].toBool());
   QVERIFY(api.offer()["canRemember"].toBool());
   auto *apps = w->findChild<QObject *>("documentApplications");
   QVERIFY(apps);
@@ -270,6 +392,21 @@ void ViewerTests::checkDocuments(TransferCenter &model, Viewer &v,
   ++v.viewerGeneration;
   QVERIFY(!api.accept(ticket(), "copy", handler, false, false));
   api.dismiss();
+  {
+    QScopedValueRollback<bool> defaultExchange(model.selectedFolder, false);
+    QScopedValueRollback<QString> path(model.panes[1].directory, "@disk-C/Downloads");
+    QScopedValueRollback<QStringList> places(model.places, QStringList{"@disk-C"});
+    model.update();
+    QVERIFY(api.preview({url}));
+    QCOMPARE(prompt->property("destination").toString(), "C:/Downloads");
+    QVERIFY(prompt->setProperty("selected", handler));
+    QCOMPARE(prompt->property("destination").toString(), "Exchange");
+    QVERIFY(prompt->property("usingExchange").toBool());
+    model.places.clear();
+    QVERIFY(!api.accept(ticket(), "copy", handler, false, false));
+    api.dismiss();
+  }
+  model.update();
   v.receiveFiles({url, linkUrl});
   QTRY_VERIFY(!ticket().isEmpty());
   QVERIFY(prompt->setProperty("remember", true));
@@ -314,17 +451,50 @@ void ViewerTests::checkDocuments(TransferCenter &model, Viewer &v,
   QVERIFY(respond(revision + 1, op + 1, false));
   QTRY_COMPARE(qint64(v.revision), revision + 1);
   QCOMPARE(item()["opening"].toString(), "waiting");
+  QVERIFY(api.associations().isEmpty());
   QVERIFY(respond(revision + 2, op, true));
   QTRY_COMPARE(item()["opening"].toString(), "launched");
+  QCOMPARE(item()["application"].toString(), QString("Writing pad"));
+  const auto launchedKey = item()["id"].toString();
+  const auto oldSources = v.sources;
+  v.sources.clear();
+  QVERIFY(!api.showApplication(launchedKey)); // never launches a second instance
+  for (int source : {221,222})
+    v.sources.insert(source, QJsonObject{{"app", handler}, {"id", source},
+                                        {"track", source}, {"title", "Other document"}});
+  QVERIFY(!api.showApplication(launchedKey)); // ambiguous editor windows
+  v.sources = oldSources;
   QVERIFY(api.preview({url}));
+  QCOMPARE(api.offer()["files"].toList().first().toMap()["name"].toString(),
+           QFileInfo(url.toLocalFile()).fileName());
   QCOMPARE(api.offer()["selected"].toString(), handler);
   QVERIFY(api.offer()["remember"].toBool());
   const auto setting = "documents/" + v.deviceKey() + "/txt";
   auto stored = v.settings.value(setting).toMap();
+  QVERIFY(!prompt->property("remember").toBool());
   QCOMPARE(stored["handler"].toString().size(), 64);
   QCOMPARE(stored.size(), 2);
+  QCOMPARE(api.associations().size(), 1);
+  QCOMPARE(api.associations().front().toMap()["application"].toString(), "Writing pad");
+  const auto associated = stored["handler"].toString();
+  QVERIFY(!api.associations().front().toMap()["shortcut"].toBool());
+  QVERIFY(api.associationShortcut(v.deviceKey(), "txt", associated).isEmpty()); // transfer review open
+  QVERIFY(!api.forgetAssociation("other", "txt"));
+  QVERIFY(!api.forgetAssociation(v.deviceKey(), "../txt"));
+  // A matching rejection for another app must not overwrite a known
+  // working file association. This file is already delivered once.
   request = {};
-  QVERIFY(api.accept(ticket(), "copy", handler, true, false));
+  QVERIFY(api.accept(ticket(), "copy", "app-2", true, false));
+  QTRY_VERIFY(pollOpen());
+  QVERIFY(respond(qint64(v.revision) + 1, request["op"].toInteger(), false));
+  QTRY_COMPARE(item()["opening"].toString(), "unavailable");
+  QCOMPARE(v.settings.value(setting).toMap(), stored);
+  QTRY_VERIFY(idle()); // The remote folder refresh has its own acknowledgement.
+  QVERIFY(api.preview({url}));
+  QCOMPARE(api.offer()["selected"].toString(), handler);
+  request = {};
+  QVERIFY(api.accept(ticket(), "copy", handler, false, false));
+  QCOMPARE(v.settings.value(setting).toMap(), stored);
   ++v.inputVersion;
   QTRY_COMPARE(item()["opening"].toString(), "unavailable");
   QTRY_VERIFY(idle());
@@ -340,7 +510,128 @@ void ViewerTests::checkDocuments(TransferCenter &model, Viewer &v,
   QCOMPARE(read(remote + "/" + item()["target"].toString()),
            "new local changes");
   QVERIFY(!pollOpen());
+  QVERIFY(api.associationShortcut("another", "txt", associated).isEmpty());
+  QVERIFY(api.associationShortcut(v.deviceKey(), "txt", "changed").isEmpty());
+  {
+    QScopedValueRollback<bool> personal(v.personalPair, true), once(v.oneTimePair, false);
+    QScopedValueRollback<bool> useExchange(model.selectedFolder, false);
+    api.configurePolicy(true);
+    v.setPreference("temporaryDays", 14);
+    v.setPreference("temporaryDays", 15);
+    QCOMPARE(v.preferences()["temporaryDays"].toInt(), 14);
+    QVERIFY(api.associationChoice(".exe").isEmpty());
+    QVERIFY(api.associationChoice("txt/other").isEmpty());
+    v.setPreference("language", "zh-Hans");
+    w->resize(1036, 762);
+    emit api.showDocuments();
+    QTRY_VERIFY(click("openDocumentPreferences"));
+    auto *sheet = w->findChild<QObject *>("documentPreferences");
+    QVERIFY(sheet);
+    QTRY_VERIFY(sheet->property("opened").toBool());
+    QVERIFY(click("newDocumentRule"));
+    auto *editor = w->findChild<QObject *>("documentRule");
+    QVERIFY(editor);
+    QTRY_VERIFY(editor->property("opened").toBool());
+    auto *type = w->findChild<QQuickItem *>("documentSuffixInput");
+    auto *app = w->findChild<QQuickItem *>("documentHandlerInput");
+    QVERIFY(type && app);
+    type->forceActiveFocus();
+    QTest::keyClick(w, Qt::Key_Period);
+    for (auto key : {Qt::Key_Z, Qt::Key_P, Qt::Key_W}) QTest::keyClick(w, key);
+    QTest::keyClick(w, Qt::Key_Return);
+    QTRY_COMPARE(editor->property("suffix").toString(), "zpw");
+    app->forceActiveFocus();
+    QTest::keyClick(w, Qt::Key_W);
+    QVERIFY(capture("finder-search"));
+    QTest::keyClick(w, Qt::Key_Return);
+    QTRY_COMPARE(editor->property("chosen").toString(), associated);
+    for (const auto &mode : {QString("temporary"), QString("edit")}) {
+      auto *item = visibleControl("documentMode_" + mode);
+      QVERIFY(item);
+      auto *access = QAccessible::queryAccessibleInterface(item);
+      QVERIFY(access && access->actionInterface());
+      QCOMPARE(access->role(), QAccessible::RadioButton);
+      access->actionInterface()->doAction(mode == "edit" ? QAccessibleActionInterface::pressAction()
+                                                         : QAccessibleActionInterface::toggleAction());
+      QTRY_COMPARE(editor->property("mode").toString(), mode);
+      QVERIFY(access->state().checked);
+    }
+    QVERIFY(capture("finder-form"));
+    QVERIFY(click("saveDocumentRule"));
+    QTRY_COMPARE(api.associations().size(), 2);
+    QCOMPARE(api.associationChoice("zpw")["mode"].toString(), "edit");
+    QTRY_VERIFY(!editor->property("visible").toBool());
+    QVERIFY(click("toggleFinder_txt"));
+    QTRY_VERIFY_WITH_TIMEOUT(!v.creatingShortcut(), 6000);
+    QVERIFY(api.linked("txt", associated));
+    QVERIFY(capture("finder-rules"));
+    QVERIFY(click("toggleFinder_zpw"));
+    QTRY_VERIFY_WITH_TIMEOUT(!v.creatingShortcut(), 6000);
+    QVERIFY(api.linked("zpw", associated));
+    const auto previous = api.associationChoice("zpw");
+    QString other;
+    for (const auto &entry : previous["apps"].toList())
+      if (entry.toMap()["app"] == "app-2") other = entry.toMap()["handler"].toString();
+    QVERIFY(!other.isEmpty() && api.saveRule(previous, other, "temporary", previous));
+    QTRY_VERIFY_WITH_TIMEOUT(!v.creatingShortcut(), 6000);
+    const auto dedicated = v.shortcutKey("app-2");
+    const auto marker = v.shortcutFile(dedicated);
+    QVERIFY(!api.linked("zpw", associated) && api.linked("txt", associated));
+    QVERIFY(api.linked("zpw", other) && v.validShortcut(dedicated));
+    QVERIFY(click("forgetRule_zpw"));
+    QTRY_VERIFY_WITH_TIMEOUT(!v.creatingShortcut(), 6000);
+    QVERIFY(!v.validShortcut(dedicated) && !QFileInfo::exists(marker));
+    QTRY_COMPARE(api.associations().size(), 1);
+    QTest::keyClick(w, Qt::Key_Escape);
+    QTRY_VERIFY(!sheet->property("visible").toBool());
+    const auto choice = api.associationChoice(".TXT");
+    QVERIFY(api.saveRule(choice, associated, "edit", choice));
+    QVERIFY(api.linked("txt", associated));
+    QVERIFY(v.requestShortcut(linkUrl.toLocalFile(), {url})); // unverified activation still asks
+    QVERIFY(api.offer()["matches"].toBool());
+    QVERIFY(capture("finder-review"));
+    api.dismiss();
+    QTRY_VERIFY(!prompt->property("visible").toBool());
+    request = {};
+    if (qEnvironmentVariable("ZP_TEST_FINDER") == "1") QVERIFY(launch({original}));
+    else QVERIFY(v.requestShortcut(linkUrl.toLocalFile(), {url}, true));
+    QTRY_VERIFY(pollOpen() || !ticket().isEmpty());
+    QVERIFY(ticket().isEmpty());
+    QVERIFY(request["autoReturn"].toBool());
+    op = request["op"].toInteger();
+    api.reply({{"action", "openDocument"}, {"op", op}, {"ok", true}, {"autoReturn", true}});
+    QVERIFY(item()["watching"].toBool());
+    const auto path = remote + "/" + request["file"].toString();
+    QVERIFY(save(path, "saved on Windows"));
+    api.reply({{"type", "documentClosed"}, {"op", op + 1}, {"ok", true}});
+    QVERIFY(item()["watching"].toBool());
+    api.reply({{"type", "documentClosed"}, {"op", op}, {"ok", true}});
+    QTRY_COMPARE(phase(), "saved");
+    QTRY_VERIFY(idle());
+    QCOMPARE(read(original), "saved on Windows");
+    // Both sides saved independently: the second return must never replace
+    // edits made on the Mac after the upload.
+    request = {};
+    QVERIFY(v.requestShortcut(linkUrl.toLocalFile(), {url}, true));
+    QTRY_VERIFY(pollOpen());
+    op = request["op"].toInteger();
+    api.reply({{"action", "openDocument"}, {"op", op}, {"ok", true}, {"autoReturn", true}});
+    QVERIFY(save(remote + "/" + request["file"].toString(), "pc edit"));
+    QVERIFY(save(original, "mac edit"));
+    api.reply({{"type", "documentClosed"}, {"op", op}, {"ok", true}});
+    QTRY_COMPARE(phase(), "conflict");
+    QCOMPARE(read(original), "mac edit");
+    QCOMPARE(read(item()["result"].toString()), "pc edit");
+    QTRY_VERIFY(idle());
+    QCOMPARE(api.associationShortcut(v.deviceKey(), "txt", associated), "removing");
+    QTRY_VERIFY_WITH_TIMEOUT(!v.creatingShortcut(), 6000);
+    QVERIFY(!api.linked("txt", associated) && v.validShortcut(link));
+    api.configurePolicy(false);
+    v.setPreference("temporaryDays", 0);
+    v.setPreference("language", "en");
+  }
   catalog(handler, "Writing pad", false);
+  QVERIFY(api.associationShortcut(v.deviceKey(), "txt", associated).isEmpty());
   v.receiveFiles({linkUrl, url});
   QTRY_VERIFY(!ticket().isEmpty());
   QVERIFY(api.offer()["unavailable"].toBool());
@@ -362,6 +653,8 @@ void ViewerTests::checkDocuments(TransferCenter &model, Viewer &v,
     qInfo() << "finder-through-system single=1 multi=2 no-files=1";
   }
   QVERIFY(v.removeShortcut(link));
+  QVERIFY(api.forgetAssociation(v.deviceKey(), "txt"));
+  QVERIFY(api.associations().isEmpty());
   v.remembered = false;
   v.isFusion = false;
   v.apps.clear();

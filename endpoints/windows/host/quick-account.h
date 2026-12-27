@@ -58,6 +58,7 @@ public:
   Q_INVOKABLE bool loginOption(QString key, bool enabled);
   bool resume(std::shared_ptr<zeph::ServiceClient> login);
   bool active() const { return editing; }
+  const zeph::ServiceClient *activeSession() const { return client.get(); }
   QVariantMap status() const { return shown; }
   QString issue() const { return error; }
   QString ticket() const { return revision; }

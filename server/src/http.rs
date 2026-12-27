@@ -112,6 +112,47 @@ async fn info(State(app): State<App>) -> Result<Json<Value>> {
     })
     .await
 }
+// Only the private reverse proxy has access to the package directory. It
+// consumes X-Accel-Redirect and serves the file without blocking signaling.
+async fn release(
+    State(app): State<App>,
+    Path(path): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let valid = path == "stable.json"
+        || path.split_once('/').is_some_and(|(build, platform)| {
+            matches!(platform, "mac" | "windows")
+                && build.len() == 19
+                && build.starts_with("phase1-")
+                && build[7..]
+                    .bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        });
+    if !valid
+        || headers
+            .get("x-zephpane-mirror")
+            .and_then(|v| v.to_str().ok())
+            != Some("1")
+    {
+        return Err(MISSING);
+    }
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .ok_or(AUTH)?;
+    let token = zeroize::Zeroizing::new(token.to_owned());
+    app.run(move |s| {
+        let at = s.tick()?;
+        s.allow_download(&token, at)
+    })
+    .await?;
+    Ok((
+        [("x-accel-redirect", format!("/_zephpane-release/{path}"))],
+        "",
+    )
+        .into_response())
+}
 async fn rpc(
     State(app): State<App>,
     Path(endpoint): Path<String>,
@@ -323,6 +364,7 @@ pub async fn serve(
         )
         .route("/healthz", get(health))
         .route("/v1/info", get(info))
+        .route("/v1/releases/{*path}", get(release))
         .route("/v1/ws", get(ws))
         .route("/v1/oidc/{action}", post(oidc))
         .route("/v1/{endpoint}", post(rpc))

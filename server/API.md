@@ -63,7 +63,11 @@ await viewer.command({op: 'end', session: request.session});
 | `enroll` | 账号令牌和下节定义的签名封包。`command` 为 `{op:"enroll",account:SHA256(token),public_key,name}`，公钥 32 字节，名称最多 80 字节。这里不发 `device,grant` |
 | `admin` | 管理员令牌和如下操作对象，普通用户拒绝访问 |
 
-管理操作以 `op` 区分。`overview` 返回用户、设备、会话、待用邀请、节点和最新 100 条审计元数据。`invite` 返回一次性码，`cancel_invite` 需要 `id`。`disable`、`reset`、`enable_oidc` 需要 `user`。重置会立即停用账号并撤销旧设备，然后签发恢复码。`revoke` 需要 `device`，`end` 需要 `session`。`node` 需要 `id` 与 `limits:{enabled,sessions,kbps,quota}`。`backup` 只返回私有目录中的文件名。`clear_audit` 清空记录并写入本次清理事件。
+管理操作以 `op` 区分。`overview` 返回用户、设备、会话、待用邀请、节点和最新 100 条审计元数据。管理员可从 `runtime` 查看控制服务启动时间 `started`、启动时可执行文件的 `sha256`（无法读取时为 `null`）、数据库版本 `schema` 以及审计中最近一次后台快照的时间 `admin_snapshot`。清空审计后无法据此判断磁盘上是否有可恢复的备份。
+
+`connection_times` 仅在管理员概览提供。控制服务用单调时钟汇总最近 128 次已结束请求（`ended`），包括未接受的请求。`accept` 从请求建立算到用户或设备接受，含人工等待。`exchange` 从接受算到首次有效入队的 offer 收到对侧 answer。每段按独立的有效样本数 `count` 计算最近秩 `median_ms` 与 `p95_ms`，没有样本时省略时间。样本仅驻内存，不含身份和内容，重启或清空审计即清除。仅局域网直连的会话不经过该服务。首帧、ICE 实际路径和操作延迟由客户端本地显示。
+
+`invite` 返回一次性码，`cancel_invite` 需要 `id`。`disable`、`reset`、`enable_oidc` 需要 `user`。重置会立即停用账号并撤销旧设备，然后签发恢复码。`revoke` 需要 `device`，`end` 需要 `session`。`node` 需要 `id` 与 `limits:{enabled,sessions,kbps,quota}`。`backup` 返回私有目录中的文件名与服务端时间 `created`。`clear_audit` 清空记录并写入本次清理事件。
 
 ## 设备证据
 

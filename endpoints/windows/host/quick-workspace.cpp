@@ -1,12 +1,14 @@
 #include "quick-workspace.h"
 #include "../../ui/ServiceFields.h"
 #include "build-id.h"
+#include "service.h"
 #include <utility>
 #include "quick-tray.h"
 #include "managed-session.h"
 #include "session-recovery.h"
 #include "trust-store.h"
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QUrl>
 #include <QGuiApplication>
@@ -36,12 +38,65 @@
 using namespace std::chrono_literals;
 using Stage = Workspace::Stage;
 
+static QString peerGroupKey(const std::string &key, bool hosted) {
+  auto domain = hosted ? QByteArray("account/") : QByteArray("lan/");
+  return "peer-" + QString::fromLatin1(QCryptographicHash::hash(
+      domain + QByteArray::fromStdString(key), QCryptographicHash::Sha256).toHex());
+}
+
 HostWorkspaceModel::HostWorkspaceModel(Workspace &w, std::function<int()> start,
                                        QuickScope::Scan provider,
                                        std::function<std::wstring()> address)
     : home(w), appScope(w, std::move(provider)), account(w),
       run(std::move(start)), endpoint(std::move(address)) {
   home.unified = true;
+  groupBook.bindHost(home.isolated);
+  releases.configure([this] { return account.serviceProfile(); },
+                     QGuiApplication::platformName() != "offscreen" && !home.isolated);
+  releases.access = [this] {
+    const auto *session = account.activeSession();
+    // During a live account session the worker owns the client. Reuse a
+    // stable snapshot of its download-only capability from the UI handoff.
+    if (!session) session = home.account.get();
+    return session ? session->releasePass() : nullptr;
+  };
+  releases.mayInstall = [this] {
+    return !exiting && (!busy() || idleStandby() || retrying() ||
+        (stage == Stage::Sharing && !home.cancel && !viewOnly()));
+  };
+  releases.allowRequestedDownload = [this] {
+    return task.valid() && !exiting && !home.cancel && !home.grantRevoked && !home.agentSharing &&
+           home.stage == Stage::Sharing && home.access == ShareAccess::Control;
+  };
+  releases.peer = [this] {
+    std::lock_guard lock(home.versionMutex);
+    return qMakePair(stage == Stage::Sharing ? QString::fromStdString(home.peerBuild) : QString(), false);
+  };
+  releases.peerRange = [this] {
+    std::lock_guard lock(home.versionMutex);
+    return stage == Stage::Sharing ? ReleaseCenter::ProtocolRange{home.peerProtocolMin, home.peerProtocolMax}
+                                   : ReleaseCenter::ProtocolRange{};
+  };
+  connect(this, &HostWorkspaceModel::activityChanged, &releases, &ReleaseCenter::refreshPeer);
+  connect(&account, &QuickAccount::changed, &releases, &ReleaseCenter::profileChanged);
+  connect(&releases, &ReleaseCenter::present, this, [this] {
+    if (tray) tray->reveal();
+  });
+  connect(&releases, &ReleaseCenter::changed, this, [this] {
+    // The tray can reveal a previously hidden window during a live session.
+    if (window && window->isVisible()) window->requestUpdate();
+    if (stage != Stage::Sharing || home.cancel || home.grantRevoked || viewOnly()) return;
+    const auto [step, percent] = releases.outgoingStatus();
+    const auto pace = releases.downloadPace();
+    std::lock_guard lock(home.versionMutex);
+    if (!home.releaseOp || !home.releaseOffer.empty() || home.releaseStep == "dismissed" ||
+        home.releaseStep == "wizard" || home.releaseStep == "busy") return;
+    home.releaseStep = step.toStdString();
+    home.releasePercent = percent;
+    home.releaseSpeed = pace.bytesPerSecond;
+    home.releaseSecondsLeft = pace.secondsLeft;
+    home.releaseResuming = pace.resuming;
+  });
   connect(this, &HostWorkspaceModel::settingsChanged, this,
           &HostWorkspaceModel::updateRecovery);
   connect(this, &HostWorkspaceModel::activityChanged, this,
@@ -677,7 +732,8 @@ void HostWorkspaceModel::loadDevices() {
         deviceChoices.insert(ticket, SavedDevice{key, grant.rights, grant.since,
                                                  grant.days, hosted, grant.options});
         rows.push_back(QVariantMap{
-            {"ticket", ticket}, {"account", hosted},
+            {"ticket", ticket}, {"account", hosted}, {"groupKey", peerGroupKey(key, hosted)},
+            {"last", qint64(grant.since)},
             {"personal", grant.personal()}, {"agentAllowed", grant.agentEnabled()},
             {"options", grant.options},
             {"name", "Mac  ·  " + QString::fromStdString(key.substr(0, 16)) +
@@ -867,6 +923,8 @@ bool HostWorkspaceModel::changeTrust(const QString &ticket, std::optional<bool> 
   } catch (...) {
     saved = false;
   }
+  if (saved && !agent && !limits)
+    groupBook.unassign(peerGroupKey(choice.key, choice.account));
   if (busy()) {
     loadDevices();
     if (!home.account && !canListen())
@@ -1234,9 +1292,26 @@ void HostWorkspaceModel::hideForSharing() {
 }
 void HostWorkspaceModel::tick() {
   appScope.publishRecent();
+  std::string offer, ticket;
+  {
+    std::lock_guard lock(home.versionMutex);
+    offer.swap(home.releaseOffer);
+    ticket.swap(home.releaseTicket);
+  }
+  if (!offer.empty()) {
+    const bool active = stage == Stage::Sharing && releases.allowRequestedDownload();
+    if (!active || !releases.requested(QString::fromStdString(offer), QString::fromStdString(ticket))) {
+      std::lock_guard lock(home.versionMutex);
+      if (home.releaseOffer.empty()) {
+        home.releaseStep = "busy";
+        home.releasePercent = 0;
+      }
+    }
+  }
   if (!task.valid())
     return;
   if (task.wait_for(0ms) == std::future_status::ready) {
+    releases.endPeerRequest();
     int result = 1;
     try {
       result = task.get();

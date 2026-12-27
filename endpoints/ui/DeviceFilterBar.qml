@@ -11,16 +11,47 @@ ColumnLayout {
     property bool searching: false
     property bool canRefresh: true
     property bool refreshing: false
+    property var groups: null
     readonly property string query: field.text.trim()
+    readonly property var book: d.session.deviceGroups
+    readonly property var sortChoices: [
+        ["recent", d.hostSide ? d.t("最近授权","最近授權","Recently trusted") : d.t("最近连接","最近連線","Recently connected")],
+        ["name", d.t("设备名称","裝置名稱","Device name")],
+        ["online", d.t("在线优先","線上優先","Online first")],
+        ["group", d.t("分组顺序","群組順序","Group order")]
+    ].filter(item => !(item[0] === "online" && d.hostSide) && !(item[0] === "group" && !groups))
+    readonly property string sortMode: sortChoices.some(item => item[0] === book.sortOrder) ? book.sortOrder : "recent"
     signal picked(string key)
     signal refresh()
     signal accepted()
     Layout.fillWidth: true
     spacing: 9
 
+    // A sorted list only changes the presentation. Operations are bound to
+    // the verified identity/ticket on the card, never to the visible index.
+    function ordered(input, online = null) {
+        const mode = sortMode
+        if (mode === "recent" && !d.hostSide) return input
+        const groupsByName = mode === "group" ? book.names : []
+        const items = Array.from(input, (row, index) => {
+            const group = mode === "group" ? groupsByName.indexOf(groups.groupOf(row)) : -1
+            return {row, index, group: group < 0 ? groupsByName.length : group,
+                    online: mode === "online" && !!online && !!online(row),
+                    label: String(row.label || row.name || "").toLocaleLowerCase()}
+        })
+        items.sort((a,b) => {
+            if (!!a.row.pinned !== !!b.row.pinned) return a.row.pinned ? -1 : 1
+            if (a.online !== b.online) return a.online ? -1 : 1
+            if (a.group !== b.group) return a.group - b.group
+            if (mode === "name") return a.label.localeCompare(b.label) || a.index - b.index
+            return (b.row.last || 0) - (a.row.last || 0) || a.index - b.index
+        })
+        return items.map(item => item.row)
+    }
     function clear() {
         field.clear()
         searching = false
+        if (groups) groups.resetFilter()
     }
     RowLayout {
         Layout.fillWidth: true
@@ -29,6 +60,40 @@ ColumnLayout {
             d: bar.d; current: bar.current; options: bar.options
             prefix: "deviceFilter"
             onPicked: value => bar.picked(value)
+        }
+        ZButton {
+            id: orderButton; objectName: "sortDeviceList"
+            d: bar.d; small: true; quiet: true; glyph: "sort"
+            selected: ordering.visible || bar.sortMode !== "recent"
+            hint: d.t("设备排序","裝置排序","Sort devices") + " · " +
+                  (bar.sortChoices.find(item => item[0] === bar.sortMode)?.[1] || "")
+            onClicked: ordering.visible ? ordering.close() : ordering.open()
+            AnchoredMenu {
+                id: ordering; trigger: orderButton
+                width: bar.d.lang === "en" ? 228 : 188
+                contentItem: ColumnLayout {
+                    spacing: 2
+                    ZText {
+                        d: bar.d; muted: true; px: 12; Layout.margins: 7
+                        text: d.t("固定的设备始终在前","釘選的裝置一律在前","Pinned devices stay on top")
+                    }
+                    Repeater {
+                        model: bar.sortChoices
+                        ZButton {
+                            required property var modelData
+                            d: bar.d; menuRow: true; start: true; quiet: true
+                            Layout.fillWidth: true; text: modelData[1]
+                            objectName: "deviceOrder_" + modelData[0]
+                            selected: bar.sortMode === modelData[0]
+                            trailingGlyph: selected ? "tick" : ""
+                            onClicked: {
+                                ordering.close()
+                                bar.book.setSortOrder(modelData[0])
+                            }
+                        }
+                    }
+                }
+            }
         }
         ZButton {
             objectName: "findDevice"
@@ -55,6 +120,23 @@ ColumnLayout {
                                     : d.t("切换到卡片视图","切換到卡片檢視","Card view")
             onClicked: d.session.setPreference("deviceGrid", !d.pref.deviceGrid)
         }
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        visible: !!bar.groups && (bar.groups.filtered || bar.groups.book.names.length > 0)
+        ZButton {
+            d: bar.d; start: true; small: true; glyph: "group"; trailingGlyph: "down"
+            selected: !!bar.groups?.filtered
+            Layout.maximumWidth: Math.max(150, bar.width-76)
+            text: bar.groups?.filterTitle || d.t("全部分组","全部群組","All groups")
+            onClicked: bar.groups.manage()
+        }
+        ZButton {
+            visible: !!bar.groups?.filtered; d: bar.d; small: true; quiet: true
+            glyph: "close"; hint: d.t("清除分组筛选","清除群組篩選","Clear group filter")
+            onClicked: bar.groups.resetFilter()
+        }
+        Item { Layout.fillWidth: true }
     }
     ZInput {
         id: field; objectName: "deviceSearch"; d: bar.d; glyph: "search"

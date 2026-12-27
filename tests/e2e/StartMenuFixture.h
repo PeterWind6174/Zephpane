@@ -185,6 +185,17 @@ static int testStartMenu() {
   CHECK(sent.count == 6);
   [menu applicationAction:[view itemWithTitle:@"Show all remote apps"]];
   CHECK([sent.lastObject[@"action"] isEqual:@"showAll"] && [sent.lastObject[@"key"] isEqual:@"0"]);
+  active[@"adminLaunch"] = @YES;
+  [menu apply:@{@"apps":@[active], @"language":@"en", @"launch":@YES}];
+  NSMenuItem *admin = [[menu menuForEntry:menu.byKey[@"0"]] itemWithTitle:@"Run as administrator"];
+  CHECK(admin && !admin.hidden && admin.action == @selector(runAsAdministrator:));
+  [menu runAsAdministrator:admin];
+  CHECK([sent.lastObject[@"action"] isEqual:@"launchAdmin"] && [sent.lastObject[@"key"] isEqual:@"0"]);
+  active[@"adminLaunch"] = @NO;
+  [menu apply:@{@"apps":@[active], @"language":@"en", @"launch":@YES}];
+  const auto priorAdmin = sent.count;
+  [menu runAsAdministrator:admin];
+  CHECK(sent.count == priorAdmin);
   for (int i = 0; i < 1000; ++i)
     [apps addObject:@{@"title":[NSString stringWithFormat:@"App %04d", i],
                       @"key":@(i + 50).stringValue}];

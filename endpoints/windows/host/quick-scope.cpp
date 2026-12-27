@@ -72,7 +72,10 @@ QuickScope::QuickScope(Workspace &workspace, Scan provider)
       artwork.clear();
       for (const auto &app : applications) {
         const auto access = app.access(home.prefs);
+        const bool canAdmin = images && images->apps.contains(app.key) &&
+                              adminCandidate(images->apps.at(app.key));
         libraryRows << QVariantMap{{"label", QString::fromStdWString(app.label)},
+             {"adminLaunch", canAdmin},
              {"iconKey", QString::fromStdWString(app.key)},
              {"live", app.live}, {"installed", app.installed}, {"configured", app.configured},
              {"hidden", access.flags[ScopeApplication::Hidden].checked},
@@ -114,6 +117,27 @@ QVariantList QuickScope::recentApps() const {
 void QuickScope::publishRecent() {
   if (home.libraryDirty.exchange(false))
     Q_EMIT recentChanged();
+}
+void QuickScope::runAsAdministrator(const QString &key) {
+  // Only local tiles from a completed Shell scan. A shared session must
+  // use the remote action with its own current launch and control grants.
+  if (home.access != ShareAccess::Idle || !images || scanning() || editing ||
+      key.isEmpty() || !images->apps.contains(key.toStdWString()))
+    return Q_EMIT adminNotice("unavailable");
+  if (adminRequest)
+    return Q_EMIT adminNotice("busy");
+  adminRequest = requestAdminLaunch(images->apps.at(key.toStdWString()));
+  if (!adminRequest)
+    return Q_EMIT adminNotice("failed");
+  checkAdminLaunch();
+}
+void QuickScope::checkAdminLaunch() {
+  const auto result = adminRequest->load();
+  if (result == AdminResult::Waiting)
+    return QTimer::singleShot(120, this, &QuickScope::checkAdminLaunch);
+  adminRequest.reset();
+  if (result != AdminResult::Submitted)
+    Q_EMIT adminNotice(result == AdminResult::Cancelled ? "cancelled" : "failed");
 }
 bool QuickScope::togglePin(const QString &key) {
   if (home.state.empty() || key.isEmpty() || key.size() > 512 ||

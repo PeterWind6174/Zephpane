@@ -38,13 +38,13 @@ ColumnLayout {
             return
         }
         const next = s.libraryDevices()
-        if (!next.some(card => card.id === selected))
-            selected = next.length ? next[0].id : ""
+        const current = d.selectedCard(next, selected, device)
+        selected = current?.id || (next.length ? next[0].id : "")
         // A catalog only changes at session close, when choices are cleared.
         // Avoid serializing every icon on account and discovery updates.
         if (next.length !== choices.length || next.some((row, index) => {
             const old = choices[index]
-            return row.id !== old.id || row.name !== old.name || row.last !== old.last
+            return row.id !== old.id || row.selection !== old.selection || row.name !== old.name || row.last !== old.last
                 || row.launch !== old.launch || row.items.length !== old.items.length
         })) choices = next
     }
@@ -90,26 +90,14 @@ ColumnLayout {
         function onCodesReady() { if (saved.showingApps) saved.devices() }
         function onStartupChanged() { if (saved.showingApps) Qt.callLater(saved.reload) }
     }
-    ZSheet {
-        id: picker; d: saved.d; glyph: "devices"
-        title: d.t("切换设备","切換裝置","Switch device")
-        Repeater {
-            model: saved.choices
-            ZButton {
-                required property var modelData
-                d: saved.d; Layout.fillWidth: true; start: true
-                selected: saved.selected === modelData.id
-                glyph: selected ? "tick" : "pc"; text: modelData.name
-                onClicked: { saved.selected = modelData.id; picker.close() }
-            }
+    AppDevicePicker {
+        id: picker; d: saved.d; showAll: true
+        currentDevice: saved.selected
+        choices: saved.choices
+        onPicked: deviceId => {
+            if (saved.canBrowse && saved.choices.some(row => row.id === deviceId)) saved.selected = deviceId
         }
-        actions: [
-            ZButton { d: saved.d; glyph: "devices"; quiet: true
-                text: d.t("全部设备","所有裝置","All devices")
-                onClicked: { picker.close(); saved.devices() } },
-            Item { Layout.fillWidth: true },
-            ZButton { d: saved.d; text: d.t("完成","完成","Done"); onClicked: picker.close() }
-        ]
+        onAllDevices: saved.devices()
     }
     Box {
         d: saved.d; visible: !!saved.device && !saved.s.opening && !saved.results.length

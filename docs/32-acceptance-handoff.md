@@ -1,10 +1,10 @@
 # 32 · Mac 控制 Windows 人工验收交接
 
-2026-12-26 · v1.5 · 双端稳定版 `phase1-2a2c734aa810`（回退基线 `phase1-bf80422f371f`，本机紧邻上一版 `phase1-d62f00ce6e23`）。
+2026-12-27 · v1.6 · 12 月 26 日验收记录。旧包已清理，当前安装和恢复方法见[试用指南](25-release-tryout.md#回退)。
 
 ## 2026-12-26 修复验收完成（`phase1-2a2c734aa810`）
 
-用户现场实测确认第 **1～4 项**、临时整屏开始菜单防黑框以及 Windows 共享浮窗重排残影修复**全部通过**；双端正式发行包 [phase1-2a2c734aa810](../dist/phase1-2a2c734aa810/) 已通过 8 项摘要、`check_packages.py --inspect-release` 与 Windows 安装/卸载自检，双端旧产物已按[稳定版保留规则](10-computer-use.md#稳定版保留规则)动态更新清理（保留当前稳定版 `phase1-2a2c734aa810`、紧邻回退版 `phase1-d62f00ce6e23` 与完整发行回退基线 `phase1-bf80422f371f`）。第 5 项（Word 首次 `Ctrl+D`）保留轻量诊断供后续跟进。
+用户现场实测确认第 **1～4 项**、临时整屏开始菜单防黑框以及 Windows 共享浮窗重排残影修复**全部通过**；双端正式发行包 `phase1-2a2c734aa810` 已通过 8 项摘要、`check_packages.py --inspect-release` 与 Windows 安装/卸载自检，双端旧产物已按[稳定版保留规则](10-computer-use.md#稳定版保留规则)动态更新清理（当时保留稳定版 `phase1-2a2c734aa810`、紧邻回退版 `phase1-d62f00ce6e23` 与完整发行回退基线 `phase1-bf80422f371f`）。第 5 项（Word 首次 `Ctrl+D`）保留轻量诊断供后续跟进。
 
 - **修复 Windows 共享浮窗动态重排截断与残影**（[sharing.h](../endpoints/windows/host/sharing.h) & [sharing-style.h](../endpoints/windows/host/sharing-style.h)）：在 `SharingPanel::arrange()` 中改为先计算最终高度并调整父窗口大小（加 `SWP_NOCOPYBITS`）及圆角区域，再一次性重排子控件，最后以 `RedrawWindow(..., RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW)` 完整擦除旧背景并重绘子按钮；窗口类补齐 `CS_HREDRAW | CS_VREDRAW` 并在创建后按 `GetDpiForWindow` 同步 DPI。未改动 `elevatedInputHook`、`lockBoundary` 与任何界面样式。
 

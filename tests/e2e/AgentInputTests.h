@@ -177,6 +177,12 @@ void ViewerTests::agentInput() {
   post(encode(key) + encode(lift) + encode(key) + encode(lift));
   verify({J{{"action", "followFocus"}, {"id", 8}, {"track", 108}, {"geometry", 4}},
           key, lift, key, lift});
+  auto esc = key, escUp = lift;
+  esc["vk"] = 27;
+  escUp["vk"] = 27;
+  post(encode(esc) + encode(escUp) + encode(key) + encode(lift) + encode(key) + encode(lift));
+  verify({esc, escUp, J{{"action", "followFocus"}, {"id", 8}, {"track", 108}, {"geometry", 4}},
+          key, lift, key, lift});
   // A surface can send only native input and actions on that window. All
   // session changes and data operations are owned by the viewer.
   const QStringList surfaceActions{"activate", "blur", "close",

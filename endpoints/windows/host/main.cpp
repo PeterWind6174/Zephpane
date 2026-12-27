@@ -10,6 +10,8 @@
 #include "desktop-session.h"
 #include "detail.h"
 #include "documents.h"
+#include "document-watch.h"
+#include "temporary-documents.h"
 #include "file-drop.h"
 #include "file-location.h"
 #include "exchange.h"
@@ -248,6 +250,9 @@ struct Live {
   Clock::time_point repeat{}, started{};
   zeph::CaptureCadence cadence;
   unsigned interest = 2, target{};
+  zeph::WindowPicture picture;
+  zeph::PictureActivity activity;
+  bool observingStill{};
   unsigned configuredHz{};
   bool configuredBackground{}, configureDue{};
   bool yielding{};
@@ -332,6 +337,8 @@ class Host {
   TrayMirror tray;
   TrayMirror::Items trayState;
   Clock::time_point trayUntil{}, trayCheck{};
+  Clock::time_point nextReleaseOffer{};
+  uint64_t offeredRelease{};
 #endif
   zeph::CatalogBudget iconBudget;
   bool separateArtwork{};
@@ -343,7 +350,7 @@ class Host {
   std::map<uint64_t, Live> live;
   struct AppListing {
     std::wstring title;
-    bool launch{}, documents{};
+    bool launch{}, documents{}, admin{};
     int pin{}, recent{}, frequent{};
     bool operator==(const AppListing &) const = default;
   };
@@ -559,8 +566,15 @@ class Host {
     uint64_t op{}, epoch{}, version{};
     std::wstring app;
     std::unique_ptr<DocumentOpening> task;
+    bool solution{};
+    std::filesystem::path returnFile;
   };
   std::optional<Opening> pendingDocument;
+  std::vector<DocumentWatch> documentEdits;
+  Clock::time_point editCheck{}, cleanupDue{};
+  std::optional<TemporaryDocuments> temporaryDocuments;
+  std::jthread cleanupWorker;
+  int lastRetention{};
   struct WindowDrop {
     std::string ticket;
     Source source;
@@ -666,7 +680,7 @@ class Host {
     } catch (...) {
       return clearDropPreview();
     }
-    if (!d.target.explorer || d.target.directory.empty() || !sameDropWindow(d) ||
+    if (!d.target.explorer || !sameDropWindow(d) ||
         GetForegroundWindow() != d.source.window)
       return clearDropPreview();
     auto info = message(L"dropPreview");
@@ -675,6 +689,16 @@ class Host {
     num(info, L"geometry", d.geometry);
     num(info, L"track", d.track);
     num(info, L"inputVersion", d.version);
+    if (d.target.directory.empty()) {
+      // A non-filesystem view or ambiguous subfolder is not an affirmative
+      // hint. Never disclose a path or guess the current directory instead.
+      const std::wstring_view issue(d.target.problem ? d.target.problem : L"");
+      if (issue == L"folder" || issue == L"unclearFolder") {
+        str(info, L"dropInto", L"pickFolder");
+        send(info);
+      }
+      return clearDropPreview();
+    }
     str(info, L"dropInto", d.target.subfolder ? L"child" : L"current");
     if (d.target.contains(d.point)) {
       const auto &rect = d.source.rect;
@@ -871,25 +895,76 @@ class Host {
     auto id = std::wstring(j.GetNamedString(L"app", L""));
     if (pendingDocument || !documentAllowed(id, version))
       return false;
-    auto name = to_string(j.GetNamedString(L"file", L""));
+    const auto file = j.GetNamedString(L"file", L"");
+    const bool solution = solutionFile(std::wstring(file));
+    if (solution && (!j.GetNamedBoolean(L"solutionReview", false) ||
+                     !personalDisplay() || documentProfile(catalog.apps.at(id)) != L"studio"))
+      return false;
+    auto name = to_string(file);
     auto digest = to_string(j.GetNamedString(L"sha256", L""));
     if (!files->claimUpload(name, digest))
       return false;
     try {
+      const bool follow = j.GetNamedBoolean(L"autoReturn", false) && !solution &&
+          personalDisplay() && !sharedFolder && allowWriteback &&
+          zeph::granted(rights, zeph::fileRights) && documentEdits.size() < 64;
       pendingDocument.emplace(Opening{
           op, epoch, version, id,
           std::make_unique<DocumentOpening>(catalog.apps.at(id), exchangeFolder,
-                                            name, digest)});
+                                            name, digest, solution), solution,
+          follow ? exchangeFolder / std::wstring(file) : std::filesystem::path{}});
       return true;
     } catch (...) {
       return false;
     }
   }
+  bool setTemporaryRetention(int days) {
+    if (!temporaryDocuments || !personalDisplay() || !files || !files->active() ||
+        !zeph::granted(rights, zeph::fileRights) || !zeph::document::retentionDays(days))
+      return false;
+    const auto now = Clock::now();
+    if (days == lastRetention && now < cleanupDue) return true;
+    lastRetention = days;
+    cleanupDue = now + 1h;
+    cleanupWorker.request_stop();
+    if (days)
+      cleanupWorker = std::jthread([folder = *temporaryDocuments, days](std::stop_token stop) {
+        folder.clean(days, stop);
+      });
+    return true;
+  }
+  void clearDocumentSession() {
+    documentEdits.clear();
+    cleanupWorker.request_stop();
+    temporaryDocuments.reset();
+    cleanupDue = {};
+  }
+  void tickEdits() {
+    if (documentEdits.empty() || Clock::now() < editCheck || !personalDisplay() ||
+        !allowWriteback || !files || !files->active() || !allowDocuments ||
+        !zeph::granted(rights, zeph::fileRights) || !interactiveDesktop()) return;
+    const auto now = Clock::now();
+    editCheck = now + 400ms;
+    std::erase_if(documentEdits, [&](DocumentWatch &edit) {
+      auto app = catalog.apps.find(edit.app);
+      const bool allowed = app != catalog.apps.end() && options.allowsLaunch(app->second) &&
+                           !blocked(app->second, rules);
+      auto ready = allowed ? edit.poll(now) : std::optional<bool>{false};
+      if (!ready) return false;
+      auto event = message(L"documentClosed");
+      num(event, L"op", edit.op);
+      event.Insert(L"ok", JsonValue::CreateBooleanValue(*ready));
+      send(event);
+      return true;
+    });
+  }
   void tickDocument() {
+    tickEdits();
     if (!pendingDocument)
       return;
     auto &job = *pendingDocument;
-    if (job.epoch != epoch || !documentAllowed(job.app, job.version)) {
+    if (job.epoch != epoch || !documentAllowed(job.app, job.version) ||
+        (job.solution && !personalDisplay())) {
       job.task->cancel();
     } else if (job.task->awaitingApproval()) {
       if (interactiveDesktop() && job.task->approve())
@@ -910,7 +985,15 @@ class Host {
     auto ack = message(L"ack");
     num(ack, L"op", pending.op);
     str(ack, L"action", L"openDocument");
+    if (ok && !pending.returnFile.empty() && documentAllowed(pending.app, pending.version) &&
+        personalDisplay() && allowWriteback && !sharedFolder) {
+      documentEdits.emplace_back(pending.op, pending.app, std::move(pending.returnFile),
+                                documentProfile(catalog.apps.at(pending.app)), Clock::now());
+      ack.Insert(L"autoReturn", JsonValue::CreateBooleanValue(true));
+    }
     ack.Insert(L"ok", JsonValue::CreateBooleanValue(ok));
+    if (pending.task->uncertain())
+      str(ack, L"problem", L"unconfirmed");
     send(ack);
   }
   void dataPanel() {
@@ -966,10 +1049,16 @@ class Host {
             (linkedGrant.options & zeph::LocalGrant::Browse) &&
             zeph::granted(rights, zeph::fileRights | zeph::Input);
         const auto places = browse ? personalFileRoots() : zeph::FileRoots{};
+        const auto &owner = account ? account->binding() : peer.remoteKey();
+        if (linked && linkedGrant.personal() && !retained && !agentSession && !watch && !chosen &&
+            zeph::deviceId(owner) && zeph::granted(rights, zeph::fileRights | zeph::Input))
+          temporaryDocuments.emplace(dir, owner);
         files = std::make_unique<zeph::Exchange>(
             peer.port(zeph::Stream::Files), true, rights,
             to_string(dir.wstring()), allowWriteback, allowRecycle,
-            places);
+            places, [folder = temporaryDocuments](const std::string &path) {
+              if (folder) folder->record(path);
+            });
         for (const auto &alias : files->locations())
           fileLocations.emplace(alias, places.at(alias));
         exchangeFolder = dir;
@@ -1000,6 +1089,7 @@ class Host {
     }
   }
   void endData() {
+    clearDocumentSession();
     forgetDrop();
     if (pendingDocument)
       pendingDocument->task->cancel();
@@ -1026,6 +1116,7 @@ class Host {
       gate.invalidate();
       std::cout << "data=revoked\n";
     } else if (files && !files->active()) {
+      clearDocumentSession();
       if (rights & zeph::ClipFile)
         clearClipboardLink();
       files.reset();
@@ -1264,7 +1355,7 @@ class Host {
     uint64_t id{}, gesture{}, version{}, geometry{}, track{};
     Clock::time_point deadline;
     windowdrop::Active active;
-    std::future<std::vector<std::filesystem::path>> selection;
+    std::future<windowdrop::Selection> selection;
     bool offered{}, identified{}, preparing{}, released{};
   };
   std::optional<FinderDrag> finderDrag;
@@ -1331,7 +1422,10 @@ class Host {
     bool outsideGrant = false;
     try {
       size_t bytes{};
-      for (const auto &path : d.selection.get()) {
+      auto picked = d.selection.get();
+      if (picked.ambiguous)
+        offer.Insert(L"unclearItem", JsonValue::CreateBooleanValue(true));
+      for (const auto &path : picked.files) {
         auto key = grantedFileName(exchangeFolder, fileLocations, path.native());
         auto attrs = GetFileAttributesW(path.c_str());
         d.identified = true;
@@ -1365,6 +1459,28 @@ class Host {
     Clock::time_point deadline;
   };
   std::vector<Launch> launches;
+  AdminRequest adminRequest;
+  uint64_t adminOperation{};
+  bool adminSession() const {
+    return fusion && !retained && !transferView && canElevateHuman() &&
+           zeph::granted(rights, zeph::Input | zeph::Launch | zeph::Fusion);
+  }
+  void tickAdminLaunch() {
+    if (!adminRequest)
+      return;
+    const auto result = adminRequest->load();
+    if (result == AdminResult::Waiting)
+      return;
+    adminRequest.reset();
+    auto ack = message(L"ack");
+    num(ack, L"op", adminOperation);
+    str(ack, L"action", L"launchAdmin");
+    ack.Insert(L"ok", JsonValue::CreateBooleanValue(result == AdminResult::Submitted));
+    if (result != AdminResult::Submitted)
+      str(ack, L"reason", result == AdminResult::Cancelled ? L"cancelled" :
+          result == AdminResult::Unsupported ? L"unsupported" : L"failed");
+    send(ack);
+  }
   Clock::time_point scan{};
   zeph::WindowChange windowChange;
   void sendPairing(const std::string &body) {
@@ -1478,6 +1594,8 @@ class Host {
     // during same-size rebinds until a new BGRA readback can replace it.
     l.target = 0;
     l.captures = l.pushed = l.repeated = 0;
+    l.observingStill = false;
+    l.activity = {};
     l.capture.reset();
     l.presented = false;
     l.holdPictureUntil = {};
@@ -1648,7 +1766,14 @@ class Host {
     num(j, L"mediaVersion", 2);
     num(j, L"pictureVersion", 1);
     num(j, L"delayVersion", 1);
+    num(j, L"windowPictureVersion", 1);
     if (personalDisplay()) {
+#ifdef ZP_WINDOWS_QUICK
+      if (workspace->unified) {
+        num(j, L"releaseVersion", 1);
+        num(j, L"releaseDownloadVersion", 1);
+      }
+#endif
       // The local preference grants no rights. It can only narrow an
       // already approved personal session. Always allow turning it off.
       if (workspace->allowPrivacy.load() || privacy.active())
@@ -1677,6 +1802,8 @@ class Host {
     j.Insert(L"transferView", JsonValue::CreateBooleanValue(transferView));
     j.Insert(L"writeback", JsonValue::CreateBooleanValue(allowWriteback));
     num(j, L"fileVersion", 7);
+    if (temporaryDocuments && files && files->active())
+      num(j, L"documentPolicy", 1);
     if (acceptsWindowDrop()) {
       num(j, L"windowDrop", 1);
       j.Insert(L"sendHere", JsonValue::CreateBooleanValue(true));
@@ -1987,6 +2114,9 @@ class Host {
         });
     auto rows = haveApps && trackWindows ? windows(apps, rules, appIcons.get())
                                          : std::vector<Source>{};
+    if (!documentEdits.empty())
+      for (auto &edit : documentEdits)
+        for (const auto &row : rows) edit.observe(row);
     applyWindowDpi(rows, screens);
     if (appIcons)
       appIcons->collect(apps);
@@ -2172,6 +2302,7 @@ class Host {
     for (const auto &[_, l] : live)
       if (l.source.window)
         running.insert(l.source.app);
+    const bool allowAdmin = adminSession();
     auto publishApp = [&](const std::wstring &id, const App &a, bool open) {
       if (blocked(a, rules) || !options.allowsView(a))
         return;
@@ -2184,7 +2315,8 @@ class Host {
         --newRows;
       }
       const bool launch = options.allowsLaunch(a);
-      AppListing listing{a.name, launch, allowDocuments && launch && supportsDocument(a)};
+      AppListing listing{a.name, launch, allowDocuments && launch && supportsDocument(a),
+                         allowAdmin && launch && adminCandidate(a)};
 #ifdef ZP_WINDOWS_QUICK
       if (shareRanks && launch) {
         listing.pin = startMenu.pinned(a);
@@ -2210,7 +2342,16 @@ class Host {
       if (listing.frequent)
         num(j, L"startFrequent", listing.frequent);
       j.Insert(L"launchable", JsonValue::CreateBooleanValue(listing.launch));
+      if (listing.admin)
+        j.Insert(L"adminLaunch", JsonValue::CreateBooleanValue(true));
       j.Insert(L"documents", JsonValue::CreateBooleanValue(listing.documents));
+      if (listing.documents) {
+        const auto profile = documentProfile(a);
+        if (!profile.empty())
+          str(j, L"documentProfile", profile);
+        if (profile == L"studio")
+          j.Insert(L"solutionReview", JsonValue::CreateBooleanValue(true));
+      }
       str(j, L"icon", L"");
       bool inlineIcon = false;
       bool iconSent = false;
@@ -2701,8 +2842,10 @@ class Host {
     const POINT point{s.rect.left + LONG(x * (s.rect.right - s.rect.left)),
                       s.rect.top + LONG(y * (s.rect.bottom - s.rect.top))};
     HWND leaf = WindowFromPoint(point);
+    DWORD leafPid{};
     if (!tap.matches(leaf, point, GetTickCount64()) ||
-        !zeph::captionAt(h, leaf, point).ribbonCaption())
+        !GetWindowThreadProcessId(leaf, &leafPid) || leafPid != s.pid ||
+        !tap.stillCaption(zeph::captionAt(h, leaf, point)))
       return refuse(L"hit-changed");
     POINT cursor{};
     INPUT move{};
@@ -3084,21 +3227,12 @@ class Host {
           !(l.restricted.value_or(false) && canElevateHuman())) {
         const auto probe = zeph::captionAt(h, leaf, point);
         auto hitCode = probe.effective();
-        LRESULT uiaCode = hitCode;
+        bool unclassified = false;
         if (hitCode == HTCAPTION) {
-          uiaCode = windowdrop::refineCaption(h, s.pid, point);
-          if (uiaCode != HTCAPTION)
-            hitCode = uiaCode;
+          const auto classified = windowdrop::refineCaption(h, s.pid, point);
+          unclassified = !classified;
+          hitCode = classified.value_or(HTCAPTION);
         }
-        wchar_t rootCls[64]{}, leafCls[64]{};
-        GetClassNameW(h, rootCls, int(std::size(rootCls)));
-        GetClassNameW(leaf, leafCls, int(std::size(leafCls)));
-        std::cout << "hit-test source=" << l.id << " rootCls=" << to_string(rootCls)
-                  << " leafCls=" << to_string(leafCls)
-                  << " pt=" << point.x << "," << point.y
-                  << " root=" << probe.root << " child=" << probe.child
-                  << " uia=" << uiaCode << " effective=" << hitCode
-                  << " gesture=" << number(j, L"gesture") << "\n";
         if (!probe.responsive)
           return refuse(L"hit-timeout");
         if (hitCode == HTERROR)
@@ -3118,11 +3252,11 @@ class Host {
             return refuse(L"press-in-progress");
           arm(l.id, h);
           ribbonTap = {};
-          if (hitCode == HTCAPTION && probe.ribbonCaption() && edge.gesture &&
+          if (hitCode == HTCAPTION && (probe.ribbonCaption() || unclassified) && edge.gesture &&
               number(j, L"count") == 1 && keys.empty() && !pointerKeys.any() &&
               !j.GetNamedBoolean(L"shift", false) &&
               !j.GetNamedBoolean(L"ctrl", false))
-            ribbonTap = {leaf, point, GetTickCount64()};
+            ribbonTap = {leaf, point, GetTickCount64(), unclassified};
           clickTrace(j, action).record("caption");
           auto local = message(L"local");
           num(local, L"id", l.id);
@@ -3501,20 +3635,6 @@ class Host {
         return refuse(L"unpaired-up");
       if (!keyEvent(WORD(vk), down))
         return false;
-      if (down && (vk == VK_ESCAPE || vk == 'D') && focusedExecutable(L"winword.exe")) {
-        GUITHREADINFO gi{sizeof(gi)};
-        const DWORD tid = GetWindowThreadProcessId(focus, nullptr);
-        wchar_t actCls[64]{}, focCls[64]{};
-        if (tid && GetGUIThreadInfo(tid, &gi)) {
-          if (gi.hwndActive)
-            GetClassNameW(gi.hwndActive, actCls, int(std::size(actCls)));
-          if (gi.hwndFocus)
-            GetClassNameW(gi.hwndFocus, focCls, int(std::size(focCls)));
-        }
-        std::cout << "word-focus vk=" << vk << " ctrl=" << keys.contains(VK_CONTROL)
-                  << " activeCls=" << to_string(actCls)
-                  << " focusCls=" << to_string(focCls) << "\n";
-      }
       if (vk == VK_ESCAPE) {
         dismissal = {};
         if (down && fusion && (ownerEscape || s.menu) && buttons.empty() &&
@@ -3685,6 +3805,11 @@ class Host {
   };
   std::map<HMONITOR, MonitorSample> colorProfiles;
   unsigned streamCeiling(const Live &l, unsigned planned) const {
+    // A bootstrap keyframe may raise the sender's nominal rate. Never
+    // override an explicit limit, including one set for a single app.
+    if (auto requested = l.picture.requestedRate(rateRequested);
+        requested == 30 || requested == 60 || requested == 120)
+      planned = std::min({planned, requested, rateLimit});
     if (zeph::wideChroma(l.codec))
       planned = std::min(planned, chromaLimit(l));
     if (l.display.hz)
@@ -3708,7 +3833,9 @@ class Host {
       num(row, L"displayBits", l.display.bits);
     if (l.display.hz)
       num(row, L"displayHz", l.display.hz);
-    num(row, L"streamCeiling", streamCeiling(l, policy.hz));
+    num(row, L"streamCeiling", streamCeiling(l, streamPolicy(l).hz));
+    if (l.picture.rate != 1)
+      num(row, L"appRate", l.picture.rate);
     num(row, L"wideLimit", chromaLimit(l));
   }
   static Capture::Format captureFormat(const Live &l) {
@@ -3745,6 +3872,31 @@ class Host {
       }
     }
     return cache.state;
+  }
+  bool sameDesktopOutputs(const J &j, const std::wstring &selected, bool group) const {
+    if (!personalDisplay() || fusion || layout.desktopMode() ||
+        !zeph::granted(rights, zeph::Desktop | zeph::Layout)) return false;
+    auto keys = j.GetNamedArray(L"resumeScreens", JsonArray{});
+    if (!keys.Size() || keys.Size() > 32 || (keys.Size() > 1) != group) return false;
+    std::set<std::wstring> expected;
+    for (const auto &value : keys) {
+      if (value.ValueType() != JsonValueType::String) return false;
+      const auto key = value.GetString();
+      if (key.empty() || key.size() > 128 || !expected.emplace(key.c_str()).second)
+        return false;
+    }
+    const auto requested = *expected.begin();
+    for (const auto &[_, entry] : live) {
+      const auto &source = entry.source;
+      if (source.window) continue;
+      const auto key = VirtualDisplay::describe(source).desktopKey;
+      if (!group && source.display != selected) {
+        if (key == requested) return false;
+        continue;
+      }
+      if (!expected.erase(key)) return false;
+    }
+    return expected.empty();
   }
   void describeScreen(J &j, const Source &s, bool single) {
     auto &sample = colorProfiles[s.monitor];
@@ -3965,22 +4117,40 @@ class Host {
     std::cout << "video fallback=VP8 source=" << l.id << "\n";
   }
   unsigned profile{}, customFps = 30, customKbps = 6000;
-  bool useDetail = true, macBattery{}, detailEnabled{};
+  bool useDetail = true, macBattery{}, detailEnabled{}, batteryLimited{}, macLowData{};
+  bool routeLocal{}, routeUdp{};
+  bool autoPicture(const Live &l) const {
+    return !l.source.menu && !l.source.systemDialog &&
+           (l.picture.preset == 7 ? profile : l.picture.preset) == 6;
+  }
+  zeph::VideoPolicy streamPolicy(const Live &l) const {
+    const auto base = l.picture.custom() && fusion && l.source.window &&
+                      !l.source.menu && !l.source.systemDialog
+        ? l.picture.choose(profile, rateRequested, routeLocal, routeUdp, batteryLimited,
+                           customFps, customKbps, useDetail)
+        : policy;
+    const bool autoHz = l.picture.requestedRate(rateRequested) == 0;
+    return l.activity.adapt(base, autoPicture(l), autoHz, routeLocal, routeUdp, batteryLimited,
+                            Clock::now() < l.responsiveUntil, macLowData,
+                            l.source.window && l.interest == 2);
+  }
   Clock::time_point nextReport{}, nextSendSample{}, powerCheck{};
   bool senderChanges{};
+  unsigned pollHz{};
   static unsigned chromaLimit(const Live &l) {
     auto r = l.source.rect;
     auto pixels = int64_t(r.right - r.left) * (r.bottom - r.top);
     return pixels > 2560 * 1440 ? 15u : pixels > 1920 * 1080 ? 30u : 60u;
   }
   void configureSender(Live &l, bool background) {
+    const auto plan = streamPolicy(l);
     const auto r = l.source.rect;
-    auto hz = policy.senderHz(r.right - r.left, r.bottom - r.top,
+    auto hz = plan.senderHz(r.right - r.left, r.bottom - r.top,
                                     (rights & zeph::Input) && peer.localNetwork() &&
                                         peer.udpPath(),
                                     l.avc, l.videoConfirmed);
     hz = streamCeiling(l, hz);
-    auto result = peer.updateVideo(l.track, hz, policy.kbps, background);
+    auto result = peer.updateVideo(l.track, hz, plan.kbps, background);
     l.configuredHz = result.value_or(false) ? hz : 0;
     if (!result.has_value()) {
       l.configureDue = senderChanges = true;
@@ -3988,7 +4158,7 @@ class Host {
     }
     l.configuredBackground = background;
     zeph::traceVideo("sender_config", " track=", l.track, " nominal=", hz,
-                     " capture=", policy.hz, " kbps=", policy.kbps,
+                     " capture=", plan.hz, " kbps=", plan.kbps,
                      " confirmed=", l.videoConfirmed, " ok=", l.configuredHz != 0);
   }
   // Submit at most one change per turn, foreground first. A slow encoder
@@ -4028,9 +4198,14 @@ class Host {
     configureSender(*next, isBackground(*next));
     timing.completed("sender");
   }
-  void changeVideo() {
+  void changeVideo(bool selectionChanged = false) {
     SYSTEM_POWER_STATUS power{};
     auto onBattery = GetSystemPowerStatus(&power) && power.ACLineStatus == 0;
+    const bool powerChanged = batteryLimited != (onBattery || macBattery);
+    const bool routeChanged = routeLocal != peer.localNetwork() || routeUdp != peer.udpPath();
+    routeLocal = peer.localNetwork();
+    routeUdp = peer.udpPath();
+    batteryLimited = onBattery || macBattery;
     rateLimit = !peer.udpPath() ? 30u : onBattery || macBattery ||
                     !peer.localNetwork() ? 60u : 120u;
     const auto previous = policy;
@@ -4041,10 +4216,27 @@ class Host {
                                  onBattery || macBattery, profile == 5);
     // A periodic power/route refresh must not reconfigure all encoders
     // when the negotiated limits are unchanged.
-    if (!(previous == policy))
-      for (auto &[_, l] : live)
+    // Auto and Balanced can have identical global defaults on the WAN.
+    // Their live windows can still differ (video motion, battery or data saver).
+    if (!(previous == policy) || powerChanged || routeChanged || selectionChanged)
+      for (auto &[_, l] : live) {
+        if (routeChanged) {
+          l.activity = {};
+          l.pacing = {};
+          l.sendDelay = {};
+          l.sendWindow = {};
+        }
         l.configuredHz = 0;
-    bool enabled = videoClient && useDetail && policy.stillDelay;
+        if (l.track && l.interest) l.configureDue = senderChanges = true;
+        if (detail && l.track && !streamPolicy(l).stillDelay) {
+          detail->forget(l.track);
+          l.observingStill = false;
+          l.repeat = {};
+        }
+      }
+    // A global Smooth preset can coexist with one Office window. Keep one
+    // detail channel and admit individual tracks using their own policy.
+    bool enabled = videoClient && useDetail;
     if (enabled) {
       if (!detail)
         try {
@@ -4069,13 +4261,7 @@ class Host {
           continue;
         if (!enabled && detail)
           detail->forget(l.track);
-        if (enabled && l.capture) {
-          // A completely idle WGC item may have no new dirty region.
-          // Reopen once to refill the full resolution snapshot.
-          l.capture.reset();
-          l.retry = {};
-          l.presented = false;
-        }
+        l.observingStill = false;
       }
       if (!enabled)
         send(message(L"detailReset"));
@@ -4100,13 +4286,21 @@ class Host {
 #endif
     if (action == L"media") {
       videoClient = true;
+      const auto oldProfile = profile, oldRate = rateRequested;
       selectCodec(j);
       profile = unsigned(std::min<uint64_t>(number(j, L"profile"), 6));
       customFps = unsigned(std::min<uint64_t>(number(j, L"fps"), 240));
       customKbps = unsigned(std::min<uint64_t>(number(j, L"kbps"), 64000));
       useDetail = j.GetNamedBoolean(L"detail", true);
       macBattery = j.GetNamedBoolean(L"battery", false);
-      changeVideo();
+      const auto lowData = j.GetNamedBoolean(L"lowData", false);
+      if (lowData != macLowData) {
+        macLowData = lowData;
+        if (!routeLocal)
+          for (auto &[id, l] : live)
+            if (autoPicture(l)) l.configureDue = senderChanges = true;
+      }
+      changeVideo(oldProfile != profile || oldRate != rateRequested);
       return true;
     }
     if (action == L"verifyStill") {
@@ -4165,7 +4359,7 @@ class Host {
         return true;
       if (action == L"videoSeen") {
         l.videoConfirmed = true;
-        if (l.configuredHz && l.configuredHz != streamCeiling(l, policy.hz))
+        if (l.configuredHz && l.configuredHz != streamCeiling(l, streamPolicy(l).hz))
           l.configureDue = senderChanges = true;
       } else {
         useSoftware(l);
@@ -4182,9 +4376,27 @@ class Host {
     if (level > 3 || !l.track || l.track != number(j, L"track") ||
         l.geometry != number(j, L"geometry"))
       return true;
+    if (personalDisplay() && fusion && l.source.window && !l.source.menu && !l.source.systemDialog &&
+        j.HasKey(L"windowProfile") && j.HasKey(L"windowRate")) {
+      const auto next = zeph::WindowPicture::bounded(number(j, L"windowProfile"),
+                                                     number(j, L"windowRate"));
+      if (l.picture != next) {
+        l.picture = next;
+        l.activity = {};
+        l.configureDue = senderChanges = true;
+        l.cadence = {};
+        if (detail && !streamPolicy(l).stillDelay) {
+          detail->forget(l.track);
+          l.observingStill = false;
+          l.repeat = {};
+        }
+      }
+    }
     if (l.interest != level) {
       const auto before = l.interest;
       l.interest = unsigned(level);
+      if (l.source.window && l.activity.playback && autoPicture(l))
+        l.configureDue = senderChanges = true;
       if (level == 3) {
         // AppKit can report a new key window before Windows switches focus.
         if (l.configuredBackground)
@@ -4228,9 +4440,9 @@ class Host {
     if (!videoClient)
       return;
     auto now = Clock::now();
-    if (now >= powerCheck) {
-      if (profile == 6)
-        changeVideo();
+    if (now >= powerCheck || (now >= nextReport &&
+        (routeLocal != peer.localNetwork() || routeUdp != peer.udpPath()))) {
+      changeVideo();
       powerCheck = now + 20s;
     }
     auto resume = [this](auto key) {
@@ -4269,7 +4481,7 @@ class Host {
       if (mean >= 0) {
         l.pacing.sender(mean, now, peer.localNetwork() && peer.udpPath());
         zeph::traceVideo("queue", " track=", l.track, " ms=", mean,
-                         " cap=", l.pacing.limit(policy.hz, now));
+                         " cap=", l.pacing.limit(streamPolicy(l).hz, now));
       }
     }
     if (now < nextReport && (!monitor || now < nextSendSample))
@@ -4281,6 +4493,28 @@ class Host {
       return;
     nextReport = now + 1s;
     auto report = message(L"videoStats");
+#ifdef ZP_WINDOWS_QUICK
+    // The temporary desktop shows the local confirmation. It may observe
+    // an existing offer but may never create a new offer.
+    if (offeredRelease && workspace && approved && linked && linkedGrant.personal() &&
+        !retained && !watch && !agentSession && !background && !transferView && !closing &&
+        (rights & zeph::Input) && !workspace->cancel && !workspace->grantRevoked) {
+      std::lock_guard lock(workspace->versionMutex);
+      if (workspace->releaseOp == offeredRelease && !workspace->releaseStep.empty()) {
+        num(report, L"releaseOp", offeredRelease);
+        str(report, L"releaseStep", to_hstring(workspace->releaseStep));
+        num(report, L"releasePercent", workspace->releasePercent);
+        if (workspace->releaseStep == "downloading") {
+          num(report, L"releaseSpeed", workspace->releaseSpeed);
+          num(report, L"releaseSecondsLeft", workspace->releaseSecondsLeft);
+          report.Insert(L"releaseResuming", JsonValue::CreateBooleanValue(workspace->releaseResuming));
+        }
+        if (workspace->releaseStep == "dismissed" || workspace->releaseStep == "busy" ||
+            workspace->releaseStep == "wizard")
+          offeredRelease = 0;
+      }
+    }
+#endif
     if (firstSubmit >= 0) {
       const auto &p = peer.startup();
       J start;
@@ -4355,6 +4589,22 @@ class Host {
         num(row, L"shortSendSamples", windows.count);
       }
       row.Insert(L"configured", JsonValue::CreateBooleanValue(l.configuredHz != 0));
+      const auto before = streamPolicy(l);
+      const bool slow = l.pacing.sendingSlowly(now) || l.pacing.limit(60, now) < 45;
+      l.activity.sample(slow, now < l.responsiveUntil || l.scrolling.active(now),
+                        l.interest >= 2 && !l.yielding && autoPicture(l),
+                        l.source.window && l.interest == 2);
+      const auto plan = streamPolicy(l);
+      if (before.hz != plan.hz || before.kbps != plan.kbps) {
+        l.configureDue = senderChanges = true;
+        l.cadence = {};
+      }
+      if (l.picture.custom() || autoPicture(l)) {
+        num(row, L"windowRate", plan.hz);
+        num(row, L"windowKbps", plan.kbps);
+        num(row, L"activityKind", l.activity.kind(autoPicture(l), batteryLimited,
+                                                 now < l.responsiveUntil, macLowData && !routeLocal));
+      }
       bool measured = false;
       for (auto &m : stats)
         if (m.track == l.track) {
@@ -4467,12 +4717,32 @@ class Host {
     // current input target when both frames are due in the same poll.
     const auto foreground = GetForegroundWindow();
     auto preferred = live.end();
+    uint64_t playbackTrack{}, playbackArea{};
+    unsigned playbackHz{};
     unsigned visible = 0;
+    pollHz = 0;
     for (auto it = live.begin(); it != live.end(); ++it) {
       const auto &l = it->second;
       if (!l.track || !l.interest)
         continue;
       ++visible;
+      // The global profile may be Economy while a single editor is set
+      // to 120 fps. Use the active capture budget, not an unrelated cap.
+      if (l.interest >= 2 && l.capture && !l.yielding)
+        pollHz = std::max(pollHz, l.target ? l.target : policy.hz);
+      // Keep one visible player smooth next to a document. Never promote
+      // it to the foreground sender or override a competing input queue.
+      if (l.interest == 2 && l.capture && l.avc && l.videoConfirmed && !l.yielding &&
+          l.source.window && !l.source.owner && l.source.window != foreground &&
+          it->first != inputSource && autoPicture(l)) {
+        const auto hz = l.activity.backgroundRate(routeLocal, routeUdp, batteryLimited, macLowData);
+        const auto area = uint64_t(l.activity.motion.width) * l.activity.motion.height;
+        if (hz && area > playbackArea) {
+          playbackTrack = l.track;
+          playbackArea = area;
+          playbackHz = hz;
+        }
+      }
       if (!l.capture ||
           (preferred != live.end() && preferred->first == inputSource))
         continue;
@@ -4491,6 +4761,7 @@ class Host {
                                  ? preferred->second.pacing.competingHz(Clock::now()) : 0u;
     auto submit = [&](auto &entry) {
       auto &[id, l] = entry;
+      const auto plan = streamPolicy(l);
       auto now = Clock::now();
       if (!l.capture || !l.interest)
         return;
@@ -4541,8 +4812,7 @@ class Host {
       // to SDP negotiation and then waiting for the 125 ms retry timer.
       if (!l.presented && now - l.started < 250ms && !peer.videoReady(l.track))
         return;
-      if (l.avc && peer.localNetwork() && peer.udpPath() &&
-          zeph::waitingForFirstPicture(l.videoConfirmed, l.pushed, l.lastFrame, now)) {
+      const auto refreshPending = [&] {
         try {
           l.capture->latest();
         } catch (...) {
@@ -4550,25 +4820,22 @@ class Host {
           l.retry = Clock::now() + 1s;
           scan = {};
         }
+      };
+      if (l.avc && peer.localNetwork() && peer.udpPath() &&
+          zeph::waitingForFirstPicture(l.videoConfirmed, l.pushed, l.lastFrame, now)) {
+        refreshPending();
         return;
       }
       if (!l.cadence.due(now)) {
-        // A scrolling window can fill both WGC slots between 30 Hz
-        // captures, just like a monitor. Drain on the active LAN track
-        // without a GPU readback or changing the encode deadline.
-        const bool scrollingHere = inputSource == id && l.avc &&
-                                   l.scrolling.active(now) && peer.localNetwork();
-        if ((!l.source.window || scrollingHere || l.pacing.sendingSlowly(now)) &&
-            l.interest >= 2 && now < l.responsiveUntil &&
-            policy.hz >= 30 && (peer.localNetwork() || peer.nonLocalUdp()) &&
-            l.pacing.limit(policy.hz, now) <= 30) {
-          try {
-            l.capture->latest();
-          } catch (...) {
-            stopTrack(l);
-            l.retry = Clock::now() + 1s;
-            scan = {};
-          }
+        // Use the actual capture budget, including per-display caps. Only
+        // refresh the pending WGC frame; no extra GPU copy or video packet.
+        if (l.interest >= 2 && now < l.responsiveUntil && plan.hz >= 30) {
+          const auto cap = l.pacing.limit(plan.hz, now);
+          const auto hz = l.target ? std::min(l.target, cap) : cap;
+          const bool wheel = inputSource == id && l.scrolling.preferRecent(now, hz);
+          if (hz <= 30 && (!l.source.window || wheel || l.pacing.sendingSlowly(now)) &&
+              (peer.localNetwork() || peer.nonLocalUdp()))
+            refreshPending();
         }
         return;
       }
@@ -4591,10 +4858,11 @@ class Host {
       }
       const bool starting = now - l.started < 1700ms;
       unsigned fps = now < l.responsiveUntil && front
-                         ? policy.hz
-                         : policy.foreground(l.interest, front);
+                         ? plan.hz
+                         : plan.foreground(l.interest, front,
+                               !competingHz && l.track == playbackTrack ? playbackHz : 0u);
       if (starting && !paced && !(waitForLead && l.avc))
-        fps = std::max(std::min(policy.hz, 24u), fps);
+        fps = std::max(std::min(plan.hz, 24u), fps);
       fps = streamCeiling(l, fps);
       fps = l.pacing.limit(fps, now);
       l.yielding = backOff && fps > competingHz;
@@ -4614,12 +4882,17 @@ class Host {
                             front && l.interest >= 2 &&
                             l.scrolling.reduce(now, width, height,
                                                peer.nonLocalUdp(), l.avc,
-                                               policy.sharp);
+                                               plan.sharp);
         const bool restored = l.reduced && !reduce;
         const bool canRetry = !reduce && !l.avc && !starting && !paced && front &&
-                              l.interest >= 2 && fps >= 30 && !policy.sharp &&
+                              l.interest >= 2 && fps >= 30 && !plan.sharp &&
                               peer.nonLocalUdp();
         const bool nativeRetry = l.scrolling.takeNativeRetry(now, canRetry);
+        const bool useStill = l.format != Capture::Format::PQ10 && detailEnabled &&
+                              detail && plan.stillDelay;
+        const bool refill = useStill && !l.observingStill && l.presented && l.interest >= 2 &&
+                            !l.source.menu && !l.source.systemDialog && !l.restricted.value_or(true) &&
+                            (!l.source.window || (current(l.source) && !isPopupSurface(l.source)));
         bool updated = false, resumed = false, outlineChanged = false;
         l.capture->frame(width, height, [&](auto pixels, int stride) {
           timing.completed("readback");
@@ -4677,18 +4950,23 @@ class Host {
                 pixels, width, height, stride, l.cornerInsets, cachedLight,
                 menuScratch, frameStride);
           }
-          const bool changed = high || !detailEnabled || !detail ||
+          l.observingStill = useStill;
+          const bool changed = !useStill ||
               detail->observe(l.track, width, height, framePixels, frameStride, &resumed,
                               preferred != live.end() && preferred->first == id &&
-                                  l.interest >= 2);
+                                  l.interest >= 2,
+                              peer.streamRelay() ? std::max(1500u, plan.stillDelay) : plan.stillDelay,
+                              peer.streamRelay() ? std::min(96u, plan.stillKiB) : plan.stillKiB);
           const bool waitingDuplicate =
-              !changed && afterInput && !paced && fps == policy.hz &&
+              !changed && afterInput && !paced && fps == plan.hz &&
               peer.localNetwork() &&
               (l.localTail || l.operated != Clock::time_point{});
           const auto sample = l.capture->sampleTime();
           l.cadence.captured(sample, fps, waitingDuplicate);
           if (!changed)
             return;
+          if (l.interest >= 2 && !l.yielding && autoPicture(l))
+            l.activity.motion.observe(framePixels, width, height, frameStride, high);
           if (l.codec != zeph::VideoCodec::VP8 && !l.videoConfirmed &&
               l.videoDeadline == Clock::time_point{})
             l.videoDeadline = Clock::now() +
@@ -4722,7 +5000,8 @@ class Host {
           }
           updated = true;
           ++l.pushed;
-        }, (rights & zeph::Input) && (visible > 1 || uint64_t(width) * height >= 1920u * 1080u));
+        }, (rights & zeph::Input) && (visible > 1 || uint64_t(width) * height >= 1920u * 1080u),
+           refill);
         timing.completed("frame");
         if (outlineChanged)
           publishOutline(l);
@@ -4735,8 +5014,8 @@ class Host {
               nextBackgroundStart = Clock::now() +
                   (streamRelay ? zeph::relayStartDelay(pixels)
                                : zeph::backgroundStartDelay(
-                                     peer.localNetwork(), visible, policy.hz,
-                                     policy.kbps, l.avc, pixels));
+                                     peer.localNetwork(), visible, plan.hz,
+                                     plan.kbps, l.avc, pixels));
             else if (const auto gap = zeph::firstKeyframeGap(
                          peer.localNetwork(), visible, l.avc, pixels);
                      gap.count())
@@ -4792,7 +5071,7 @@ class Host {
       }
     };
     if (visible > 4) {
-      const auto until = Clock::now() + (policy.hz >= 60 ? 6ms : 10ms);
+      const auto until = Clock::now() + (pollHz >= 90 ? 4ms : pollHz >= 60 ? 6ms : 10ms);
       zeph::captureTurn(live, preferred, backgroundCursor, submit, [&] {
         return Clock::now() >= until || peer.controlPending();
       });
@@ -5205,6 +5484,30 @@ class Host {
       if (action == L"retake") {
         ok = retakeClick(j, op);
 #ifdef ZP_WINDOWS_QUICK
+      } else if (action == L"releaseOffer") {
+        // A personal session can check or download a signed update from
+        // this device's own mirror. Installation is always a local decision.
+        if (!staleView && mayControl && personalDisplay() && workspace->unified &&
+            grantedForClick() && beforeInjection(j) && interactiveDesktop()) {
+          const auto version = zeph::reportedBuild(to_string(j.GetNamedString(L"build", L"")));
+          const auto ticket = to_string(j.GetNamedString(L"downloadTicket", L""));
+          const bool requestOK = !j.HasKey(L"downloadTicket") || (ticket.size() == 43 &&
+              ticket.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == std::string::npos);
+          if (requestOK && version.size() == 19 && version.starts_with("phase1-") &&
+              version.find_first_not_of("0123456789abcdef", 7) == std::string::npos &&
+              version != zeph::buildId() && Clock::now() >= nextReleaseOffer) {
+            std::lock_guard lock(workspace->versionMutex);
+            if (workspace->releaseOffer.empty()) {
+              workspace->releaseOffer = version;
+              workspace->releaseTicket = ticket;
+              workspace->releaseOp = offeredRelease = op;
+              workspace->releaseStep.clear();
+              workspace->releasePercent = 0;
+              nextReleaseOffer = Clock::now() + 15s;
+              ok = true;
+            }
+          }
+        }
       } else if (!staleView && mayControl && mayUseTray() &&
                  (action == L"trayRefresh" || action == L"trayOpen")) {
         const auto now = Clock::now();
@@ -5341,7 +5644,11 @@ class Host {
           nextFusion = false;
         nextPreview = nextFusion && action == L"preview" &&
                       j.GetNamedBoolean(L"show", true);
-        if (valid && (!nextFusion || (rights & zeph::Fusion)) &&
+        if (valid && j.HasKey(L"resumeScreens") &&
+            (action != L"display" || j.GetNamedBoolean(L"fitVirtual", false) ||
+             !sameDesktopOutputs(j, selected, nextAll))) {
+          inputFailure = L"display-missing";
+        } else if (valid && (!nextFusion || (rights & zeph::Fusion)) &&
             ((nextFusion && !nextPreview) || (rights & zeph::Desktop)) &&
             (action != L"preview" || fusion)) {
           if (layout.desktopMode() && (nextFusion || nextAll || selected != display)) {
@@ -5390,9 +5697,29 @@ class Host {
       } else if (action == L"finishDrop") {
         if (!staleView && mayControl && finishDrop(j, op))
           return;
+      } else if (action == L"temporaryRetention") {
+        const auto days = number(j, L"days");
+        ok = !staleView && mayControl && j.HasKey(L"days") && days <= 30 &&
+             setTemporaryRetention(int(days));
       } else if (action == L"openDocument") {
         if (mayControl && beginOpen(j, op))
           return;
+      } else if (action == L"launchAdmin") {
+        // A separate verb prevents an older host from treating this as Open.
+        // The only payload is a key from this session's published catalog.
+        const std::wstring key(j.GetNamedString(L"app", L""));
+        const auto app = catalog.apps.find(key);
+        const auto shown = publishedApps.find(L"a" + key);
+        if (mayControl && !staleView && grantedForClick() && adminSession() &&
+            j.Size() == 5 && !adminRequest && shown != publishedApps.end() &&
+            shown->second.admin && app != catalog.apps.end() && app->second.id == key &&
+            options.allowsLaunch(app->second) && !blocked(app->second, rules) &&
+            (adminRequest = requestAdminLaunch(app->second))) {
+          gate.human(GetTickCount64());
+          adminOperation = op;
+          return; // Report the Shell outcome after the user responds to UAC.
+        }
+        inputFailure = adminRequest ? L"busy" : L"denied";
       } else if (action == L"launch" && fusion && mayControl &&
                  (rights & zeph::Launch)) {
         gate.human(GetTickCount64());
@@ -5451,8 +5778,8 @@ class Host {
             const auto now = Clock::now();
             // Wake once at the start of a burst. Continual wheels and key
             // repeats must not bypass either the user's cap or backpressure.
-            if (l.interest && now >= l.responsiveUntil && policy.hz >= 30 &&
-                l.pacing.limit(policy.hz, now) == policy.hz)
+            if (l.interest && now >= l.responsiveUntil && streamPolicy(l).hz >= 30 &&
+                l.pacing.limit(streamPolicy(l).hz, now) == streamPolicy(l).hz)
               l.cadence = {};
             if (l.operated == Clock::time_point{} || now >= l.responsiveUntil)
               l.operated = now;
@@ -6529,8 +6856,15 @@ public:
           const unsigned common = zeph::commonProtocol(first, last);
           if (workspace) {
             std::lock_guard lock(workspace->versionMutex);
+            workspace->releaseOffer.clear();
+            workspace->releaseTicket.clear();
+            workspace->releaseStep.clear();
+            workspace->releaseOp = 0;
+            workspace->releasePercent = 0;
             workspace->peerBuild = zeph::reportedBuild(to_string(confirm.GetNamedString(L"build", L"")));
             workspace->peerProtocol = common;
+            workspace->peerProtocolMin = common ? int(first) : 0;
+            workspace->peerProtocolMax = common ? int(last) : 0;
             workspace->protocolRejected = !common;
           }
           if (!common) {
@@ -6896,6 +7230,7 @@ public:
           return finishDesktopWait();
         }
         pollLink();
+        tickAdminLaunch();
         tickDocument();
         tickDropPreview();
         tickDrop();
@@ -6930,9 +7265,9 @@ public:
         std::this_thread::sleep_for(15ms);
       } else {
         LARGE_INTEGER due{};
-        due.QuadPart = -(policy.hz >= 90                  ? 17000LL
-                         : inputSource || policy.hz >= 60 ? 30000LL
-                                                          : 65000LL);
+        due.QuadPart = -(pollHz >= 90                  ? 17000LL
+                         : inputSource || pollHz >= 60 ? 30000LL
+                                                      : 65000LL);
         if (pace &&
             SetWaitableTimer(pace.get(), &due, 0, nullptr, nullptr, FALSE)) {
           // Wake the normal loop only. Desktop and input authorization

@@ -6,6 +6,7 @@ import QtQuick.Layouts
 ApplicationWindow {
     id: root
     required property var session
+    DeviceGroupSheet { id: folders; d: design; roster: root.session.devices }
     width: 1036; height: 706; minimumWidth: 812; minimumHeight: 555
     visible: false; title: "Zephpane" // HostWorkspaceModel positions before showing.
     color: design.canvas
@@ -68,6 +69,7 @@ ApplicationWindow {
         }
     }
     Design { id: design; session: root.session; shell: root.session; hostSide: true }
+    UpdateSheet { d: design }
     HostTrayMenu { d: design; status: root.stateText }
     property string tab: "general"
     function settings(name: string) {
@@ -227,7 +229,8 @@ ApplicationWindow {
                         }
                         ZButton {
                             d: design; small: true; quiet: true; glyph: "group"
-                            hint: d.t("设备分组","裝置群組","Device groups"); onClicked: d.unavailable(hint)
+                            objectName: "manageDeviceGroups"
+                            hint: d.t("设备分组","裝置群組","Device groups"); onClicked: folders.manage()
                         }
                         ZButton {
                             d: design; small: true; glyph: "refresh"; quiet: true
@@ -254,15 +257,19 @@ ApplicationWindow {
                     }
                     DeviceFilterBar {
                         id: hostFilters
+                        groups: folders
                         d: design
                         current: "all"
                         visible: root.session.devices.length > 0
                         canRefresh: !root.occupied || root.session.idleAccess
-                        readonly property var rows: root.session.devices
+                        readonly property var rows: ordered(root.session.devices.map(peer => {
+                            const card = book.localCards[peer.groupKey] || ({})
+                            return Object.assign({}, peer, {label: card.label || "", pinned: !!card.pinned})
+                        }))
                         readonly property int hosted: rows.filter(m => m.account).length
                         readonly property var matches: rows.map(m =>
                             (current === "all" || (current === "service") === !!m.account) &&
-                            d.match(query, m.name))
+                            folders.accepts(m) && d.match(query, m.label + " " + m.name + " " + folders.groupOf(m)))
                         options: [
                             ["all", d.t("全部","全部","All"), rows.length],
                             ["lan", d.t("局域网","區域網路","LAN"), rows.length - hosted],
@@ -298,7 +305,7 @@ ApplicationWindow {
                         id: peerList
                         d: design
                         visible: hostFilters.visible && hostFilters.matches.includes(true)
-                        model: root.session.devices
+                        model: hostFilters.rows
                         card: Box {
                             id: peer
                             visible: !!hostFilters.matches[index]
@@ -311,7 +318,8 @@ ApplicationWindow {
                             Layout.columnSpan: expanded ? peerList.columns : 1
                             DeviceRow {
                                 stacked: !!design.pref.deviceGrid && !peer.expanded
-                                d: design; title: peer.modelData.name
+                                d: design; title: peer.modelData.label || peer.modelData.name
+                                nameTag: [peer.modelData.pinned ? d.t("已固定","已釘選","Pinned") : "", folders.groupOf(peer.modelData)].filter(Boolean).join(" · ")
                                 objectName: "hostDevice" + peer.index; interactive: true
                                 onActivated: peer.expanded = !peer.expanded
                                 onOptionsRequested: hostMenu.showMenu()
@@ -328,8 +336,12 @@ ApplicationWindow {
                                     id: hostMenu
                                     d: design; objectName: "hostMore" + peer.index
                                     identity: String(peer.modelData.ticket || "")
-                                    deviceName: peer.modelData.name || ""
-                                    pinned: false; editable: false
+                                    deviceName: peer.modelData.label || peer.modelData.name || ""
+                                    pinned: peer.modelData.pinned
+                                    onRename: value => folders.book.editPeer(peer.modelData.groupKey, value === peer.modelData.name ? "" : value, pinned)
+                                    onPin: folders.book.editPeer(peer.modelData.groupKey, peer.modelData.label, !pinned)
+                                    groupable: true
+                                    onGroupRequested: folders.manage(peer.modelData, deviceName)
                                     reviewable: root.session.canReview
                                     removable: reviewable
                                     onConfigure: peer.expanded = true

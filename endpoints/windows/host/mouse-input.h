@@ -214,6 +214,10 @@ struct RibbonTap {
   HWND leaf{};
   POINT point{};
   ULONGLONG tick{};
+  bool unclassified{};
+  bool stillCaption(const CaptionResult &hit) const {
+    return unclassified ? hit.effective() == HTCAPTION : hit.ribbonCaption();
+  }
   bool matches(HWND child, POINT at, ULONGLONG now) const {
     return leaf && child == leaf && at.x == point.x && at.y == point.y &&
            now >= tick && now - tick <= 500;

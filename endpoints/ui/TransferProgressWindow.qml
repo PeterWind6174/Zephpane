@@ -10,6 +10,7 @@ Window {
     required property Design d
     property bool suppress: false
     signal openQueue()
+    signal locateLatest(real seq)
     readonly property var s: d.session
     required property var info
     required property Window workspace
@@ -48,6 +49,11 @@ Window {
     property bool completedVisible: false
     property real presentedId: 0
     readonly property real speedBps: running && !paused ? info.bytesPerSecond || 0 : 0
+    readonly property string eta: running ? d.transferEta(info) : ""
+    readonly property string destination: !confirmed ? ""
+        : done.placed === "child" ? d.t("已放入子文件夹","已放入子資料夾","Saved in subfolder")
+        : done.placed === "current" ? d.t("已放入当前文件夹","已放入目前資料夾","Saved in current folder")
+        : done.promise ? d.t("已保存到 Mac","已儲存到 Mac","Saved on Mac") : ""
     property real trackedId: 0
 
     function formatBytes(n: real): string {
@@ -250,7 +256,7 @@ Window {
                             : sheet.failed
                             ? d.t("请检查共享权限或磁盘空间后重试","請檢查共享權限或磁碟空間後重試","Check permissions or free space and retry")
                             : sheet.showingDone
-                            ? sheet.formatBytes(sheet.transferred)
+                            ? sheet.formatBytes(sheet.transferred) + (sheet.destination ? "  ·  " + sheet.destination : "")
                             : sheet.formatBytes(sheet.transferred) +
                               (sheet.totalBytes > 0 ? " / " + sheet.formatBytes(sheet.totalBytes) : "") +
                               (sheet.speedBps > 0 ? "  ·  " + sheet.formatBytes(sheet.speedBps) + "/s" : "")
@@ -300,7 +306,22 @@ Window {
                 text: d.t("查看队列","檢視佇列","View queue")
                 onClicked: sheet.openQueue()
             }
-            Item { Layout.fillWidth: true }
+            ZButton {
+                objectName: "transferPopupLocate"
+                property real requestedSeq: 0
+                d: sheet.d; small: true; quiet: true; glyph: "folder"
+                visible: sheet.confirmed && !!sheet.done.locatable
+                enabled: !sheet.info.loading
+                text: d.t("定位文件","定位檔案","Locate")
+                onPressed: requestedSeq = sheet.doneSeq
+                onClicked: if (requestedSeq && requestedSeq === sheet.doneSeq)
+                    sheet.locateLatest(requestedSeq)
+            }
+            ZText {
+                d: sheet.d; px: 12; muted: true; Layout.fillWidth: true
+                text: sheet.eta
+                horizontalAlignment: Text.AlignRight
+            }
             ZButton {
                 objectName: "transferPopupPause"
                 d: sheet.d; small: true

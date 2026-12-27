@@ -1,4 +1,5 @@
 #include "Viewer.h"
+#include "document-types.h"
 #include "LinkRetry.h"
 #include "Viewport.h"
 #include "compatibility.h"
@@ -9,6 +10,7 @@
 #include "trust.h"
 #include <QBuffer>
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QImage>
 #include <QScopedValueRollback>
 #include <QCryptographicHash>
@@ -21,6 +23,7 @@
 #include <QJsonDocument>
 #include <QLoggingCategory>
 #include <QNetworkInterface>
+#include <QDateTime>
 #include <QRegularExpression>
 #include <QUuid>
 #include <QXmlStreamWriter>
@@ -72,6 +75,64 @@ Viewer::Viewer(const QTemporaryDir &offlineProfile)
   initializeWorkspace();
 }
 void Viewer::initializeWorkspace() {
+  groupBook.bind(settings, true);
+  initializeScreens();
+  releases.configure([this] { return serviceProfile(); },
+                     !offlineCheck && QGuiApplication::platformName() != "offscreen");
+  releases.mayInstall = [this] { return canBrowseLan() && !peer && !recovery && !loadingKey; };
+  releases.access = [this] {
+    // LAN control parks the account lobby. Use only its scoped download
+    // pass, without borrowing any identity or connection from the LAN peer.
+    const auto *client = service ? service.get() : lobby.client.get();
+    return client ? client->releasePass() : nullptr;
+  };
+  releases.peer = [this] {
+    return qMakePair(connected() ? peerBuild : QString(),
+                     canOfferRelease && personalControl() && !fileView && !paused() &&
+                         !secureDesktop() && !desktopPause && !hiddenView);
+  };
+  releases.canStagePeer = [this] { return canStageRelease && releases.peer().second; };
+  releases.peerIdentity = [this] {
+    return personalControl() && !oneTimePair && !peerKey.isEmpty() &&
+                   prefs.value("rememberDevices").toBool()
+               ? presentationProfile() : QString{};
+  };
+  releases.saveOffer = [this](const QString &key, const QVariantMap &record) {
+    if (record.isEmpty()) settings.remove("versionReceipts/" + key);
+    else settings.setValue("versionReceipts/" + key, record);
+  };
+  releases.previousOffer = [this](const QString &key) {
+    const auto record = settings.value("versionReceipts/" + key).toMap();
+    const auto now = QDateTime::currentSecsSinceEpoch();
+    const auto at = record.value("at").toLongLong();
+    static const QRegularExpression build("\\Aphase1-[a-f0-9]{12}\\z");
+    if (!record.isEmpty() && at <= now && at >= now - 7 * 86400 &&
+        build.match(record.value("target").toString()).hasMatch() &&
+        build.match(record.value("from").toString()).hasMatch())
+      return record;
+    if (!record.isEmpty()) releases.saveOffer(key, {});
+    return QVariantMap{};
+  };
+  settings.beginGroup("versionReceipts");
+  const auto receiptKeys = settings.childKeys();
+  settings.endGroup();
+  for (const auto &key : receiptKeys)
+    (void)releases.previousOffer(key); // Expire unused entries even if the PC stays offline.
+  releases.peerRange = [this] {
+    return connected() ? remoteRange : ReleaseCenter::ProtocolRange{};
+  };
+  releases.offer = [this](const QString &build, const QString &ticket) -> quint64 {
+    if (!releases.peer().second || (!ticket.isEmpty() && !canStageRelease)) return 0;
+    QJsonObject msg{{"action","releaseOffer"},{"build",build}};
+    if (!ticket.isEmpty()) msg["downloadTicket"] = ticket;
+    return send(msg);
+  };
+  connect(this, &Viewer::changed, &releases, &ReleaseCenter::refreshPeer);
+  connect(this, &Viewer::profileChanged, &releases, &ReleaseCenter::profileChanged);
+  connect(&releases, &ReleaseCenter::restart, this, [this] {
+    disconnectHost();
+    QCoreApplication::quit();
+  });
   soundCenter.command = [this](QJsonObject request) { return send(request); };
   connect(&soundCenter, &SoundCenter::controlsChanged, this, [this] {
     for (auto &[_, agent] : agents)
@@ -113,6 +174,7 @@ void Viewer::initializeWorkspace() {
                              {"theme", "system"},
                              {"startFusion", true},
                              {"recoverPersonal", settings.value("recoverLink", true).toBool()},
+                             {"recoverWake", true},
                              {"recoverLink", false},
                              {"hideOnShare", true},
                              {"playOnConnect", true},
@@ -130,6 +192,7 @@ void Viewer::initializeWorkspace() {
                              {"hotkey", customShortcut ? "off" : "optSpace"},
                              {"hotkeyTarget", customShortcut ? "palette" : "start"},
                              {"rememberDevices", true},
+                             {"temporaryDays", 0},
                              {"lanKey", true},
                              {"useSystemAccent", false},
                              {"quitRemote", false},
@@ -270,6 +333,7 @@ void Viewer::clear() {
   scheduling = false;
   layoutDue = QDeadlineTimer(700);
   displayInfo.clear();
+  cancelDisplayRestore();
   parked.clear();
   solo.clear();
   finishLaunch();
@@ -321,6 +385,12 @@ void Viewer::closeSession(bool staySignedIn) {
     rememberLibrary();
   else
     libraryCache.clear();
+  cancelWorkspace();
+  workspaceFrames.clear();
+  captureGroup.clear();
+  tiledGroup.clear();
+  beforeTiling.clear();
+  clearWorkspaceIssues();
   cancelLibraryLaunch();
   diagnostic.retire();
   stopConnection();
@@ -341,6 +411,7 @@ void Viewer::closeSession(bool staySignedIn) {
   broker.revoke();
   cancelAutomation("disconnected", false);
   automationPaused = false;
+  adminOp = 0;
   epoch = 0;
   pendingArtwork.clear();
   clear();
@@ -350,6 +421,8 @@ void Viewer::closeSession(bool staySignedIn) {
   ++keyRequest;
   peerKey.clear();
   peerHostName.clear();
+  presentationLan.clear();
+  alternate.reset();
   pairAlias.clear();
   trustSince = 0;
   trustDays = trustScope = 0;
@@ -580,17 +653,23 @@ void Viewer::trayEvent(const QJsonObject &j) {
   emit trayChanged();
 }
 void Viewer::switchMode() {
+  const bool switching = fusionIntent && fusionIntent->op && !isFusion;
+  stopPendingOpen(false);
+  if (!switching) requestModeChange();
+}
+quint64 Viewer::requestModeChange() {
   if (!connected() || hiddenView || layoutChanging() || !(rights & (isFusion ? zeph::Desktop : zeph::Fusion)))
-    return;
+    return 0;
+  cancelDisplayRestore();
   if (!isFusion) {
     // Keep the per-device target when returning from the full desktop.
     if (fusionTarget().isEmpty())
       requestedView = "standard";
     stopLayout = false;
   }
-  send({{"action", "mode"},
-        {"mode", isFusion ? "desktop" : "fusion"},
-        {"keepLayout", prefs.value("keepLayout").toBool()}});
+  return send({{"action", "mode"},
+               {"mode", isFusion ? "desktop" : "fusion"},
+               {"keepLayout", prefs.value("keepLayout").toBool()}});
 }
 quint64 Viewer::moveToDisplay(int id, QString screen) {
   auto op = layoutAction(id, screen, false);
@@ -661,6 +740,7 @@ void Viewer::selectDisplay(QString d) { showDesktop(d, false, false); }
 void Viewer::showDesktop(QString d, bool temporary, bool all) {
   if (layoutChanging() || !(rights & zeph::Desktop) || (!d.isEmpty() && !displays.contains(d)))
     return;
+  cancelDisplayRestore();
   QJsonObject request{{"action", temporary && isFusion ? "preview" : "display"},
                       {"display", d.isEmpty() ? displayedScreen : d},
                       {"keepLayout", prefs.value("keepLayout").toBool()},
@@ -728,7 +808,7 @@ int Viewer::pendingDialogId() const {
   if (!connected() || !isFusion || hiddenView || onSecureDesktop || fileView ||
       agentLink || desktopPause)
     return 0;
-  int foreground = 0, chooser = 0;
+  int foreground = 0, chooser = 0, owned = 0;
   for (auto it = sources.cbegin(); it != sources.cend(); ++it) {
     const auto &row = it.value();
     if (it.key() <= 0 || row["epoch"].toInteger() != qint64(epoch) ||
@@ -741,9 +821,17 @@ int Viewer::pendingDialogId() const {
       chooser = it.key();
       if (row["dialogForeground"].toBool())
         foreground = it.key();
+    } else if (row["activeDialog"].toBool() && !row["popupSurface"].toBool() &&
+               !row["menu"].toBool() && !row["systemDialog"].toBool() &&
+               !row["app"].toString().isEmpty()) {
+      const auto parent = sources.constFind(row["owner"].toInt());
+      if (parent != sources.cend() && parent.key() != it.key() &&
+          parent.value()["app"] == row["app"] && parent.value()["epoch"] == row["epoch"] &&
+          parent.value()["track"].toInteger() > 0 && !parent.value()["restricted"].toBool())
+        owned = it.key();
     }
   }
-  return foreground ? foreground : chooser;
+  return foreground ? foreground : owned ? owned : chooser;
 }
 bool Viewer::showPendingDialog() {
   const int id = pendingDialogId();
@@ -777,12 +865,16 @@ QVariantList Viewer::monitors() const {
   for (const auto &key : displays) {
     auto row = displayInfo.value(key).toVariantMap();
     row["displayNumber"] = displayNumber(key, rows.size());
+    row["output"] = outputFor(key);
+    row["canRoute"] = !outputPath(key).isEmpty();
     rows << row;
   }
   return rows;
 }
 QJsonObject Viewer::agentConfiguration(const QString &app) const {
   auto j = QJsonObject::fromVariantMap(appPreferences(app));
+  for (const auto *local : {"macOutput", "windowRate", "windowQuality", "launchView", "launchAction"})
+    j.remove(local);
   j["type"] = "config";
   j["device"] = device;
   j["label"] = deviceName();
@@ -811,6 +903,9 @@ QJsonObject Viewer::agentConfiguration(const QString &app) const {
                                         {"hdr", info["hdrActive"].toBool()}};
     }
     j["screenDetails"] = screenDetails;
+    j["canArrangeScreens"] = !localOutputs.isEmpty() && !outputPath().isEmpty() &&
+                              !displays.isEmpty() && (rights & zeph::Desktop);
+    j["desktopRoutes"] = desktopRoutes();
   }
   if (app.isEmpty() && soundCenter.personal() && !onSecureDesktop) {
     j["systemSound"] = true;
@@ -904,6 +999,10 @@ void Viewer::setPreference(QString key, QVariant value) {
     return;
   if (key == "frameRate" || key == "chroma")
     value = value.toInt();
+  if (key == "temporaryDays") {
+    if (!zeph::document::retentionDays(value.toInt())) return;
+    value = value.toInt();
+  }
   if (key == "frameLimit")
     value = qBound(1, value.toInt(), 240);
   if (key == "bitrate")
@@ -917,6 +1016,7 @@ void Viewer::setPreference(QString key, QVariant value) {
   if (prefs.value(key) == value)
     return;
   prefs[key] = value;
+  if (key == "temporaryDays") documentCenter.retentionChanged();
   if ((key == "axEnabled" || key == "axInput") && !value.toBool() &&
       pending.key.startsWith("AX:"))
     cancelAutomation("ax-disabled");
@@ -935,15 +1035,40 @@ void Viewer::setPreference(QString key, QVariant value) {
   if (loadingKey && !selfHosted() && milestones.contains("identity") &&
       !value.toBool() && (key == "lanKey" || key == "rememberDevices"))
     cancelOpening();
+  if (sleepIntent && !value.toBool() &&
+      (key == "recoverWake" || key == "rememberDevices" ||
+       (key == "lanKey" && sleepIntent->domain.isEmpty())))
+    sleepIntent.reset();
   if (recovery && !value.toBool() &&
       ((key == (recovery->personal ? "recoverPersonal" : "recoverLink") &&
         !recovery->afterDesktop && !recovery->afterSleep) || key == "rememberDevices" ||
+       (key == "recoverWake" && recovery->afterSleep) ||
        (key == "lanKey" && recovery->domain.isEmpty())))
     cancelOpening();
   if (key == "rememberDevices" && !value.toBool()) {
+    clearSessionHistory();
+    cancelDisplayRestore();
     settings.remove("deviceViews");
+    settings.remove("linkedCards");
+    settings.remove("versionReceipts");
+    settings.remove("localOutputs");
+    tiledGroup.clear();
+    beforeTiling.clear();
+    if (!captureGroup.isEmpty()) {
+      captureGroup.clear();
+      Q_EMIT desktopLayoutResult(false);
+    }
+    settings.remove("workspaces");
+    workspaceFrames.clear();
+    cancelWorkspace();
+    clearWorkspaceIssues();
+    groupBook.reset();
     libraryCache.clear();
     cancelLibraryLaunch();
+  }
+  if ((key == "lanKey" || key == "rememberDevices") && !value.toBool()) {
+    presentationLan.clear();
+    alternate.reset();
   }
   if (key == "lanKey" || key == "rememberDevices")
     emit devicesChanged();
@@ -1028,6 +1153,7 @@ void Viewer::applyAccess(const QJsonObject &j) {
   documentCenter.supportsSendHere = documentCenter.supportsDrop && j["sendHere"].toBool();
   documentCenter.supportsOpen =
       fresh && j["fileVersion"].toInt() >= 4 && j["openDocuments"].toBool();
+  documentCenter.configurePolicy(personal && j["documentPolicy"].toInt() == 1);
   // An assistance ticket has the same peer key as a regular connection,
   // but no verified device binding. Never open its saved TCP rules.
   const bool keepPorts = !oneTimePair && !peerKey.isEmpty() && (!selfHosted() || !trustRecord().isEmpty());
@@ -1348,7 +1474,56 @@ bool Viewer::closeEntry(QVariantMap entry) {
   return send({{"action", "close"}, {"id", id}, {"track", row["track"]},
                {"geometry", row["geometry"]}}) != 0;
 }
+QString Viewer::adminSessionFor(const QString &app) const {
+  const auto meta = apps.constFind(app);
+  if (meta == apps.cend() || !meta.value()["launchable"].toBool() ||
+      !meta.value()["adminLaunch"].toBool() || !personalControl() ||
+      !isFusion || isPreview || hiddenView || desktopPause || onSecureDesktop ||
+      oneTimePair || !zeph::granted(rights, zeph::Fusion | zeph::Launch | zeph::Input))
+    return {};
+  return QString::number(epoch);
+}
+bool Viewer::runAsAdministrator(QVariantMap entry) {
+  const auto app = entry.value("app").toString();
+  const int id = entry.value("id").toInt();
+  const auto source = sources.value(id);
+  const auto session = adminSessionFor(app);
+  if (suspended || app.isEmpty() || session.isEmpty() ||
+      entry.value("adminSession").toString() != session ||
+      (id && (source["app"] != app || source["restricted"].toBool() ||
+              source["owner"].toInt())) ||
+      entry.value("uid").toString() != app + "/" + QString::number(id) +
+          "/" + QString::number(source["track"].toInteger())) {
+    emit adminNotice("unavailable");
+    return false;
+  }
+  if (adminOp) {
+    emit adminNotice("busy");
+    return false;
+  }
+  // Explicit, one-shot action. Never reuse an existing ordinary window,
+  // persist this in a workspace, or turn a reconnect into a new UAC prompt.
+  cancelWorkspace();
+  cancelLibraryLaunch();
+  finishLaunch();
+  adminOp = send({{"action", "launchAdmin"}, {"app", app}});
+  if (!adminOp) {
+    emit adminNotice("failed");
+    return false;
+  }
+  parked.remove(app);
+  if (!solo.isEmpty() && solo != app)
+    focusApp({});
+  QTimer::singleShot(120000, this, [this, ticket = adminOp] {
+    if (ticket == adminOp) {
+      adminOp = 0;
+      emit adminNotice("timeout");
+    }
+  });
+  return true;
+}
 void Viewer::selectEntry(QVariantMap entry) {
+  if (!work.selecting) cancelWorkspace();
   cancelLibraryLaunch();
   int id = entry.value("id").toInt();
   QString app = entry.value("app").toString();
@@ -1365,6 +1540,7 @@ void Viewer::selectEntry(QVariantMap entry) {
   if (!id &&
       (!apps.value(app)["launchable"].toBool() || !(rights & zeph::Launch)))
     return;
+  if (!id && !work.selecting) id = appOpenTarget(app, 0);
   // The host waits for a new top-level window and rejects duplicate
   // launches while it is starting. Preserve the first request's receipt.
   if (!id && launchOp && launching == app)
@@ -1987,7 +2163,7 @@ void Viewer::readAgent(Agent &a) {
           j["inputVersion"].toInteger(-1) == inputVersion) {
         auto why = j["problem"].toString();
         dropCenter.receipt(row["id"].toInt(), true,
-                           why == "scope" || why == "selection" || why == "preparing"
+                           why == "scope" || why == "selection" || why == "preparing" || why == "unclearItem"
                                ? why : QStringLiteral("wait"));
       }
       continue;
@@ -2028,7 +2204,7 @@ void Viewer::readAgent(Agent &a) {
             emit documentCenter.directResult("dropRejected");
           }
         } else {
-          documentCenter.inspect(list, a.app, {}, true);
+          documentCenter.inspect(list, a.app, {}, DocumentCenter::Delivery::Drop);
         }
       }
       continue;
@@ -2039,6 +2215,31 @@ void Viewer::readAgent(Agent &a) {
           source["systemDialog"].toBool() && source["app"] == a.app &&
           source["track"] == j["track"] && source["geometry"] == j["geometry"])
         ++localDialogMoves;
+      continue;
+    }
+    if (j["type"] == "desktopFrames") {
+      if (fresh && a.app.isEmpty()) desktopLayoutReceipt(j);
+      continue;
+    }
+    if (j["type"] == "macWindowMoved") {
+      const auto row = sources.value(j["id"].toInt());
+      if (fresh && isFusion && row["epoch"] == j["epoch"] && row["app"] == a.app &&
+          row["track"] == j["track"])
+        emit macWindowMoved(j["ok"].toBool());
+      continue;
+    }
+    if (j["type"] == "workspaceApplied") {
+      if (fresh) workspaceReceipt(a.app, j);
+      continue;
+    }
+    if (j["type"] == "workspacePlacement") {
+      const int id = j["id"].toInt();
+      const auto row = sources.value(id);
+      if (fresh && canSaveWorkspace() && prefs.value("rememberMacFrames").toBool() &&
+          FusionPlacement::eligible(row) && row["app"] == a.app && row["epoch"] == j["epoch"] &&
+          row["geometry"] == j["geometry"] && row["track"] == j["track"] &&
+          FusionPlacement::validFrame(j["macFrame"].toArray()))
+        workspaceFrames[id] = j;
       continue;
     }
     if (j["type"] == "macPlacement") {
@@ -2117,13 +2318,15 @@ void Viewer::readAgent(Agent &a) {
       continue;
     }
     if (j["type"] == "desktopDestination") {
-      static const QSet<QString> pages{"keyboard", "display", "details", "sound",
+      static const QSet<QString> pages{"keyboard", "display", "routes", "details", "sound",
                                        "queue", "clipboard", "panel", "filesOnly",
                                        "pauseInput", "resumeInput"};
       const auto target = j["target"].toString();
       if (fresh && a.app.isEmpty() && !hiddenView && !onSecureDesktop &&
           (!isFusion || isPreview) && j["epoch"].toInteger(-1) == qint64(epoch) &&
           pages.contains(target)) {
+        if (target == "routes" && (localOutputs.isEmpty() || outputPath().isEmpty() ||
+                                   displays.isEmpty() || !(rights & zeph::Desktop))) continue;
         if (target == "pauseInput" || target == "resumeInput") {
           holdInput(target == "pauseInput");
         } else if (target == "filesOnly") {
@@ -2270,6 +2473,12 @@ void Viewer::readAgent(Agent &a) {
       trace.record("discarded");
       continue;
     }
+    // Once the user takes over, don't keep raising other apps over them.
+    if (action == "down" || action == "text" || action == "pasteRequest" ||
+        (action == "key" && j["down"].toBool())) {
+      if (!work.name.isEmpty() || !libraryRequest.app.isEmpty()) stopPendingOpen(false);
+      if (resumeMultiple || !resumeOutputs.isEmpty()) cancelDisplayRestore();
+    }
     // A selector lives in a separate Mac process. Office can also replace
     // its launch window with an editor. Only a fresh typing gesture may
     // check the exact foreground surface. Never activate or replay a key.
@@ -2297,6 +2506,16 @@ void Viewer::readAgent(Agent &a) {
     const bool copied = copyGesture && action == "key" &&
                         j["down"].toBool() && j["vk"].toInt() == 'C';
     trace.op = send(j);
+    // Escape can retire a launch surface (Word backstage) after the
+    // initial focus check has been consumed. Let the next real typing
+    // gesture check its own foreground HWND once, never raise or replay.
+    if (trace.op && isFusion && !agentLink && !onSecureDesktop && !desktopPause &&
+        !reselectAfterDesktop && !needsTarget() && !a.app.isEmpty() &&
+        action == "key" && j["vk"].toInt() == 27 && j["down"].toBool() &&
+        !row["owner"].toInt() && !row["menu"].toBool() && !row["restricted"].toBool() &&
+        !row["systemDialog"].toBool() && !row["secureDialog"].toBool() &&
+        !row["blankPopup"].toBool() && !row["passivePopup"].toBool())
+      typingFocus = {false, a.app, QDeadlineTimer(10000)};
     if (reclaim)
       retakeOp = trace.op;
     if (trace.op && copied && personalControl())
@@ -2835,6 +3054,7 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
     const auto last = j["protoMax"].toInteger(legacy);
     peerBuild = QString::fromStdString(zeph::reportedBuild(j["build"].toString().toStdString()));
     peerProtocol = int(zeph::commonProtocol(first, last));
+    if (peerProtocol) remoteRange = {int(first), int(last)};
     if (t == "protocolMismatch" || !peerProtocol) {
       peerProtocol = 0;
       disconnectHost();
@@ -2860,6 +3080,8 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
   if (t == "reset") {
     typingFocus = {};
     healthVersion = j["checkVersion"].toInt() == 1;
+    canOfferRelease = j["releaseVersion"].toInt() == 1;
+    canStageRelease = canOfferRelease && j["releaseDownloadVersion"].toInt() == 1;
     bool first = !epoch;
     FusionPlacement::Snapshot origins;
     if (desktopPause)
@@ -2947,10 +3169,14 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
       recordStage("desktopRestored");
     }
     const auto restoreDisplay = first && recovery ? recovery->hdTarget : QString{};
+    const auto previousOutputs = first && recovery && recovery->retryTransport()
+        ? recovery->outputs : QStringList{};
     TransferCenter::Interrupted pendingCopies;
     if (first && recovery && recovery->retryTransport())
       pendingCopies = std::move(recovery->interrupted);
     if (first) {
+      if (recovery && recovery->linked)
+        alternate = recovery->linked;
       recovery.reset();
       recordStage("granted");
     }
@@ -2972,8 +3198,10 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
     note = onSecureDesktop ? "Windows 安全桌面"
                            : isFusion ? "融合视图" : "传统桌面";
     applyAccess(j);
-    if (personalControl() && !onSecureDesktop && !pendingCopies.items.isEmpty())
+    if (personalControl() && !onSecureDesktop && !pendingCopies.empty())
       fileCenter.offerInterrupted(std::move(pendingCopies));
+    if (first && personalControl() && selfHosted() && !oneTimePair)
+      presentationLan = linkedPresentation(expectedBinding, peerKey);
     if (first && !remoteHostName.isEmpty())
       send({{"action", "viewerInfo"}, {"viewerName", localName()}});
     if (onSecureDesktop) {
@@ -2993,6 +3221,7 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
           zeph::granted(rights, zeph::Layout) ? restoreDisplay : fusionTarget();
     supportsMedia = j["mediaVersion"].toInt() == 2;
     supportsDelay = supportsMedia && j["delayVersion"].toInt() == 1;
+    supportsWindowPicture = supportsMedia && j["windowPictureVersion"].toInt() == 1;
     configureVideo();
     if (first && !agentLink && prefs.value("rememberDevices").toBool())
       saveDevice({}, {});
@@ -3002,10 +3231,37 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
       saveView();
     const bool preferFusion = requestedView.isEmpty()
         ? prefs.value("startFusion").toBool() : requestedView != "desktop";
-    if (!onSecureDesktop && first && preferFusion && !isFusion && (rights & zeph::Fusion))
-      QTimer::singleShot(0, this, [this, link = keyRequest] {
-        if (connected() && link == keyRequest && !isFusion && !onSecureDesktop)
-          switchMode();
+    if (!first || preferFusion || isFusion || onSecureDesktop) {
+      cancelDisplayRestore();
+    } else if (personalControl() && !previousOutputs.isEmpty()) {
+      resumeOutputs = previousOutputs;
+      displayGrace = QDeadlineTimer(2000);
+      reopenDisplays.start();
+    } else if (first && !restored) {
+      resumeMultiple = reopenAllScreens();
+      if (resumeMultiple) {
+        displayGrace = QDeadlineTimer(2000);
+        reopenDisplays.start();
+      }
+    }
+    const bool enterFusion = !onSecureDesktop && first && preferFusion && !isFusion && (rights & zeph::Fusion);
+    if (!work.name.isEmpty() || !libraryRequest.app.isEmpty() || documentCenter.requestingFiles()) {
+      if (enterFusion)
+        fusionIntent = FusionIntent{0, QDeadlineTimer(8000)};
+      else if (!isFusion || (!first && (!fusionIntent || !fusionIntent->op ||
+                                        fusionIntent->expires.hasExpired())))
+        stopPendingOpen(true);
+      else
+        fusionIntent.reset();
+    }
+    if (enterFusion)
+      QTimer::singleShot(0, this, [this, link = keyRequest, prior = epoch] {
+        if (connected() && link == keyRequest && epoch == prior && !isFusion && !onSecureDesktop) {
+          const auto op = requestModeChange();
+          if (!fusionIntent) return;
+          if (op) fusionIntent->op = op;
+          else stopPendingOpen(true);
+        }
       });
   } else if (t == "report" || t == "videoStats" || t == "resumeVideo" ||
              t == "still" || t == "detailReset") {
@@ -3073,6 +3329,7 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
     if (key.startsWith('s')) {
       int id = key.mid(1).toInt();
       windowKeywords.remove(id);
+      workspaceFrames.remove(id);
       const auto removed = sources.take(id);
       if (removed["app"] == chooserAgent && removed["systemDialog"].toBool() &&
           !removed["restricted"].toBool() && !removed["secureDialog"].toBool() &&
@@ -3121,7 +3378,10 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
                        sources.value(id)["app"].toString() == app;
     finishLaunch(!found);
     if (found) {
-      selectEntry({{"id", id}, {"app", app}});
+      if (work.ticket && work.ticket == quint64(j["op"].toInteger()))
+        selectForWorkspace(app, id);
+      else
+        selectEntry({{"id", id}, {"app", app}});
       if (isFusion && !hiddenView && !suspended && (rights & zeph::Input) &&
           !sources.value(id)["restricted"].toBool())
         typingFocus = {false, app, QDeadlineTimer(10000), id};
@@ -3157,13 +3417,26 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
     auto it = agents.find(row["app"].toString());
     if (it != agents.end())
       write(*it->second, wire(j));
+  } else if (t == "documentClosed") {
+    documentCenter.reply(j);
   } else if (t == "ack") {
+    if (j["action"] == "launchAdmin") {
+      if (adminOp && j["op"].toInteger() == qint64(adminOp)) {
+        adminOp = 0;
+        if (!j["ok"].toBool())
+          emit adminNotice(j["reason"].toString());
+      }
+      return;
+    }
     if (firstInput && j["op"].toInteger() == qint64(firstInput))
       recordStage(j["ok"].toBool() ? "ack" : "rejected");
     clickTrace(j).record(j["ok"].toBool() ? "ack" : "rejected");
     documentCenter.reply(j);
     confirmLayout(j);
     confirmScreenChange(j);
+    if (fusionIntent && fusionIntent->op && j["action"] == "mode" &&
+        j["op"].toInteger() == qint64(fusionIntent->op) && !j["ok"].toBool())
+      stopPendingOpen(true);
     if (layoutOp && layoutOp == quint64(j["op"].toInteger())) {
       layoutOp = 0;
       // Ignore replies if the user already returned to standard Fusion.
@@ -3214,6 +3487,8 @@ void Viewer::receive(QJsonObject j, uint64_t arrivalMs) {
     const auto action = j["action"].toString();
     const auto op = j["op"].toInteger();
     const bool ok = j["ok"].toBool();
+    if (action == "releaseOffer" && op > 0)
+      releases.receipt(quint64(op), ok);
     if (action == "trayOpen" && !ok && op > 0 && op == qint64(trayOperation))
       finishTray(false);
     const bool reclaimed = action == "retake" && retakeOp && qint64(retakeOp) == op;
@@ -3624,6 +3899,7 @@ void Viewer::tick() {
     update = true;
   }
   mediaTick();
+  if (fusionIntent && fusionIntent->expires.hasExpired()) stopPendingOpen(true);
   if (catalogDirty) {
     scheduling = true;
     catalogDirty = false;
@@ -3633,9 +3909,13 @@ void Viewer::tick() {
   } else if (!libraryRequest.app.isEmpty() && libraryRequest.expires.hasExpired()) {
     cancelLibraryLaunch();
     emit libraryUnavailable();
+  } else if (libraryRequest.windowGrace && libraryRequest.windowGrace->hasExpired() && isFusion) {
+    activateLibraryRequest();
   }
   if (scheduling)
     autoLayout();
+  if (!work.name.isEmpty())
+    workspaceTick();
   if (update)
     emit changed();
 }

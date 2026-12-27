@@ -31,13 +31,43 @@ pub struct Service {
     pub grants: HashMap<String, Grant>,
     pub nonces: HashMap<(String, String), i64>,
     pub sessions: HashMap<String, Session>,
+    pub connection_times: crate::connection_times::Recent,
     pub codes: HashMap<String, Assistance>,
     pub nodes: HashMap<String, Node>,
     pub last_backup: i64,
+    pub executable_sha256: Option<String>,
     start: Instant,
-    started: i64,
+    pub started: i64,
     login_attempts: Vec<i64>,
     time_requests: Vec<i64>,
+}
+
+// Match the checksum reported by the maintenance CLI. Read once before
+// accepting connections and never return a filesystem path to the browser.
+fn executable_digest() -> Option<String> {
+    use ring::digest::{Context, SHA256};
+    use std::io::Read;
+    #[cfg(target_os = "linux")]
+    let mut file = std::fs::File::open("/proc/self/exe").ok()?;
+    #[cfg(not(target_os = "linux"))]
+    let mut file = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+    let mut digest = Context::new(&SHA256);
+    let mut buf = [0u8; 16384];
+    loop {
+        let count = file.read(&mut buf).ok()?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buf[..count]);
+    }
+    Some(
+        digest
+            .finish()
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
 }
 
 impl Service {
@@ -62,8 +92,10 @@ impl Service {
             grants: HashMap::new(),
             nonces: HashMap::new(),
             sessions: HashMap::new(),
+            connection_times: Default::default(),
             codes: HashMap::new(),
             last_backup: 0,
+            executable_sha256: executable_digest(),
             start: Instant::now(),
             started: now()?,
             login_attempts: Vec::new(),
@@ -170,7 +202,7 @@ impl Service {
                 let mut service = lock()?;
                 let at = service.tick()?;
                 audit(&service.store.db, at, "backup", &account.id)?;
-                Ok(json!({"file":file}))
+                Ok(json!({"file":file,"created":at}))
             }
             _ => service.route(endpoint, bearer, body),
         }

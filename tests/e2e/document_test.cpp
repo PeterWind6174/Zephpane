@@ -1,4 +1,6 @@
 #include "../../endpoints/windows/host/documents.h"
+#include "../../endpoints/windows/host/document-watch.h"
+#include "../../endpoints/windows/host/temporary-documents.h"
 #include "../../endpoints/windows/host/file-drop.h"
 #include "transfer.h"
 #include <algorithm>
@@ -8,6 +10,8 @@
 #include <iostream>
 #include <random>
 #include <thread>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <winrt/base.h>
 
 namespace fs = std::filesystem;
@@ -121,6 +125,10 @@ void launchPaint(const fs::path &root, const std::string &file,
 int main(int argc, char **argv) {
   try {
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    require(documentProfile(App{L"v", L"Visual Studio", L"devenv.exe", L"v"}) == L"studio" &&
+                documentProfile(App{L"c", L"Code", L"Code.exe", L"c"}) == L"code" &&
+                documentProfile(App{L"z", L"ZCode", L"ZCode.exe", L"z"}) == L"code",
+            "document type suggestions");
     std::string id = "ZP-Doc-" + std::to_string(std::random_device{}()) + "-" +
                      std::to_string(std::random_device{}());
     require(notepadText(L"sample.TXT") && notepadText(L"笔记.md") &&
@@ -128,24 +136,103 @@ int main(int argc, char **argv) {
             !notepadText(L"note.txt.exe") && !notepadText(L"photo.png") &&
             !notepadText(L"data") && !notepadText(L"link.lnk"), "notepad drop type");
     windowdrop::RowHit hit{{-100, 60}};
+    require(!hit.blank(-1) && !hit.blank(5) && !hit.blank(300) && hit.blank(0),
+            "unavailable row lookup is not an empty list");
+    hit.inspectedRows = 4;
+    require(hit.blank(4) && !hit.blank(5), "partial row lookup cannot confirm blank space");
+    hit.listBackground = true;
+    require(hit.blank(300), "direct list background hit in a large folder");
     hit.consider({-200, 20, 0, 60}, L"Previous");
+    require(!hit.ambiguous && hit.label.empty(), "adjacent row is not a hit");
     hit.consider({-200, 60, 0, 100}, L"..\\elsewhere");
-    require(hit.label.empty() && !windowdrop::RowHit::valid(L"..") &&
+    require(hit.ambiguous && hit.label.empty() && !hit.blank(0) && !hit.blank(4) &&
+                !windowdrop::RowHit::valid(L"..") &&
                 !windowdrop::RowHit::valid(L"C:") &&
                 !windowdrop::RowHit::valid(std::wstring(L"bad\0name", 8)), "reject paths and misses");
+    hit = windowdrop::RowHit{{-100, 60}};
+    hit.consider({-200, 60, 0, 100}, L"");
+    hit.consider({-200, 60, 0, 100}, L"unrelated");
+    require(hit.ambiguous && hit.label.empty(), "unreadable row is not empty space");
+    hit = windowdrop::RowHit{{-100, 60}};
     hit.consider({-200, 60, 0, 100}, L"目标文件夹");
     const windowdrop::Target marked{L"C:\\Downloads\\Notes", true, nullptr, true, hit.area};
     require(hit.label == L"目标文件夹" && marked.contains({-3, 62}) &&
             !marked.contains({-3, 100}), "child at release on secondary display");
     hit.consider({-200, 60, 0, 100}, L"Other");
     require(hit.ambiguous && hit.label.empty(), "overlapping items");
-    const windowdrop::Target child{L"C:\\Downloads\\Notes", true, nullptr, true};
+    const HWND pane = reinterpret_cast<HWND>(101);
+    const windowdrop::Target child{L"C:\\Downloads\\Notes", true, nullptr, true, {}, pane};
     require(child.sameFolder(child) &&
-            !child.sameFolder({L"C:\\Downloads", true}) &&
-            !child.sameFolder({child.directory, true}) &&
-            !child.sameFolder({child.directory, true, L"changed", true}) &&
+            !child.sameFolder({L"C:\\Downloads", true, nullptr, true, {}, pane}) &&
+            !child.sameFolder({child.directory, true, nullptr, false, {}, pane}) &&
+            !child.sameFolder({child.directory, true, L"changed", true, {}, pane}) &&
+            !child.sameFolder({child.directory, true, nullptr, true, {}, reinterpret_cast<HWND>(202)}) &&
+            !child.sameFolder({child.directory, true, nullptr, true}) &&
             !child.sameFolder({}), "do not redirect a previewed folder after a tab or row change");
     Fixture temp(id);
+    {
+      const auto root = temp.root / L"Exchange";
+      const auto sub = std::string("Temporary/Zephpane-") + std::string(32, 'a') + "/";
+      fs::create_directories(root / sub);
+      TemporaryDocuments pool(root, std::string(64, 'c')), other(root, std::string(64, 'd'));
+      for (auto name : {"recent", "expired", "untracked", "open", "replaced"}) {
+        const auto relative = sub + name + ".txt";
+        const auto path = root / relative;
+        std::ofstream(path) << "temporary";
+        if (name != std::string("untracked")) pool.record(relative);
+        if (name == std::string("replaced")) {
+          fs::rename(path, root / sub / "renamed.txt");
+          std::ofstream(path) << "other";
+        }
+        fs::last_write_time(path, fs::file_time_type::clock::now() -
+            std::chrono::days(name == std::string("recent") ? 10 : 15));
+      }
+      auto openPath = root / sub / "open.txt";
+      auto held = CreateFileW(openPath.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+      require(held != INVALID_HANDLE_VALUE, "editor lock");
+      require(!pool.clean(0) && !pool.clean(2) && !other.clean(14), "disabled, invalid or wrong owner");
+      require(pool.clean(14) == 1 && !fs::exists(root / sub / "expired.txt") &&
+              fs::exists(root / sub / "recent.txt") && fs::exists(root / sub / "untracked.txt") &&
+              fs::exists(openPath) && fs::exists(root / sub / "replaced.txt"), "per-file age and identity");
+      const auto now = std::chrono::steady_clock::now();
+      DocumentWatch watch(1, L"editor", openPath, L"text", now);
+      require(!watch.poll(now) && !watch.poll(now + 500ms), "no return while open");
+      CloseHandle(held);
+      require(!watch.poll(now + 1s), "settling");
+      std::ofstream(openPath, std::ios::app) << "final";
+      require(!watch.poll(now + 2100ms) && watch.poll(now + 3200ms).value_or(false), "stable final save");
+      DocumentWatch unknown(2, L"editor", openPath, L"text", now);
+      require(unknown.poll(now + 35s) == false, "unconfirmed editor remains manual");
+      require(pool.clean(7) == 1 && !fs::exists(root / sub / "recent.txt"), "changed retention");
+      const auto leaf = std::string("Temporary/Zephpane-") + std::string(32, 'e') + "/";
+      fs::create_directories(root / leaf);
+      std::ofstream(root / leaf / "only.md") << "single file";
+      pool.record(leaf + "only.md");
+      fs::last_write_time(root / leaf / "only.md", fs::file_time_type::clock::now() - 40 * 24h);
+      require(pool.clean(30) == 1 && !fs::exists(root / leaf), "empty generated directory");
+      // A message-only window has normal lifetime semantics without displaying test UI.
+      Source editor;
+      editor.window = CreateWindowW(L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+      require(editor.window != nullptr, "message-only editor");
+      editor.pid = GetCurrentProcessId();
+      editor.app = L"editor";
+      editor.title = L"open.txt - Editor";
+      DocumentWatch tab(3, editor.app, openPath, L"text", now);
+      tab.observe(editor);
+      editor.title = L"other.txt - Editor";
+      tab.observe(editor);
+      require(!tab.poll(now + 40s), "tab change is not an exit");
+      DocumentWatch word(4, editor.app, openPath, L"word", now);
+      editor.title = L"open - Word";
+      word.observe(editor);
+      editor.title = L"Word";
+      word.observe(editor);
+      require(!word.poll(now + 4s) && word.poll(now + 6s).value_or(false), "empty Office frame");
+      DestroyWindow(editor.window);
+      require(!tab.poll(now + 41s) && tab.poll(now + 43s).value_or(false), "closed editor");
+      fs::remove_all(root);
+      fs::remove_all(temp.root / L"TemporaryReceipts");
+    }
     auto file = id + ".bmp";
     makeBitmap(temp.root / file);
     auto digest = sha(temp.root, file);
@@ -156,6 +243,31 @@ int main(int argc, char **argv) {
             "NUL");
     fs::copy_file(temp.root / file, temp.root / "run.exe");
     require(!verifyDocument(temp.root, "run.exe", digest), "executable");
+    require(!verifyDocument(temp.root, "run.exe", digest, true), "unrelated type");
+    fs::copy_file(temp.root / file, temp.root / "sample.MyNotes");
+    require(bool(verifyDocument(temp.root, "sample.MyNotes", digest)), "custom document extension");
+    fs::remove(temp.root / "sample.MyNotes");
+    for (auto name : {"example.sln", "examPle.SLNX"}) {
+      fs::copy_file(temp.root / file, temp.root / name);
+      require(!verifyDocument(temp.root, name, digest) &&
+              verifyDocument(temp.root, name, digest, true), "solution review");
+    }
+    if (argc == 2 && std::string(argv[1]) == "--associations") {
+      for (auto suffix : {L".sln", L".slnx"}) {
+        winrt::com_ptr<IEnumAssocHandlers> handlers;
+        if (FAILED(SHAssocEnumHandlers(suffix, ASSOC_FILTER_NONE, handlers.put()))) continue;
+        for (unsigned i = 0; i < 64; ++i) {
+          winrt::com_ptr<IAssocHandler> handler;
+          ULONG fetched{};
+          if (handlers->Next(1, handler.put(), &fetched) != S_OK || !fetched) break;
+          PWSTR path{};
+          if (SUCCEEDED(handler->GetName(&path)) && path &&
+              !_wcsicmp(fs::path(path).filename().c_str(), L"devenv.exe"))
+            std::wcout << suffix << L" Visual Studio registered\n";
+          CoTaskMemFree(path);
+        }
+      }
+    }
     require(!supportsDocument({}), "missing app");
     require(!supportsDocument({L"id", L"Untitled", L"", L"shell:any", L""}),
             "generic app");

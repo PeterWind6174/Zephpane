@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod auth;
+mod connection_times;
 mod crypto;
 mod device;
 mod error;

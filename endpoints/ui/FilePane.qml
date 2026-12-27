@@ -24,6 +24,8 @@ Rectangle {
     readonly property bool personal: !!d.session.sharing.clip.personal && !!info.canRestore
     readonly property bool idle: !info.loading && !info.paused && !center.queueBusy
     property var selected: []
+    property string locatedPath: ""
+    Timer { id: highlight; interval: 3800; onTriggered: pane.locatedPath = "" }
     property var edit: null
     readonly property var rows: host ? api.remote : api.local
     readonly property bool accepting: !!center.overTarget && center.targetPane === pane &&
@@ -60,7 +62,20 @@ Rectangle {
     }
     Connections {
         target: pane.api
+        function onLocated(remote: bool, file: string) {
+            if (remote !== pane.host || !pane.visible) return
+            pane.choose([])
+            const index = file ? pane.rows.findIndex(row => row.path === file) : -1
+            if (index < 0) {
+                pane.center.toast(pane.d.t("当前位置没有找到该项目。","目前位置沒有找到該項目。","Item not found in this folder."))
+                return
+            }
+            pane.locatedPath = file
+            highlight.restart()
+            entries.positionViewAtIndex(index, ListView.Center)
+        }
         function onListsChanged() {
+            pane.locatedPath = ""
             pane.center.fileDrag = null
             fileMenu.close()
             details.close()
@@ -173,7 +188,7 @@ Rectangle {
                     d: pane.d; small: true; quiet: true; start: true; Layout.fillWidth: true; Layout.minimumWidth: 24
                     enabled: !pane.info.loading
                     glyph: row.modelData.folder ? "folder" : "doc"
-                    selected: row.marked; text: row.modelData.name
+                    selected: row.marked || pane.locatedPath === row.modelData.path; text: row.modelData.name
                     hint: row.modelData.path + (pane.host && pane.info.download
                         ? pane.d.t(" · 拖到 Finder 以复制"," · 拖曳到 Finder 來複製"," · Drag to Finder to copy") : "")
                     detail: row.modelData.folder ? pane.d.t("目录","目錄","Folder") : pane.center.bytes(row.modelData.size)

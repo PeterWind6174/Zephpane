@@ -111,6 +111,7 @@ struct Exchange::Impl {
   const bool host;
   const uint32_t rights;
   const bool writeback, recycle;
+  const std::function<void(const std::string &)> created;
   std::vector<std::string> locations;
   std::unique_ptr<ZpFiles, decltype(&zp_files_free)> root{nullptr,
                                                           zp_files_free};
@@ -164,9 +165,10 @@ struct Exchange::Impl {
   FileResult current;
   bool inTransaction = false;
   Impl(DataPort &endpoint, bool server, uint32_t bits, const std::string &dir,
-       bool edits, bool canRecycle, const FileRoots &places)
+       bool edits, bool canRecycle, const FileRoots &places,
+       std::function<void(const std::string &)> onCreate)
       : wire(endpoint), host(server), rights(sanitize(bits)), writeback(edits),
-        recycle(canRecycle && granted(rights, fileRights)) {
+        recycle(canRecycle && granted(rights, fileRights)), created(std::move(onCreate)) {
     if (!(rights & (FileSend | FileReceive)) || dir.find('\0') != dir.npos)
       throw std::invalid_argument("file grant");
     uint32_t scope = ZP_FILE_READ | ZP_FILE_CREATE;
@@ -571,6 +573,9 @@ struct Exchange::Impl {
           drop.singleDigest = current.digest;
       }
     } else if (host && !stopped && base.empty()) {
+      // Notify only after a successful create, using the actual name after
+      // collision resolution. The callback is local to the file worker.
+      if (created && !current.conflict) created(current.actual);
       std::lock_guard guard(lock);
       if (receipts.size() >= 128)
         receipts.pop_front();
@@ -1010,9 +1015,9 @@ struct Exchange::Impl {
 };
 Exchange::Exchange(DataPort &wire, bool host, uint32_t rights,
                    const std::string &root, bool edits, bool recycle,
-                   const FileRoots &locations)
+                   const FileRoots &locations, std::function<void(const std::string &)> created)
     : p(std::make_unique<Impl>(wire, host, rights, root, edits, recycle,
-                               locations)) {}
+                               locations, std::move(created))) {}
 const std::vector<std::string> &Exchange::locations() const {
   return p->locations;
 }

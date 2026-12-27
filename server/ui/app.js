@@ -12,7 +12,21 @@ const words = {
     '将链接粘贴到 Zephpane 的服务地址栏。链接只分享服务地址、实例公钥和选路设置，登录前请核对。',
     '將連結貼到 Zephpane 的服務位址欄。連結只分享服務位址、執行個體公開金鑰和路由設定，登入前請核對。'],
   backupTitle: ['Database snapshots', '数据备份', '資料備份'],
-  lastSaved: ['Saved this session', '本次登录已备份', '本次登入已備份'],
+  lastSaved: ['Last snapshot from this console', '最近一次后台备份', '最近一次後台備份'],
+  snapshotMissing: ['No snapshot recorded in the recent console history.', '近期没有后台备份成功记录。','近期沒有後台備份成功紀錄。'],
+  runningSince: ['Started', '本次启动', '本次啟動'],
+  runtimeDigest: ['Running binary SHA-256', '运行程序 SHA-256', '執行程式 SHA-256'],
+  timings: ['Connection setup', '连接建立耗时', '連線建立耗時'],
+  endedRequests: ['Closed requests', '已结束请求', '已結束請求'],
+  acceptWait: ['Request to acceptance', '等待远端接受', '等候遠端接受'],
+  signalWait: ['Acceptance to first answer', '接受后完成首次信令交换', '接受後完成首次訊號交換'],
+  medianTime: ['Median', '中位数', '中位數'],
+  noTiming: ['No measurements yet', '暂无样本', '暫無樣本'],
+  timingHelp: [
+    'Up to 128 closed requests, kept in memory until restart or clearing activity. Each stage counts only completed samples. Waiting includes manual approval. See the Mac for the first frame and control latency.',
+    '统计最近 128 次已结束的请求，重启或清空审计时清除。每段只计已完成的样本。等待时间包括人工确认，首帧和操作延迟请在 Mac 上查看。',
+    '統計最近 128 次已結束的請求，重啟或清空稽核時清除。每段只計已完成的樣本。等候時間包括人工確認，首幀和操作延遲請在 Mac 上查看。'],
+  dbVersion: ['Database schema', '数据库版本', '資料庫版本'],
   all: ['All', '全部', '全部'],
   stale: ['Showing previous results', '正在显示上次结果', '正在顯示上次結果'],
   searchTable: ['Filter this list', '搜索列表', '搜尋清單'],
@@ -153,8 +167,8 @@ const words = {
   auditHelp: ['Latest 100 events. Only time, event type and reference are recorded.',
     '显示最近 100 条。仅记录时间、事件类型和标识。', '顯示最近 100 筆。僅記錄時間、事件類型和識別碼。'],
   clear_audit: ['Clear activity', '清除审计记录', '清除稽核記錄'],
-  clearHelp: ['All stored events will be removed. The clearing action is recorded.',
-    '将清除全部审计记录，并单独记录此次清除操作。', '將清除所有稽核記錄，並單獨記錄此次清除操作。'],
+  clearHelp: ['Stored events and connection timing samples will be removed. The clearing action is recorded.',
+    '将清除全部审计记录和连接耗时样本，并记录此次操作。', '將清除所有稽核記錄和連線耗時樣本，並記錄此次操作。'],
   time: ['Time', '时间', '時間'],
   event: ['Event', '事件', '事件'],
   done: ['Done', '完成', '完成'],
@@ -505,7 +519,7 @@ async function change(op, args) {
   close();
   if (result.code) codeDialog(result);
   else if (result.file) {
-    snapshotAt = time(Math.floor(Date.now()/1000));
+    if (result.created) snapshotAt = time(result.created);
     present(tr('backupDone'), el('code', 'info', result.file), el('p', '', tr('backupHelp')), primary('done', close));
   } else message(tr('updated'));
   // Never discard a one-time code because a later overview fetch failed.
@@ -528,6 +542,16 @@ function navigate(key) {
 const deviceState = (d) => d.state !== 'active' ? d.state :
     d.paused ? 'paused' : d.online ? 'online' : 'offline';
 
+function connectionTimes(sample) {
+  const duration = (ms) => ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' s';
+  const stage = (part) => !part?.count ? tr('noTiming') :
+    [part.count + ' / ' + sample.ended, tr('medianTime') + ' ' + duration(part.median_ms),
+      'P95 ' + duration(part.p95_ms)].join('  ·  ');
+  return section(title('timings'),
+    details(['endedRequests', String(sample.ended)], ['acceptWait', stage(sample.accept)],
+      ['signalWait', stage(sample.exchange)]),
+    el('p', '', tr('timingHelp')));
+}
 function overview() {
   const metrics = el('div', 'metrics');
   for (const [key, value, page] of [
@@ -544,10 +568,19 @@ function overview() {
     item.append(el('strong', '', String(value)));
     metrics.append(item);
   }
+  const runtime = data.runtime || {};
+  const saved = runtime.admin_snapshot ? time(runtime.admin_snapshot) : snapshotAt;
+  const fields = [['admin', data.login], ['version', data.version]];
+  if (runtime.started) fields.push(['runningSince', time(runtime.started)]);
+  if (runtime.schema) fields.push(['dbVersion', String(runtime.schema)]);
+  if (/^[a-f0-9]{64}$/.test(runtime.sha256)) {
+    fields.push(['runtimeDigest', copyValue('runtimeDigest', runtime.sha256)]);
+  }
   return [metrics, section(title('instance', button(tr('shareProfile'), profileDialog, 'action')), address(),
-    details(['admin', data.login], ['version', data.version])),
+    details(...fields)),
+    ...(data.connection_times ? [connectionTimes(data.connection_times)] : []),
     section(title('backupTitle', primary('backup', () => run(() => change('backup')))),
-      ...(snapshotAt ? [el('p', 'saved', tr('lastSaved') + ' · ' + snapshotAt)] : []),
+      saved ? el('p', 'saved', tr('lastSaved') + ' · ' + saved) : el('p', '', tr('snapshotMissing')),
       el('p', '', tr('backupHelp')))];
 }
 function users() {

@@ -26,6 +26,13 @@ stage=$(mktemp -d "$PWD/build/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Zephpane.app"
 ditto "$build_dir/Zephpane.app" "$app"
+mkdir -p "$app/Contents/Resources"
+printf '%s\n' "$id" > "$app/Contents/Resources/ZephpaneVersion"
+# Keep the release protocol with the signed artifact, including when an
+# archived build is published later from a newer source checkout.
+range=$(sed -nE 's/^.*protocolMin = ([0-9]+), protocolMax = ([0-9]+);.*/\1 \2/p' session-core/native/compatibility.h)
+printf '%s\n' "$range" | grep -Eq '^[0-9]+ [0-9]+$'
+printf '%s\n' "$range" > "$app/Contents/Resources/ZephpaneProtocol"
 notices="$app/Contents/Resources/Notices"
 test -s LICENSES/Cargo-dependencies.txt
 mkdir -p "$notices"

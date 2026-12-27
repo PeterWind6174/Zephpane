@@ -40,6 +40,34 @@ sudo python3 /var/lib/zephpane/setup.py up      # 从原目录恢复，不重建
 - 私有 CA 可用 `--ca /绝对路径/ca.pem` 供向导校验。每个客户端须另外由本地管理员为进程设置精确的 `ZP_CA_ORIGIN` 及绝对路径 `ZP_CA_FILE`，只提供公开 CA 证书。此设置不影响其他源及系统信任库。普通使用推荐公共受信证书。
 - 实例下的 `store/instance` 保存数据库和签名身份。证书以副本保存在 `https/chain.pem` 和 `https/key.pem`。轮换证书时先下线，保留属主和 0400 权限更新两份文件，再启动和体检。只在可信的独占目录中运行管理脚本。备份应加密且限制读取，切勿公开实例目录、私钥、`setup.key` 或 TURN 秘密。
 
+### 备份与恢复演练
+
+在分发包根目录运行下列命令。备份时输入管理员密码，向导会在操作结束时注销本次临时登录。两次在线备份需间隔至少一分钟。
+
+```sh
+sudo python3 deploy/setup.py backup --root /var/lib/zephpane
+```
+
+将输出的 SQLite 快照和 SHA-256 分开保管，另存 HTTPS 证书、配置和签名身份。快照用于灾难恢复。升级失败时优先恢复上一版程序并保留当前实例数据，避免新建账号和设备信任丢失。
+
+演练时选择全新的实例目录，按首次部署的一组参数运行 `up`，另外传入 `--root /var/lib/zephpane-recovered --from-snapshot /绝对路径/backup.sqlite --snapshot-sha256 已保存的64位小写十六进制摘要`。运行中的原实例保持不动，演练请使用独立主机或独立地址、端口和中继范围。新实例使用新公钥，重新设置管理员密码，恢复普通账号后重新登记设备。不要把演练链接发给日常设备。
+
+### 分发桌面端更新
+
+当前分发包的向导为新实例配置了私有下载目录。仅在需要镜像客户端更新时准备 Python 的 `cryptography` 模块。检查包内的 `deploy/publisher.pub` 与发行方提供的公钥是否一致。请只复制已签名的 `stable.json` 和对应的 `phase1-…/mac`、`phase1-…/windows`，保留目录结构。服务器无需发行私钥。
+
+```sh
+sudo python3 deploy/setup.py publish --root /var/lib/zephpane --channel /srv/zephpane-incoming
+sudo python3 deploy/setup.py release-status --root /var/lib/zephpane
+sudo python3 deploy/setup.py release-cleanup --root /var/lib/zephpane
+```
+
+发布先核验签名、有效期、构建号和两端文件，再原子切换清单。重复发布同一清单可安全重试。已有同号包不能替换，较旧的清单无法覆盖较新的清单。到期前可由发行方对原包重签。检查状态会重新读取两端文件并报告有效期。没有有效更新时仍可正常连接。
+
+`release-cleanup` 默认只预览。向导切换版本时会在镜像的 `.history` 中保存上一份签名清单。当前版、上一版、缺少记录的旧包和签发后 91 天内的包全部保留。确认手边有独立回退包后，可在预览命令后加 `--remove-build <列为可清理的完整构建号>`，一次只清理一版。它会重新验证签名和文件摘要，发现额外文件或清单过期时停止，不影响已安装客户端。
+
+设备登录并获准后，从「设置」检查更新。连接时，Mac 可以请求自己的 Windows 核对同一版本，最终安装由 Windows 向导确认。离线局域网不要求配置此服务。手工反代需完整采用 [Nginx 示例](nginx.conf.example) 的内部下载位置与代理标头，并将静态目录交给管理员写入，禁止直接对外开放。
+
 ## 手动部署与恢复
 
 控制入口只监听显式回环地址。请使用专用的非管理员系统账号、独立的私有目录和本地 SQLite 文件系统。此版本每个状态目录只允许一个进程持锁，不能多副本共享数据库。单独运行二进制时请自行管理启动方式。
@@ -111,6 +139,22 @@ TURN 部署使用另外的 coturn 进程。`secret` 应为随机不可猜的可�
 `at` 为节点实际采样的 Unix 秒，同一节点必须递增、与服务器同一 UTC 日且不早于当前时间 30 秒，不接受未来时间。`bytes` 为当日 UTC 零时以来累计的中继字节数，当天不得回退。`load` 为当前合计 kbit/s。上报超过 60 秒、健康为否或任一已启用限额达到阈值时，停止签发新凭据。`sessions` 限制并发租约数，`quota` 为每日字节上限，`kbps` 为新签发时的负载上限，后两项为 0 表示不设限。一个会话只选一个节点。凭据最长可用 120 秒，结束后在凭据到期前仍保守保留该名额。已签发的 coturn 凭据和既有分配不会通过控制面瞬时作废，端点必须及时关闭媒体，硬性流量限制和已建分配回收由 coturn 负责。此版本未包含节点读数采集器。
 
 ## 升级、恢复与回退
+
+使用本向导创建的在线实例，同一数据库版本之间可单独更换控制服务。先结束远程会话并核实发行包来源，再从已验证的新发行包执行下列命令。摘要使用发行包内 `zephpane-server` 可执行文件对应的 SHA-256。将示例中的实例目录与程序路径换成本机路径。
+
+```sh
+sudo python3 deploy/setup.py version --root /var/lib/zephpane
+control_sha256=$(awk '$2 == "zephpane-server" {print $1}' /opt/zephpane-new/SHA256SUMS)
+sudo python3 deploy/setup.py upgrade --root /var/lib/zephpane \
+    --binary /opt/zephpane-new/zephpane-server --binary-sha256 "$control_sha256"
+sudo python3 deploy/setup.py check --root /var/lib/zephpane
+# 需要退回上一个可用控制服务时执行
+sudo python3 deploy/setup.py rollback --root /var/lib/zephpane
+```
+
+升级后可对照 `version` 输出和管理页的「运行程序 SHA-256」。前者检查部署目录，后者显示进程启动时的程序摘要。两者不同时先核对实例、启动时间和服务是否已重新启动。管理页的快照时间取自后台备份记录，命令行另存的备份请单独保管并定期演练恢复。
+
+更换前先核对服务和摘要。相同版本不会重启。更换时只短暂停止控制服务，保留原有 HTTPS、TURN、实例密钥、账号和设备信任。原程序先备份数据库，新程序只执行兼容性检查，启动后核对 HTTPS 地址和公钥。检查或启动失败时自动换回原程序并复查。正常回退沿用当前数据库，避免恢复已撤销的授权。此操作不会更新实例中的运维脚本、反向代理配置或数据库结构。
 
 - **备份。** 管理员在概览中触发 SQLite 在线备份，或停服后运行 `./zephpane-server backup`。返回的 `backup-*.sqlite` 保存在实例目录，使用 SQLite 在线备份 API 和完整性检查。快照含账号散列及设备和操作元数据，请加密保管，核对散列并按需要清理旧快照。配置、证书、TURN 秘密和实例签名私钥没有写进快照。
 - **升级。** 等待会话结束，短暂停服并保留旧包与快照。核对新包来源和 SHA-256，先在独立目录演练恢复，再运行新二进制的 `upgrade`、`check`、`serve`。版本 1 到 2 的迁移先留快照，再在事务内更新。无法识别的数据库、未知未来版本和不匹配的实例类型都会拒绝打开。启动不会自动降级。

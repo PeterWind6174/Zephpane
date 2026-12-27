@@ -39,6 +39,7 @@ public:
   QVariantList recentApps() const;
   void publishRecent();
   Q_INVOKABLE bool togglePin(const QString &key);
+  Q_INVOKABLE void runAsAdministrator(const QString &key);
   Q_INVOKABLE QString libraryIcon(const QString &key) const { return artwork.value(key); }
   bool active() const { return editing; }
   bool loading() const { return editing && worker.valid(); }
@@ -63,6 +64,7 @@ Q_SIGNALS:
   void pinsChanged();
   void artworkChanged();
   void recentChanged();
+  void adminNotice(QString reason);
   void selectionChanged();
   void finished(bool saved);
 
@@ -78,6 +80,8 @@ private:
   std::future<ScopeCatalog> browsing;
   QTimer browser;
   QVariantList libraryRows;
+  AdminRequest adminRequest;
+  void checkAdminLaunch();
   QStringList pins;
   QTimer timer;
   HostOptions initial, draft;

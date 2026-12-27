@@ -3,7 +3,6 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
-#include <future>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -13,8 +12,11 @@
 struct CheckedDocument;
 using DocumentLock = std::shared_ptr<CheckedDocument>;
 DocumentLock verifyDocument(const std::filesystem::path &root,
-                            const std::string &name, const std::string &digest);
+                            const std::string &name, const std::string &digest,
+                            bool reviewedSolution = false);
+bool solutionFile(const std::filesystem::path &path);
 bool supportsDocument(const App &app);
+std::wstring documentProfile(const App &app);
 bool notepadText(const std::filesystem::path &name);
 // Run on the caller's Shell STA. Recheck the live grant immediately before
 // the single invocation of the registered application.
@@ -27,7 +29,7 @@ bool activateDocument(const App &app, const DocumentLock &doc,
 class DocumentOpening final {
 public:
   DocumentOpening(App app, std::filesystem::path root, std::string name,
-                  std::string digest);
+                  std::string digest, bool reviewedSolution = false);
   ~DocumentOpening();
   DocumentOpening(const DocumentOpening &) = delete;
   DocumentOpening &operator=(const DocumentOpening &) = delete;
@@ -35,11 +37,11 @@ public:
   bool approve();
   void cancel();
   std::optional<bool> result();
+  bool uncertain() const { return timedOut; }
 
 private:
   enum class Stage { Checking, Waiting, Approved, Invoking, Canceled };
-  std::atomic<Stage> stage{Stage::Checking};
-  std::chrono::steady_clock::time_point deadline;
-  std::future<bool> worker;
-  bool authorized();
+  struct Request;
+  std::shared_ptr<Request> request;
+  bool timedOut{};
 };

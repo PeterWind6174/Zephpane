@@ -19,6 +19,8 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 mod clock;
 mod health;
+mod release;
+mod release_key;
 use clock::Lease;
 
 type R<T> = Result<T, &'static str>;
@@ -373,6 +375,7 @@ struct Continuation {
     lobby_only: bool,
 }
 struct Channels {
+    releases: release::SharedPass,
     resume: mpsc::Receiver<Continuation>,
     generation: u64,
     out: mpsc::SyncSender<Message>,
@@ -511,6 +514,7 @@ impl ClientState {
                     && (self.device.is_null() || self.device["renew_until"] == until),
             )?;
         }
+        self.io.releases.set(&self.info, reply);
         self.device = proof;
         Ok(())
     }
@@ -1091,6 +1095,7 @@ impl ClientState {
 }
 
 pub struct Service {
+    releases: release::SharedPass,
     resume: mpsc::SyncSender<Continuation>,
     valid: Arc<Lease>,
     stop: Arc<AtomicBool>,
@@ -1110,6 +1115,7 @@ impl Service {
         let forget = Arc::new(AtomicBool::new(false));
         let network_lost = Arc::new(AtomicBool::new(false));
         let io = Channels {
+            releases: release::SharedPass::default(),
             resume: next,
             generation: 0,
             out,
@@ -1121,6 +1127,7 @@ impl Service {
         };
         (
             Self {
+                releases: io.releases.clone(),
                 resume,
                 valid,
                 stop,
@@ -1360,7 +1367,9 @@ fn fresh_channels(broker: &Service, fp: &[u8; 32], lobby_only: bool) -> *mut Ser
     let Ok(clock) = broker.valid.next_session() else {
         return std::ptr::null_mut();
     };
-    let (service, io) = Service::channels(Arc::new(clock));
+    let (mut service, mut io) = Service::channels(Arc::new(clock));
+    io.releases = broker.releases.clone();
+    service.releases = broker.releases.clone();
     if broker
         .resume
         .try_send(Continuation {
@@ -1530,6 +1539,7 @@ mod tests {
         let (out, output) = mpsc::sync_channel(3);
         let (input, received) = mpsc::sync_channel(3);
         let broker = Service {
+            releases: release::SharedPass::default(),
             resume: mpsc::sync_channel(1).0,
             valid: Arc::new(Lease::new()),
             stop: Arc::new(AtomicBool::new(false)),

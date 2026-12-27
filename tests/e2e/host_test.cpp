@@ -13,6 +13,22 @@
 #include <winrt/base.h>
 static bool menuPlan() {
   using namespace zeph;
+  Source editor, font;
+  editor.window = reinterpret_cast<HWND>(uintptr_t(0x501));
+  font.window = reinterpret_cast<HWND>(uintptr_t(0x502));
+  editor.pid = font.pid = 9;
+  editor.app = font.app = L"editor";
+  font.owner = editor.window;
+  font.systemDialog = true;
+  if (!nativeAppModal(font, editor)) return false;
+  ++font.pid;
+  if (nativeAppModal(font, editor)) return false;
+  font.pid = editor.pid;
+  font.app = L"picker";
+  if (nativeAppModal(font, editor)) return false;
+  font.app = editor.app;
+  editor.systemDialog = true;
+  if (nativeAppModal(font, editor)) return false;
   const RECT dialog{-604, -250, -104, 110};
   if (nativeDialogTitle(L"#32770", WS_CAPTION, 96, -224, dialog) != 26 ||
       nativeDialogTitle(L"#32770", WS_CAPTION, 192, -198, dialog) != 52 ||
@@ -164,7 +180,19 @@ static bool pointerPlan() {
     Target a{L"C:\\Users\\Test\\Downloads", true, nullptr, false, {}, pane3};
     Target b{L"C:\\Users\\Test\\Downloads", true, nullptr, false, {}, pane1};
     Target c{L"C:\\Users\\Test\\Downloads", true, nullptr, false, {}, pane3};
-    if (a.sameFolder(b) || !a.sameFolder(c))
+    const std::vector<TabCandidate> background{{pane1, tab1}};
+    if (pickActiveTab(background, tab3, false) != -1 ||
+        pickActiveTab(background, tab1, true, tab3) != -1 ||
+        pickActiveTab(background, nullptr, true, tab3) != -1 ||
+        pickActiveTab(background, nullptr, false) != -1 ||
+        pickActiveTab({{pane1, nullptr}}, nullptr, false) != 0 ||
+        pickActiveTab(background, tab1, false) != 0 ||
+        pickActiveTab(tabs, tab3, true, tab1) != -1 ||
+        RowHit::valid(L"*.docx") || RowHit::valid(L"Report?") ||
+        a.sameFolder(b) || !a.sameFolder(c))
+      return false;
+    c.pane = nullptr;
+    if (c.sameFolder(a) || a.sameFolder(c))
       return false;
   }
   if (captionControl(HTCLOSE) || captionControl(HTCLIENT) ||
@@ -199,6 +227,12 @@ static bool pointerPlan() {
       batch.items[2].mi.dwFlags != MOUSEEVENTF_LEFTUP)
     return false;
   const RibbonTap tap{HWND_MESSAGE, {-50, 38}, 1000};
+  const RibbonTap pending{HWND_MESSAGE, {-50, 38}, 1000, true};
+  if (!pending.stillCaption({HTCAPTION}) ||
+      pending.stillCaption({HTCLIENT}) ||
+      pending.stillCaption({HTCAPTION, HTCLIENT, false}) ||
+      tap.stillCaption({HTCAPTION}))
+    return false;
   if (!tap.matches(HWND_MESSAGE, {-50, 38}, 1500) ||
       tap.matches(HWND_MESSAGE, {-50, 38}, 1501) ||
       tap.matches(HWND_MESSAGE, {-50, 38}, 999) ||
@@ -542,10 +576,30 @@ int main(int argc, char **argv) {
       !blocked(desktop, {L"windows.notepad"}) || blocked(desktop, {L"note"}))
     return 1;
   App packaged{L"app!calculator", L"Calculator", {}, L"App!Calculator", {}};
+  if (!adminCandidate(desktop) || !adminCandidate(packaged))
+    return 112;
+  auto invalid = desktop;
+  invalid.launch.clear();
+  if (adminCandidate(invalid) || requestAdminLaunch(invalid))
+    return 113;
+  invalid = desktop;
+  invalid.exe = L"C:\\Other\\NOTEPAD.exe";
+  if (adminCandidate(invalid))
+    return 114;
+  for (const auto path : {L"\\\\host\\share\\tool.exe", L"tool.exe",
+                          L"https://example.org/tool.exe", L"C:\\temp\\task.cmd",
+                          L"C:\\a\\..\\b.exe", L"C:\\Windows\\explorer.exe"}) {
+    invalid.exe = path;
+    invalid.id = lower(path);
+    if (adminCandidate(invalid))
+      return 115;
+  }
   if (!blocked(packaged, {L"app!calculator"}) || blocked(packaged, {}))
     return 2;
   checkWindowImage(packaged, L"C:\\Apps\\CALC.Exe", {L"calc.exe"});
   checkWindowImage(packaged, L"C:\\Other\\Shell.exe", {L"calc.exe"});
+  if (adminCandidate(packaged))
+    return 116;
   if (!blocked(packaged, {L"calc.exe"}) ||
       !blocked(packaged, {L"c:\\apps\\calc.exe"}) ||
       blocked(packaged, {L"c:\\other\\calc.exe"}) || blocked(packaged, {}) ||

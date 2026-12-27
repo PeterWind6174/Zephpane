@@ -171,6 +171,13 @@ public:
   bool active(FrameClock::time_point now) const {
     return count == 3 && now >= previous && now < until;
   }
+  // At 30 Hz a 60/120 Hz window can fill the two capture slots before
+  // the sender is due. Keep draining for one more 30 Hz interval so the
+  // first native frame after a wheel burst isn't the oldest preview.
+  bool preferRecent(FrameClock::time_point now, unsigned hz) const {
+    return count == 3 && hz && hz <= 30 && now >= previous &&
+           now < until + std::chrono::milliseconds(34);
+  }
   bool reduce(FrameClock::time_point now, int width, int height,
               bool nonLocalUdp, bool avc, bool sharp) const {
     return active(now) && nonLocalUdp && !avc &&

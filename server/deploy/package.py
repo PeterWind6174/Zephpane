@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import tomllib
@@ -77,8 +78,13 @@ def archive(target, destination):
         files[name] = (SERVER / name).read_bytes()
     if target == LINUX:
         for name in ["compose.yaml", "compose.turn.yaml", "Dockerfile", "Dockerfile.dockerignore",
-                     "setup.py", "diagnose.py"]:
+                     "setup.py", "diagnose.py", "releases.py", "upgrade.py"]:
             files["deploy/" + name] = (SERVER / "deploy" / name).read_bytes()
+        key = (ROOT / "session-core/src/service/release_key.rs").read_text()
+        publisher = re.search(r'pub const PUBLISHER: &str = "([A-Za-z0-9_-]{43})";', key)
+        if not publisher:
+            raise RuntimeError("Missing desktop publisher public key")
+        files["deploy/publisher.pub"] = (publisher[1] + "\n").encode()
     count = notices(target, files)
     for name, data in files.items():
         if str(Path.home()).encode() in data or str(ROOT).encode() in data:

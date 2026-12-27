@@ -220,7 +220,7 @@ PageFlow {
         }
         ZButton {
             d: check.d; glyph: "refresh"; small: true
-            text: d.t("检查更新","檢查更新","Check for updates"); onClicked: d.unavailable(text)
+            text: d.t("检查更新","檢查更新","Check for updates"); onClicked: check.session.updates.show()
         }
     }
     GridLayout {

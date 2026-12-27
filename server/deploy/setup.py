@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One Linux instance. Configuration, state, TLS keys and logs never enter an image."""
 import argparse
+import fcntl
 import getpass
 import hashlib
 import http.client
@@ -20,6 +21,8 @@ import time
 from urllib.parse import urlsplit
 
 from diagnose import Endpoint, require
+from releases import cleanup as release_cleanup, publish, regular, status as release_status
+from upgrade import installed, replace
 
 HERE = Path(__file__).resolve().parent
 COMPONENTS = ("control", "https", "turn")
@@ -113,6 +116,14 @@ http {{
         client_max_body_size 48k;
         client_body_buffer_size 64k;
         client_body_timeout 10s;
+        location ^~ /_zephpane-release/ {{
+            internal;
+            alias {path}/releases/;
+            disable_symlinks on;
+            add_header Cache-Control "private, no-store";
+            default_type application/octet-stream;
+            limit_except GET {{ deny all; }}
+        }}
         location / {{
             proxy_pass http://127.0.0.1:{control};
             proxy_http_version 1.1;
@@ -120,6 +131,7 @@ http {{
             proxy_request_buffering off;
             proxy_cache off;
             proxy_set_header Host $http_host;
+            proxy_set_header X-Zephpane-Mirror 1;
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection $connection_upgrade;
             proxy_set_header X-Forwarded-Proto https;
@@ -215,6 +227,56 @@ WantedBy=multi-user.target
 """, mode=0o644)
 
 
+def snapshot_digest(path, copy=None):
+    digest = hashlib.sha256()
+    with regular(path) as source:
+        require(not os.fstat(source.fileno()).st_mode & 0o077, "备份需为私有文件（0600）")
+        first = source.read(16)
+        require(first == b"SQLite format 3\0", "需要 Zephpane 的 SQLite 快照")
+        block = first
+        while block:
+            digest.update(block)
+            if copy:
+                copy.write(block)
+            block = source.read(1 << 20)
+    return digest.hexdigest()
+
+
+def backup(root, cfg, args):
+    ep = Endpoint(root, cfg)
+    require(not ep.inspect()["setup"], "需先完成管理员初始化")
+    account = args.admin or cfg["admin"]
+    password = (sys.stdin.readline().rstrip("\r\n") if args.password_stdin
+                else getpass.getpass(f"请输入 {account} 的管理员密码 "))
+    with ep.login(account, password) as token:
+        name = ep.request("/v1/admin", {"op": "backup"}, token=token, timeout=40)["file"]
+    require(re.fullmatch(r"backup-\d+-[A-Za-z0-9_-]+\.sqlite", name), "快照文件名异常")
+    path = root / "store" / "instance" / name
+    print("快照已保存", path)
+    print("SHA-256", snapshot_digest(path))
+    print("请私下保管快照和校验值。灾难恢复使用新目录和新公钥，设备需重新登记。")
+
+
+def initialize(root, binary, state, owner, args):
+    command = ["init"]
+    seed = root / "restore.sqlite"
+    created = False
+    try:
+        if args.from_snapshot:
+            with seed.open("xb") as dst:
+                created = True
+                require(snapshot_digest(args.from_snapshot, dst) == args.snapshot_sha256,
+                        "快照 SHA-256 不匹配")
+                os.fchown(dst.fileno(), *owner)
+                os.fchmod(dst.fileno(), 0o400)
+            command = ["restore", seed]
+        run(root / binary.name, *command, user=owner[0], group=owner[1], extra_groups=[], cwd=root,
+            stdout=subprocess.DEVNULL, env={"ZP_STATE": str(state), "ZP_LISTEN": f"127.0.0.1:{args.control}"})
+    finally:
+        if created:
+            seed.unlink(missing_ok=True)
+
+
 def create(root, args):
     host, port, limits = validate(root, args)
     uid, gid = as_service(args.user)
@@ -227,7 +289,7 @@ def create(root, args):
     root.mkdir(mode=0o700)
     for sub in ("store", "turn", "https"):
         (root / sub).mkdir(mode=0o700)
-    for name in ("setup.py", "diagnose.py"):
+    for name in ("setup.py", "diagnose.py", "releases.py", "publisher.pub", "upgrade.py"):
         write(root / name, (HERE / name).read_text())
     shutil.copyfile(binary, root / binary.name)
     (root / binary.name).chmod(0o555)
@@ -240,17 +302,18 @@ def create(root, args):
     path = str(root / "https") if args.mode == "systemd" else "/https"
     write(root / "https/nginx.conf", nginx(host, args.bind, port, args.control, path), 0o400, owner)
     write(root / "turn/turnserver.conf", turn(host, args, limits, secret), 0o400, owner)
-    for name in ("https", "turn"):
-        os.chown(root / name, *owner)
-        (root / name).chmod(0o500)
+    # Only the operator may replace a release folder or the proxy config.
+    os.chown(root / "https", 0, gid)
+    (root / "https").chmod(0o550)
+    os.chown(root / "turn", *owner)
+    (root / "turn").chmod(0o500)
     if args.mode == "systemd":
         units(root, cfg, args)
     else:
         write(root / "compose.json", json.dumps(compose(root, cfg, args), indent=2))
     os.chown(root / "store", *owner)
     root.chmod(0o711)
-    run(root / binary.name, "init", user=uid, group=gid, extra_groups=[], cwd=root,
-        stdout=subprocess.DEVNULL, env={"ZP_STATE": str(state), "ZP_LISTEN": f"127.0.0.1:{args.control}"})
+    initialize(root, binary, state, owner, args)
     node = dict(id="home", secret=secret,
                 urls=[f"turn:{host}:{args.turn}?transport={t}" for t in ("udp", "tcp")])
     write(state / "config.json", json.dumps(dict(origin=args.origin, nodes=[node])), owner=owner)
@@ -296,7 +359,15 @@ def manage(root, cfg, action):
 
 def main():
     p = argparse.ArgumentParser(description="Zephpane 单机 HTTPS + 账号 + TURN 向导（Linux x64）")
-    p.add_argument("action", choices=["up", "down", "check", "link", "status"])
+    p.add_argument("action", choices=["up", "down", "check", "link", "status",
+                                      "backup", "publish", "release-status", "version",
+                                      "upgrade", "rollback", "release-cleanup"])
+    p.add_argument("--binary", type=Path, help="新版 Linux 控制程序的绝对路径")
+    p.add_argument("--binary-sha256", help="已核验来源的 zephpane-server 预期 SHA-256")
+    p.add_argument("--channel", type=Path, help="publish 的已签名发行目录（绝对路径）")
+    p.add_argument("--remove-build", help="release-cleanup 只移除指定的过期构建，省略时仅预览")
+    p.add_argument("--from-snapshot", type=Path, help="仅在新目录中恢复，重置密钥及授权")
+    p.add_argument("--snapshot-sha256", help="备份时记录的 SHA-256")
     p.add_argument("--root", type=Path, default=Path("/var/lib/zephpane"))
     p.add_argument("--mode", choices=["systemd", "compose"], default="systemd")
     p.add_argument("--user", default="zephpane", help="专用非 root 用户名或 UID:GID")
@@ -328,6 +399,17 @@ def main():
     require(not root.exists() or (root.stat().st_uid == 0 and not root.stat().st_mode & 0o022),
             "实例目录权限异常")
     fresh = not root.exists()
+    require((args.action == "publish") == bool(args.channel), "publish 需要 --channel 发行目录")
+    require(args.remove_build is None or (args.action == "release-cleanup" and
+            re.fullmatch(r"phase1-[a-f0-9]{12}", args.remove_build)), "请为 release-cleanup 指定完整构建号")
+    require((args.action == "upgrade") == (args.binary is not None) ==
+            (args.binary_sha256 is not None), "仅 upgrade 使用 --binary 和 --binary-sha256，二者均需指定")
+    if args.from_snapshot or args.snapshot_sha256:
+        require(fresh and args.action == "up" and args.from_snapshot and
+                re.fullmatch(r"[a-f0-9]{64}", args.snapshot_sha256 or ""),
+                "仅允许在新的 --root 下用 up --from-snapshot 路径 --snapshot-sha256 摘要 恢复")
+        require(snapshot_digest(args.from_snapshot) == args.snapshot_sha256, "快照 SHA-256 不匹配")
+        print("恢复至新实例。原实例保持不变，新实例须重设账号并重新登记设备。")
     if fresh:
         require(args.action == "up", "请先运行 up 初始化")
         require(not args.runtime or args.mode == "systemd", "--runtime 仅用于 systemd")
@@ -336,8 +418,38 @@ def main():
         require((root / "instance.json").is_file(), "拒绝覆盖现有目录，请选择新的 --root")
         cfg = json.loads((root / "instance.json").read_text())
         require(not args.origin or cfg["origin"] == args.origin, "实例地址不匹配，请选择独立的 --root")
+    lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("此实例正在执行另一项维护操作") from None
+        execute(root, cfg, args)
+    finally:
+        os.close(lock)
+
+
+def execute(root, cfg, args):
+    if args.action == "version":
+        installed(root)
+    if args.action in ("upgrade", "rollback"):
+        replace(root, cfg, args.binary, args.binary_sha256, snapshot_digest)
     if args.action in ("up", "down", "status"):
         manage(root, cfg, args.action)
+    if args.action == "backup":
+        backup(root, cfg, args)
+    if args.action in ("publish", "release-status", "release-cleanup"):
+        directory = root / "https" / "releases"
+        require((root / "https").resolve() == root / "https" and
+                (root / "https").stat().st_uid == 0 and not (root / "https").stat().st_mode & 0o022 and
+                "/_zephpane-release/" in (root / "https" / "nginx.conf").read_text(),
+                "当前实例未配置私有更新通道")
+        if args.action == "publish":
+            publish(args.channel, directory, cfg["gid"])
+        elif args.action == "release-cleanup":
+            release_cleanup(directory, args.remove_build)
+        else:
+            release_status(directory)
     if args.action in ("up", "check", "link"):
         ep = Endpoint(root, cfg)
         command = f"python3 {root}/setup.py"

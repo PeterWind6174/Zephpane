@@ -489,6 +489,14 @@ void ViewerTests::testTransfer(FileTest test) {
       item["width"] = 1200;
       item["height"] = 740;
       QJsonObject location{{"x", .25}, {"y", .5}};
+      docs.previewDrop(item, location, 16);
+      auto blocked = receive("dropPreview");
+      blocked["dropInto"] = "pickFolder";
+      blocked["folderName"] = "not-to-be-forwarded";
+      auto warning = docs.dropHint(item, blocked);
+      QCOMPARE(warning["serial"].toInt(), 16);
+      QCOMPARE(warning["dropInto"].toString(), QString("pickFolder"));
+      QVERIFY(!warning.contains("folderName") && !warning.contains("row"));
       docs.previewDrop(item, location, 17);
       auto hover = receive("dropPreview");
       QVERIFY(!hover.isEmpty() && !hover.contains("items") && !hover.contains("ticket"));
@@ -541,6 +549,8 @@ void ViewerTests::testTransfer(FileTest test) {
       QVERIFY(!model.lastFinished.value("delivering").toBool());
       QVERIFY(!model.lastFinished.value("status").toInt());
       QVERIFY(model.lastFinished.value("savedCopy").toBool());
+      QCOMPARE(model.lastFinished.value("placed").toString(), "child");
+      QVERIFY(!model.locateReceipt(model.lastFinished.value("seq").toLongLong()));
       QVERIFY(model.windowBatch.isEmpty());
       QCOMPARE(model.lastFinished.value("items").toInt(), 2);
       QCOMPARE(model.lastFinished.value("bytes").toLongLong(), 16);
@@ -616,6 +626,13 @@ void ViewerTests::testTransfer(FileTest test) {
       denied.remove("items");
       denied["problem"] = "scope";
       QCOMPARE(v.dropCenter.explorerOffer(denied)["problem"].toString(), "scope");
+      denied["problem"] = "selection";
+      denied["unclearItem"] = true;
+      const auto ambiguous = v.dropCenter.explorerOffer(denied);
+      QCOMPARE(ambiguous["problem"].toString(), "unclearItem");
+      QVERIFY(!ambiguous.contains("items"));
+      denied.remove("unclearItem");
+      QCOMPARE(v.dropCenter.explorerOffer(denied)["problem"].toString(), "selection");
       denied["problem"] = "preparing";
       auto preparing = v.dropCenter.explorerOffer(denied);
       QCOMPARE(preparing["problem"].toString(), "preparing");
@@ -763,6 +780,28 @@ void ViewerTests::testTransfer(FileTest test) {
     QTRY_COMPARE(first()["phase"].toString(), "saved");
     QCOMPARE(read(path), "update");
 
+    // Finder drops onto the two-pane browser have an explicit destination.
+    // A default Open With policy must not divert them to Temporary/Exchange.
+    QTRY_VERIFY(idle());
+    const auto homeTicket = docs.folderTicket();
+    QVERIFY(!homeTicket.isEmpty());
+    const auto rule = "documents/" + v.deviceKey() + "/txt";
+    v.settings.setValue(rule, QVariantMap{{"mode", "temporary"}, {"handler", "another-app"}});
+    QVERIFY(model.browse(true, "@home/Project"));
+    QTRY_VERIFY(idle());
+    QVERIFY(!docs.copyHere(urls, homeTicket));
+    QVERIFY(docs.copyHere(urls, docs.folderTicket()));
+    QTRY_VERIFY(idle() && first()["phase"] == "sent");
+    QCOMPARE(first()["mode"].toString(), "copy");
+    QCOMPARE(first()["target"].toString(), "@home/Project/Note.txt");
+    QCOMPARE(read(home + "/Project/Note.txt"), "update");
+    QCOMPARE(v.settings.value(rule).toMap()["mode"].toString(), "temporary");
+    QVERIFY(docs.remove(first()["id"].toString()));
+    QCOMPARE(first()["id"].toString(), key);
+    v.settings.remove(rule);
+    QVERIFY(model.browse(true, "@home"));
+    QTRY_VERIFY(idle());
+
     // A completed Finder copy belongs to the local pasteboard. It survives
     // tearing down the clipboard channel, but not the next local copy.
     data.expectCopy();
@@ -837,10 +876,23 @@ void ViewerTests::testTransfer(FileTest test) {
     changedRoot.locations.clear();
     model.offerInterrupted(changedRoot);
     QVERIFY(model.history().isEmpty());
+    QCOMPARE(model.reviewCount(), 1);
+    model.dismissFileNotice();
+    QCOMPARE(model.reviewCount(), 0);
     auto reduced = checkpoint;
     reduced.grant &= ~FileReceive;
     model.offerInterrupted(reduced);
     QVERIFY(model.history().isEmpty());
+    QCOMPARE(model.reviewCount(), 1);
+    auto noticeOnly = checkpoint;
+    noticeOnly.forgetJobs();
+    noticeOnly.forgetJobs();
+    QVERIFY(noticeOnly.root.isEmpty() && noticeOnly.items.isEmpty() && !noticeOnly.grant);
+    QCOMPARE(noticeOnly.count(), 1);
+    model.offerInterrupted(noticeOnly);
+    QCOMPARE(model.reviewCount(), 1);
+    QVERIFY(model.history().isEmpty() && !model.hasWork());
+    model.dismissFileNotice();
     auto batch = checkpoint;
     for (int i = 1; i < 256; ++i) {
       auto item = checkpoint.items.first();
@@ -852,6 +904,7 @@ void ViewerTests::testTransfer(FileTest test) {
     model.offerInterrupted(batch);
     QVERIFY(!model.hasWork() && !QFileInfo::exists(local));
     QCOMPARE(model.waitingCopies(), 256);
+    QCOMPARE(model.reviewCount(), 0);
     const auto next = model.interrupted();
     QCOMPARE(next.items.size(), 256);
     QVERIFY(next.items.last().committing);
@@ -1507,7 +1560,8 @@ void ViewerTests::testTransfer(FileTest test) {
                           {"name", "Sketch.zip"}, {"promise", down}, {"drop", !down}};
       return popup->setProperty("info", QVariantMap{
           {"open", true}, {"id", id}, {"payload", id > 0}, {"down", down},
-          {"bytes", bytes}, {"total", 400}, {"leaf", "Sketch.zip"}, {"lastFinished", receipt}});
+          {"bytes", bytes}, {"total", 400}, {"bytesPerSecond", 8},
+          {"leaf", "Sketch.zip"}, {"lastFinished", receipt}});
     };
     QVERIFY(popup->setProperty("suppress", true));
     QVERIFY(progress(1, false, 0, 79));
@@ -1516,6 +1570,7 @@ void ViewerTests::testTransfer(FileTest test) {
     QVERIFY(popup->setProperty("suppress", false));
     QTRY_VERIFY(popup->isExposed());
     QCOMPARE(popup->property("pct").toInt(), 19);
+    QVERIFY(popup->property("eta").toString().contains("41"));
     QVERIFY(!popup->property("down").toBool());
     QVERIFY(popup->close());
     QVERIFY(progress(1, false, 0, 312));
@@ -1540,10 +1595,13 @@ void ViewerTests::testTransfer(FileTest test) {
     QTRY_VERIFY(popup->isVisible() && popup->property("delivering").toBool());
     QVERIFY(!popup->property("confirmed").toBool());
     QVERIFY(popup->property("indeterminate").toBool());
+    QVERIFY(popup->property("eta").toString().isEmpty());
+    QVERIFY(popup->property("destination").toString().isEmpty());
     QCOMPARE(popup->property("pct").toInt(), 99);
     QVERIFY(progress(0, true, 3, 0, false, true));
     QTRY_VERIFY(popup->isVisible() && popup->property("confirmed").toBool());
     QVERIFY(popup->property("fileName").toString().endsWith(" · Sketch.zip"));
+    QVERIFY(popup->property("destination").toString().contains("Mac"));
     if (!captures.isEmpty())
       QVERIFY(popup->grabWindow().save(captures + "/finder-copy.png"));
     QVERIFY(!popup->property("indeterminate").toBool());

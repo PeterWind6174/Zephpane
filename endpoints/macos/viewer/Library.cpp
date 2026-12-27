@@ -132,8 +132,126 @@ QString Viewer::deviceKey() const {
   return digest((selfHosted() ? "service:" + accountDomain + ":" : "lan:") +
                 (peerKey.isEmpty() ? device : peerKey));
 }
+QString Viewer::accountPresentationId(const QString &remoteKey) const {
+  return digest("service:" + accountDomain + ":" + remoteKey);
+}
 QString Viewer::appKey(QString app) const {
   return "apps/" + deviceKey() + "/" + digest(app);
+}
+bool Viewer::routeMatches(const QString &pub, const QString &binding, const QString &proof) const {
+  if (pub.size() != 64 || binding.size() != 64 || proof.size() != 128) return false;
+  const auto check = pub + binding + proof;
+  if (!routeChecks.contains(check)) {
+    if (routeChecks.size() >= 256) routeChecks.clear();
+    routeChecks.insert(check, zeph::card::matches(
+        pub.toStdString(), binding.toStdString(), proof.toStdString()));
+  }
+  return routeChecks.value(check);
+}
+
+// Use the same visible workspace on two paths to the same PC. Only the
+// host's own proof can link an active personal account to an active personal
+// LAN card. Keychain, input permissions, helper IDs, file associations and
+// the destination of a launch continue to use the original deviceKey().
+QString Viewer::linkedPresentation(const QString &binding, const QString &key,
+                                   const QString &candidate) const {
+  if (!prefs.value("lanKey").toBool() || !selfHosted()) return {};
+  const auto remote = accountReceipt(binding, key);
+  const auto allowed = [](const QVariantMap &row) {
+    return row.value("personal").toBool() && !row.value("keyHint").toString().isEmpty() &&
+           zeph::granted(row.value("trustScope").toUInt(), zeph::Launch | zeph::Fusion | zeph::Input);
+  };
+  if (!allowed(remote)) return {};
+  const auto proof = remote.value("routeProof").toString();
+  if (proof.size() != 128) return {};
+  const auto now = zeph::utcSeconds();
+  const auto records = candidate.isEmpty() ? settings.allKeys() : QStringList{"devices/" + candidate};
+  for (const auto &record : records) {
+    if (!record.startsWith("devices/")) continue;
+    const auto item = settings.value(record).toMap();
+    const auto pub = item.value("publicKey").toString();
+    const auto lan = item.value("key").toString();
+    if (record == "devices/" + lan && lan == digest("lan:" + pub) &&
+        allowed(item) && activeTrust(item, now) && routeMatches(pub, binding, proof))
+      return lan;
+  }
+  return {};
+}
+QString Viewer::presentationProfile() const {
+  if (presentationLan.isEmpty() || !personalControl() || !selfHosted() || oneTimePair ||
+      !prefs.value("rememberDevices").toBool() || !prefs.value("lanKey").toBool())
+    return deviceKey();
+  return presentationLan;
+}
+QString Viewer::appPresentationKey(const QString &app) const {
+  return "apps/" + presentationProfile() + "/" + digest(app);
+}
+// This ID addresses a local display label and folder only. It never changes
+// which route grants access or reactivates a parked account.
+QString Viewer::sessionCardBinding() const {
+  if (!personalControl() || oneTimePair || !prefs.value("rememberDevices").toBool())
+    return {};
+  if (selfHosted())
+    return accountReceipt(expectedBinding, peerKey).isEmpty() ? QString{} : expectedBinding;
+  if (!persistentKey || peerKey.isEmpty() || lobby.retry || lobby.extended ||
+      lobby.domain.isEmpty() || lobby.hint.isEmpty() || !prefs.value("lanKey").toBool() ||
+      lobby.info.value("state") != "online") return {};
+  QString match;
+  const auto now = zeph::utcSeconds();
+  for (const auto &entry : lobby.info.value("devices").toList()) {
+    const auto row = entry.toMap();
+    const auto binding = row.value("binding").toString();
+    if (row.value("state") != "active" || row.value("paused").toBool() ||
+        row.value("device") == lobby.info.value("device") || !zeph::deviceId(binding.toStdString()))
+      continue;
+    const auto receipt = settings.value("serviceReceipts/" + binding).toMap();
+    const auto remote = accountKey(row.value("public_key").toString());
+    if (remote.isEmpty() || receipt.value("profile") != lobby.domain || receipt.value("keyHint") != lobby.hint ||
+        !receipt.value("personal").toBool() || !activeTrust(receipt, now) ||
+        receipt.value("publicKey") != remote ||
+        !routeMatches(peerKey, binding, receipt.value("routeProof").toString())) continue;
+    if (!match.isEmpty()) return {};
+    match = binding;
+  }
+  return match;
+}
+// A presentation link remembers a deliberate edit on a merged personal card.
+// Never copy grants, endpoints or aliases into a second trust record. Validate
+// the link on every read, including the LAN-only path without a live lobby.
+QString Viewer::linkedCard(const QString &id, const QVariantMap &local) const {
+  if (id.size() != 32 || id.contains('/') || !prefs.value("rememberDevices").toBool() ||
+      !prefs.value("lanKey").toBool() || !local.value("personal").toBool()) return {};
+  const auto binding = settings.value("linkedCards/" + id).toString();
+  if (!zeph::deviceId(binding.toStdString())) return {};
+  const auto receipt = settings.value("serviceReceipts/" + binding).toMap();
+  const auto key = local.value("publicKey").toString();
+  const auto now = zeph::utcSeconds();
+  if (local.value("key") != id || digest("lan:" + key) != id || !activeTrust(local, now) ||
+      !receipt.value("personal").toBool() || !activeTrust(receipt, now) ||
+      !routeMatches(key, binding, receipt.value("routeProof").toString())) return {};
+  if (selfHosted() || !lobby.domain.isEmpty()) {
+    const auto &info = selfHosted() ? accountInfo : lobby.info;
+    if (receipt.value("profile") != (selfHosted() ? accountDomain : lobby.domain) ||
+        receipt.value("keyHint") != (selfHosted() ? keyHint : lobby.hint)) return {};
+    for (const auto &value : info.value("devices").toList()) {
+      const auto row = value.toMap();
+      if (row.value("binding") == binding && row.value("state") == "active" &&
+          !row.value("paused").toBool() && row.value("device") != info.value("device") &&
+          accountKey(row.value("public_key").toString()) == receipt.value("publicKey"))
+        return binding;
+    }
+    return {};
+  }
+  return binding;
+}
+void Viewer::setCardName(const QString &binding, const QString &lan, const QString &label, QVariant pin) {
+  if (!zeph::deviceId(binding.toStdString())) return;
+  const auto key = "serviceCards/" + binding;
+  auto card = settings.value(key).toMap();
+  if (!label.isEmpty()) card["label"] = label;
+  if (pin.isValid()) card["pinned"] = pin.toBool();
+  settings.setValue(key, card);
+  if (lan.size() == 32 && !lan.contains('/')) settings.setValue("linkedCards/" + lan, binding);
 }
 QString Viewer::deviceName() const {
   if (!connected())
@@ -164,6 +282,13 @@ QString Viewer::deviceName() const {
     return QString("Windows · %1").arg(deviceKey().left(4).toUpper());
   }
   const auto item = settings.value("devices/" + deviceKey()).toMap();
+  auto binding = sessionCardBinding();
+  if (binding.isEmpty() && personalControl() && !oneTimePair && persistentKey && lobby.domain.isEmpty())
+    binding = linkedCard(deviceKey(), item);
+  if (!binding.isEmpty()) {
+    const auto label = settings.value("serviceCards/" + binding).toMap().value("label").toString().trimmed();
+    if (!label.isEmpty() && !isGenericDeviceName(label)) return label;
+  }
   const auto saved = item.value("name").toString().trimmed();
   if (!saved.isEmpty() && !isGenericDeviceName(saved))
     return saved;
@@ -175,10 +300,13 @@ QString Viewer::deviceName() const {
   return saved.isEmpty() ? QStringLiteral("Windows") : saved;
 }
 QString Viewer::deviceGroup() const {
-  return settings.value("devices/" + deviceKey())
-      .toMap()
-      .value("group")
-      .toString();
+  const auto binding = selfHosted() ? expectedBinding : sessionCardBinding();
+  if (!binding.isEmpty()) {
+    const auto group = groupBook.nameFor(groupBook.accountKey(binding));
+    if (!group.isEmpty()) return group;
+  }
+  const auto lan = selfHosted() ? presentationLan : deviceKey();
+  return lan.isEmpty() ? QString{} : groupBook.nameFor("lan-" + lan);
 }
 void Viewer::describeReceipt(QVariantMap &row, const QVariantMap &receipt,
                              qint64 now) {
@@ -280,6 +408,12 @@ QVariantList Viewer::devices() const {
     const bool verified = zeph::deviceId(identity.toStdString()) &&
                           digest("lan:" + identity) == id && key == "devices/" + id;
     const bool valid = verified && activeTrust(item, now);
+    const auto linked = valid ? linkedCard(id, item) : QString{};
+    if (!linked.isEmpty()) {
+      const auto card = settings.value("serviceCards/" + linked).toMap();
+      if (!card.value("label").toString().isEmpty()) item["name"] = card.value("label");
+      if (card.contains("pinned")) item["pinned"] = card.value("pinned");
+    }
     const auto days = item.value("trustDays", zeph::LocalGrant::defaultDays).toInt();
     const auto since = item.value("trustSince").toLongLong();
     item["trusted"] = valid;
@@ -357,14 +491,7 @@ QVariantMap Viewer::deviceHome() const {
         if (!lan.value("saved").toBool() || consumed.contains(id))
           continue;
         const auto pub = settings.value("devices/" + id).toMap().value("publicKey").toString();
-        const auto check = pub + binding + proof;
-        if (!routeChecks.contains(check)) {
-          if (routeChecks.size() >= 256)
-            routeChecks.clear();
-          routeChecks.insert(check, zeph::card::matches(
-              pub.toStdString(), binding.toStdString(), proof.toStdString()));
-        }
-        if (!routeChecks.value(check))
+        if (!routeMatches(pub, binding, proof))
           continue;
         row["lan"] = lan;
         // Use the latest explicit choice, not the latest connection. A
@@ -398,7 +525,10 @@ QVariantMap Viewer::deviceHome() const {
     return consumed.contains(v.toMap().value("key").toString());
   });
   std::stable_sort(remote.begin(), remote.end(), [](auto a, auto b) {
-    return a.toMap().value("pinned").toBool() && !b.toMap().value("pinned").toBool();
+    const auto left = a.toMap(), right = b.toMap();
+    if (left.value("pinned").toBool() != right.value("pinned").toBool())
+      return left.value("pinned").toBool();
+    return left.value("last").toLongLong() > right.value("last").toLongLong();
   });
   if (!remote.isEmpty())
     distinguishNames(local, &remote, me);
@@ -433,7 +563,7 @@ QList<Viewer::MenuDevice> Viewer::menuDevices(bool all) const {
     if (!desktop && !fusion)
       return;
     const auto accountProfile = binding.isEmpty() ? QString{} :
-        digest("service:" + accountDomain + ":" + accountKey(item.value("public_key").toString()));
+        accountPresentationId(accountKey(item.value("public_key").toString()));
     const auto profile = local ? lan.value("key").toString() : accountProfile;
     auto catalog = profile;
     // A LAN announcement can expire while Apps is visible. Only reuse a
@@ -447,12 +577,16 @@ QList<Viewer::MenuDevice> Viewer::menuDevices(bool all) const {
           (local ? !other.value("canPairAgain").toBool() : other.value("saved").toBool()))
         catalog = local ? accountProfile : other.value("key").toString();
     }
+    const auto presentation = !local && item.contains("lan")
+        ? linkedPresentation(binding, accountKey(item.value("public_key").toString()),
+                             item.value("lan").toMap().value("key").toString()) : QString();
     rows.append({id, name.isEmpty() ? "Windows" : name,
                  source.value("canInput").toBool(),
                  desktop && (!fusion || view == "desktop"), desktop && fusion,
                  item.value("pinned").toBool(), item.value("last").toLongLong(),
                  modes.contains("hd") && view == "hd",
-                 profile, source.value("savedLaunch").toBool(), catalog});
+                 profile, source.value("savedLaunch").toBool(), catalog,
+                 presentation.isEmpty() ? profile : presentation});
   };
   for (const auto &value : home.value("local").toList()) {
     const auto row = value.toMap();
@@ -479,7 +613,7 @@ QList<Viewer::MenuDevice> Viewer::menuDevices(bool all) const {
   return all ? rows : rows.mid(0, 3);
 }
 
-void Viewer::openMenuDevice(const QString &id, bool watch, bool desktop) {
+void Viewer::openMenuDevice(const QString &id, bool watch, bool desktop, const QString &initialView) {
   // The device may have been forgotten, paused or moved to a different
   // route while AppKit tracked the menu. Do not silently change target.
   for (const auto &card : menuDevices(true)) {
@@ -488,11 +622,14 @@ void Viewer::openMenuDevice(const QString &id, bool watch, bool desktop) {
       continue;
     const auto binding = id.section('/', 0, 0);
     const auto lan = id.section('/', 1);
-    const auto view = desktop ? "desktop" : card.hd && !watch ? "hd" : "standard";
+    const bool hd = initialView == "hd" || (initialView != "standard" && card.hd);
+    const auto view = desktop ? "desktop" : hd && !watch ? "hd" : "standard";
     if (binding.isEmpty())
       connectDevice(lan, watch, view);
     else
-      connectHome(binding, lan, lan.isEmpty() ? "service" : "auto", watch, view, false);
+      // The card fixes this connection's identity. With no LAN key the
+      // initial path remains the account, even if discovery just changed.
+      connectHome(binding, lan, "auto", watch, view, false);
     return;
   }
 }
@@ -536,6 +673,7 @@ QVariantList Viewer::libraryDevices(bool recentOnly) const {
     // Take the device and its authorized catalog from the same lobby
     // snapshot. A newly returned lobby can switch between LAN and account.
     auto items = card.launch ? libraryCache.value(card.catalog) : QVariantList{};
+    const bool saved = recentOnly && card.launch && hasSavedWorkspace(card.presentation);
     if (recentOnly) {
       // Home shows six launchers. Do not send the full icon catalog to
       // QML every time another LAN device updates its presence.
@@ -543,20 +681,30 @@ QVariantList Viewer::libraryDevices(bool recentOnly) const {
         const auto row = value.toMap();
         return row.value("recent", -1).toInt() < 0 || row.value("key").toString().isEmpty();
       });
-      if (items.isEmpty())
+      // The icon cache is session-local. Keep the workspace shortcut
+      // after a cold launch without persisting any additional catalog.
+      if (items.isEmpty() && !saved)
         continue;
       std::stable_sort(items.begin(), items.end(), [](const QVariant &a, const QVariant &b) {
         return a.toMap().value("recent").toInt() < b.toMap().value("recent").toInt();
       });
       items = items.mid(0, 6);
     }
-    result << QVariantMap{{"id", card.id}, {"name", card.name}, {"hd", card.hd},
+    // A discovery refresh changes the connection id, even for the same
+    // verified PC. Use this value only for keeping a UI selection. Every
+    // activation still needs a fresh route id and live authorization.
+    const auto binding = card.id.section('/', 0, 0);
+    const auto selection = digest("picker/" + (binding.isEmpty() ? QString{} : accountDomain) +
+                                  "/" + binding + "/" + card.presentation);
+    result << QVariantMap{{"id", card.id}, {"selection", selection}, {"name", card.name}, {"hd", card.hd},
+                          {"workspace", saved},
                           {"last", card.last}, {"launch", card.launch}, {"items", items}};
   }
   return result;
 }
 bool Viewer::connectLibrary(QString id, QString item) {
-  if (connected() || opening() || singleAgent() || !libraryRequest.app.isEmpty())
+  if (connected() || opening() || singleAgent() || !libraryRequest.app.isEmpty() ||
+      !work.name.isEmpty() || documentCenter.requestingFiles())
     return false;
   // Only an explicit click in Apps or Devices, never a URL or a launch command, gets
   // to request an app. Recheck the saved grant again when the catalog arrives.
@@ -580,7 +728,9 @@ bool Viewer::connectLibrary(QString id, QString item) {
       if (title.isEmpty())
         return false;
     }
-    openMenuDevice(card.id, false, false);
+    const auto view = title.isEmpty() || item == "@start" ? QString{} :
+        settings.value("apps/" + card.presentation + "/" + item + "/launchView").toString();
+    openMenuDevice(card.id, false, false, view);
     if (!opening())
       return false;
     if (!item.isEmpty()) {
@@ -595,18 +745,33 @@ void Viewer::cancelLibraryLaunch() {
   if (libraryRequest.app.isEmpty())
     return;
   libraryRequest = {};
+  if (work.name.isEmpty()) fusionIntent.reset();
   emit libraryRequestChanged();
+}
+void Viewer::stopPendingOpen(bool failed) {
+  fusionIntent.reset();
+  documentCenter.cancelOpening(failed);
+  const bool requested = !libraryRequest.app.isEmpty();
+  const int total = work.total;
+  const bool restoring = !work.name.isEmpty();
+  cancelLibraryLaunch();
+  cancelWorkspace();
+  if (failed && requested) emit libraryUnavailable();
+  if (failed && restoring) emit workspaceResult(total, total);
 }
 void Viewer::activateLibraryRequest() {
   if (libraryRequest.app.isEmpty() || !connected())
     return;
+  const bool shortcut = !libraryRequest.shortcut.isEmpty();
   if (libraryRequest.expires.hasExpired() || deviceKey() != libraryRequest.profile ||
-      !personalControl() || !isFusion || hiddenView || isPreview || suspended ||
+      !personalControl() || (!isFusion && !fusionIntent) || hiddenView || isPreview || suspended ||
+      onSecureDesktop || desktopPause || oneTimePair || singleAgent() ||
       !zeph::granted(rights, zeph::Launch | zeph::Input | zeph::Fusion)) {
     cancelLibraryLaunch();
     emit libraryUnavailable();
     return;
   }
+  if (!isFusion) return;
   if (libraryRequest.app == "@start") {
     if (apps.isEmpty())
       return;
@@ -616,17 +781,37 @@ void Viewer::activateLibraryRequest() {
     return;
   }
   for (auto it = apps.cbegin(); it != apps.cend(); ++it) {
-    if (it.value()["title"].toString() != libraryRequest.title ||
-        !it.value()["launchable"].toBool() || digest(it.key()) != libraryRequest.app)
+    if (digest(it.key()) != libraryRequest.app)
       continue;
     const auto app = it.key();
+    if (!it.value()["launchable"].toBool() ||
+        (shortcut ? !matchesLaunchShortcut(app) : it.value()["title"].toString() != libraryRequest.title)) {
+      cancelLibraryLaunch();
+      emit libraryUnavailable();
+      return;
+    }
     int id = 0;
-    for (const auto &source : std::as_const(sources))
-      if (source["app"].toString() == app && !source["owner"].toInt() &&
-          !source["restricted"].toBool()) {
+    bool present = false;
+    for (const auto &source : std::as_const(sources)) {
+      if (source["app"].toString() != app) continue;
+      present = true;
+      if (FusionPlacement::eligible(source) && source["track"].toInteger() &&
+          source["epoch"].toInteger() == qint64(epoch)) {
         id = source["id"].toInt();
         break;
       }
+    }
+    // App records and their first windows arrive independently. Prefer the
+    // existing window instead of launching twice during cold startup.
+    if (!id) {
+      if (!libraryRequest.windowGrace) libraryRequest.windowGrace.emplace(650);
+      if (!libraryRequest.windowGrace->hasExpired()) return;
+      if (present) {
+        libraryRequest.windowGrace.emplace(QDeadlineTimer::Forever);
+        return;
+      }
+    }
+    id = appOpenTarget(app, id);
     cancelLibraryLaunch();
     selectEntry({{"app", app}, {"id", id}});
     return;
@@ -645,13 +830,19 @@ void Viewer::editDevice(QString id, QString label, bool pinned) {
           (remote ? !zeph::deviceId(id.toStdString()) || row.value("state") != "active"
                   : id.size() != 32 || id.contains('/') || row.value("fingerprint").toString().isEmpty()))
         continue;
-      const auto record = (remote ? "serviceCards/" : "devices/") + id;
-      auto item = settings.value(record).toMap();
       label = label.simplified().left(48);
-      if (!label.isEmpty())
-        item[remote ? "label" : "name"] = label;
-      item["pinned"] = pinned;
-      settings.setValue(record, item);
+      if (remote) {
+        const auto candidate = row.value("lan").toMap().value("key").toString();
+        const auto lan = candidate.isEmpty() || row.value("paused").toBool() ? QString{} :
+            linkedPresentation(id, accountKey(row.value("public_key").toString()), candidate);
+        setCardName(id, lan, label, pinned);
+      } else {
+        auto item = settings.value("devices/" + id).toMap();
+        setCardName(linkedCard(id, item), id, label, pinned);
+        if (!label.isEmpty()) item["name"] = label;
+        item["pinned"] = pinned;
+        settings.setValue("devices/" + id, item);
+      }
       emit devicesChanged();
       return;
     }
@@ -730,6 +921,7 @@ void Viewer::connectHome(QString binding, QString lanKey, QString route, bool wa
         row.value("paused").toBool() || row.value("device") == accountInfo.value("device"))
       continue;
     const auto lan = row.value("lan").toMap();
+    const bool automatic = route == "auto";
     if (route == "auto") {
       // Re-evaluate the cryptographically linked LAN card at activation,
       // including after an address change between rendering and clicking.
@@ -748,32 +940,73 @@ void Viewer::connectHome(QString binding, QString lanKey, QString route, bool wa
         return;
       if (!watch && !fresh && view == "hd")
         shareDisplayHint(row, route);
+      const auto linked = automatic && !fresh && !onceLimit && !accountExtended &&
+                          accountInfo.value("personalDevices").toBool()
+                        ? verifiedPair(lanKey, binding) : std::nullopt;
       connectDevice(lanKey, watch, view, !watch &&
                     (fresh || !lan.value("canInput").toBool()), onceLimit);
+      if (linked && lobby && opening() && persistentKey && !newApproval && !agentLink &&
+          linked->localGrant.value("publicKey") == expectedKey &&
+          linked->remoteGrant.value("profile") == lobby.domain &&
+          linked->remoteGrant.value("keyHint") == lobby.hint)
+        alternate = linked;
     } else {
       if (!watch && !fresh && view == "hd")
         shareDisplayHint(row, route);
+      const auto linked = automatic && !fresh && !onceLimit && !accountExtended &&
+                          accountInfo.value("personalDevices").toBool()
+                        ? verifiedPair(lan.value("key").toString(), binding) : std::nullopt;
       accountCommand({{"op", "connect"}, {"host", row.value("device")},
                       {"key", row.value("public_key")}, {"watch", watch},
                       {"view", view}, {"fresh", fresh}, {"onceLimit", onceLimit},
                       {"requestControl", !watch && !row.value("canInput").toBool()}});
+      if (linked && opening() && !newApproval && !agentLink && !requestedHdUpgrade &&
+          expectedBinding == binding && linked->remoteGrant.value("publicKey") == expectedKey &&
+          linked->remoteGrant.value("profile") == accountDomain &&
+          linked->remoteGrant.value("keyHint") == keyHint)
+        alternate = linked;
     }
     return;
   }
 }
 bool Viewer::canSaveDevice() const {
-  return connected() && !oneTimePair && !selfHosted() && !agentLink &&
-         prefs.value("rememberDevices").toBool() && !endpoint.isEmpty() && !device.isEmpty();
+  return connected() && !oneTimePair && !agentLink && prefs.value("rememberDevices").toBool() &&
+         (selfHosted() ? !sessionCardBinding().isEmpty() : !endpoint.isEmpty() && !device.isEmpty());
 }
-void Viewer::saveDevice(QString label, QString group) {
-  if (!canSaveDevice())
-    return;
+bool Viewer::saveDevice(QString label, QString group) {
+  label = label.simplified().left(48);
+  if (!canSaveDevice() || (selfHosted() && label.isEmpty()))
+    return false;
   const auto key = deviceKey(), record = "devices/" + key;
   auto item = settings.value(record).toMap();
-  label = label.simplified().left(48);
   if (!label.isEmpty()) {
-    item["name"] = label;
-    item["group"] = group.simplified().left(42);
+    const auto binding = sessionCardBinding();
+    if (selfHosted() && binding.isEmpty()) return false;
+    const auto lan = selfHosted() ? linkedPresentation(binding, peerKey, presentationLan) : key;
+    QStringList ids;
+    if (!binding.isEmpty()) ids << groupBook.accountKey(binding);
+    if (!lan.isEmpty()) ids << "lan-" + lan;
+    group = group.simplified().normalized(QString::NormalizationForm_C);
+    const auto names = groupBook.names();
+    for (const auto &name : names)
+      if (!name.compare(group, Qt::CaseInsensitive)) group = name;
+    if ((!group.isEmpty() && !names.contains(group) && !groupBook.save(group)) ||
+        !groupBook.assign(ids, group)) return false;
+    if (!binding.isEmpty())
+      setCardName(binding, lan, label);
+    else if (personalControl() && persistentKey && lobby.domain.isEmpty())
+      setCardName(linkedCard(key, item), key, label);
+    if (!selfHosted()) {
+      item["name"] = label;
+      item.remove("group");
+    }
+    if (selfHosted() || (item.value("key") == key && item.value("publicKey") == peerKey)) {
+      // Editing presentation must not renew or rewrite a saved grant.
+      if (!selfHosted()) settings.setValue(record, item);
+      emit devicesChanged();
+      emit changed();
+      return true;
+    }
   } else if (item.isEmpty()) {
     item["name"] = !peerHostName.isEmpty()
                        ? peerHostName
@@ -802,18 +1035,40 @@ void Viewer::saveDevice(QString label, QString group) {
   settings.setValue(record, item);
   emit devicesChanged();
   emit changed();
+  return true;
 }
 void Viewer::forget(QString key) {
   if (key.isEmpty() || key.size() != 32 || key.contains('/'))
     return;
   presence.remove(key);
+  if (presentationLan == key) {
+    cancelWorkspace();
+    presentationLan.clear();
+    emit workspacesChanged();
+  }
+  groupBook.unassign("lan-" + key);
+  for (auto &owner : sessionOwners)
+    if (owner == "lan-" + key) owner.clear();
+  emit sessionHistoryChanged();
   settings.remove("devices/" + key);
   settings.remove("recent/" + key);
   libraryCache.remove(key);
   settings.remove("fusion/" + key);
   settings.remove("deviceViews/" + key);
+  settings.remove("linkedCards/" + key);
+  settings.remove("versionReceipts/" + key);
   settings.remove("hd/" + key);
   settings.remove("apps/" + key);
+  settings.remove("localOutputs/" + key);
+  if (tiledGroup.startsWith("localOutputs/" + key + "/")) {
+    tiledGroup.clear();
+    beforeTiling.clear();
+  }
+  if (captureGroup.startsWith("localOutputs/" + key + "/")) {
+    captureGroup.clear();
+    Q_EMIT desktopLayoutResult(false);
+  }
+  settings.remove("workspaces/" + key);
   settings.remove("documents/" + key);
   dataControls.forget(key);
   settings.remove("tcp/" + key);
@@ -828,7 +1083,10 @@ void Viewer::pinDevice(QString key) {
   auto item = settings.value(record).toMap();
   if (item.isEmpty())
     return;
-  item["pinned"] = !item["pinned"].toBool();
+  const auto binding = linkedCard(key, item);
+  const auto card = binding.isEmpty() ? QVariantMap{} : settings.value("serviceCards/" + binding).toMap();
+  item["pinned"] = !card.value("pinned", item.value("pinned")).toBool();
+  setCardName(binding, key, {}, item.value("pinned"));
   settings.setValue(record, item);
   emit devicesChanged();
 }
@@ -935,14 +1193,54 @@ void Viewer::expiredPair() {
                 : "请在 Windows 选择添加 Mac，重新核对配对码";
   emit changed();
 }
-QString Viewer::macFrameKey(const QJsonObject &row) {
+QString Viewer::macFrameKey(const QJsonObject &row, QString *writeKey) {
   if (!personalControl() || oneTimePair || peerKey.isEmpty() || !isFusion || isPreview ||
       desktopPause || hiddenView || onSecureDesktop ||
       !prefs.value("rememberDevices").toBool() || !prefs.value("rememberMacFrames").toBool())
     return {};
   const int slot = placement.windowSlot(row);
-  return slot < 0 ? QString{} :
-      appKey(row["app"].toString()) + "/frame/" + QString::number(slot);
+  if (slot < 0) return {};
+  const auto app = row["app"].toString();
+  const auto readKey = savedFrameKey(app, slot);
+  if (writeKey)
+    *writeKey = presentationLan.isEmpty() ? readKey :
+        appPresentationKey(app) + "/frame/" + QString::number(slot);
+  return readKey;
+}
+QString Viewer::savedFrameKey(const QString &app, int slot) const {
+  // A proven account / LAN pair can share geometry. Input, launch and
+  // data grants stay on their own route. Older builds saved each layout
+  // under the active route, so keep that fallback until the next move.
+  const auto suffix = "/frame/" + QString::number(slot);
+  const auto key = appPresentationKey(app) + suffix;
+  if (presentationLan.isEmpty() || settings.contains(key)) return key;
+  return appKey(app) + suffix;
+}
+QVariantMap Viewer::savedMacFrame(const QString &key) const {
+  auto saved = settings.value(key).toMap();
+  if (saved.isEmpty()) return {};
+  const auto layouts = saved.take("layouts").toList();
+  if (!layouts.isEmpty()) {
+    const auto current = macLayoutId();
+    for (const auto &entry : layouts) {
+      const auto slot = entry.toMap();
+      if (slot.value("layout").toString() == current) { saved = slot; break; }
+    }
+  }
+  const auto screen = saved.value("screen").toString();
+  if (screen.isEmpty()) return saved; // original single-layout record
+  auto bounds = saved.value("bounds").toList();
+  if (bounds.size() != 5) return {};
+  bounds[0] = 0; // never reuse a stale NSScreenNumber for a different monitor
+  for (const auto &output : localOutputs) {
+    const auto item = output.toMap();
+    if (item.value("key").toString() == screen) {
+      bounds[0] = item.value("number");
+      break;
+    }
+  }
+  saved["bounds"] = bounds;
+  return saved;
 }
 void Viewer::rememberMacFrame(const QJsonObject &row, const QJsonObject &message,
                               const QString &app) {
@@ -951,13 +1249,42 @@ void Viewer::rememberMacFrame(const QJsonObject &row, const QJsonObject &message
   const auto frame = message["macFrame"].toArray();
   if (!FusionPlacement::validFrame(frame))
     return;
-  const auto key = macFrameKey(row);
-  if (key.isEmpty())
+  QString key;
+  const auto priorKey = macFrameKey(row, &key);
+  if (priorKey.isEmpty())
     return;
+  // A move made while the workspace editor is open supersedes its earlier
+  // snapshot. Only save validated coordinates, never the rest of the event.
+  if (canSaveWorkspace())
+    workspaceFrames[row["id"].toInt()] = {{"epoch", row["epoch"]}, {"track", row["track"]},
+        {"geometry", row["geometry"]}, {"macFrame", frame}};
   const auto style = appPreferences(app);
-  const QVariantMap stored{{"bounds", frame.toVariantList()},
-                           {"mode", style.value("scaleMode")}, {"zoom", style.value("zoom")}};
-  if (settings.value(key).toMap() != stored)
+  QVariantMap stored{{"bounds", frame.toVariantList()},
+                     {"mode", style.value("scaleMode")}, {"zoom", style.value("zoom")}};
+  const auto old = settings.value(priorKey).toMap();
+  const auto current = macLayoutId();
+  if (!current.isEmpty()) {
+    QString screen;
+    for (const auto &output : localOutputs) {
+      const auto item = output.toMap();
+      if (item.value("number").toLongLong() == frame.first().toInteger())
+        screen = item.value("key").toString();
+    }
+    if (screen.isEmpty()) return; // the display changed during the gesture
+    stored["screen"] = screen;
+    stored["layout"] = current;
+    QVariantList layouts{stored};
+    const auto prior = old.value("layouts").toList();
+    for (const auto &entry : prior) {
+      if (layouts.size() >= 6) break;
+      if (entry.toMap().value("layout").toString() != current) layouts.append(entry);
+    }
+    stored["layouts"] = layouts;
+  } else if (!old.value("layouts").toList().isEmpty()) {
+    // Unplug/sleep can temporarily leave AppKit without a screen.
+    return;
+  }
+  if (old != stored || priorKey != key)
     settings.setValue(key, stored);
 }
 QJsonObject Viewer::sourceForAgent(const QJsonObject &row) {
@@ -965,10 +1292,21 @@ QJsonObject Viewer::sourceForAgent(const QJsonObject &row) {
   // supplied by a mode switch takes precedence over a stored workspace.
   auto local = placement.forAgent(row);
   const auto key = macFrameKey(row);
+  if (personalControl() && !oneTimePair && !peerKey.isEmpty() && isFusion && !isPreview &&
+      !onSecureDesktop && !desktopPause && !hiddenView && FusionPlacement::eligible(row)) {
+    const auto output = settings.value(appPresentationKey(row["app"].toString()) + "/macOutput").toString();
+    if (!output.isEmpty())
+      for (const auto &item : localOutputs)
+        if (const auto screen = item.toMap(); screen.value("key").toString() == output) {
+          local["macTarget"] = screen.value("number").toLongLong();
+          break;
+        }
+  }
   if (!key.isEmpty()) {
-    const auto saved = settings.value(key).toMap();
-    const auto frame = QJsonArray::fromVariantList(saved.value("bounds").toList());
+    const auto saved = savedMacFrame(key);
+    auto frame = QJsonArray::fromVariantList(saved.value("bounds").toList());
     if (FusionPlacement::validFrame(frame)) {
+      if (local.contains("macTarget")) frame[0] = local.value("macTarget");
       const auto style = appPreferences(row["app"].toString());
       if (style.value("scaleMode") == saved.value("mode") &&
           style.value("zoom") == saved.value("zoom"))
@@ -1020,15 +1358,41 @@ void Viewer::remember(QString app) {
 namespace {
 const QStringList appOverrides{"scaleMode", "zoom", "rawKeys", "keyProfile",
                                "keyBindings", "badge", "badgeStyle", "fusionIme",
-                               "invertWheel", "smooth", "momentum", "skipHD"};
+                               "invertWheel", "smooth", "momentum", "skipHD",
+                               "macOutput", "windowQuality", "windowRate", "launchView", "launchAction"};
+const QVariantMap localAppDefaults{{"macOutput", ""}, {"windowQuality", "follow"},
+                                   {"windowRate", -1}, {"launchView", "follow"}, {"launchAction", "follow"}};
+}
+// Only application-level selections use this preference. An explicit
+// window, a document, or a saved workspace must keep its exact target.
+int Viewer::appOpenTarget(const QString &app, int suggested) const {
+  if (!personalControl() || oneTimePair || peerKey.isEmpty() || !isFusion ||
+      hiddenView || desktopPause || suspended || onSecureDesktop || isPreview ||
+      !zeph::granted(rights, zeph::Fusion | zeph::Launch | zeph::Input) ||
+      !apps.value(app)["launchable"].toBool()) return suggested;
+  const auto action = settings.value(appPresentationKey(app) + "/launchAction").toString();
+  if (action == "new") return 0;
+  if (action != "reuse") return suggested;
+  int best = suggested, rank = -1;
+  for (const auto &src : sources) {
+    const auto track = src["track"].toInteger();
+    if (src["app"] != app || track <= 0 || src["epoch"].toInteger() != qint64(epoch) ||
+        !FusionPlacement::eligible(src) || src["popupSurface"].toBool() ||
+        src["secureDialog"].toBool() || src["blankPopup"].toBool()) continue;
+    const int priority = interest.value(track, 2);
+    if (priority > rank || (priority == rank && src["id"].toInt() == suggested)) {
+      best = src["id"].toInt();
+      rank = priority;
+    }
+  }
+  return best;
 }
 bool Viewer::hasSavedWindowLayout(QString app) const {
   if (app.isEmpty() || !apps.contains(app) || !personalControl() ||
       oneTimePair || peerKey.isEmpty())
     return false;
-  const auto prefix = appKey(app) + "/frame/";
   for (int slot = 0; slot < FusionPlacement::slotsPerApp; ++slot)
-    if (settings.contains(prefix + QString::number(slot)))
+    if (settings.contains(savedFrameKey(app, slot)))
       return true;
   return false;
 }
@@ -1038,6 +1402,7 @@ bool Viewer::forgetWindowLayout(QString app) {
   // Forget only this app's persisted Mac frames. Keep the current windows,
   // remote desktop, Dock entries and input preferences exactly as they are.
   settings.remove(appKey(app) + "/frame");
+  if (presentationProfile() != deviceKey()) settings.remove(appPresentationKey(app) + "/frame");
   return !hasSavedWindowLayout(app);
 }
 void Viewer::restoreAppDefaults(QString app) {
@@ -1046,15 +1411,36 @@ void Viewer::restoreAppDefaults(QString app) {
   const auto prefix = appKey(app) + "/";
   const bool layout = settings.contains(prefix + "skipHD");
   for (const auto &key : appOverrides)
-    settings.remove(prefix + key);
+    settings.remove((localAppDefaults.contains(key) ? appPresentationKey(app) + "/" : prefix) + key);
   // Publish one coherent configuration for the app's windows.
   applyAppPreferences(app, layout);
 }
 void Viewer::appPreference(QString app, QString key, QVariant value) {
-  if (app.isEmpty() || !apps.contains(app) || !prefs.contains(key) ||
-      !appOverrides.contains(key))
+  if (app.isEmpty() || !apps.contains(app) || !appOverrides.contains(key) ||
+      (!prefs.contains(key) && !localAppDefaults.contains(key)))
     return;
-  auto path = appKey(app) + "/" + key;
+  if (localAppDefaults.contains(key)) {
+    if (!personalControl() || oneTimePair || peerKey.isEmpty()) return;
+    if (value.metaType() == QMetaType::fromType<QJSValue>())
+      value = value.value<QJSValue>().toVariant();
+    if (value.isValid() && !value.isNull()) {
+      if (key == "windowRate") {
+        bool ok = false;
+        const int rate = value.toString().toInt(&ok);
+        if (!ok || (rate != -1 && rate != 0 && rate != 30 && rate != 60 && rate != 120)) return;
+        value = rate;
+      }
+      if (value == localAppDefaults.value(key))
+        value = QVariant{};
+      else if (key == "windowQuality" &&
+               (pictureProfile(value.toString()) < 0 || value == "custom")) return;
+      else if (key == "launchView" && value != "standard" && value != "hd") return;
+      else if (key == "launchAction" && value != "reuse" && value != "new") return;
+      else if (key == "macOutput" && std::none_of(localOutputs.cbegin(), localOutputs.cend(),
+               [&](const auto &item) { return item.toMap().value("key") == value; })) return;
+    }
+  }
+  auto path = (localAppDefaults.contains(key) ? appPresentationKey(app) : appKey(app)) + "/" + key;
   if (!value.isValid() || value.isNull())
     settings.remove(path);
   else {
@@ -1084,6 +1470,12 @@ void Viewer::applyAppPreferences(const QString &app, bool updateLayout) {
   }
   if (auto it = agents.find(app); it != agents.end())
     configure(*it->second);
+  if (appPictureAvailable() && !suspended && isFusion && !hiddenView && !onSecureDesktop)
+    for (const auto &row : sources) {
+      const auto level = interest.value(row["track"].toInteger(), 0);
+      if (level && row["app"].toString() == app)
+        sendInterest(row, level);
+    }
   emit catalogChanged();
 }
 QVariantMap Viewer::appPreferences(QString app) const {
@@ -1093,8 +1485,10 @@ QVariantMap Viewer::appPreferences(QString app) const {
   const auto prefix = appKey(app) + "/";
   result["usesGlobalKeys"] = !settings.contains(prefix + "keyProfile") &&
                               !settings.contains(prefix + "keyBindings");
+  const auto displayPrefix = appPresentationKey(app) + "/";
   for (const auto &key : appOverrides) {
-    auto value = settings.value(prefix + key, prefs.value(key));
+    auto value = settings.value((localAppDefaults.contains(key) ? displayPrefix : prefix) + key,
+                                localAppDefaults.value(key, prefs.value(key)));
     if (validateKeys(key, value))
       result[key] = value;
   }
@@ -1151,7 +1545,10 @@ void Viewer::catalogItem(QJsonObject item) {
                   old["startRecent"] != item.value("startRecent") ||
                   old["startFrequent"] != item.value("startFrequent") ||
                   old["launchable"] != item.value("launchable") ||
-                  old["documents"] != item.value("documents");
+                  old["adminLaunch"] != item.value("adminLaunch") ||
+                  old["documents"] != item.value("documents") ||
+                  old["documentProfile"] != item.value("documentProfile") ||
+                  old["solutionReview"] != item.value("solutionReview");
   if (changedIcon)
     icons[app] = zeph::artwork::dataUrl(item["icon"].toString());
   if (renamed)
@@ -1231,7 +1628,9 @@ QVariantList Viewer::entries() const {
     list << QVariantMap{
         {"id", item.id},
         {"uid", item.uid},
+        {"videoTrack", item.open ? j["track"].toInteger() : 0},
         {"session", item.open ? QString::number(epoch) : QString{}},
+        {"adminSession", adminSessionFor(app)},
         {"app", app},
         {"title", caption.isEmpty() ? item.name : caption},
         {"name", item.name},
