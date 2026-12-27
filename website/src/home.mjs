@@ -116,7 +116,7 @@ export function renderHome({t,en,href}) {
   const compatibility=section('compatibility',t('手边是哪台，|要连哪台？','What connects|to what?'),
     t('选出两台电脑，看看可以怎样一起用。','Choose a pair to check current support.'),matrix(t,href));
   const end=`<section id="get" class="section wrap outro">${heading(t('从手边这台开始。','Start here.'),t('在两台电脑上装好 Zephpane，先连一次试试。','Install Zephpane on both computers to get started.'))}
-    <div class="actions">${button(t('查看版本与获取方式','See availability'),href('download'),'download')}${button(t('在 GitHub 上查看','View on GitHub'),links.repo,'git',true)}</div></section>`;
+    <div class="actions">${button(t('下载 Zephpane','Download Zephpane'),href('download'),'download')}${button(t('在 GitHub 上查看','View on GitHub'),links.repo,'git',true)}</div></section>`;
   return [hero,devices,desktop,displays,doc,assistant,workspace,files,network,controls,hosting,help,compatibility,end].join('\n');
 }
 function points(items){

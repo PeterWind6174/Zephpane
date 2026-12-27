@@ -1,26 +1,34 @@
-import {button,links,matrix,platforms,icons,app} from './ui.mjs';
+import {button,links,matrix,platforms,icons,app,version,packages} from './ui.mjs';
 export function renderInfo({name,t,href}){
   const lead=(title,info)=>`<div class="heading"><h1>${title}</h1><p>${info}</p></div>`;
   const article=(title,items)=>`<section class="article"><h2>${title}</h2>${items.map(([key,value])=>`<div><h3>${key}</h3><p>${value}</p></div>`).join('')}</section>`;
   const support=button(t('查看兼容性','Compatibility'),href('compatibility'),'monitor',true);
-  const source=button(t('从源码构建','Build from source'),links.build,'git');
+  const source=button(t('从源码构建','Build from source'),links.build,'git',true);
   const deploy=button(t('自建服务指南','Self-hosting guide'),links.host,'launch',true);
   const guide=button(t('阅读指南','Read the guide'),href('guide'),'arrow',true);
   const requirements=[
-    t('Apple 芯片 Mac · 控制端。当前为指定用户试用，开发签名，尚未公证。','Apple silicon Mac · Controller. Private trial with development signing, not notarized.'),
-    t('Windows 11 x64 · 被控端。当前为指定用户试用，安装程序尚未签名。','Windows 11 x64 · Host. Private trial. The installer is not signed yet.'),
-    t('控制与被控均在规划中。系统要求将在各桌面环境验证后公布。','Both roles are planned. Requirements will follow desktop environment testing.')
+    t('Apple 芯片 Mac · 控制端。使用开发签名，尚未公证。','Apple silicon Mac · Controller. Development-signed and not notarized.'),
+    t('Windows 11 x64 · 被控端。安装程序尚未签名。','Windows 11 x64 · Host. The installer is unsigned.'),
+    t('Linux x64 · 自建服务端。桌面客户端仍在规划中。','Linux x64 · Self-hosted server. The desktop client is planned.')
   ];
   if(name==='download'){
+    const installer={
+      mac:[t('下载 Mac 版','Download for Mac')+' · DMG',t('将 Zephpane 拖到「应用程序」，打开后添加 Windows 电脑。','Drag Zephpane to Applications, open it and add your Windows PC.')],
+      win:[t('下载安装程序','Get installer')+' · EXE',t('安装后打开「允许本机被控」，再从 Mac 添加这台电脑。','After installing, turn on Allow remote access and add this PC from your Mac.')],
+      linux:[t('下载服务端','Get server')+' · x64',t('仅用于自建账号与中继服务。解压后请阅读部署指南。','For self-hosted accounts and relays. Extract the archive and follow the deployment guide.')]
+    };
+    const release=button(t('安装说明与其他版本','Release and other formats'),links.release,'launch',true);
     const choices=platforms.map(([key,label],i)=>`<button class="btn" data-os="${key}">${icons('download')} ${label}</button>
       <dialog id="${key}" aria-labelledby="title-${key}"><form method="dialog"><button class="close" aria-label="${t('关闭','Close')}">${icons('close')}</button></form>
       <h2 id="title-${key}">Zephpane · ${label}</h2><p>${requirements[i]}</p>
-      <p>${i===2?t('目前没有 Linux 客户端安装包。Linux 服务器可用于自建服务。','There is no Linux client download yet. A Linux server can host the service.'):t('当前没有公开安装包。可先查看构建说明或关注后续公开发行。','No public installer is available yet. See the build guide or follow releases.')}</p>
-      <div class="actions">${i===2?deploy:source}${button(t('发行记录','Releases'),links.releases,'launch',true)}</div></dialog>`).join('');
+      <p>${installer[key][1]}</p>
+      <div class="actions">${button(installer[key][0],packages[key],'download')}${key==='linux'?deploy:guide}</div>
+      <nav class="package-links"><a class="link" href="${links.release}">${version} · ${t('发行说明','Release notes')}</a>
+        <a class="link" href="${packages.checksums}">SHA-256</a></nav></dialog>`).join('');
     return `<div class="download-page wrap">${app('zephpane','Zephpane')}<h1>${t('两台电脑，各装一份。','Install on both computers.')}</h1>
-      <p>${t('选择平台，查看当前获取方式。试用阶段由 Mac 控制 Windows 11。','Choose a platform to see availability. The current trial connects a Mac to Windows 11.')}</p>
-      <div class="actions">${choices}</div><nav>${guide} ${support}</nav>
-      <noscript>${source}</noscript></div>`;
+      <p>Zephpane ${version} · ${t('从 Mac 控制 Windows 11。同一局域网内无需自建服务。','Control Windows 11 from your Mac. No server is needed on the same LAN.')}</p>
+      <div class="actions">${choices}</div><nav>${release} ${source}</nav>
+      <noscript>${guide} ${support}</noscript></div>`;
   }
   let body='';
   if(name==='guide'){
@@ -42,7 +50,7 @@ export function renderInfo({name,t,href}){
       [t('画面不清楚？','Blurry text?'),t('检查画面缩放与连接体检。高清融合需要 Windows 端的独立虚拟副屏。','Check scaling and connection diagnostics. HD fusion requires a separate virtual display on Windows.')]
     ])+`<div class="actions">${deploy}${support}</div>`;
   }else if(name==='compatibility'){
-    body=lead(t('兼容性','Compatibility'),t('先选你正在用的电脑，再选想连接的电脑。下表区分当前试用和完整版规划。','Choose where you are working and where your apps run. Compare current trials and future plans.'))+
+    body=lead(t('兼容性','Compatibility'),t('先选你正在用的电脑，再选想连接的电脑。下表列出已发布和规划中的方向。','Choose the computer you use and the one you want to connect to. See which pairs are available or planned.'))+
       `<div class="os-list">${platforms.map(([,os],i)=>`<div class="card"><h2>${os}</h2><p>${requirements[i]}</p></div>`).join('')}</div>${matrix(t,href)}`+
       article(t('使用条件','Requirements'),[
         [t('窗口融合','Window fusion'),t('Dock 和菜单栏面板是 Mac 端体验。标准融合可直接呈现远端应用。高清融合需兼容的独立虚拟副屏。','Dock and menu bar integration are Mac features. Standard fusion shows remote apps directly. HD fusion needs a compatible virtual display.')],

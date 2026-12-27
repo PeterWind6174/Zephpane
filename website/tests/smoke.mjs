@@ -1,6 +1,7 @@
 // Run against the local preview. No real files, peripherals or remote devices are accessed.
 import {createRequire} from 'node:module';
 import assert from 'node:assert/strict';
+import {packages,links} from '../src/ui.mjs';
 const pw=createRequire(import.meta.url)(process.env.PW_MODULE||'playwright');
 const engine=process.argv[2]||'chromium';
 const browser=engine==='edge'?await pw.chromium.launch({channel:'msedge'}):await pw[engine].launch();
@@ -114,6 +115,16 @@ try{
   for(const lang of ['zh-hans','zh-hant','en']){
     for(const path of ['','guide/','compatibility/','download/','privacy/']){
       await go(site+'/'+lang+'/'+path);
+      if(path==='download/'){
+        for(const key of ['mac','win','linux']){
+          await page.locator('[data-os="'+key+'"]').click();
+          const dialog=page.locator('#'+key+'[open]');
+          assert.equal(await dialog.locator('a.btn:not(.alt)').getAttribute('href'),packages[key]);
+          assert.deepEqual(await dialog.locator('.package-links a').evaluateAll(as=>as.map(a=>a.href)),[links.release,packages.checksums]);
+          assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),lang+'/'+key+' overflow');
+          await dialog.locator('button.close').click();
+        }
+      }
       const result=await page.evaluate(()=>({
         width:document.body.scrollWidth,
         outside:[...document.querySelectorAll('main h1,main h2,main h3,main button:not([inert]),footer nav')].filter(el=>{
@@ -138,7 +149,7 @@ try{
   assert(await basic.isVisible('#fusion h2'));
   await basic.close();
   assert.deepEqual(errors,[]);
-  console.log(engine,'15 localized pages, download focus, drag, image failure, no WebGL, no JavaScript OK');
+  console.log(engine,'15 localized pages, 9 download dialogs, download focus, drag, image failure, no WebGL, no JavaScript OK');
 }finally{
   await browser.close();
 }

@@ -1,6 +1,12 @@
 # 34 · Zephpane 官网内容与实施计划
 
-2026-12-27 · v1.2 · 官网已定稿，本地验收通过，待合并与部署
+2026-12-27 · v1.3 · 已合入 main，三语下载入口与第一版对应。站点尚未部署。
+
+## 第一版合并与下载
+
+- 通过 `968ea89` 合并官网提交 `0647c02`。保留主线日用版与官网索引。核对官网源码和生成文件后，移除已合并的本地工作树与分支。调研快照和验收截图保存在主工作区相同的 `build/` 相对路径中，不随 Git 分发。
+- [v0.1.0 的发行说明](https://github.com/PeterWind6174/Zephpane/releases/tag/v0.1.0)提供 Apple 芯片 Mac 控制端、Windows 11 x64 被控端和可选自建服务端。Linux 下载项是服务端，桌面客户端仍在规划中。下载按钮、校验清单与系统要求已在简中、繁中、英文同步。
+- 重新运行 `node website/build.mjs` 和官网浏览器测试。Edge、WebKit、Firefox 各自通过 15 页与 9 个下载弹窗检查，包含 320 像素窄屏、键盘关闭和无脚本场景。以下调研与设计记录保留当时的状态。
 
 ## 访客第一眼会看到什么
 
@@ -97,7 +103,7 @@
 - 从[交互原型](../prototype/Zephpane.html)读到了按网址片段进入场景的机制。三端叠图用 `#mac`、`#win`、`#linux`。桌面演示用 `#desktop`、`#standard`、`#hd`、`#start`、`#quick`、`#apps`。显示与诊断用 `#dual`、`#streams`、`#check`。
 - 文件操作用 `#finder-demo`、`#document`、`#docConflict`、`#sync`、`#fileOnly`。协助、授权和自建用 `#help`、`#mcp`、`#takeover`、`#server`。快捷应用用 `#shortcuts`。现有整屏和融合场景的主体位置很近，官网需单独准备访达、远程桌面、应用窗口、菜单栏和 Dock 图层。
 - 22 个场景已用主工作树中经只读复制的原型检查。新工作树基于 `2e43b47`，不含其他协作者未提交的修改。制作前复核原型版本，清除预览入口、示例凭据、地址、个人信息和模拟性能数字。工作区恢复、真实 Dock 唤回优先取自脱敏的实机演示，实机联测遵循[固定应用与授权流程](10-computer-use.md)。
-- 依据[产品决定第 72、80 项](08-product-decisions.md)、[产品基线](18-product-reset-and-roadmap.md)、[验收交接](32-acceptance-handoff.md)及 12 月 27 日主工作树的日用版记录，现有试用方向为 Apple Silicon Mac 控制 Windows 11 x64。高清融合有前置条件，跨应用拖放与部分文件关联仍需现场复核。完整版预览与公开下载分开维护。当前 GitHub 公开发行列表为空，公开下载开通前显示实际试用状态和构建说明。自建更新通道、内部回退包和本地文件路径不得用作公开下载。
+- 依据[产品决定第 72、80 项](08-product-decisions.md)、[产品基线](18-product-reset-and-roadmap.md)、[验收交接](32-acceptance-handoff.md)及 12 月 27 日主工作树的日用版记录，现有试用方向为 Apple Silicon Mac 控制 Windows 11 x64。高清融合有前置条件，跨应用拖放与部分文件关联仍需现场复核。完整版预览与公开下载分开维护。调研时 GitHub 公开发行列表为空，公开下载开通前显示实际试用状态和构建说明。自建更新通道、内部回退包和本地文件路径不得用作公开下载。
 - 本地调研材料在网站工作树的 `build/website-research-20261227/`。其中有 [Thufur 站点地图](https://thufur.zhs.moe/sitemap.xml)的四语共 16 页及 6 份样式和脚本，[LCSign 站点地图](https://www.sign.lc/sitemap.xml)的 5 页及 18 份样式和脚本，以及截图、网址和校验值。逐段阅读简中正文，对照其余语种的结构。目录由 Git 忽略，不进入网站资源。
 
 ## 实施与本地验收
@@ -115,10 +121,10 @@
 
 ## 复核入口
 
-在官网工作树根目录运行 `node website/build.mjs`，再运行 `python3 -m http.server 4173 --bind 127.0.0.1 --directory build/website`。打开[简中首页](http://127.0.0.1:4173/zh-hans/)、[融合演示](http://127.0.0.1:4173/zh-hans/#fusion)或[系统获取说明](http://127.0.0.1:4173/zh-hans/download/#mac)。运行 [smoke.mjs](../website/tests/smoke.mjs) 时依次传入 `edge`、`webkit`、`firefox`。测试用的 Playwright 和浏览器都独立于客户端构建环境。详见[本地启动和回归步骤](../website/README.md)。
+在仓库根目录运行 `node website/build.mjs`，再运行 `python3 -m http.server 4173 --bind 127.0.0.1 --directory build/website`。打开[简中首页](http://127.0.0.1:4173/zh-hans/)、[融合演示](http://127.0.0.1:4173/zh-hans/#fusion)或[系统获取说明](http://127.0.0.1:4173/zh-hans/download/#mac)。运行 [smoke.mjs](../website/tests/smoke.mjs) 时依次传入 `edge`、`webkit`、`firefox`。测试用的 Playwright 和浏览器都独立于客户端构建环境。详见[本地启动和回归步骤](../website/README.md)。
 
 ## 视觉差异与待办
 
 - 玻璃按 Zephpane 丝带塑形。静置时在标题右侧小范围漂移，鼠标移动时可越过文字。手机采用上下排布。展开后的蓝色壁纸和应用图标取自项目原型，记事本、标题栏和 Dock 用独立图层演示。中文正文使用系统无衬线字体。标题使用本地 Noto Serif SC 和 Fraunces 子集。
 - 主要正文、按钮和选中态抽查的前景与背景对比度为 4.88∶1 至 7.11∶1。半透明叠层及所有动画帧尚未逐像素核对。浏览器尺寸模拟尚未覆盖实体手机和不同刷新率硬件。
-- 三张设备图沿用已脱敏的简中原型。繁中以自动转换配合术语调整生成，正式发布前还需母语校对。产品展示包含完整版规划。发布时按真实发行状态补齐平台范围、安装地址、版本、校验值和更新说明，并指定正式站点域名。
+- 三张设备图沿用已脱敏的简中原型。繁中以自动转换配合术语调整生成，正式发布前还需母语校对。产品展示包含完整版规划。第一版下载地址与说明已补齐。对外部署官网前还需指定正式站点域名。

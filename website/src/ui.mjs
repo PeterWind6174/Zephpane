@@ -1,6 +1,14 @@
 const repo='https://github.com/PeterWind6174/Zephpane';
+export const version='v0.1.0';
+const downloads=repo+'/releases/download/'+version+'/';
+export const packages={
+  mac:downloads+'Zephpane-phase1-2f233acc94d1-mac-arm64.dmg',
+  win:downloads+'ZephpaneSetup-phase1-2f233acc94d1.exe',
+  linux:downloads+'zephpane-server-0.1.0-x86_64-unknown-linux-musl.tar.gz',
+  checksums:downloads+'SHA256SUMS'
+};
 export const links={repo,host:repo+'/blob/main/server/deploy/README.md',license:repo+'/blob/main/LICENSE',
-  build:repo+'/blob/main/BUILD.md',issues:repo+'/issues',releases:repo+'/releases'};
+  build:repo+'/blob/main/BUILD.md',issues:repo+'/issues',release:repo+'/releases/tag/'+version};
 const paths={
   globe:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M3 12h18 M12 3C6.5 7 6.5 17 12 21C17.5 17 17.5 7 12 3Z',
   theme:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 3V21A9 9 0 0 1 12 3Z',
@@ -35,14 +43,14 @@ export function tabs(id,title,items,active=0){
 export const button=(text,url,icon='arrow',secondary=false)=>`<a class="btn${secondary?' alt':''}" href="${url}">${icons(icon)}${text}</a>`;
 export function matrix(t,href){
   const head=t('我正在用','From'), to=t('我要连接','Connect to');
-  const value=(i,j)=>i===0&&j===1?t('试用中','In trial'):t('规划中','Planned');
+  const value=(i,j)=>i===0&&j===1?t('已发布','Available'):t('规划中','Planned');
   return `<div class="matrix card" id="directions">
     <table><thead><tr><th>${head} ↓　${to} →</th>${platforms.map(([,os])=>`<th>${os}</th>`).join('')}</tr></thead>
     <tbody>${platforms.map(([,label],i)=>`<tr><th scope="row">${label}</th>${platforms.map(([,os],j)=>`<td>
       <button aria-label="${label} → ${os} · ${value(i,j)}" data-pair="${i}${j}" aria-pressed="${i===0&&j===1}">${value(i,j)}</button></td>`).join('')}</tr>`).join('')}</tbody></table>
     <div class="pickers">${[head,to].map((name,i)=>`<label>${name}<select>${platforms.map(([,label],j)=>`<option ${i===j?'selected':''}>${label}</option>`).join('')}</select></label>`).join('')}</div>
     <div class="pair-detail" aria-live="polite"><strong>macOS → Windows</strong>
-      <p>${t('Apple 芯片 Mac 控制 Windows 11 x64。试用整屏、窗口融合、文件传输与远端声音。高清融合需启用兼容的虚拟副屏。','An Apple silicon Mac controls Windows 11 x64. Trial features include full desktop, window fusion, files and audio. HD fusion requires a compatible virtual secondary display.')}</p>
+      <p>${t('Apple 芯片 Mac 控制 Windows 11 x64。支持整屏、窗口融合、文件传输与远端声音。高清融合需启用兼容的虚拟副屏。','Control Windows 11 x64 from an Apple silicon Mac with full desktop, window fusion, file transfers and audio. HD fusion requires a compatible virtual secondary display.')}</p>
       <p hidden>${t('完整版规划方向。整屏、融合、文件与声音待两端验证，当前未提供此方向的安装组合。','Planned for the complete product. Desktop, fusion, file and audio support await testing on both ends. No installation pair is available yet.')}</p>
       <a class="link" href="${href('download')}">${t('查看获取方式','See availability')} ↗</a></div></div>`;
 }

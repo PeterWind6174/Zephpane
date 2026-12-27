@@ -2,6 +2,18 @@
 
 Zephpane 是开发中的跨平台远程桌面项目。当前主线是从 Mac 控制 Windows 11。新设备默认使用标准融合，Windows 应用和 Mac 应用可以并排工作。也可以切到整屏、选择显示器。「我的设备」会记住上次使用的标准融合、高清融合或整屏视图。
 
+## 下载与首次连接
+
+[Zephpane v0.1.0 · 发行说明](https://github.com/PeterWind6174/Zephpane/releases/tag/v0.1.0) · [SHA-256 校验清单](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/SHA256SUMS) · [官网源码与预览](website/README.md)
+
+| 设备 | 下载 | 首次使用 |
+| --- | --- | --- |
+| Mac · Apple 芯片 | [DMG](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/Zephpane-phase1-2f233acc94d1-mac-arm64.dmg) 或 [ZIP](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/Zephpane-mac-arm64.zip) | 将 Zephpane 拖入「应用程序」，从这里连接 Windows |
+| Windows 11 · x64 | [安装向导](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/ZephpaneSetup-phase1-2f233acc94d1.exe) 或 [便携版](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/Zephpane-phase1-2f233acc94d1-win-x64.zip) | 开启「允许本机被控」，在「设备」里点「添加设备」 |
+| 自建服务 · 可选 | [Linux x64](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/zephpane-server-0.1.0-x86_64-unknown-linux-musl.tar.gz) 或 [Mac ARM64](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/zephpane-server-0.1.0-aarch64-apple-darwin.tar.gz) | Linux 可按[部署指南](server/deploy/README.md)配置账号与中继。Mac 包用于[本机运行](server/README.md#启动一个实例) |
+
+同一局域网内无需账号或服务器。在 Mac 选择「设备 → 添加设备 → 附近设备」，选中 Windows 电脑，输入配对码或在 Windows 上确认。选「控制」后即可打开远程应用。Mac 版使用开发签名，尚未公证。Windows 安装程序未签名。下载后请先核对上方校验清单。
+
 ## 窗口融合与整屏
 
 从 Mac 连接 Windows 后，你可以从远程应用列表启动记事本，也可以接着使用已经打开的浏览器。进入融合模式，两块 Windows 显示器上的应用窗口都能出现在 Finder 旁边，黑名单中的应用除外。记事本、浏览器和计算器各有自己的 Mac Dock 入口，沿用 Windows 原图标。点击浏览器，只将浏览器带到前台；从标签栏拖出一个新窗口，它仍归在浏览器图标下。
@@ -24,10 +36,10 @@ Zephpane 是开发中的跨平台远程桌面项目。当前主线是从 Mac 控
 
 **本机开发和验收**统一从 `~/Applications/Zephpane.app` 启动。换版、在场授权与回退见[固定应用流程](docs/10-computer-use.md)。下列发行包供单独安装或分发，开发机上避免同时打开第二份 Zephpane。
 
-第一版定稿为 [phase1-2f233acc94d1](dist/phase1-2f233acc94d1/)，Mac 和 Windows 开发机已同步。自建更新通道仍为 `phase1-2a8981decc4e`。开发 Mac 继续使用[固定应用和原签名](docs/10-computer-use.md)。另见[安装与回退](docs/25-release-tryout.md)、[校验值](dist/phase1-2f233acc94d1/SHA256SUMS)和[日用版进度](docs/33-personal-release.md)。
+第一版定稿为 [phase1-2f233acc94d1](https://github.com/PeterWind6174/Zephpane/releases/tag/v0.1.0)，Mac 和 Windows 开发机已同步。GitHub Release 和自建更新通道独立发布。开发 Mac 继续使用[固定应用和原签名](docs/10-computer-use.md)。另见[安装与回退](docs/25-release-tryout.md)、[校验值](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/SHA256SUMS)和[日用版进度](docs/33-personal-release.md)。
 
-- **Mac**　从 [DMG](dist/phase1-2f233acc94d1/mac/Zephpane-phase1-2f233acc94d1-mac-arm64.dmg) 拖入「应用程序」，也可打开 [Zephpane.app](dist/phase1-2f233acc94d1/mac/Zephpane.app) 或解压 [ZIP](dist/phase1-2f233acc94d1/mac/Zephpane-mac-arm64.zip)。仅适用于 Apple Silicon，使用 Apple Development 签名，未公证。首次连接旧配对时请留意钥匙串提示。若超时，先处理提示再重试。「仅连接这一次」需 Windows 确认，无法使用本人设备专属功能。
-- **Windows 11 x64**　退出便携版后，核对摘要并双击[安装向导](dist/phase1-2f233acc94d1/windows/ZephpaneSetup-phase1-2f233acc94d1.exe)。可安装、升级、修复或卸载。另有[独立卸载程序](dist/phase1-2f233acc94d1/windows/ZephpaneUninstall-phase1-2f233acc94d1.exe)。两份 EXE 均未签名。安装版注册自动启动服务和本程序的本地子网规则。首次安装默认关闭接入，可在完成页或「设备」中主动开启「允许本机被控」。[便携版](dist/phase1-2f233acc94d1/windows/Zephpane-phase1-2f233acc94d1-win-x64.zip) 解压后运行 `Start-Host.cmd`，请勿与安装版同时运行。安装版可在 Windows 设置页选择「清理旧版本缓存」，保留当前版和可回退版本。
+- **Mac**　从 [DMG](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/Zephpane-phase1-2f233acc94d1-mac-arm64.dmg) 拖入「应用程序」，也可解压 [ZIP](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/Zephpane-mac-arm64.zip)。仅适用于 Apple Silicon，使用 Apple Development 签名，未公证。首次连接旧配对时请留意钥匙串提示。若超时，先处理提示再重试。「仅连接这一次」需 Windows 确认，无法使用本人设备专属功能。
+- **Windows 11 x64**　退出便携版后，核对摘要并双击[安装向导](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/ZephpaneSetup-phase1-2f233acc94d1.exe)。可安装、升级、修复或卸载。另有[独立卸载程序](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/ZephpaneUninstall-phase1-2f233acc94d1.exe)。两份 EXE 均未签名。安装版注册自动启动服务和本程序的本地子网规则。首次安装默认关闭接入，可在完成页或「设备」中主动开启「允许本机被控」。[便携版](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/Zephpane-phase1-2f233acc94d1-win-x64.zip) 解压后运行 `Start-Host.cmd`，请勿与安装版同时运行。安装版可在 Windows 设置页选择「清理旧版本缓存」，保留当前版和可回退版本。
 - **新版入口**　点头像或「设置 → 账号」管理自建服务。同账号设备自动出现，点「连接设置」可为单台设备选择线路和视图。临时协助与连接体检各有独立页面。整屏工具栏可折叠，状态条可隐藏。用工具栏切换显示器、打开键盘菜单或调整画质，按 Esc 收起菜单。窄窗口中的部分操作移至「更多」。融合时用 Mac 菜单栏面板。Windows 安装向导和自建管理台已更新，自建实例可参考[部署指南](server/deploy/README.md)。
 - **日常使用**　在「设备」里分组、筛选和排序。展开连接设置可查看最近的响应时间。「应用」里可保存工作区和启动顺序，按内置屏和外接屏分别记录排列。重启后在「设备 → 继续工作」选择工作区。整屏时可选「切到融合并恢复」。「窗口设置」可查看实际帧率和发送上限，移动窗口并设置应用偏好。
 - **访达打开方式**　连接自己的 Windows 电脑后，在「文件 → 文档 → 打开偏好」选择或输入后缀，搜索应用，选好处理方式并保存。点「添加到打开方式」后，在访达右键匹配的单个文件，选「Word · WindPC」这类专用入口即可按保存的规则打开。Mac 默认应用不变。「移除」只撤下入口，「忘记」连偏好一起删除。选择通用 Zephpane、多个文件或 Visual Studio 方案仍需确认。方案只传所选文件。
@@ -41,8 +53,19 @@ Zephpane 是开发中的跨平台远程桌面项目。当前主线是从 Mac 控
 - **合盖与开盖**　Mac 进入系统睡眠时断开，唤醒后仅为已验证的「我的设备」短时重试原视图。主动断开不会触发重连，Windows 不会因此锁屏。外接显示器保持 Mac 唤醒时不会触发睡眠流程。
 - **文件**　从访达拖到融合资源管理器，或把文本文件拖到记事本。拖到 Zephpane 双栏文件页时，顶部会显示 Windows 目标目录，文件按原名复制，重名保留副本。要改用应用打开，点「发送并打开…」确认实际目录和应用。双栏之间也能直接拖放，按 Esc 取消。
 - **查看进度**　浮窗和 Mac 菜单栏用 ↑ 表示发送、↓ 表示接收。传输时可以看当前文件的预计剩余时间。资源管理器确认投递后可核对是当前目录还是子文件夹。双栏复制完成后，可从浮窗直接点「定位文件」。关闭浮窗不影响传输。复制完成后点文件名查看详情，可在双栏中定位当前会话的副本。从资源管理器拖出时，如果系统还在准备文件，可从出现的提示上继续拖到访达，也可点提示选择保存目录。文件页的复制中断后，重连并按提示核验原文件。若提示未确认送达，请先检查目标目录。拖入应用、粘贴和写回不会自动重放。也可在远端按 `⌘C`，待菜单栏提示后到访达按 `⌘V`。
-- **自建**　参照[部署指南](server/deploy/README.md)，从 [Linux x64 包](dist/phase1-2f233acc94d1/server/zephpane-server-0.1.0-x86_64-unknown-linux-musl.tar.gz) 选择 systemd 或 Docker Compose。两端在账号服务器地址栏粘贴向导生成的 `zephpane://` 链接，核对地址与公钥再登录。
+- **自建**　参照[部署指南](server/deploy/README.md)，从 [Linux x64 包](https://github.com/PeterWind6174/Zephpane/releases/download/v0.1.0/zephpane-server-0.1.0-x86_64-unknown-linux-musl.tar.gz) 选择 systemd 或 Docker Compose。两端在账号服务器地址栏粘贴向导生成的 `zephpane://` 链接，核对地址与公钥再登录。
 - **恢复**　两台开发机只保留这一版。开发 Mac 按[固定路径换版](docs/10-computer-use.md#每次换版)恢复同版签名归档。Windows 如需修复，使用上面的安装向导。下次升级后的回退方法见[试用指南](docs/25-release-tryout.md#回退)。本地发行包、签名归档和构建目录不随 Git 分发。
+
+<details>
+<summary>开发机本地发行目录（仅封包后可用）</summary>
+
+[构建 phase1-2f233acc94d1](dist/phase1-2f233acc94d1/) · [本地校验值](dist/phase1-2f233acc94d1/SHA256SUMS)
+
+- Mac 封包检查用 [应用包](dist/phase1-2f233acc94d1/mac/Zephpane.app)、[DMG](dist/phase1-2f233acc94d1/mac/Zephpane-phase1-2f233acc94d1-mac-arm64.dmg) 与 [ZIP](dist/phase1-2f233acc94d1/mac/Zephpane-mac-arm64.zip)。
+- Windows 封包检查用 [安装向导](dist/phase1-2f233acc94d1/windows/ZephpaneSetup-phase1-2f233acc94d1.exe)、[卸载器](dist/phase1-2f233acc94d1/windows/ZephpaneUninstall-phase1-2f233acc94d1.exe) 与 [便携 ZIP](dist/phase1-2f233acc94d1/windows/Zephpane-phase1-2f233acc94d1-win-x64.zip)。
+- 自建服务封包检查用 [Linux x64](dist/phase1-2f233acc94d1/server/zephpane-server-0.1.0-x86_64-unknown-linux-musl.tar.gz) 与 [Mac ARM64](dist/phase1-2f233acc94d1/server/zephpane-server-0.1.0-aarch64-apple-darwin.tar.gz)。
+
+</details>
 
 [构建与启动](BUILD.md) · [历次结果](tests/e2e/RESULTS.md) · [文档索引](docs/README.md)
 
@@ -57,6 +80,7 @@ Zephpane 是开发中的跨平台远程桌面项目。当前主线是从 Mac 控
 | [endpoints/](endpoints/) | 三个平台的原生端点。各平台的 `host/` 负责采集与输入，`viewer/` 负责窗口呈现与事件路由 |
 | [session-core/](session-core/) | 端点共用的协议实现、授权、传输和会话状态 |
 | [server/](server/) | 设备配对、信令、中继凭据和自建部署 |
+| [website/](website/README.md) | 简中、繁中和英文官网，含交互演示、兼容性与下载指南 |
 | [tests/e2e/](tests/e2e/) | 跨端验收场景 |
 | [文档索引](docs/README.md) | 架构参考、文档版本和完成情况 |
 | [协作规范](AGENTS.md) | 模块归属、改动范围和验证要求 |

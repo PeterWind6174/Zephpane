@@ -66,7 +66,7 @@ ${name==='download'?'':`<a class="get" href="${href('download')}" aria-label="${
 <main>${body}</main>
 <footer class="wrap"><div><span>© 2026 Zephpane</span><nav>
 ${localLink('guide')}${localLink('compatibility')}<a href="${links.host}">${t('自建','Self-host')}</a><a href="${links.license}">${t('许可','License')}</a><a href="${links.issues}">${t('反馈','Feedback')}</a>${localLink('privacy')}
-</nav></div><small>${t('本页展示完整版的设计方向。当前试用由 Mac 控制 Windows 11，部分画面为交互示意。','This site previews the complete product. Current trials use a Mac to control Windows 11. Some visuals are interactive illustrations.')}</small></footer>
+</nav></div><small>${t('当前版本支持 Mac 控制 Windows 11。部分交互演示展示后续规划。','The current release lets a Mac control Windows 11. Some interactive demos preview planned features.')}</small></footer>
 </body></html>`;
     const dir=output+href(name).slice(1);
     mkdirSync(dir,{recursive:true});
